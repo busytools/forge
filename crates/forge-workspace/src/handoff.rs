@@ -20,6 +20,11 @@ use forge_primitives::{
 
 use crate::SessionSlot;
 use crate::protocol::{Command, NoticeSeverity, SessionUpdate};
+use crate::skills_assets::{
+    FORGE_ANCHOR, FORGE_BOARD_SWEEP, FORGE_BUILD, FORGE_CUT_BRIEF, FORGE_INCIDENT_TRIAGE,
+    FORGE_LAND, FORGE_ORCHESTRATE, FORGE_PEER_HANDOFF, FORGE_PLAN_AUDIT, FORGE_REVIEW,
+    FORGE_ROUTER, FORGE_SPEC, FORGE_THREAD, FORGE_THREAD_LIFECYCLE,
+};
 
 /// The judgment half's ceiling, in the characters it renders with. The
 /// contract and the shipped skill both name it: the cap drops the tail, and
@@ -893,6 +898,44 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
     ShippedSkill { name: "forge-handoff", files: HANDOFF_FILES, retired: &[] },
     ShippedSkill { name: "forge-wizard", files: WIZARD_FILES, retired: &[] },
     ShippedSkill { name: "forge-review-loop", files: REVIEW_LOOP_FILES, retired: &[] },
+    ShippedSkill { name: "forge-router", files: &[("SKILL.md", FORGE_ROUTER)], retired: &[] },
+    ShippedSkill {
+        name: "forge-orchestrate",
+        files: &[("SKILL.md", FORGE_ORCHESTRATE)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-thread", files: &[("SKILL.md", FORGE_THREAD)], retired: &[] },
+    ShippedSkill { name: "forge-build", files: &[("SKILL.md", FORGE_BUILD)], retired: &[] },
+    ShippedSkill { name: "forge-review", files: &[("SKILL.md", FORGE_REVIEW)], retired: &[] },
+    ShippedSkill { name: "forge-cut-brief", files: &[("SKILL.md", FORGE_CUT_BRIEF)], retired: &[] },
+    ShippedSkill {
+        name: "forge-thread-lifecycle",
+        files: &[("SKILL.md", FORGE_THREAD_LIFECYCLE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-board-sweep",
+        files: &[("SKILL.md", FORGE_BOARD_SWEEP)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-peer-handoff",
+        files: &[("SKILL.md", FORGE_PEER_HANDOFF)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-incident-triage",
+        files: &[("SKILL.md", FORGE_INCIDENT_TRIAGE)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-spec", files: &[("SKILL.md", FORGE_SPEC)], retired: &[] },
+    ShippedSkill {
+        name: "forge-plan-audit",
+        files: &[("SKILL.md", FORGE_PLAN_AUDIT)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-anchor", files: &[("SKILL.md", FORGE_ANCHOR)], retired: &[] },
+    ShippedSkill { name: "forge-land", files: &[("SKILL.md", FORGE_LAND)], retired: &[] },
 ];
 
 /// The skills forge installs at boot.
@@ -3191,8 +3234,26 @@ fix the parser, then the client row.";
         let names: Vec<&str> = shipped_skills().iter().map(|skill| skill.name).collect();
         assert_eq!(
             names,
-            ["forge-handoff", "forge-wizard", "forge-review-loop"],
-            "the shipped set is forge-handoff, forge-wizard and forge-review-loop"
+            [
+                "forge-handoff",
+                "forge-wizard",
+                "forge-review-loop",
+                "forge-router",
+                "forge-orchestrate",
+                "forge-thread",
+                "forge-build",
+                "forge-review",
+                "forge-cut-brief",
+                "forge-thread-lifecycle",
+                "forge-board-sweep",
+                "forge-peer-handoff",
+                "forge-incident-triage",
+                "forge-spec",
+                "forge-plan-audit",
+                "forge-anchor",
+                "forge-land",
+            ],
+            "the shipped set is the three pre-existing skills, then the fourteen core assets"
         );
 
         for skill in shipped_skills() {
@@ -3546,12 +3607,13 @@ fix the parser, then the client row.";
     /// a path in one machine's home resolves to nothing there.
     #[test]
     fn the_shipped_skills_assume_no_local_environment() {
-        for (skill, text) in [
-            ("forge-handoff", SKILL),
-            ("forge-wizard", WIZARD_SKILL),
-            ("forge-wizard template", WIZARD_TEMPLATE),
-            ("forge-review-loop", REVIEW_LOOP_SKILL),
-        ] {
+        let mut surfaces: Vec<(&str, &str)> = vec![("forge-wizard template", WIZARD_TEMPLATE)];
+        for skill in shipped_skills() {
+            for (_, contents) in skill.files {
+                surfaces.push((skill.name, *contents));
+            }
+        }
+        for (skill, text) in surfaces {
             for (token, why) in [
                 ("~/.claude", "a path in one machine's home"),
                 ("superpowers", "a plugin, absent on a fresh install"),
@@ -3568,10 +3630,13 @@ fix the parser, then the client row.";
 
     /// The `forge-*` compounds the eval runner's guidance check allows
     /// (`GUIDANCE_COMPOUNDS` in `evals/agents/run.py`), because they name the
-    /// project rather than an agent type. **Every shipped skill is a
-    /// `forge-*` name too**, and a shipped skill may name its neighbours; a
-    /// skill token is not an agent type, so the surface guard allows the set.
-    const GUIDANCE_COMPOUNDS: [&str; 21] = [
+    /// project rather than an agent type. **Every skill asset that ships in
+    /// the tree is a `forge-*` name too** - the three pre-existing bodies,
+    /// the fourteen core assets this cut registers, and the authored
+    /// portfolio the next batch installs - and a shipped skill may name its
+    /// neighbours; a skill token is not an agent type, so the surface guard
+    /// allows the set.
+    const GUIDANCE_COMPOUNDS: [&str; 91] = [
         "forge-driven",
         "forge-reserved",
         "forge-sdk",
@@ -3593,10 +3658,98 @@ fix the parser, then the client row.";
         "forge-plan-audit",
         "forge-anchor",
         "forge-land",
+        "forge-accessibility",
+        "forge-api-review",
+        "forge-architecture-review",
+        "forge-authentication-patterns",
+        "forge-banner",
+        "forge-blast-radius",
+        "forge-brainstorming",
+        "forge-brand",
+        "forge-bug-review",
+        "forge-code-refinement",
+        "forge-content-sanitization",
+        "forge-damage-control",
+        "forge-dataviz",
+        "forge-decision-journal",
+        "forge-design-direction",
+        "forge-design-review",
+        "forge-design-system",
+        "forge-dispatching-parallel-agents",
+        "forge-document-conversion",
+        "forge-drawing-first",
+        "forge-error-patterns",
+        "forge-evaluation-framework",
+        "forge-executing-plans",
+        "forge-finishing-a-development-branch",
+        "forge-git-platform",
+        "forge-harden",
+        "forge-loop-optimization",
+        "forge-makefile-review",
+        "forge-markdown-formatting",
+        "forge-math-review",
+        "forge-methodology-curator",
+        "forge-modular-skills",
+        "forge-mutation-testing",
+        "forge-performance-review",
+        "forge-progressive-loading",
+        "forge-pytest-config",
+        "forge-quota-management",
+        "forge-receiving-code-review",
+        "forge-requesting-code-review",
+        "forge-risk-classification",
+        "forge-rust-review",
+        "forge-safety-critical-patterns",
+        "forge-sem-integration",
+        "forge-service-registry",
+        "forge-session-diagnosis",
+        "forge-shell-review",
+        "forge-skill-authoring",
+        "forge-skill-graph-audit",
+        "forge-skill-portfolio-review",
+        "forge-skills-eval",
+        "forge-slides",
+        "forge-stewardship",
+        "forge-storage-templates",
+        "forge-subagent-driven-development",
+        "forge-subagent-testing",
+        "forge-supply-chain-advisory",
+        "forge-systematic-debugging",
+        "forge-test-driven-development",
+        "forge-test-review",
+        "forge-testing-quality-standards",
+        "forge-tiered-audit",
+        "forge-touch-and-mobile",
+        "forge-ui-build",
+        "forge-unified-review",
+        "forge-usage-logging",
+        "forge-using-git-worktrees",
+        "forge-utility",
+        "forge-ux-review",
+        "forge-verification-before-completion",
+        "forge-writing-plans",
     ];
 
     /// The commands forge ships, so a slash reference to one is not foreign.
-    const SHIPPED_COMMANDS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
+    const SHIPPED_COMMANDS: [&str; 17] = [
+        "forge-handoff",
+        "forge-wizard",
+        "forge-review-loop",
+        "forge-router",
+        "forge-orchestrate",
+        "forge-thread",
+        "forge-build",
+        "forge-review",
+        "forge-cut-brief",
+        "forge-thread-lifecycle",
+        "forge-board-sweep",
+        "forge-peer-handoff",
+        "forge-incident-triage",
+        "forge-spec",
+        "forge-plan-audit",
+        "forge-anchor",
+        "forge-land",
+    ];
 
     /// The first path segments a shipped skill may name. Without these a
     /// `/tmp` in prose reads as a slash command.
@@ -3615,23 +3768,29 @@ fix the parser, then the client row.";
     /// token or by a foreign `/command` token), or a personal detail from one
     /// machine. The token shapes are checked generically so a name this list
     /// has never heard of still fails.
+    /// A token keeps the characters a name, a plugin id or a path is spelled
+    /// with, so `pensive:code-reviewer` arrives whole.
+    fn surface_tokens(text: &str) -> Vec<&str> {
+        text.split(|c: char| {
+            !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '/' | '~'))
+        })
+        .filter(|token| !token.is_empty())
+        .collect()
+    }
+
     fn shipped_surface_violations(text: &str) -> Vec<String> {
         let mut violations = Vec::new();
         let shipped: Vec<&str> =
             crate::agents::shipped_agents().iter().map(|agent| agent.name).collect();
-        // A token keeps the characters a name, a plugin id or a path is
-        // spelled with, so `pensive:code-reviewer` arrives whole.
-        let tokens: Vec<&str> = text
-            .split(|c: char| {
-                !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '/' | '~'))
-            })
-            .filter(|token| !token.is_empty())
-            .collect();
+        let tokens = surface_tokens(text);
         for token in &tokens {
+            // A trailing colon introduces a clause (`forge-land: merge on
+            // your press`); the name before it is still the name.
+            let token = token.trim_end_matches(':');
             if token.starts_with("forge-")
                 && token.len() > "forge-".len()
-                && !shipped.contains(token)
-                && !GUIDANCE_COMPOUNDS.contains(token)
+                && !shipped.contains(&token)
+                && !GUIDANCE_COMPOUNDS.contains(&token)
             {
                 violations.push(format!("names '{token}', which is not a shipped agent"));
             }
@@ -3755,6 +3914,180 @@ fix the parser, then the client row.";
                 );
             }
         }
+    }
+
+    /// The skills whose bodies predate the asset contract. Their pinning
+    /// tests own them, so the contract below covers only the fourteen
+    /// assets this cut registers.
+    const PRE_EXISTING_SKILLS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
+
+    /// The user-scope skill names a shipped asset may not carry, bare or
+    /// namespaced. A `forge-` compound is the portfolio's own translated
+    /// name, not a reference to one of these.
+    const BANNED_USER_SCOPE_NAMES: [&str; 17] = [
+        "brainstorming",
+        "grilling",
+        "writing-plans",
+        "test-driven-development",
+        "systematic-debugging",
+        "using-git-worktrees",
+        "subagent-driven-development",
+        "dispatching-parallel-agents",
+        "verification-before-completion",
+        "requesting-code-review",
+        "receiving-code-review",
+        "mutation-testing",
+        "auto-memory",
+        "codebase-design",
+        "diagnosing-bugs",
+        "unslop",
+        "writing-for-agents",
+    ];
+
+    /// **A new asset is a skill the model has to choose by its frontmatter
+    /// and its neighbours.** The `name:` equals the directory, the
+    /// description is non-empty and carries its own `Not for` clause, the
+    /// body states a `Not for ` line and a `Board:` line, and it names no
+    /// user-scope skill, plugin or URL.
+    #[test]
+    fn every_new_shipped_skill_has_a_description_and_neighbours() {
+        let mut checked = 0;
+        for skill in shipped_skills() {
+            if PRE_EXISTING_SKILLS.contains(&skill.name) {
+                continue;
+            }
+            checked += 1;
+            let body = skill
+                .files
+                .iter()
+                .find_map(|(file, contents)| (*file == "SKILL.md").then_some(*contents))
+                .expect("every shipped skill carries SKILL.md");
+            let frontmatter = body
+                .strip_prefix("---\n")
+                .and_then(|rest| rest.find("\n---").map(|end| &rest[..end]))
+                .expect("a closed frontmatter block");
+            let name = frontmatter
+                .lines()
+                .find_map(|line| line.strip_prefix("name: "))
+                .expect("a frontmatter name");
+            assert_eq!(name.trim(), skill.name, "{} names itself in the frontmatter", skill.name);
+            let description = frontmatter
+                .lines()
+                .find_map(|line| line.strip_prefix("description: "))
+                .expect("a frontmatter description");
+            let description = description.trim().trim_matches('"').trim();
+            assert!(!description.is_empty(), "{} carries a description", skill.name);
+            assert!(
+                description.contains("Not for "),
+                "{}'s description carries its Not-for clause",
+                skill.name,
+            );
+            assert!(
+                body.lines().any(|line| line.starts_with("Not for ")),
+                "{}'s body carries a plain 'Not for ' line",
+                skill.name,
+            );
+            assert!(
+                body.lines().any(|line| line.starts_with("Board:")),
+                "{}'s body carries a Board: line",
+                skill.name,
+            );
+            assert!(
+                surface_tokens(body)
+                    .iter()
+                    .any(|token| token.starts_with("forge-") && token.len() > "forge-".len()),
+                "{} names at least one forge neighbour",
+                skill.name,
+            );
+            assert!(
+                !body.contains("http://") && !body.contains("https://"),
+                "{} carries no URL",
+                skill.name,
+            );
+            for token in surface_tokens(body) {
+                if token.starts_with("forge-") {
+                    continue;
+                }
+                let bare = token.trim_start_matches('/');
+                for banned in BANNED_USER_SCOPE_NAMES {
+                    let bare_name = bare == banned
+                        || bare
+                            .strip_suffix(banned)
+                            .is_some_and(|prefix| prefix.ends_with(':') || prefix.ends_with('/'));
+                    assert!(
+                        !bare_name,
+                        "{} names the user-scope skill '{banned}' (in '{token}')",
+                        skill.name,
+                    );
+                }
+            }
+        }
+        assert_eq!(checked, 14, "the fourteen assets this cut registers are all checked");
+    }
+
+    /// The skill assets that ship in the source tree: the fourteen core
+    /// assets this cut registers and the authored portfolio the next batch
+    /// installs. A neighbour may name either.
+    fn skill_asset_names() -> Vec<String> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/skills");
+        std::fs::read_dir(&dir)
+            .expect("the skill asset directory")
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                if !entry.file_type().ok()?.is_dir() {
+                    return None;
+                }
+                entry.file_name().into_string().ok()
+            })
+            .collect()
+    }
+
+    /// The `forge-*` tokens in `text` that resolve to neither a skill nor an
+    /// agent.
+    fn unresolved_forge_tokens(text: &str, skills: &[String], agents: &[&str]) -> Vec<String> {
+        surface_tokens(text)
+            .into_iter()
+            // A trailing colon introduces a clause; the name before it is
+            // still the name.
+            .map(|token| token.trim_end_matches(':'))
+            .filter(|token| token.starts_with("forge-") && token.len() > "forge-".len())
+            .filter(|token| {
+                !skills.iter().any(|skill| skill.as_str() == *token) && !agents.contains(token)
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// **A neighbour a shipped skill names must exist.** Every `forge-*`
+    /// token resolves to a shipped skill, a skill asset in the tree, or a
+    /// shipped agent; a typo'd neighbour is otherwise invisible until a
+    /// session reaches for it. The control proves the rule can fire.
+    #[test]
+    fn every_skill_neighbour_resolves() {
+        let mut skills: Vec<String> =
+            shipped_skills().iter().map(|skill| skill.name.to_owned()).collect();
+        skills.extend(skill_asset_names());
+        let agents: Vec<&str> =
+            crate::agents::shipped_agents().iter().map(|agent| agent.name).collect();
+        let mut dangling = Vec::new();
+        for skill in shipped_skills() {
+            for (file, contents) in skill.files {
+                for token in unresolved_forge_tokens(contents, &skills, &agents) {
+                    dangling.push(format!("{}/{} names '{token}'", skill.name, file));
+                }
+            }
+        }
+        assert!(
+            dangling.is_empty(),
+            "a shipped skill names a neighbour that does not resolve: {dangling:?}",
+        );
+
+        let control = format!("{SKILL}\nSee forge-not-a-skill.\n");
+        assert_eq!(
+            unresolved_forge_tokens(&control, &skills, &agents),
+            vec!["forge-not-a-skill".to_owned()],
+            "an unresolved neighbour is caught",
+        );
     }
 
     /// The review loop runs before the push: the reviewed head is a local

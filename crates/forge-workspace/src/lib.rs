@@ -93,6 +93,7 @@ pub mod settings;
 mod settings_ask;
 mod settings_write;
 mod single_instance;
+mod skills_assets;
 mod slack;
 mod spawn;
 pub mod store;
