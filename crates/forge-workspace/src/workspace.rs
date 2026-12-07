@@ -3779,6 +3779,13 @@ impl Workspace {
         };
         if let Some((existing, session_id)) = pooled {
             if self.pooled_handle_has_task(&session_slot) {
+                // **A spawn that loses the seat still ends the window it
+                // named** (rule B's corollary): nothing will adopt this
+                // attempt now, and an unowned window would hold its prompts
+                // for ever.
+                if let Some(intended) = stored.as_deref() {
+                    self.settle_window_named_for(&session_slot, intended);
+                }
                 return Ok(existing);
             }
             tracing::info!(
@@ -4240,7 +4247,15 @@ impl Workspace {
                 // entry another spawn inserted while this one built a handle.
                 if self.pooled_handle_has_task(&session_slot) {
                     rollback.armed = false;
-                    return Ok(Arc::clone(&existing.handle));
+                    let winner = Arc::clone(&existing.handle);
+                    drop(pool);
+                    // **The named spawn that loses still ends its window**
+                    // (rule B's corollary): settlement is outside the seat
+                    // lock so the close cannot run under it.
+                    if let Some(intended) = stored.as_deref() {
+                        self.settle_window_named_for(&session_slot, intended);
+                    }
+                    return Ok(winner);
                 }
             }
             // **Registered before the entry is visible, so a pooled handle
@@ -7126,6 +7141,37 @@ impl Workspace {
             launch_settings,
             "the resume failed before this prompt could run",
         )
+    }
+
+    /// **A spawn that loses the seat still ends the window it named.** Rule
+    /// B's corollary: a window ends by its spawn's first connect or by a
+    /// settlement when that spawn cannot become the seat. A named spawn can
+    /// lose a cold-spawn race and hand back the winner's handle without
+    /// adopting - with no closer, the window would hold its prompts and
+    /// their claims for ever. Closing is attempt-scoped, and an attempt a
+    /// task already adopted is that task's to close, so it is left alone.
+    fn settle_window_named_for(self: &Arc<Self>, slot: &SessionSlot, intended: &str) {
+        let attempt = {
+            let windows = self.windows.lock();
+            match windows.get(slot) {
+                Some(window) if window.successor.as_deref() == Some(intended) => {
+                    Some(window.attempt)
+                }
+                _ => None,
+            }
+        };
+        let Some(attempt) = attempt else { return };
+        if self
+            .domain_session_for(slot)
+            .is_some_and(|domain| domain.lock().adopted_attempt == Some(attempt))
+        {
+            return;
+        }
+        self.settle_unstarted_window(
+            slot,
+            attempt,
+            "the replacement lost the seat to another spawn",
+        );
     }
 
     /// Settle what a window held when nothing will connect for it: a Slack
@@ -15073,6 +15119,85 @@ provider = "anthropic"
             matches!(second, Err(crate::DispatchError::ReplacementInFlight(_))),
             "the caller hears the replacement is in flight: {second:?}",
         );
+    }
+
+    /// **A named replacement whose spawn loses the cold-spawn race still
+    /// ends its window.** The loser fast-paths to the winner's task-bound
+    /// handle without adopting; if nothing closed the window it opened, its
+    /// held prompts and their claims would be stranded for ever (rule B's
+    /// settlement corollary, #3225 P1).
+    #[tokio::test]
+    async fn a_named_replacement_that_loses_the_spawn_race_settles_its_window() {
+        let dir = tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        workspace.seed_test_project("forge", "/tmp/lost-race");
+        let view =
+            workspace.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded");
+        let slot = SessionSlot::lead(&view.org, &view.name);
+        // A live task already consumes the seat: the winner of the race.
+        let (handle, _agent_rx) = crate::Workspace::testing_stub_handle();
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::new(handle),
+                account: forge_gateway::AccountKey("acct-a".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "winner-id".to_owned(),
+            },
+        );
+        let _teardown = workspace.mint_session_teardown(&slot).expect("a task consumes the seat");
+
+        // The named replacement: its id recorded, its window open, a
+        // delivery held behind it.
+        let named = "the-named-successor";
+        workspace.note_running_session_id(&slot, named);
+        workspace.begin_respawn(&slot, named).expect("the seat is free");
+        let message = slack_message_for("hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", None, vec![message.clone()]);
+        let disposition = workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1".to_owned(),
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: None,
+                    messages: claimed,
+                }),
+            )
+            .expect("the window holds it");
+        assert_eq!(
+            disposition,
+            crate::workspace::PromptDisposition::Held,
+            "the window holds the delivery",
+        );
+
+        // The named spawn runs and loses: the fast path hands back the
+        // winner's handle.
+        let outcome = workspace.get_agent_handle_at_key(
+            SessionTarget::Session(slot.clone()),
+            forge_agent::client::SessionLaunchSettings::default(),
+            None,
+            &crate::protocol::SpawnRole::Lead,
+            true,
+        );
+        assert!(outcome.is_ok(), "the losing spawn answers the winner's handle");
+        assert!(!workspace.window_in_progress(&slot), "the window settles with the loss");
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", None, vec![message.clone()]);
+        assert_eq!(pending.len(), 1, "the held claim goes back to its sweep");
+        assert!(held.is_empty(), "and is not left in flight");
+        // The seat is free again: a later replacement is admitted rather
+        // than refused by a stranded window.
+        let later = workspace.begin_respawn(&slot, "a-later-successor").expect("not refused");
+        let _ = workspace.close_window(&slot, later, "test");
     }
 
     /// **A `/resume` on a seat with no live task opens the replacement window
