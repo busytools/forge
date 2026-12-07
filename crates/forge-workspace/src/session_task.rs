@@ -6668,7 +6668,7 @@ mod tests {
             .expect("the window holds it");
         let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         // The spawn adopts the window, as `get_agent_handle_at_key` does.
-        task.domain.lock().adopted_attempt = workspace.adopt_window(&slot);
+        task.domain.lock().adopted_attempt = workspace.adopt_window(&slot, "new-session-id");
         assert_eq!(task.domain.lock().adopted_attempt, Some(attempt));
 
         // The task dies before any connect.
@@ -7251,7 +7251,7 @@ mod tests {
 
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         // The spawn adopts the window, as `get_agent_handle_at_key` does.
-        task.domain.lock().adopted_attempt = workspace.adopt_window(&slot);
+        task.domain.lock().adopted_attempt = workspace.adopt_window(&slot, "resumed-id");
         assert_eq!(task.domain.lock().adopted_attempt, Some(attempt), "premise: adopted");
         task.translate_event(connected_event("resumed-id", "/tmp/forge"));
 

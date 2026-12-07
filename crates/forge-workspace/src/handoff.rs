@@ -1189,8 +1189,8 @@ pub(crate) struct Window {
     /// `/new`/`/resume` minted, or the one a handoff build recorded. A
     /// connect under any other id is a different occupant and closes
     /// nothing; `None` (a handoff still in its judgment turn, or a fresh
-    /// worker spawn that mints its own id) closes on the next connect, as it
-    /// always has.
+    /// worker spawn that mints its own id) is named by that spawn when it
+    /// adopts the window, or closes on the next connect as it always has.
     pub successor: Option<String>,
     pub held: Vec<HeldPrompt>,
 }
@@ -1399,14 +1399,42 @@ impl crate::Workspace {
     }
 
     /// The attempt a spawned task becomes the closer of: the seat's open
-    /// window, if one is there when the task starts.
+    /// window when it belongs to this spawn.
     ///
     /// **The missing closer for a window the workspace opened.** A task-less
     /// `/resume` or a `/new` opens its window before the spawn; the task that
     /// spawn builds adopts it, so a task that dies before its first connect
     /// closes the window and settles what it held (#3225).
-    pub(crate) fn adopt_window(&self, slot: &SessionSlot) -> Option<Attempt> {
-        self.windows.lock().get(slot).map(|window| window.attempt)
+    ///
+    /// **Only the spawn the window names may adopt it** (rule B). The
+    /// window's successor is the opener's intended session id, and a spawn
+    /// whose own intended id differs is a different replacement: adopting
+    /// here would run the window's holds under the wrong occupant. The
+    /// comparison is the intended id, never the one the CLI finally connects
+    /// under - a spawn whose resume and same-id create are both refused still
+    /// belongs to the window it was started under. A window that names none
+    /// belongs to the spawn that mints inside it (a fresh worker `/new`), so
+    /// that spawn records its intended id as the name here, once.
+    pub(crate) fn adopt_window(&self, slot: &SessionSlot, intended: &str) -> Option<Attempt> {
+        let mut windows = self.windows.lock();
+        let window = windows.get_mut(slot)?;
+        match window.successor.as_deref() {
+            Some(expected) if expected == intended => Some(window.attempt),
+            Some(_) => None,
+            None => {
+                window.successor = Some(intended.to_owned());
+                let attempt = window.attempt;
+                tracing::info!(
+                    target: "forge_workspace::handoff",
+                    event_name = "replacement_window_successor",
+                    slot = %slot.display(),
+                    attempt = attempt.0,
+                    successor = %intended,
+                    "a replacement window named the successor it waits for",
+                );
+                Some(attempt)
+            }
+        }
     }
 
     /// Close `attempt`'s window, if it is still the seat's. **Owner-scoped**:
@@ -2908,6 +2936,52 @@ fix the parser, then the client row.";
             "a respawn must leave a running handoff's swap alone",
         );
         assert!(workspace.attempt_is_current(&slot, attempt), "the opener still owns the gate");
+        let _ = workspace.close_window(&slot, attempt, "test");
+    }
+
+    /// **Only the spawn a window names may adopt it.** A second spawn that
+    /// reaches the seat carries its own intended id; adopting the window
+    /// would run its holds under the wrong occupant (rule B).
+    #[test]
+    fn a_spawn_with_a_different_intended_id_does_not_adopt_the_window() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::lead("Busytools", "forge");
+        let attempt =
+            workspace.begin_respawn(&slot, "the-intended-occupant").expect("the seat is free");
+        assert_eq!(
+            workspace.adopt_window(&slot, "another-spawns-id"),
+            None,
+            "a different intended id is a different replacement",
+        );
+        assert!(workspace.window_in_progress(&slot), "and the window stays its owner's");
+        assert_eq!(
+            workspace.adopt_window(&slot, "the-intended-occupant"),
+            Some(attempt),
+            "the spawn the window names adopts it",
+        );
+        let _ = workspace.close_window(&slot, attempt, "test");
+    }
+
+    /// **A window that names none belongs to the spawn that mints inside
+    /// it.** A fresh worker `/new` mints its id inside the spawn, so the
+    /// spawn records its intended id as the window's name as it adopts it,
+    /// and no later spawn can take it (rule B).
+    #[test]
+    fn a_window_that_names_none_takes_the_adopting_spawns_intended_id() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::worker("Busytools", "forge", "fresh");
+        let attempt =
+            workspace.open_replacement(&slot, WindowKind::Respawn).expect("the seat is free");
+        assert_eq!(workspace.adopt_window(&slot, "minted-inside"), Some(attempt));
+        assert!(
+            workspace.successor_is(&slot, attempt, "minted-inside"),
+            "the window carries the spawn's intended id",
+        );
+        assert_eq!(
+            workspace.adopt_window(&slot, "a-later-spawn"),
+            None,
+            "and a later spawn with another id does not take it",
+        );
         let _ = workspace.close_window(&slot, attempt, "test");
     }
 

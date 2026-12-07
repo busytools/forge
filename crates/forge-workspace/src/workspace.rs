@@ -4297,7 +4297,7 @@ impl Workspace {
             // window before this spawn; adopting it here means a task that
             // dies before its first connect closes the window and settles
             // what it held, rather than stranding both (#3225).
-            domain_arc.lock().adopted_attempt = self.adopt_window(&session_slot);
+            domain_arc.lock().adopted_attempt = self.adopt_window(&session_slot, &session_id);
             let domain = Arc::clone(&domain_arc);
             let task = SessionTask {
                 key: session_slot,
