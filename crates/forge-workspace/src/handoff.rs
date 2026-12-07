@@ -1437,6 +1437,21 @@ impl crate::Workspace {
         }
     }
 
+    /// Give back a window-held prompt's claim, wherever it is held: the
+    /// domain's by-uuid record first - a routed delivery's, which the re-hold
+    /// does not carry - then the hold's own copy. The first found is
+    /// released, so one claim settles once (#3225, R5).
+    pub(crate) fn release_held_prompt_claim(&self, slot: &SessionSlot, prompt: &HeldPrompt) {
+        if let Some(claim) = self
+            .domain_session_for(slot)
+            .and_then(|domain| domain.lock().take_slack_claim(&prompt.uuid))
+        {
+            claim.release(self);
+        } else if let Some(claim) = &prompt.slack_delivery {
+            claim.release(self);
+        }
+    }
+
     /// Close `attempt`'s window, if it is still the seat's. **Owner-scoped**:
     /// an earlier attempt's closer finds the later window and closes
     /// nothing, so a superseded task's death cannot take its successor's
@@ -1806,11 +1821,10 @@ impl crate::Workspace {
                 );
             }
             for prompt in &held {
-                // Nothing held here will run: a Slack delivery it carried
-                // goes back to its sweep rather than reading as delivered.
-                if let Some(claim) = &prompt.slack_delivery {
-                    claim.release(&self);
-                }
+                // Nothing held here will run: a Slack delivery it carried -
+                // or one routed before the hold, whose record is the
+                // domain's - goes back to its sweep.
+                self.release_held_prompt_claim(&request.slot, prompt);
                 // The press never ran, so its composer mark settles here with
                 // its reason on the item itself.
                 let (state, source) = crate::session_task::forge_not_sent(
@@ -2984,6 +2998,98 @@ fix the parser, then the client row.";
             "and a later spawn with another id does not take it",
         );
         let _ = workspace.close_window(&slot, attempt, "test");
+    }
+
+    fn slack_message_at(ts: &str) -> forge_primitives::slack::SlackMessage {
+        forge_primitives::slack::SlackMessage {
+            workspace: "acme".to_owned(),
+            conversation: "D1".to_owned(),
+            conversation_label: "U9".to_owned(),
+            ts: ts.to_owned(),
+            thread_ts: None,
+            user: Some("U9".to_owned()),
+            author: None,
+            text: "hello".to_owned(),
+            parent_user_id: None,
+            latest_reply: None,
+            edited: None,
+            files: Vec::new(),
+        }
+    }
+
+    /// **A window failure gives back a routed-then-reheld prompt's claim.**
+    /// The domain's by-uuid record is the routed delivery's, which the re-hold
+    /// does not carry; releasing only the hold's copy left the sweep holding
+    /// its cursor over a message nothing would run (rule A, every settlement
+    /// once, #3225 R5).
+    #[test]
+    fn a_window_failure_releases_the_domains_claim_by_uuid_first() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::worker("TestOrg", "forge", "r5-domain");
+        let message = slack_message_at("100.000001");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("r5-domain"),
+            vec![message.clone()],
+        );
+        workspace
+            .domain_session_for(&slot)
+            .unwrap_or_else(|| workspace.register_domain_session(slot.clone(), None))
+            .lock()
+            .record_slack_claim(
+                "slack-1",
+                SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("r5-domain".to_owned()),
+                    messages: claimed,
+                },
+            );
+        let held = HeldPrompt {
+            text: "a slack delivery".to_owned(),
+            attachments: Vec::new(),
+            source: crate::protocol::PromptSource::Slack,
+            uuid: "slack-1".to_owned(),
+            sender: None,
+            slack_delivery: None,
+        };
+        workspace.release_held_prompt_claim(&slot, &held);
+
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("r5-domain"), vec![message]);
+        assert_eq!(pending.len(), 1, "the domain's claim goes back to its sweep");
+        assert!(held.is_empty(), "and is not left in flight");
+    }
+
+    /// **The hold's own copy is the fallback.** A claim that never reached
+    /// the domain is still the hold's to give back (#3225, R5).
+    #[test]
+    fn a_window_failure_releases_the_holds_own_claim_when_the_domain_has_none() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::worker("TestOrg", "forge", "r5-hold");
+        let message = slack_message_at("100.000001");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("r5-hold"),
+            vec![message.clone()],
+        );
+        let held = HeldPrompt {
+            text: "a slack delivery".to_owned(),
+            attachments: Vec::new(),
+            source: crate::protocol::PromptSource::Slack,
+            uuid: "slack-1".to_owned(),
+            sender: None,
+            slack_delivery: Some(SlackHeldDelivery {
+                project: "forge".to_owned(),
+                team_role: Some("r5-hold".to_owned()),
+                messages: claimed,
+            }),
+        };
+        workspace.release_held_prompt_claim(&slot, &held);
+
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("r5-hold"), vec![message]);
+        assert_eq!(pending.len(), 1, "the hold's claim goes back to its sweep");
+        assert!(held.is_empty(), "and is not left in flight");
     }
 
     fn swap_request(slot: &SessionSlot, token: Option<Attempt>) -> SwapRequest {

@@ -7154,9 +7154,10 @@ impl Workspace {
             );
         }
         for prompt in closed.held {
-            if let Some(claim) = &prompt.slack_delivery {
-                claim.release(self);
-            }
+            // Nothing held here will run: a Slack delivery it carried - or
+            // one routed before the hold, whose record is the domain's -
+            // goes back to its sweep.
+            self.release_held_prompt_claim(key, &prompt);
             let (state, source) =
                 crate::session_task::forge_not_sent(reason, "the session never started");
             if let Some(domain) = self.domain_session_for(key) {
