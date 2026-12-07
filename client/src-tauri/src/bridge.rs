@@ -7014,40 +7014,57 @@ mod tests {
     }
 
     /// **The command door is where the page's instance reaches the gate.** A
-    /// one-sided rename across the invoke boundary, or a command reverted to
-    /// the ungated bridge call, is silent in every other test: those drive
-    /// the bridge directly. This drives the shipped `#[tauri::command]`
-    /// bodies through a mock app's state, with a live socket on the bridge:
-    /// a stale instance through the door leaves no watch, and the live one's
-    /// ask is counted and crosses once.
+    /// one-sided rename across the invoke boundary, a command missing from
+    /// `generate_handler!`, or a revert to the ungated bridge call is silent
+    /// in every other test: those drive the bridge directly. This sends the
+    /// real invoke the page sends - through the webview's own message
+    /// handler, over the registered command - with a live socket on the
+    /// bridge: a stale instance leaves no watch, and the live one's ask is
+    /// counted and crosses once.
     #[tokio::test]
     async fn the_command_door_carries_the_instance_into_the_gate() {
-        use tauri::Manager as _;
+        use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 
         let mut server = stub().await;
         let (bridge, _rx) = bridge();
         let live = bridge.connect(server.url.clone());
         connected(&bridge).await;
-        let app = tauri::test::mock_builder()
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        let app = mock_builder()
+            .manage(Arc::clone(&bridge))
+            .invoke_handler(tauri::generate_handler![crate::commands::client_subscribe])
+            .build(mock_context(noop_assets()))
             .expect("a mock app builds");
-        app.manage(Arc::clone(&bridge));
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .expect("a mock window builds")
+            .as_ref()
+            .clone();
 
-        crate::commands::client_subscribe(
-            app.state::<Arc<Bridge>>(),
-            json!("home"),
-            true,
-            false,
-            0,
-        );
+        let subscribe = |instance: u64| {
+            let responder: Box<tauri::ipc::OwnedInvokeResponder<MockRuntime>> =
+                Box::new(|_webview, _cmd, _response, _callback, _error| {});
+            webview.clone().on_message(
+                tauri::webview::InvokeRequest {
+                    cmd: "client_subscribe".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("a local url"),
+                    body: tauri::ipc::InvokeBody::Json(json!({
+                        "what": "home",
+                        "answering": true,
+                        "review": false,
+                        "instance": instance,
+                    })),
+                    headers: tauri::http::HeaderMap::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                },
+                responder,
+            );
+        };
+
+        subscribe(0);
         assert!(bridge.lock().held.is_empty(), "a stale subscribe through the door added a watch");
-        crate::commands::client_subscribe(
-            app.state::<Arc<Bridge>>(),
-            json!("home"),
-            true,
-            false,
-            live,
-        );
+        subscribe(live);
         assert_eq!(
             bridge.lock().held.get("home").map(|watch| watch.readers),
             Some(1),
