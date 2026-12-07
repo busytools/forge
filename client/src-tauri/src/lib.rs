@@ -139,28 +139,58 @@ mod commands {
         bridge.state()
     }
 
+    /// Watch one subject, as one page reader more.
+    ///
+    /// **`instance` is the id `client_connect` answered with**, and an ask
+    /// that names any other connection belongs to a page instance the bridge
+    /// has already replaced - counting it would raise a reader that page
+    /// will never give back. [`Bridge::connect`] spends the departed
+    /// instance's readers, and [`Bridge::subscribe_if`] drops the late ask in
+    /// the same lock that would have counted it.
     #[tauri::command]
     pub fn client_subscribe(
         bridge: tauri::State<'_, Arc<Bridge>>,
         what: Value,
         answering: bool,
         review: bool,
+        instance: u64,
     ) {
-        bridge.subscribe(what, answering, review);
+        if !bridge.subscribe_if(instance, what, answering, review) {
+            tauri_plugin_log::log::debug!(
+                "client_subscribe_stale (event_name client_subscribe_stale, instance {instance})"
+            );
+        }
     }
 
+    /// Give one reader's subscription back, stamped as on
+    /// [`client_subscribe`]: a replaced page's late unsubscribe must not
+    /// decrement a reader the live page holds for the same subject.
     #[tauri::command]
-    pub fn client_unsubscribe(bridge: tauri::State<'_, Arc<Bridge>>, what: Value) {
-        bridge.unsubscribe(&what);
+    pub fn client_unsubscribe(bridge: tauri::State<'_, Arc<Bridge>>, what: Value, instance: u64) {
+        if !bridge.unsubscribe_if(instance, &what) {
+            tauri_plugin_log::log::debug!(
+                "client_unsubscribe_stale (event_name client_unsubscribe_stale, instance {instance})"
+            );
+        }
     }
 
+    /// **Stamped like the other asks** (`instance` is `null` for a page
+    /// that has not dialled yet): a refresh is not only a whole read - it
+    /// re-subscribes on the live socket and leaves a held entry the socket
+    /// re-asks on every retry - so a replaced page's late refresh is
+    /// dropped rather than laid on the live connection.
     #[tauri::command]
     pub fn client_refresh(
         bridge: tauri::State<'_, Arc<Bridge>>,
         what: Value,
         review: Option<bool>,
+        instance: Option<u64>,
     ) {
-        bridge.refresh(&what, review);
+        if !bridge.refresh_if(instance, &what, review) {
+            tauri_plugin_log::log::debug!(
+                "client_refresh_stale (event_name client_refresh_stale, instance {instance:?})"
+            );
+        }
     }
 
     /// Probe the link now: the page's half of a return from the background,
@@ -172,15 +202,36 @@ mod commands {
 
     /// Change a subject's held declaration without asking the server for
     /// anything: the page's own scope, said before a reconnect re-asks it.
+    ///
+    /// **Stamped like the other asks**: a declaration flips the held scope
+    /// a reconnect reads back, so a replaced review page's late clear must
+    /// not downgrade the live page's review read. `null` is a page before
+    /// its dial answered, taken as stated.
     #[tauri::command]
-    pub fn client_declare(bridge: tauri::State<'_, Arc<Bridge>>, what: Value, review: bool) {
-        bridge.declare(what, review);
+    pub fn client_declare(
+        bridge: tauri::State<'_, Arc<Bridge>>,
+        what: Value,
+        review: bool,
+        instance: Option<u64>,
+    ) {
+        if !bridge.declare_if(instance, what, review) {
+            tauri_plugin_log::log::debug!(
+                "client_declare_stale (event_name client_declare_stale, instance {instance:?})"
+            );
+        }
     }
 
-    /// Give a subject back entirely: every reader and every server entry.
+    /// Give a subject back entirely: every reader and every server entry,
+    /// stamped as on [`client_subscribe`] - a release removes the watch
+    /// outright, so a replaced page's late release must not take the live
+    /// page's subscription with it.
     #[tauri::command]
-    pub fn client_release(bridge: tauri::State<'_, Arc<Bridge>>, what: Value) {
-        bridge.release(&what);
+    pub fn client_release(bridge: tauri::State<'_, Arc<Bridge>>, what: Value, instance: u64) {
+        if !bridge.release_if(instance, &what) {
+            tauri_plugin_log::log::debug!(
+                "client_release_stale (event_name client_release_stale, instance {instance})"
+            );
+        }
     }
 
     /// Which seat the page has on screen; null for none.
@@ -207,14 +258,24 @@ mod commands {
 
     /// Ask again for a subject the page still holds, adding no reader: the
     /// page's half of a resume after a drop.
+    ///
+    /// **`instance` is the page's live connection id**, as on
+    /// [`client_subscribe`]: a relist from a replaced page instance asks for
+    /// a subject nothing on the new page holds, and [`Bridge::relist_if`]
+    /// drops it in the same lock that would have applied it.
     #[tauri::command]
     pub fn client_relist(
         bridge: tauri::State<'_, Arc<Bridge>>,
         what: Value,
         answering: bool,
         review: bool,
+        instance: u64,
     ) {
-        bridge.relist(what, answering, review);
+        if !bridge.relist_if(instance, what, answering, review) {
+            tauri_plugin_log::log::debug!(
+                "client_relist_stale (event_name client_relist_stale, instance {instance})"
+            );
+        }
     }
 
     /// Older turns of a conversation; false means no socket is open and no
@@ -1281,6 +1342,29 @@ mod tests {
     #[test]
     fn the_wake_route_is_the_pages_own_literal() {
         assert_eq!(MIC_AWAKE, "client://mic-awake");
+    }
+
+    /// **Every shipped handler list registers the page's own commands.** The
+    /// command-door test registers `client_subscribe` itself, so a command
+    /// dropped from the desktop or the Android list left every test green
+    /// while the real app answers "Command client_subscribe not found" on
+    /// every page subscribe. The two lists are read back from this source:
+    /// each must carry the command.
+    #[test]
+    fn the_shipped_handler_lists_register_client_subscribe() {
+        let source = include_str!("lib.rs");
+        // Composed so this test's own source is not one of the matches.
+        let needle = concat!(".invoke_handler(", "tauri::generate_handler![");
+        let mut lists = 0;
+        for rest in source.split(needle).skip(1) {
+            let body = rest.split(']').next().unwrap_or_default();
+            assert!(
+                body.contains("commands::client_subscribe"),
+                "a shipped handler list omits client_subscribe",
+            );
+            lists += 1;
+        }
+        assert_eq!(lists, 2, "expected the desktop and Android handler lists");
     }
 
     /// **A blur is the moment the rule must look again**, and no frame
