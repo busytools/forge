@@ -28,27 +28,49 @@ cd "$(dirname "$0")/.."
 self=':(exclude)scripts/rename-sweep.sh'
 
 control() {
-  local root
+  local root out
   root=$(mktemp -d "${TMPDIR:-/tmp}/rename-sweep-control.XXXXXX")
   mkdir -p "$root/scripts"
   cp "$0" "$root/scripts/rename-sweep.sh"
   git -C "$root" init -q
   printf 'fn clean() {}\n' >"$root/clean.rs"
   git -C "$root" add -A
-  if ! RENAME_SWEEP_CONTROL=0 "$root/scripts/rename-sweep.sh" >/dev/null 2>&1; then
-    printf 'FAIL planted-word control: the gate failed a clean tree\n'
+  if ! out=$(RENAME_SWEEP_CONTROL=0 "$root/scripts/rename-sweep.sh" 2>&1); then
+    printf 'FAIL planted-word control: the gate failed a clean tree\n%s\n' "$out"
     rm -rf "$root"
     return 1
   fi
-  printf 'fn planted() { let _ = SessionKind::Lead; }\n' >"$root/planted.rs"
-  git -C "$root" add -A
-  if RENAME_SWEEP_CONTROL=0 "$root/scripts/rename-sweep.sh" >/dev/null 2>&1; then
-    printf 'FAIL planted-word control: the gate passed a planted old word\n'
-    rm -rf "$root"
-    return 1
-  fi
+  # One plant per hard check, and each plant must be NAMED by the check it
+  # exists for: a plant the gate catches by accident proves nothing about
+  # the check that lost its pattern. `label|text|file`.
+  local plant
+  while IFS='|' read -r label text plant; do
+    [ -z "$label" ] && continue
+    printf '%s\n' "$text" >"$root/$plant"
+    git -C "$root" add -A
+    if out=$(RENAME_SWEEP_CONTROL=0 "$root/scripts/rename-sweep.sh" 2>&1); then
+      printf 'FAIL planted-word control: %s planted but the gate passed\n%s\n' "$label" "$out"
+      rm -rf "$root"
+      return 1
+    fi
+    if ! printf '%s\n' "$out" | grep -qxF "FAIL $label"; then
+      printf 'FAIL planted-word control: %s planted but the gate did not name it\n%s\n' \
+        "$label" "$out"
+      rm -rf "$root"
+      return 1
+    fi
+    git -C "$root" rm -q --cached "$plant"
+    rm -f "$root/$plant"
+  done <<'PLANTS'
+SessionKind and the reserved label|fn planted() { let _ = SessionKind::Lead; }|planted.rs
+the Worker* type family|fn planted() { let _ = WorkerStatus::Running; }|family.rs
+the old snake_case wire keys|{"close_worker": true}|wire_keys.json
+the old wait and evidence keys|{"lead_verified": "ok"}|wait_keys.json
+the old home payload field|{"live_workers": 3}|home_field.json
+tracked files named worker or lead||worker-probe.txt
+PLANTS
   rm -rf "$root"
-  printf 'ok   planted-word control\n'
+  printf 'ok   planted-word control (6 hard checks)\n'
 }
 
 fail=0
