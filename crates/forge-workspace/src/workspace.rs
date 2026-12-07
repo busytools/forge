@@ -14658,6 +14658,69 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         path.to_string_lossy().into_owned()
     }
 
+    /// A mock `claude` that refuses the id written in `marker` (both
+    /// `--resume` and `--session-id`) and starts normally under any other:
+    /// the bridge's fallback to a fresh id, which connects under an id the
+    /// window never named. The test writes the id the spawn was told into
+    /// the marker after the window opens, before the bridge attempts the
+    /// resume. Like the real CLI, it re-fires `system/init` after every turn,
+    /// which is the frame that tells the seat its lifecycle capability.
+    fn refuses_one_id_mock(dir: &std::path::Path) -> (String, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../forge-sdk/tests/fixtures/mock_claude.sh");
+        let marker = dir.join("refused-session-id");
+        let reinit = dir.join("reinit.py");
+        fs::write(
+            &reinit,
+            r#"import json, sys
+sid = sys.argv[1]
+for line in sys.stdin:
+    sys.stdout.write(line.replace("mock-session-001", sid))
+    sys.stdout.flush()
+    if '"type":"result"' in line:
+        sys.stdout.write(json.dumps({
+            "type": "system", "subtype": "init", "session_id": sid, "cwd": "/tmp",
+            "tools": [], "mcp_servers": [], "model": "claude-opus-4-5",
+            "permissionMode": "default", "apiKeySource": "ANTHROPIC_API_KEY",
+        }) + "\n")
+        sys.stdout.flush()
+"#,
+        )
+        .expect("write the re-init filter");
+        let path = dir.join("mock_claude_refuses.sh");
+        fs::write(
+            &path,
+            format!(
+                r#"#!/bin/sh
+refuse=$(cat "{marker}" 2>/dev/null || true)
+want=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--resume" ] || [ "$prev" = "--session-id" ]; then
+    want="$arg"
+  fi
+  prev="$arg"
+done
+if [ -n "$refuse" ] && [ "$want" = "$refuse" ]; then
+  exit 1
+fi
+if [ -z "$want" ]; then
+  want="mock-session-001"
+fi
+"{fixture}" "$@" | python3 "{reinit}" "$want"
+"#,
+                marker = marker.display(),
+                reinit = reinit.display(),
+            ),
+        )
+        .expect("write the refuses-one-id mock");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+            .expect("chmod the refuses-one-id mock");
+        (path.to_string_lossy().into_owned(), marker)
+    }
+
     /// A workspace whose lead slot has no task, a ready account and a mock
     /// CLI that reports the resumed id.
     fn resume_workspace(dir: &std::path::Path, project: &std::path::Path) -> Arc<Workspace> {
@@ -14751,6 +14814,133 @@ provider = "anthropic"
         };
         assert_eq!(stored.as_deref(), Some(known), "and the row names it for the next boot");
         forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **The whole task-less replacement, driven for real.** A `/new` on a
+    /// seat with no task opens the window, its spawn adopts it under the id
+    /// the spawn was told, a CLI that falls back to a different id still
+    /// closes it on the first connect, and what the window held drains into
+    /// the successor and settles (#3225, RT1). The production adoption at
+    /// `get_agent_handle_at_key` is exercised here, not hand-installed.
+    #[tokio::test]
+    async fn a_taskless_replacement_adopts_its_window_through_a_fallback_connect() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        let workspace = resume_workspace(dir.path(), project.path());
+        let (mock, marker) = refuses_one_id_mock(dir.path());
+        forge_agent::set_test_sdk_binary(Some(mock));
+        let mut updates = workspace.subscribe_mirror();
+        let key = SessionSlot::lead("Default", "forge");
+
+        // The task-less `/new` names no id, so the workspace mints its
+        // successor and opens the window before the spawn starts.
+        let started = workspace.dispatch_from_view(Command::Prompt {
+            key: key.clone(),
+            text: "/new".to_owned(),
+            attachments: Vec::new(),
+        });
+        assert!(started.is_ok(), "the /new is taken: {started:?}");
+        assert!(workspace.window_in_progress(&key), "the /new opens the window");
+
+        // The spawn's intended id, recorded on the row before it starts; the
+        // mock refuses it, so the bridge falls back to a fresh one.
+        let intended = {
+            let guard = workspace.db.lock();
+            let db = guard.as_ref().expect("db");
+            crate::store::sessions::get(db, "Default", "forge", "lead")
+                .expect("read")
+                .and_then(|row| row.session_id)
+                .expect("the /new recorded the successor it starts under")
+        };
+        fs::write(&marker, &intended).expect("arm the refused id");
+
+        // A delivery lands while the window is open: the window holds it.
+        let message = slack_message_for("hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", None, vec![message.clone()]);
+        let disposition = workspace
+            .dispatch_workspace_prompt_claiming(
+                &key,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1".to_owned(),
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: None,
+                    messages: claimed,
+                }),
+            )
+            .expect("a held prompt is an accepted prompt");
+        assert_eq!(
+            disposition,
+            crate::workspace::PromptDisposition::Held,
+            "the window holds the delivery",
+        );
+
+        // The resume and the same-id create are both refused; the bridge
+        // comes up under a fresh id the window never named.
+        let connected = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(seat) = updates.recv().await {
+                if let SessionUpdate::Connected { key: seen, session_id, .. } = &*seat.update
+                    && *seen == key
+                {
+                    return session_id.to_string();
+                }
+                if let SessionUpdate::ConnectionFailed { key: seen, message, .. } = &*seat.update
+                    && *seen == key
+                {
+                    panic!("the replacement's start failed: {message}");
+                }
+            }
+            panic!("the update stream closed before the seat connected");
+        })
+        .await
+        .expect("the task-less replacement reaches Connected");
+        assert_ne!(connected, intended, "the bridge fell back to a fresh id");
+        assert!(
+            !workspace.window_in_progress(&key),
+            "the spawn's intended id adopted the window, and its first connect closed it",
+        );
+
+        // The hold drains into the successor: its carry is recorded, sent,
+        // and settles sent.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(seat) = updates.recv().await {
+                if let SessionUpdate::PromptLifecycle { uuid, state, .. } = &*seat.update
+                    && uuid == "slack-1"
+                    && matches!(state, crate::protocol::PromptState::Sent)
+                {
+                    return;
+                }
+            }
+            panic!("the update stream closed before the delivery settled");
+        })
+        .await
+        .expect("the delivery the window held ran on the successor");
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A second `/resume` while a task-less window is open is answered,
+    /// not started**: the caller hears `ReplacementInFlight` rather than a
+    /// second successor for the one seat (#3225, RT1).
+    #[tokio::test]
+    async fn a_second_resume_on_a_taskless_window_answers_replacement_in_flight() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        let workspace = resume_workspace(dir.path(), project.path());
+        let key = SessionSlot::lead("Default", "forge");
+        // The task-less replacement's window, open on a seat with no task.
+        workspace.begin_respawn(&key, "the-first-successor").expect("the seat is free");
+
+        let second = workspace.dispatch_from_view(Command::Prompt {
+            key: key.clone(),
+            text: "/resume 22222222-3333-4444-5555-666666666666".to_owned(),
+            attachments: Vec::new(),
+        });
+        assert!(
+            matches!(second, Err(crate::DispatchError::ReplacementInFlight(_))),
+            "the caller hears the replacement is in flight: {second:?}",
+        );
     }
 
     /// **A `/resume` on a seat with no live task opens the replacement window
