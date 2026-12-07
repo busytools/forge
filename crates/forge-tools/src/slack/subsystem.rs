@@ -982,7 +982,6 @@ impl Slack {
         messages: Vec<SlackMessage>,
     ) -> (Vec<SlackMessage>, Vec<String>) {
         let mut seen = self.slack_recently_delivered.lock();
-        seen.retain(|_, mark| mark.at().elapsed() < DELIVERY_REMEMBER);
         let mut claimed = Vec::new();
         let mut held = Vec::new();
         for message in messages {
@@ -992,16 +991,44 @@ impl Slack {
                     entry.insert(DeliveryMark::InFlight(Instant::now()));
                     claimed.push(message);
                 }
-                std::collections::hash_map::Entry::Occupied(entry) => {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
                     // **Another hand-off holds this message right now.** Its
                     // outcome is unknown, which is not "already delivered".
+                    //
+                    // **The ask refreshes the hold.** A replacement window
+                    // can outlive `DELIVERY_REMEMBER`, and a sweep still
+                    // asking about a message it holds is the proof the hold
+                    // is live: the mark moves to now so the prune below
+                    // keeps it, and no sweep re-claims what a successor is
+                    // still going to run (#3225, M1).
                     if matches!(entry.get(), DeliveryMark::InFlight(_)) {
+                        entry.insert(DeliveryMark::InFlight(Instant::now()));
                         held.push(message.ts);
                     }
                 }
             }
         }
+        // **Prune after the asks, never before them.** A mark this pass
+        // refreshed is a live hold; pruning first would have re-claimed the
+        // very message the window is waiting to run. An entry nobody asked
+        // about for the whole remember window is still let go, so a delivery
+        // that leaked without a settle path bounds itself.
+        seen.retain(|_, mark| mark.at().elapsed() < DELIVERY_REMEMBER);
         (claimed, held)
+    }
+
+    /// Age every delivery mark by `age`, so a test can cross
+    /// `DELIVERY_REMEMBER` without sleeping.
+    #[cfg(test)]
+    pub(crate) fn age_delivery_marks_for_test(&self, age: Duration) {
+        let mut seen = self.slack_recently_delivered.lock();
+        for mark in seen.values_mut() {
+            let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+            *mark = match mark {
+                DeliveryMark::InFlight(_) => DeliveryMark::InFlight(at),
+                DeliveryMark::Delivered(_) => DeliveryMark::Delivered(at),
+            };
+        }
     }
 
     /// Record that a claimed batch was handed over: its marks become
@@ -7226,6 +7253,38 @@ mod tests {
             h.slack.slack_subscriptions_for_project("forge").len(),
             2,
             "and no third record",
+        );
+    }
+
+    /// **A held mark does not age out while a sweep still asks.** A
+    /// replacement window can outlive the remember time; the sweep's ask
+    /// refreshes the hold, so the message is not claimed again behind a
+    /// successor that will run it (#3225, M1).
+    #[test]
+    fn a_held_mark_refreshes_on_every_ask() {
+        let h = harness();
+        let held_message = message("C1", "200.1");
+        let batch = || vec![held_message.clone()];
+        assert_eq!(h.slack.slack_delivery_claim("forge", None, batch()).0.len(), 1);
+
+        h.slack.age_delivery_marks_for_test(DELIVERY_REMEMBER + Duration::from_secs(1));
+        let (pending, held) = h.slack.slack_delivery_claim("forge", None, batch());
+        assert!(pending.is_empty(), "the ask refreshes a live hold instead of re-claiming it");
+        assert_eq!(held, vec!["200.1".to_owned()], "and the caller still learns the ts is held");
+
+        // **An abandoned hold still ages out.** A different batch's ask does
+        // not touch this mark, so the claim that follows takes the message
+        // again rather than stranding it in flight forever.
+        h.slack.age_delivery_marks_for_test(DELIVERY_REMEMBER + Duration::from_secs(1));
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, vec![message("C2", "300.1")]).0.len(),
+            1,
+            "an ask for another message prunes the untouched mark",
+        );
+        assert_eq!(
+            h.slack.slack_delivery_claim("forge", None, batch()).0.len(),
+            1,
+            "so the lapsed message is claimable again",
         );
     }
 
