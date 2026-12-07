@@ -35,7 +35,7 @@ use forge_workspace::{
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "burns real Anthropic API tokens; opt-in via FORGE_WIRE_CAPTURE=1"]
-async fn worker_to_worker_tell_scenario() {
+async fn thread_to_thread_tell_scenario() {
     let caller = SessionSlot::from_str_for_test("lead-test-session");
     let project_key = forge_workspace::ProjectKey::new("forge");
 
@@ -91,7 +91,7 @@ async fn worker_to_worker_tell_scenario() {
         .mcp_server("forge", server)
         .build();
 
-    run_live_scenario("worker_to_worker_tell", opts, |client, events| async move {
+    run_live_scenario("thread_to_thread_tell", opts, |client, events| async move {
         client
             .send_user_message(
                 "Call mcp__forge__agents__spawn with label=\"beta\" and \
