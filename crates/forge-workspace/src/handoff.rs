@@ -1437,17 +1437,29 @@ impl crate::Workspace {
         }
     }
 
-    /// Give back a window-held prompt's claim, wherever it is held: the
-    /// domain's by-uuid record first - a routed delivery's, which the re-hold
-    /// does not carry - then the hold's own copy. The first found is
-    /// released, so one claim settles once (#3225, R5).
-    pub(crate) fn release_held_prompt_claim(&self, slot: &SessionSlot, prompt: &HeldPrompt) {
-        if let Some(claim) = self
-            .domain_session_for(slot)
-            .and_then(|domain| domain.lock().take_slack_claim(&prompt.uuid))
-        {
+    /// **One held prompt's ending, at the seam.** Take any queue copy under
+    /// `uuid` out of the domain - the caller's ending is the one this prompt
+    /// gets, and no later queue settle may announce or end it again - and
+    /// give its claim back: the domain's by-uuid record first (a routed
+    /// delivery's, which the re-hold does not carry), the hold's own copy
+    /// second. Every window/held-prompt ending path calls this once
+    /// (#3225, rule B's settlement corollary, P2).
+    pub(crate) fn settle_held_prompt(
+        &self,
+        slot: &SessionSlot,
+        uuid: &str,
+        hold_claim: Option<&SlackHeldDelivery>,
+    ) {
+        let domain = self.domain_session_for(slot);
+        let mut domain_claim = None;
+        if let Some(domain) = &domain {
+            let mut guard = domain.lock();
+            guard.drop_queued_prompt(uuid);
+            domain_claim = guard.take_slack_claim(uuid);
+        }
+        if let Some(claim) = domain_claim {
             claim.release(self);
-        } else if let Some(claim) = &prompt.slack_delivery {
+        } else if let Some(claim) = hold_claim {
             claim.release(self);
         }
     }
@@ -1821,10 +1833,14 @@ impl crate::Workspace {
                 );
             }
             for prompt in &held {
-                // Nothing held here will run: a Slack delivery it carried -
-                // or one routed before the hold, whose record is the
-                // domain's - goes back to its sweep.
-                self.release_held_prompt_claim(&request.slot, prompt);
+                // Nothing held here will run: take the queue copy out and
+                // give the claim back, wherever it is held - the ending
+                // below is this prompt's only one.
+                self.settle_held_prompt(
+                    &request.slot,
+                    &prompt.uuid,
+                    prompt.slack_delivery.as_ref(),
+                );
                 // The press never ran, so its composer mark settles here with
                 // its reason on the item itself.
                 let (state, source) = crate::session_task::forge_not_sent(
@@ -3041,15 +3057,7 @@ fix the parser, then the client row.";
                     messages: claimed,
                 },
             );
-        let held = HeldPrompt {
-            text: "a slack delivery".to_owned(),
-            attachments: Vec::new(),
-            source: crate::protocol::PromptSource::Slack,
-            uuid: "slack-1".to_owned(),
-            sender: None,
-            slack_delivery: None,
-        };
-        workspace.release_held_prompt_claim(&slot, &held);
+        workspace.settle_held_prompt(&slot, "slack-1", None);
 
         let (pending, held) =
             workspace.slack.slack_delivery_claim("forge", Some("r5-domain"), vec![message]);
@@ -3066,19 +3074,12 @@ fix the parser, then the client row.";
         let message = slack_message_at("100.000001");
         let (claimed, _) =
             workspace.slack.slack_delivery_claim("forge", Some("r5-hold"), vec![message.clone()]);
-        let held = HeldPrompt {
-            text: "a slack delivery".to_owned(),
-            attachments: Vec::new(),
-            source: crate::protocol::PromptSource::Slack,
-            uuid: "slack-1".to_owned(),
-            sender: None,
-            slack_delivery: Some(SlackHeldDelivery {
-                project: "forge".to_owned(),
-                team_role: Some("r5-hold".to_owned()),
-                messages: claimed,
-            }),
+        let hold_claim = SlackHeldDelivery {
+            project: "forge".to_owned(),
+            team_role: Some("r5-hold".to_owned()),
+            messages: claimed,
         };
-        workspace.release_held_prompt_claim(&slot, &held);
+        workspace.settle_held_prompt(&slot, "slack-1", Some(&hold_claim));
 
         let (pending, held) =
             workspace.slack.slack_delivery_claim("forge", Some("r5-hold"), vec![message]);

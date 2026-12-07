@@ -889,22 +889,23 @@ impl SessionTask {
                         }
                         _ => "the handoff failed before this prompt could run",
                     };
-                    // **A prompt the window re-held is the window's.** Its
-                    // carry may also have left a queue entry under the same
-                    // id; the held copy's ending below is the one row it
-                    // gets, so the queue's copy leaves first, as it does on
-                    // a replacement's Connected (#3225, I2, R4).
+                    // **The event's moved queue can carry a held prompt's
+                    // own copy.** The ending below is the one row it gets,
+                    // so the copy leaves the moved list first - the same
+                    // exclusion the replacement's Connected makes - and a
+                    // later teardown finds no entry to end it again
+                    // (#3225, rule B's settlement corollary, P2).
                     if !held.is_empty() {
                         let held_ids: std::collections::HashSet<&str> =
                             held.iter().map(|prompt| prompt.uuid.as_str()).collect();
                         lost_prompts.retain(|prompt| !held_ids.contains(prompt.uuid.as_str()));
                     }
                     for prompt in held {
-                        // Nothing held here will run: a Slack delivery it
-                        // carried - or one routed before the hold, whose
-                        // record is the domain's - goes back to its sweep.
-                        self.release_claim_for(
-                            &workspace,
+                        // Nothing held here will run: take any queue copy
+                        // under its id out and give its claim back, wherever
+                        // it is held.
+                        workspace.settle_held_prompt(
+                            &self.key,
                             &prompt.uuid,
                             prompt.slack_delivery.as_ref(),
                         );
@@ -1627,7 +1628,7 @@ impl SessionTask {
                     uuid = %prompt.uuid,
                     "a continuation's occupant was replaced before it ran; the carry drops it",
                 );
-                self.release_claim_for(workspace, &prompt.uuid, prompt.slack_delivery.as_ref());
+                workspace.settle_held_prompt(key, &prompt.uuid, prompt.slack_delivery.as_ref());
                 continue;
             }
             // **The id the hold carried, not a fresh one.** The live row and
@@ -1657,6 +1658,8 @@ impl SessionTask {
             // recorded, not a new press, so it takes no dispatch entry's
             // command handling.
             let uuid = prompt.uuid.clone();
+            let ending_text = prompt.text.clone();
+            let ending_source = prompt.source;
             if let Err(error) = workspace.route(Command::PromptUnder {
                 key: key.clone(),
                 text: prompt.text,
@@ -1665,11 +1668,11 @@ impl SessionTask {
                 source: prompt.source,
                 dispatch_id: None,
             }) {
-                // It will never run, so a Slack delivery it carried goes
-                // back to its sweep.
-                if let Some(claim) = self.domain.lock().take_slack_claim(&uuid) {
-                    claim.release(workspace);
-                }
+                // It will never run: take the queue copy the carry just
+                // recorded out, give its claim back, and settle the one
+                // ending this prompt gets (#3225, rule B's settlement
+                // corollary, P2).
+                workspace.settle_held_prompt(key, &uuid, prompt.slack_delivery.as_ref());
                 tracing::warn!(
                     target: "forge_workspace::session_task",
                     event_name = "held_prompt_delivery_failed",
@@ -1677,6 +1680,16 @@ impl SessionTask {
                     %error,
                     "a prompt held for a successor could not be delivered",
                 );
+                let reason = "the prompt could not be handed to the successor";
+                let (state, source) =
+                    forge_not_sent(reason, "the successor's session took no command");
+                self.record_queue_ending(&ending_text, reason, ending_source);
+                self.emit(SessionUpdate::PromptLifecycle {
+                    key: self.key.clone(),
+                    uuid: uuid.clone(),
+                    state,
+                    source,
+                });
                 if let Some(sender) = sender {
                     workspace.notice_undelivered_message(
                         &sender,
@@ -1802,6 +1815,12 @@ impl SessionTask {
     /// refused or discarded prompt uses, and the card settles with it.
     fn settle_lost_queued(&self, prompts: Vec<crate::protocol::QueuedPrompt>) {
         for prompt in prompts {
+            // **The queue copy leaves with this ending.** Some callers hand
+            // entries the domain no longer holds; a route failure hands one
+            // its dispatch just re-added - either way, the ending below is
+            // the prompt's only one, so no later settle may find it again
+            // (#3225, rule B's settlement corollary, P2).
+            self.domain.lock().drop_queued_prompt(&prompt.uuid);
             // **A routed prompt that never started gives its claim back.**
             // The queue entry is the claim's record, so settling the entry
             // settles the claim exactly once.
@@ -2426,19 +2445,6 @@ impl SessionTask {
     /// by-uuid record first - a routed delivery's, which a later hold does
     /// not carry - then the hold's own copy. The first found is released, so
     /// one claim settles once (#3237).
-    fn release_claim_for(
-        &self,
-        workspace: &Arc<crate::Workspace>,
-        uuid: &str,
-        held_claim: Option<&crate::handoff::SlackHeldDelivery>,
-    ) {
-        if let Some(claim) = self.domain.lock().take_slack_claim(uuid) {
-            claim.release(workspace);
-        } else if let Some(claim) = held_claim {
-            claim.release(workspace);
-        }
-    }
-
     /// Close the replacement window this task adopted: the one it opened for
     /// its own `/new`/`/resume`/handoff, or the one its spawn adopted.
     ///
@@ -2744,7 +2750,11 @@ impl SessionTask {
                 // Nothing held here will run: a Slack delivery it carried -
                 // or one routed before the hold, whose record is the
                 // domain's - goes back to its sweep.
-                self.release_claim_for(&workspace, &prompt.uuid, prompt.slack_delivery.as_ref());
+                workspace.settle_held_prompt(
+                    &self.key,
+                    &prompt.uuid,
+                    prompt.slack_delivery.as_ref(),
+                );
                 // The press never ran, so its composer mark settles here with
                 // its reason on the item itself.
                 let (state, source) = forge_not_sent(
@@ -3189,11 +3199,11 @@ impl SessionTask {
                 source: prompt.source,
                 dispatch_id: None,
             }) {
-                // It will never run, so a Slack delivery it carried goes
-                // back to its sweep.
-                if let Some(claim) = domain.lock().take_slack_claim(&uuid) {
-                    claim.release(workspace);
-                }
+                // It will never run: take the queue copy the hand-back just
+                // recorded out and give its claim back, wherever it is held;
+                // the ending below is its only one (#3225, rule B's
+                // settlement corollary, P2).
+                workspace.settle_held_prompt(key, &uuid, claim.as_ref());
                 tracing::warn!(
                     target: "forge_workspace::session_task",
                     event_name = "handoff_held_prompt_redelivery_failed",
@@ -3407,7 +3417,11 @@ impl SessionTask {
                 // Nothing held here will run: a Slack delivery it carried -
                 // or one routed before the hold, whose record is the
                 // domain's - goes back to its sweep.
-                self.release_claim_for(&workspace, &prompt.uuid, prompt.slack_delivery.as_ref());
+                workspace.settle_held_prompt(
+                    &self.key,
+                    &prompt.uuid,
+                    prompt.slack_delivery.as_ref(),
+                );
                 // The press never ran, so its composer mark settles here with
                 // its reason on the item itself.
                 let (state, source) = forge_not_sent(
@@ -3742,7 +3756,11 @@ impl Drop for SessionTask {
                 // Nothing held here will run: a Slack delivery it carried -
                 // or one routed before the hold, whose record is the
                 // domain's - goes back to its sweep.
-                self.release_claim_for(&workspace, &prompt.uuid, prompt.slack_delivery.as_ref());
+                workspace.settle_held_prompt(
+                    &self.key,
+                    &prompt.uuid,
+                    prompt.slack_delivery.as_ref(),
+                );
                 // The press never ran, so its composer mark settles here with
                 // its reason on the item itself.
                 let (state, source) =
@@ -3769,13 +3787,9 @@ impl Drop for SessionTask {
             // **A prompt recorded for the carry but never taken** dies with
             // the command channel; the queue is what still holds it, so the
             // teardown settles those too - its press gets an ending rather
-            // than vanishing with the task (#3190).
-            //
-            // **A prompt the window re-held is the window's**, so the queue
-            // copy under the same id leaves before the settle below: the
-            // held copy's ending above is its only one (#3225, R4).
-            let held_ids: std::collections::HashSet<&str> =
-                held.iter().map(|prompt| prompt.uuid.as_str()).collect();
+            // than vanishing with the task (#3190). The window's held ids
+            // are already out of the queue: their ending above took them,
+            // so nothing below can end the same prompt twice (#3225, P2).
             let (queued, claims) = { self.domain.lock().drop_background_tasks() };
             // **A dying task's unsettled claims go back now.** Nothing will
             // settle them after this drop; each prompt's ending rides the
@@ -3783,12 +3797,7 @@ impl Drop for SessionTask {
             for (_, claim) in claims {
                 claim.release(&workspace);
             }
-            self.settle_lost_queued(
-                queued
-                    .into_iter()
-                    .filter(|prompt| !held_ids.contains(prompt.uuid.as_str()))
-                    .collect(),
-            );
+            self.settle_lost_queued(queued);
             // **Every exit releases the pool, not only `run`'s tail.** A
             // task that ends by panic, a dropped runtime or an early return
             // never reaches that tail, and its pooled handle outlived it:
@@ -6801,6 +6810,28 @@ mod tests {
         }
         assert_eq!(not_sent, 1, "the prompt ends once, from the held copy");
         assert_eq!(queued, 0, "and the queue's copy is not announced beside it");
+        assert!(
+            task.domain.lock().queued_prompt("slack-1").is_none(),
+            "the queue copy leaves with the held copy's ending",
+        );
+
+        // A later teardown finds no queue entry under the id: the ending
+        // above is the prompt's only one.
+        drop(task);
+        while let Ok(frame) = update_rx.try_recv() {
+            match std::sync::Arc::unwrap_or_clone(frame.update) {
+                SessionUpdate::PromptLifecycle { uuid, state, .. }
+                    if uuid == "slack-1"
+                        && matches!(state, crate::protocol::PromptState::NotSent { .. }) =>
+                {
+                    not_sent += 1;
+                }
+                SessionUpdate::PromptQueued { uuid, .. } if uuid == "slack-1" => queued += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(not_sent, 1, "the teardown emits no second ending");
+        assert_eq!(queued, 0, "and no re-announcement");
     }
 
     /// **A teardown ends a re-held queue copy exactly once too.** Drop closes
