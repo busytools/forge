@@ -534,9 +534,7 @@ mod tests {
         let record = events
             .iter()
             .find(|event| {
-                event
-                    .field("message")
-                    .is_some_and(|message| message.contains("abandoned request"))
+                event.field("message").is_some_and(|message| message.contains("abandoned request"))
             })
             .unwrap_or_else(|| panic!("the abandoned read is recorded: {events:?}"));
         assert_eq!(record.level, tracing::Level::DEBUG, "an abandoned read is debug: {record:?}");

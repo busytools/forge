@@ -863,13 +863,11 @@ mod tests {
     fn initialize_body_declares_in_process_servers() {
         let forge = crate::mcp::McpServerBuilder::new("forge", "0.1.0").build();
         let probe = crate::mcp::McpServerBuilder::new("probe", "0.2.0").build();
-        let options = OptionsBuilder::new().mcp_server("forge", forge).mcp_server("probe", probe).build();
+        let options =
+            OptionsBuilder::new().mcp_server("forge", forge).mcp_server("probe", probe).build();
         let body = super::initialize_body(&options, serde_json::Value::Null);
         assert_eq!(body["sdkMcpServers"], serde_json::json!(["forge", "probe"]));
-        assert_eq!(
-            body["sdkMcpServerConfigs"],
-            serde_json::json!({"forge": {}, "probe": {}})
-        );
+        assert_eq!(body["sdkMcpServerConfigs"], serde_json::json!({"forge": {}, "probe": {}}));
         assert_eq!(body["hooks"], serde_json::Value::Null);
     }
 

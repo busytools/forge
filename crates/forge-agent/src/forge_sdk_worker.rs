@@ -2901,10 +2901,7 @@ mod tests {
         let mut failed = status_row("forge", McpServerConnectionStatus::Failed, 0);
         failed.error = Some("HTTP 401 Unauthorized".to_owned());
         let status = McpStatusResponse {
-            mcp_servers: vec![
-                failed,
-                status_row("forge", McpServerConnectionStatus::Connected, 2),
-            ],
+            mcp_servers: vec![failed, status_row("forge", McpServerConnectionStatus::Connected, 2)],
         };
         assert_eq!(
             super::surface_problems(&status, &["forge".to_owned()]),
