@@ -28,8 +28,9 @@ fi
 
 # The fetch is bounded the way forge's network git children are bounded
 # (crates/forge-agent/src/env/git_command.rs and the `ssh_is_forges` rule in
-# git_diff.rs): no prompt path, http aborts below a trickle, and forge's ssh
-# flags apply only when the user named no ssh command of their own. Those
+# git_diff.rs): no terminal prompt path (a configured core.askPass is still
+# consulted), http aborts below a trickle, and forge's ssh flags apply only
+# when the user named no ssh command of their own. Those
 # settings bound a working http transfer, an ssh connect, and a silent ssh
 # peer (the keepalives end one after about thirty seconds), but not an http
 # connect or DNS stall, a peer that answers keepalives while sending nothing,
@@ -73,43 +74,92 @@ fi
 fetch_bound=${FORGE_FETCH_BOUND:-300}
 case "$fetch_bound" in
     *[!0-9]*)
-        echo "[ERROR] FORGE_FETCH_BOUND must be a whole number of seconds, got '$fetch_bound'" >&2
+        echo "[ERROR] FORGE_FETCH_BOUND must be a whole number of seconds between 1 and 86400, got '${FORGE_FETCH_BOUND:-}'" >&2
         exit 1
         ;;
 esac
 # Leading zeros are decimal here, not bash's octal: 010 would otherwise mean
 # 8, and 08 or 09 would fail the arithmetic and leave the bound unenforced.
+fetch_bound=${fetch_bound#"${fetch_bound%%[!0]*}"}
+# Bash arithmetic wraps a value too long for it (2^64 reads as 0, which would
+# kill at once), so the range is checked on the digits - at most five, the
+# most 86400 has - and on the value; an all-zero value is no bound at all.
+case "$fetch_bound" in
+    ""|??????*)
+        echo "[ERROR] FORGE_FETCH_BOUND must be a whole number of seconds between 1 and 86400, got '${FORGE_FETCH_BOUND:-}'" >&2
+        exit 1
+        ;;
+esac
 fetch_bound=$((10#$fetch_bound))
+if [ "$fetch_bound" -gt 86400 ]; then
+    echo "[ERROR] FORGE_FETCH_BOUND must be a whole number of seconds between 1 and 86400, got '${FORGE_FETCH_BOUND:-}'" >&2
+    exit 1
+fi
 # The fetch stays in the guard's own process group, so a helper that reads
 # the terminal (the user's own ssh command prompting for a passphrase or host
 # key) runs in the foreground group and is not stopped with SIGTTIN. The
-# bound is enforced by a detached background watchdog that kills the fetch's
-# child tree: the pids are snapshotted children first while the tree is
-# intact, then TERMed and KILLed, so no remote helper survives holding the
-# caller's pipes. The watchdog's own streams are detached so it never holds
-# them either.
+# bound is enforced by a detached background watchdog that takes the fetch's
+# child tree down: children are TERMed first and the walk repeats until no
+# new child appears, the root is signalled last, and the re-walk after it
+# catches anything forked in that window, so every helper still in the tree
+# at the bound, and anything it forks while the tree is being taken down, is
+# gone. A helper that detaches itself (double fork or setsid) before the
+# take-down leaves the tree entirely and is the known residual. The
+# watchdog's own streams are detached so it never holds them either.
 fetch_pid=""
 watchdog_pid=""
-fetch_stop_marker=$(mktemp "${TMPDIR:-/tmp}/forge-fetch-stop.XXXXXX")
+if ! fetch_stop_marker=$(mktemp "${TMPDIR:-/tmp}/forge-fetch-stop.XXXXXX" 2>/dev/null); then
+    fetch_stop_marker=$(mktemp "/tmp/forge-fetch-stop.XXXXXX" 2>/dev/null) || {
+        echo "[ERROR] could not create the fetch stop marker under TMPDIR or /tmp" >&2
+        exit 1
+    }
+fi
 rm -f "$fetch_stop_marker"
-fetch_tree_pids() {
+child_pids() {
+    # pgrep where it exists; ps otherwise, because a PATH without pgrep
+    # would otherwise degrade the walk to the root alone and let the helper
+    # survive holding the caller's pipes.
+    if command -v pgrep >/dev/null 2>&1; then
+        pgrep -P "$1" 2>/dev/null
+        return 0
+    fi
+    ps -A -o pid= -o ppid= 2>/dev/null | awk -v parent="$1" '$2 == parent { print $1 }'
+}
+fetch_tree_children() {
     local parent=$1 child
-    for child in $(pgrep -P "$parent" 2>/dev/null); do
-        fetch_tree_pids "$child"
+    for child in $(child_pids "$parent"); do
+        fetch_tree_children "$child"
+        printf '%s\n' "$child"
     done
-    printf '%s\n' "$parent"
+}
+take_down() {
+    local signal=$1 pids pid last="" rounds=0
+    while [ "$rounds" -lt 50 ]; do
+        rounds=$((rounds + 1))
+        pids=$(fetch_tree_children "$fetch_pid")
+        [ -n "$pids" ] || return 0
+        # No change since the last pass means the survivors ignore this
+        # signal; the next phase, or the KILL pass, is what ends them.
+        [ "$pids" = "$last" ] && return 0
+        last=$pids
+        for pid in $pids; do
+            kill -"$signal" "$pid" 2>/dev/null || true
+        done
+        sleep 0.05
+    done
 }
 stop_fetch() {
     [ -n "$fetch_pid" ] || return 0
-    local pids pid
-    pids=$(fetch_tree_pids "$fetch_pid")
-    for pid in $pids; do
-        kill -TERM "$pid" 2>/dev/null || true
-    done
+    # Children first, root last, and the walk repeats after the root's own
+    # signal: a helper forked in the window between a walk and the root's
+    # TERM would otherwise escape the tree it was forked into.
+    take_down TERM
+    kill -TERM "$fetch_pid" 2>/dev/null || true
+    take_down TERM
     sleep 0.25
-    for pid in $pids; do
-        kill -KILL "$pid" 2>/dev/null || true
-    done
+    take_down KILL
+    kill -KILL "$fetch_pid" 2>/dev/null || true
+    take_down KILL
 }
 stop_watchdog() {
     # Wait rather than kill: the watchdog's poll ends it once the fetch is
