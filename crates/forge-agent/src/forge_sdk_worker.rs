@@ -1190,9 +1190,26 @@ fn connection_status_word(status: forge_primitives::McpServerConnectionStatus) -
     }
 }
 
+/// One status row's state, as the heal's record spells it.
+fn status_fragment(row: &forge_primitives::McpServerStatus) -> String {
+    match row.status {
+        forge_primitives::McpServerConnectionStatus::Connected => {
+            format!("connected (tools={})", row.tools.as_ref().map_or(0, Vec::len))
+        }
+        other => connection_status_word(other).to_owned(),
+    }
+}
+
 /// What `mcp_status` still says is wrong with the re-added sdk servers:
-/// one sentence per server that is absent, not connected, or connected
-/// with no tools. Empty means the surface is back.
+/// one sentence per server that is absent, not connected, connected with
+/// no tools, or reported by more than one row. Empty means the surface is
+/// back.
+///
+/// Every row carrying the name is inspected, not just the first: duplicate
+/// rows are exactly the state this heal exists to catch, because the rows
+/// shadow each other and a tool call can resolve to the wrong one. A
+/// duplicated name is therefore always a problem, and each row's own state
+/// is named so the record says which copy answered.
 ///
 /// The re-add response's `added` list proves only that the engine accepted
 /// the dynamic set. The claude-headless port answers `added: ["forge"]`
@@ -1206,13 +1223,20 @@ fn surface_problems(
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for name in server_names {
-        let Some(row) = status.mcp_servers.iter().find(|row| row.name == *name) else {
+        let rows: Vec<&forge_primitives::McpServerStatus> =
+            status.mcp_servers.iter().filter(|row| row.name == *name).collect();
+        if rows.is_empty() {
             problems.push(format!("{name}: absent from mcp_status"));
             continue;
-        };
-        match row.status {
+        }
+        if rows.len() > 1 {
+            let states: Vec<String> = rows.iter().map(|row| status_fragment(row)).collect();
+            problems.push(format!("{name}: {} duplicate rows ({})", rows.len(), states.join("; ")));
+            continue;
+        }
+        match rows[0].status {
             forge_primitives::McpServerConnectionStatus::Connected => {
-                if row.tools.as_ref().map_or(0, Vec::len) == 0 {
+                if rows[0].tools.as_ref().map_or(0, Vec::len) == 0 {
                     problems.push(format!("{name}: connected with no tools"));
                 }
             }
@@ -2699,6 +2723,58 @@ mod tests {
             super::surface_problems(&status, &["forge".to_owned()]),
             vec!["forge: absent from mcp_status".to_owned()],
             "a server the status does not know cannot be verified as healed"
+        );
+    }
+
+    /// Duplicate rows are the shadowing state itself: the first row must
+    /// not stand for the whole name, whichever copy comes first. Each
+    /// row's own state is named so the record says which copy answered.
+    #[test]
+    fn duplicate_rows_are_a_problem_connected_first() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![
+                status_row("forge", McpServerConnectionStatus::Connected, 2),
+                status_row("forge", McpServerConnectionStatus::Pending, 0),
+            ],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: 2 duplicate rows (connected (tools=2); pending)".to_owned()],
+            "a pending copy beside the connected one still shadows tool calls"
+        );
+    }
+
+    #[test]
+    fn duplicate_rows_are_a_problem_pending_first() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![
+                status_row("forge", McpServerConnectionStatus::Pending, 0),
+                status_row("forge", McpServerConnectionStatus::Connected, 2),
+            ],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: 2 duplicate rows (pending; connected (tools=2))".to_owned()],
+            "row order must not decide whether a duplicate is reported"
+        );
+    }
+
+    #[test]
+    fn two_connected_duplicate_rows_are_still_a_problem() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let status = McpStatusResponse {
+            mcp_servers: vec![
+                status_row("forge", McpServerConnectionStatus::Connected, 2),
+                status_row("forge", McpServerConnectionStatus::Connected, 1),
+            ],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec!["forge: 2 duplicate rows (connected (tools=2); connected (tools=1))"
+                .to_owned()],
+            "two live copies disagree about the surface they serve"
         );
     }
 
