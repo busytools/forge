@@ -81,8 +81,44 @@ the old wait and evidence keys|{"lead_verified": "ok"}|wait_keys.json
 the old home payload field|{"live_workers": 3}|home_field.json
 tracked files named worker or lead||worker-probe.txt
 PLANTS
-  rm -rf "$root"
-  printf 'ok   planted-word control (6 hard checks)\n'
+  # A reader that errors must fail the gate BY NAME. The shim passes
+  # `rev-parse` through and answers every `grep` with exit 2 - the pre-fix
+  # `|| true` swallowed exactly this and read clean.
+  local real_git shim
+  real_git=$(command -v git)
+  shim="$root/shim"
+  mkdir -p "$shim"
+  printf '#!/usr/bin/env bash\nif [ "$1" = "grep" ]; then exit 2; fi\nexec "%s" "$@"\n' \
+    "$real_git" >"$shim/git"
+  chmod +x "$shim/git"
+  if out=$(PATH="$shim:$PATH" RENAME_SWEEP_CONTROL=0 "$root/scripts/rename-sweep.sh" 2>&1); then
+    printf 'FAIL planted-word control: a failing git grep passed the gate\n%s\n' "$out"
+    rm -rf "$root"
+    return 1
+  fi
+  if ! printf '%s\n' "$out" | grep -qxF 'FAIL SessionKind and the reserved label (git grep failed)'; then
+    printf 'FAIL planted-word control: a failing git grep was not named\n%s\n' "$out"
+    rm -rf "$root"
+    return 1
+  fi
+  # And outside any work tree the gate must refuse, not scan nothing.
+  local outside
+  outside=$(mktemp -d "${TMPDIR:-/tmp}/rename-sweep-outside.XXXXXX")
+  mkdir -p "$outside/scripts"
+  cp "$0" "$outside/scripts/rename-sweep.sh"
+  if out=$(RENAME_SWEEP_CONTROL=0 "$outside/scripts/rename-sweep.sh" 2>&1); then
+    printf 'FAIL planted-word control: the sweep passed outside a work tree\n%s\n' "$out"
+    rm -rf "$root" "$outside"
+    return 1
+  fi
+  if ! printf '%s\n' "$out" |
+    grep -qxF 'FAIL the sweep must run inside a git work tree; refusing to report a clean scan'; then
+    printf 'FAIL planted-word control: the outside-tree refusal did not name itself\n%s\n' "$out"
+    rm -rf "$root" "$outside"
+    return 1
+  fi
+  rm -rf "$root" "$outside"
+  printf 'ok   planted-word control (6 checks, a broken reader, an outside tree)\n'
 }
 
 fail=0
