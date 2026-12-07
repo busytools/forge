@@ -9589,7 +9589,18 @@ impl Workspace {
         // sweeping its successor's.
         self.abandon_asks_for(session_key);
         let _ = self.command_senders.lock().remove(session_key);
-        let _ = self.domain_handles.lock().remove(session_key);
+        // **A released seat is dead to any reader holding its domain.** The
+        // domain handle leaves the map here, but a task or a deadline may
+        // still hold the `Arc`; clearing its `session_id` is what makes those
+        // readers see the occupant gone rather than a stale live id (#3225,
+        // D).
+        // The handle leaves the map first, under no other lock, then its
+        // domain is locked on its own - never both at once, so no reader that
+        // takes them in the other order can deadlock against this.
+        let retired = self.domain_handles.lock().remove(session_key);
+        if let Some(domain) = retired {
+            domain.lock().session_id = None;
+        }
         // The teardown entry stays, as on the release path: this task's
         // drop answers it, and a shutdown may still be waiting. A
         // superseded predecessor stopped above, so the successor's entry

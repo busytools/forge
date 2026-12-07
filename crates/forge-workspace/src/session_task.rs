@@ -865,6 +865,12 @@ impl SessionTask {
                 // A `/new` or `/resume` that fails to respawn ends the
                 // live turn without a Result, so flush the turn's own
                 // bookkeeping here.
+                // **The occupant is gone, and the domain says so.** The
+                // `session_id` is set at `Connected`; leaving it set here made
+                // a dead seat still read live, so a later handoff abort routed
+                // a held prompt into the gone seat instead of settling it
+                // locally (#3225, D).
+                self.domain.lock().session_id = None;
                 let caller = self.domain.lock().key.clone();
                 self.drain_review_activity_for(&caller);
                 // A spawn that never connected still holds everything
@@ -3212,6 +3218,12 @@ impl SessionTask {
         // Whether this seat still has an occupant to take the hand-back. A
         // dead seat takes nothing: its holds end with the abort instead of
         // being routed into a session that is already gone (#3225, W4).
+        //
+        // **The field is cleared when the occupant dies.** `session_id` is
+        // set at `Connected`, cleared in the `ConnectionFailed` arm and when
+        // a released seat's domain leaves the map, so `is_some()` is false
+        // once the session is gone - the contract this branch relies on
+        // (#3225, D).
         let seat_live = domain.lock().session_id.is_some();
         if !update_tx.send(SessionUpdate::Notice {
             key: key.clone(),
@@ -8692,6 +8704,122 @@ mod tests {
             )),
             "the successor is not handed a continuation for the old occupant",
         );
+    }
+
+    /// **A handoff abort after the occupant's death settles the hold
+    /// locally.** The seat's release clears the domain's `session_id` (the
+    /// path `ConnectionFailed` calls), so the abort's liveness test is false
+    /// and a prompt the failed replacement held ends with the dead-seat
+    /// reason rather than being routed into a session that is already gone
+    /// (#3225, D). The release is driven directly rather than through the
+    /// `ConnectionFailed` event because that event also clears the handoff
+    /// state as belonging to the dead occupant, which no abort could then
+    /// name; the release is the death path the branch reads.
+    #[tokio::test]
+    async fn a_handoff_abort_after_the_occupants_death_settles_the_hold_locally() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        // Routing is enabled: a seat the abort wrongly believed live would
+        // take the hand-back and this test would see it dispatched.
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "dead-abort");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.connected_once = true;
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        let handoff = open_handoff(&workspace, &slot);
+        {
+            let mut domain = task.domain.lock();
+            domain.handoff.awaiting = true;
+            domain.handoff.swap_token = Some(handoff);
+        }
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("dead-abort"),
+            vec![message.clone()],
+        );
+        workspace
+            .hold_prompt(
+                &slot,
+                crate::handoff::HeldPrompt {
+                    text: "a slack delivery".to_owned(),
+                    attachments: Vec::new(),
+                    source: PromptSource::Slack,
+                    uuid: "slack-1".to_owned(),
+                    sender: None,
+                    slack_delivery: Some(crate::handoff::SlackHeldDelivery {
+                        project: "forge".to_owned(),
+                        team_role: Some("dead-abort".to_owned()),
+                        messages: claimed,
+                        token: None,
+                    }),
+                },
+            )
+            .then_some(())
+            .expect("the handoff window holds the prompt");
+
+        // The occupant dies: the seat's release clears the domain's session
+        // id, leaving the handoff window and its hold for this abort to end.
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::clone(&task.handle),
+                account: forge_gateway::AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "old-session-id".to_owned(),
+            },
+        );
+        workspace.release_session_if_current(&slot, &task.handle);
+        assert!(
+            task.domain.lock().session_id.is_none(),
+            "premise: the dead seat's session id is cleared",
+        );
+        assert!(workspace.window_in_progress(&slot), "premise: the handoff window is still open");
+        assert_eq!(
+            task.domain.lock().handoff.swap_token,
+            Some(handoff),
+            "premise: the abort still names its window",
+        );
+        while update_rx.try_recv().is_ok() {}
+
+        SessionTask::abort_handoff_state(
+            &workspace,
+            &task.domain,
+            &task.update_tx,
+            &task.key,
+            "the handoff's brief never started",
+        );
+
+        let mut settled: Vec<(String, crate::protocol::PromptState)> = Vec::new();
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                settled.push((uuid, state));
+            }
+        }
+        assert!(
+            settled.iter().any(|(uuid, state)| uuid == "slack-1"
+                && matches!(
+                    state,
+                    crate::protocol::PromptState::NotSent { reason }
+                        if reason == "the handoff ended with no live session to take this prompt"
+                )),
+            "the hold ends with the dead-seat reason: {settled:?}",
+        );
+        assert!(
+            !captured_prompt_commands(&workspace).iter().any(|command| matches!(
+                command,
+                Command::PromptUnder { uuid, .. } if uuid == "slack-1"
+            )),
+            "and it is not routed into the gone seat",
+        );
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("dead-abort"), vec![message]);
+        assert_eq!(pending.len(), 1, "the claim goes back to its sweep");
+        assert!(held.is_empty(), "and is not left in flight");
     }
 
     /// **An aborted handoff's own judgment prompt does not become a
