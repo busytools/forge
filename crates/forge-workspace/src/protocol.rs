@@ -1686,6 +1686,13 @@ pub struct QueuedPrompt {
     /// seat record read.
     #[serde(skip)]
     pub attachments: Vec<forge_primitives::ImageAttachment>,
+    /// **Recorded for the carry, not yet sent.** The entry is recorded
+    /// before its route so teardown can settle it, and its own dispatch
+    /// settles it after the send returns. The init drain reads this marker
+    /// and leaves such an entry to that dispatch rather than settling it
+    /// early (#3225, R6).
+    #[serde(skip)]
+    pub pending_send: bool,
 }
 
 /// The last prompt that left the queue without being sent, as a page that

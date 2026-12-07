@@ -742,7 +742,34 @@ impl DomainSession {
             source,
             text: text.to_owned(),
             attachments,
+            pending_send: false,
         });
+    }
+
+    /// Mark `uuid`'s queue entry as recorded before its own send: the init
+    /// drain leaves it to the dispatch that settles it after the send
+    /// returns (#3225, R6).
+    pub(crate) fn mark_queued_prompt_pending_send(&mut self, uuid: &str) {
+        if let Some(prompt) = self.prompt_queue.iter_mut().find(|prompt| prompt.uuid == uuid) {
+            prompt.pending_send = true;
+        }
+    }
+
+    /// The dispatch's send has returned: the entry is no longer waiting to
+    /// be sent, so the init drain is free to settle it (#3225, R6).
+    pub(crate) fn clear_queued_prompt_pending_send(&mut self, uuid: &str) {
+        if let Some(prompt) = self.prompt_queue.iter_mut().find(|prompt| prompt.uuid == uuid) {
+            prompt.pending_send = false;
+        }
+    }
+
+    /// Put back entries the init drain left alone, in order, so their own
+    /// dispatch settles them.
+    pub(crate) fn restore_queued_prompts(
+        &mut self,
+        prompts: Vec<crate::protocol::QueuedPrompt>,
+    ) {
+        self.prompt_queue.extend(prompts);
     }
 
     /// Record the Slack claim a prompt routed into this occupant carries.

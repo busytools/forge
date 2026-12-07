@@ -1213,7 +1213,18 @@ impl SessionTask {
                         // pile. The machinery's own prompts keep the row they
                         // forged at dispatch.
                         let held = { self.domain.lock().take_queued_prompts() };
+                        let mut still_sending = Vec::new();
                         for prompt in held {
+                            // **A carry recorded before its own send is not
+                            // this drain's.** Settling it here would emit
+                            // Sent and commit its claim before the CLI has
+                            // heard of it; the entry stays for the dispatch
+                            // that settles it once the send returns (#3225,
+                            // M3, R6).
+                            if prompt.pending_send {
+                                still_sending.push(prompt);
+                                continue;
+                            }
                             if prompt.source != PromptSource::Forge {
                                 self.emit_prompt_row(
                                     &prompt.text,
@@ -1248,6 +1259,8 @@ impl SessionTask {
                                 self.count_successor_prompt();
                             }
                         }
+                        // Back in the queue, in order, for that dispatch.
+                        self.domain.lock().restore_queued_prompts(still_sending);
                         tracing::warn!(
                             target: "forge_workspace::session_task",
                             slot = %self.key.display(),
@@ -2280,10 +2293,14 @@ impl SessionTask {
                     // ends unsent.** Its row was drawn above only for a user
                     // source, so the machinery's own prompt gets the
                     // lifecycle alone: no start frame will ever come, and a
-                    // Sent card would say nothing ran (#3225, M3).
-                    if pre_recorded
-                        && forge_source
+                    // Sent card would say nothing ran (#3225, M3). The
+                    // pending-send marker is the same statement when the
+                    // capability was still unknown at the dispatch: the
+                    // entry was a carry, and no start frame follows a send
+                    // that failed.
+                    if forge_source
                         && let Some(prompt) = unstarted_prompt
+                        && (pre_recorded || prompt.pending_send)
                     {
                         let (state, origin) = forge_not_sent(
                             "the CLI could not be sent this prompt",
@@ -2348,6 +2365,14 @@ impl SessionTask {
                                 source: source_note,
                             });
                         }
+                    }
+                    // **The send has happened, so the marker's job is
+                    // done.** With the capability still unknown at the
+                    // dispatch the entry stays, and the init drain that
+                    // learns the CLI reports no starts must be free to
+                    // settle it (#3225, R6).
+                    if let Some(uuid) = dispatched.as_deref() {
+                        self.domain.lock().clear_queued_prompt_pending_send(uuid);
                     }
                 }
             }
@@ -3837,6 +3862,10 @@ fn record_queued_for_carry(
             return;
         }
         guard.record_queued_prompt(uuid, source, text, attachments.to_vec());
+        // **Recorded before its own send.** The init drain must leave this
+        // entry to the dispatch that settles it once the send returns
+        // (#3225, R6).
+        guard.mark_queued_prompt_pending_send(uuid);
     }
     let _ = update_tx.send(SessionUpdate::PromptQueued {
         key: key.clone(),
@@ -7848,6 +7877,189 @@ mod tests {
         );
     }
 
+    /// **The init drain leaves a carry recorded before its send alone.** The
+    /// capability is unknown when the carry is recorded, and the init frame
+    /// can land before the task reaches its command; draining it there
+    /// emitted Sent and committed its claim before the CLI heard of the
+    /// prompt, defeating M3. The entry carries a pending-send marker, stays
+    /// through the drain, and its own dispatch settles it after the send
+    /// (#3225, R6).
+    #[tokio::test]
+    async fn the_init_drain_leaves_a_pending_carry_to_its_dispatch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "r6-drain");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.record_queued_for_carry("carry-1", PromptSource::Forge, "[Forge] continue", &[]);
+        while update_rx.try_recv().is_ok() {}
+
+        // The frame that reports no lifecycle capability lands before the
+        // carry's own command is executed.
+        task.translate_event(AgentEvent::SdkMessage {
+            session_id: "new-session-id".to_owned(),
+            msg: forge_primitives::Message::System {
+                subtype: "init".to_owned(),
+                session_id: Some("new-session-id".to_owned()),
+                data: serde_json::json!({ "capabilities": [] }),
+            },
+        });
+
+        let mut sent = 0;
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && uuid == "carry-1"
+                && matches!(state, crate::protocol::PromptState::Sent)
+            {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, 0, "the drain does not settle a send that has not happened");
+        assert!(
+            task.domain.lock().queued_prompt("carry-1").is_some(),
+            "the entry stays for its own dispatch to settle",
+        );
+
+        // Its own dispatch lands the send and settles it once.
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
+        task.execute_command(Command::PromptUnder {
+            key: slot.clone(),
+            text: "[Forge] continue".to_owned(),
+            attachments: Vec::new(),
+            uuid: "carry-1".to_owned(),
+            source: PromptSource::Forge,
+            dispatch_id: None,
+        });
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && uuid == "carry-1"
+                && matches!(state, crate::protocol::PromptState::Sent)
+            {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, 1, "and settles sent once, after the send returns");
+        assert!(
+            task.domain.lock().queued_prompt("carry-1").is_none(),
+            "the entry leaves then",
+        );
+    }
+
+    /// **A carry sent before the capability is known settles at the init
+    /// frame.** The dispatch cannot tell a frame-less CLI yet, so the entry
+    /// stays; its pending-send marker clears once the send returns, and the
+    /// drain that learns there are no starts settles it sent - once
+    /// (#3225, R6).
+    #[tokio::test]
+    async fn a_carry_sent_before_the_capability_is_known_settles_at_the_init() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "r6-late-init");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
+        task.record_queued_for_carry("carry-1", PromptSource::Forge, "[Forge] continue", &[]);
+        while update_rx.try_recv().is_ok() {}
+
+        // The send lands while the capability is still unknown: the entry
+        // stays for the frame that will settle it.
+        task.execute_command(Command::PromptUnder {
+            key: slot.clone(),
+            text: "[Forge] continue".to_owned(),
+            attachments: Vec::new(),
+            uuid: "carry-1".to_owned(),
+            source: PromptSource::Forge,
+            dispatch_id: None,
+        });
+        let mut sent = 0;
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && uuid == "carry-1"
+                && matches!(state, crate::protocol::PromptState::Sent)
+            {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, 0, "nothing settles it before the capability is known");
+        assert!(
+            task.domain.lock().queued_prompt("carry-1").is_some(),
+            "the entry waits for the frame",
+        );
+
+        // The init frame reports no lifecycle capability: the drain settles
+        // the entry whose send already landed.
+        task.translate_event(AgentEvent::SdkMessage {
+            session_id: "new-session-id".to_owned(),
+            msg: forge_primitives::Message::System {
+                subtype: "init".to_owned(),
+                session_id: Some("new-session-id".to_owned()),
+                data: serde_json::json!({ "capabilities": [] }),
+            },
+        });
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && uuid == "carry-1"
+                && matches!(state, crate::protocol::PromptState::Sent)
+            {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, 1, "the drain settles it sent, once");
+        assert!(
+            task.domain.lock().queued_prompt("carry-1").is_none(),
+            "and the entry leaves with it",
+        );
+    }
+
+    /// **A carry whose send fails before the capability is known ends
+    /// unsent.** The marker says the entry was a carry even though the
+    /// dispatch could not yet read the flag, so no Sent card can be left
+    /// behind (#3225, R6).
+    #[tokio::test]
+    async fn a_carry_whose_send_fails_before_the_capability_is_known_ends_unsent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "r6-late-fail");
+        let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.record_queued_for_carry("carry-1", PromptSource::Forge, "[Forge] continue", &[]);
+        while update_rx.try_recv().is_ok() {}
+
+        // No session id: the dispatch cannot reach a CLI.
+        task.execute_command(Command::PromptUnder {
+            key: slot.clone(),
+            text: "[Forge] continue".to_owned(),
+            attachments: Vec::new(),
+            uuid: "carry-1".to_owned(),
+            source: PromptSource::Forge,
+            dispatch_id: None,
+        });
+
+        let (mut sent, mut not_sent) = (0, 0);
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && uuid == "carry-1"
+            {
+                match state {
+                    crate::protocol::PromptState::Sent => sent += 1,
+                    crate::protocol::PromptState::NotSent { .. } => not_sent += 1,
+                    crate::protocol::PromptState::Queued => {}
+                }
+            }
+        }
+        assert_eq!(sent, 0, "a failed send never leaves a Sent card");
+        assert_eq!(not_sent, 1, "the carry ends unsent, once");
+        assert!(
+            task.domain.lock().queued_prompt("carry-1").is_none(),
+            "and the entry leaves with it",
+        );
+    }
+
     /// **A re-dispatched prompt survives the task that routed it**, as an
     /// ending rather than a silent drop: it is recorded in the queue before
     /// the route, and teardown settles what the queue still holds (#3190).
@@ -7866,6 +8078,7 @@ mod tests {
                 source: PromptSource::You,
                 text: "first lost".to_owned(),
                 attachments: Vec::new(),
+                pending_send: false,
             }],
             &ReplayedPrompts::default(),
         );
