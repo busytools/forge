@@ -15451,6 +15451,51 @@ provider = "anthropic"
         );
     }
 
+    /// **A real spawn that does not adopt leaves the running task's marker.**
+    /// This drives the production adoption site in `get_agent_handle_at_key`
+    /// with a store id that differs from the window's, so a reversion to the
+    /// unconditional write fails here even though the helper test still
+    /// passes (#3225, T1).
+    #[tokio::test]
+    async fn a_real_spawn_that_does_not_adopt_leaves_the_tasks_window_marker() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        let workspace = resume_workspace(dir.path(), project.path());
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let key = SessionSlot::lead("Default", "forge");
+        // The running task's window names one successor; the store names
+        // another, so the spawn that starts for the seat is a different
+        // replacement and does not adopt it.
+        let window = workspace
+            .open_replacement(&key, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&key, window, "the-intended"));
+        workspace.note_running_session_id(&key, "another-spawns-id");
+        // The closing key the running task already holds.
+        let other_slot = SessionSlot::worker("Default", "forge", "another");
+        let marker = workspace
+            .open_replacement(&other_slot, crate::handoff::WindowKind::Respawn)
+            .expect("the other seat is free");
+        let domain = workspace.register_domain_session(key.clone(), None);
+        domain.lock().adopted_attempt = Some(marker);
+
+        let outcome = workspace.get_agent_handle_at_key(
+            SessionTarget::Session(key.clone()),
+            forge_agent::client::SessionLaunchSettings::default(),
+            None,
+            &crate::protocol::SpawnRole::Lead,
+            true,
+        );
+
+        assert!(outcome.is_ok(), "the spawn starts");
+        assert_eq!(
+            domain.lock().adopted_attempt,
+            Some(marker),
+            "a spawn that did not adopt the window leaves the task's closing key",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
     /// **A spawn naming a different successor does not take the window.**
     /// `take_unadopted_window_named` is keyed by the intended id as well as
     /// the unadopted marker, so a spawn whose own successor differs cannot
