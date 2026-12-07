@@ -844,10 +844,10 @@ describe('the session page over a socket', () => {
    * anything this file can see.
    */
   it('asks for a seat on a switch before it names it shown', async () => {
-    const W1: SessionSlot = { ...LEAD, label: 'w1' };
+    const W1: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };
     server = await stubServer(sessionFixture);
     connection = connect(server.url);
-    const route = writable<Route>({ name: 'session', slot: LEAD });
+    const route = writable<Route>({ name: 'session', slot: ORCHESTRATOR });
     app = mount(Routes, {
       target: document.body,
       props: { route, props: routerProps() },
