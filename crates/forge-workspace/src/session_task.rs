@@ -3103,9 +3103,10 @@ impl SessionTask {
             // is this abort's to close.
             let swap_token = guard.handoff.swap_token;
             guard.handoff = crate::domain_session::HandoffState::default();
-            if guard.adopted_attempt == swap_token {
-                guard.adopted_attempt = None;
-            }
+            // **The marker is cleared only after the window closes.** A
+            // ConnectionFailed or Drop in the gap between a clear here and
+            // the close would find no marker and settle nothing, while the
+            // abort went on to re-deliver into a dying seat (#3225, W4).
             // **The judgment prompt's committed turn settles here.** The
             // prompt was routed at `begin_handoff`, so its commit is open;
             // these paths end the handoff without the Result that would
@@ -3155,6 +3156,19 @@ impl SessionTask {
         let held = swap_token
             .and_then(|attempt| workspace.close_window(key, attempt, "handoff_abort"))
             .map_or_else(Vec::new, |closed| closed.held);
+        // **The marker clears after the close**, so the window is settled
+        // exactly once: a failure landing after this point finds the close
+        // already done (#3225, W4).
+        {
+            let mut guard = domain.lock();
+            if guard.adopted_attempt == swap_token {
+                guard.adopted_attempt = None;
+            }
+        }
+        // Whether this seat still has an occupant to take the hand-back. A
+        // dead seat takes nothing: its holds end with the abort instead of
+        // being routed into a session that is already gone (#3225, W4).
+        let seat_live = domain.lock().session_id.is_some();
         if !update_tx.send(SessionUpdate::Notice {
             key: key.clone(),
             id: crate::protocol::new_notice_id(),
@@ -3179,6 +3193,33 @@ impl SessionTask {
             // same id; a minted one left the queue entry and the ending the
             // press sees keyed to different ids (#3225).
             let uuid = prompt.uuid.clone();
+            if !seat_live {
+                // Nothing live can take the hand-back: settle the hold here
+                // rather than routing it into a seat that is already dying
+                // (#3225, W4).
+                workspace.settle_held_prompt(key, &uuid, claim.as_ref());
+                let reason = "the handoff ended with no live session to take this prompt";
+                let (state, source) = forge_not_sent(reason, "no occupant took it");
+                domain.lock().record_queue_ending(
+                    prompt_text.clone(),
+                    reason.to_owned(),
+                    prompt_source,
+                );
+                let _ = update_tx.send(SessionUpdate::PromptLifecycle {
+                    key: key.clone(),
+                    uuid: uuid.clone(),
+                    state,
+                    source,
+                });
+                if let Some(sender) = &sender {
+                    workspace.notice_undelivered_message(
+                        sender,
+                        key,
+                        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                    );
+                }
+                continue;
+            }
             // **Recorded before it is routed.** A task that exits before it
             // takes this hand-back would drop it with the channel; in the
             // queue, teardown settles it (#3190).
