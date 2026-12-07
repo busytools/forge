@@ -11,19 +11,19 @@ Board: none.
 
 ## Step 1
 
-Read the service's limit and the measured remaining quota.
+Read the service's limit and the measured remaining quota, and estimate the next call's units before making it.
 
 writes: the quota state.
 
 ## Step 2
 
-Set the warning and stop thresholds and the per-call estimate rule.
+Set the warning and stop thresholds and the per-call estimate rule: healthy below the warning line proceeds, the warning band reduces the batch, the critical band allows essential calls only, and the stop line defers. Warn before a large planned call at a lower band.
 
 writes: the thresholds.
 
 ## Step 3
 
-Name the degradation: wait a stated delay, proceed on cached data, or stop and report.
+Name the degradation: wait the stated reset, proceed on cached data, return the partial with a warning, queue, or use the declared secondary - and never blind-retry a limit error; honour the retry-after.
 
 writes: the degradation policy.
 

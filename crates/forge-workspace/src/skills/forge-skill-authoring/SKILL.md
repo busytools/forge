@@ -17,13 +17,13 @@ writes: the provenance entry.
 
 ## Step 2
 
-Write the frontmatter (name, description with triggers and the Not for line), the Board line and the steps with their artifacts.
+Write the frontmatter (name, description with triggers and the Not for line), the Board line and the steps with their artifacts. The description carries the triggers and the job, not a step-by-step restatement of the body, because an agent can follow a described workflow instead of reading the skill.
 
 writes: the SKILL.md.
 
 ## Step 3
 
-Apply the shipped-surface rules - no user-scope name, no local path, ASCII punctuation - and read any outside content under forge-content-sanitization.
+Apply the shipped-surface rules - no user-scope name, no local path, ASCII punctuation - and read any outside content under forge-content-sanitization. Match the form to the failure: a discipline failure needs the rule, the rationalization it invites and the red flags; a wrong-shaped output needs a positive recipe or contract; a missing element needs a required slot in the template. No nuance clause that reopens the rule.
 
 writes: the clean asset.
 
@@ -35,6 +35,6 @@ writes: the registration and install result.
 
 ## Step 5
 
-Benchmark the three cases, record the results in the ledger, and split at the bound with forge-progressive-loading and forge-modular-skills.
+Benchmark three cases - the obvious trigger, a paraphrase and a non-trigger - with a no-guidance control where the text shapes behavior, and record the results in the ledger. For a behavior-shaping change, first show a fresh session failing without it, then write the smallest text that counters that failure and close the loopholes it exposes. Split at the bound with forge-progressive-loading and forge-modular-skills.
 
 writes: the benchmark row.

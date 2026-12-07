@@ -11,24 +11,24 @@ Board: none.
 
 ## Step 1
 
-Define the entry shape: timestamp, session, service, action, units, cost, outcome.
+Define the entry shape: timestamp, session, service, action, units, cost and outcome, with the model and the input and output units in the metadata when the call is a model call.
 
 writes: the entry schema.
 
 ## Step 2
 
-Log one entry at the point of the call, never reconstructed later.
+Log one entry at the point of the call, never reconstructed later; the log is append-only, one line per event, and an error entry carries its type and message and still counts.
 
 writes: the log lines.
 
 ## Step 3
 
-Query the log for the period the review or the quota check needs.
+Query the log for the period the review or the quota check needs: totals, success rate, failures and high-cost calls; sessions group by a shared id, and a session ends after its inactivity window.
 
 writes: the usage table.
 
 ## Step 4
 
-State where the log lives and its retention.
+State where the log lives and its retention, and keep every credential out of it.
 
 writes: the storage note.

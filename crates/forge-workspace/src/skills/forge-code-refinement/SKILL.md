@@ -9,20 +9,22 @@ Not for a behavior change, the style lint.
 
 Board: the axis result.
 
+The default code reviewer carries the simplification lens; this axis is the broader pass over a change that reads correct but carries debt.
+
 ## Step 1
 
-Find the duplication and the inefficient shape.
+Scan the change across the dimensions: duplication, algorithmic efficiency, clean-code violations (long functions, deep nesting, magic values, generic names), architectural fit (circular imports, layer violations, feature envy), anti-slop (a premature abstraction, a pattern with one participant, a wrapper that only delegates), error handling (bare or broad catches, swallowed errors, happy-path only), and additive bias (a workaround where the root fix is reachable, a test weakened to pass).
 
 writes: the list.
 
 ## Step 2
 
-Propose the smallest refactor with no behavior change.
+Rank by impact, effort and risk, and propose the smallest refactor per finding that removes the debt without changing behavior. Name the files and lines and the replacement shape.
 
 writes: the proposals.
 
 ## Step 3
 
-Return findings with the before and after shape.
+Return the findings ranked, with the before and after shape and what the refactor does not change.
 
 writes: the axis report.

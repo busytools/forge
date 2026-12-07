@@ -23,6 +23,6 @@ writes: the survivor list.
 
 ## Step 3
 
-Screen survivors for equivalence and report the real gaps.
+Screen survivors for equivalence and report the real gaps; prove equivalence from the types and control flow, never from a missing test, and keep an unresolved survivor as a gap. A timeout or an error is inconclusive, not a kill, and a skipped mutant is not a pass. Weigh each gap by what the mutated code does, not by the mutation operator's severity.
 
 writes: the gap list in the ledger.

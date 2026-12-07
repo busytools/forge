@@ -11,13 +11,13 @@ Board: the row's in-progress update per step.
 
 ## Step 1
 
-Read the plan and the project's conventions.
+Read the plan, the spec it argues from and the project's conventions; the row is the ledger, so resume from it after a compaction and never redo a step it records done.
 
 writes: the start note.
 
 ## Step 2
 
-Work one step at a time; run the step's check before the next.
+Work one step at a time; run the step's check and compare the output with its expected result before the next. Work from the step and its acceptance, not a fresh read of the whole plan.
 
 writes: the step evidence.
 
@@ -29,6 +29,12 @@ writes: the commits.
 
 ## Step 4
 
-Report the local head and the checklist.
+Decide plan conflicts, ambiguities and defects against the spec and record each ruling on the row with what it costs if wrong; an unrecorded deviation is a decision made in secret. Keep going without check-ins between steps; only four things stop you: an irreversible or destructive action, a security-sensitive action, a side effect outside the worktree that needs the user (a merge, a push to a shared branch, a publish), and a plan so broken that every path forward is a guess.
+
+writes: the rulings.
+
+## Step 5
+
+Report the local head and the checklist; every check ran and its output was read, and every open item is named.
 
 writes: the hand-over message.

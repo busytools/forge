@@ -11,13 +11,13 @@ Board: the branch and worktree on the row.
 
 ## Step 1
 
-Create the branch from the project's integration point, named for the row.
+Create the branch from the project's integration point, named for the row. First confirm the session is not already isolated - never create a worktree inside a worktree, and a submodule is not a worktree.
 
 writes: the branch.
 
 ## Step 2
 
-Confirm a clean base and a short target path.
+Confirm a clean base and a short target path: the baseline check passes before the first change, the worktree directory is ignored by git, and the path is short enough for the toolchain. A red baseline is reported and settled before work starts.
 
 writes: the tree check.
 

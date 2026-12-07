@@ -17,18 +17,18 @@ writes: the candidate list.
 
 ## Step 2
 
-Score each by gain minus the weighted costs, with the floor named.
+Score each by gain minus the weighted costs, with the floor named: gain on a stated scale where a speculative action never takes the top band, the step cost rising as the budget depletes and scaling with the model tier, uncertainty as a tiebreaker only, and redundancy against actions already taken and scopes already assigned to a running agent.
 
 writes: the scores.
 
 ## Step 3
 
-Take the highest action above the floor, or stop when none clears it.
+Take the highest action above the floor, or stop when none clears it; stop also when the step budget is spent or the chosen action is stop, and record a high-gain override with its value.
 
 writes: the decision.
 
 ## Step 4
 
-Record the winning action and its score.
+Record the winning action and its score, with the breakdown when it overrides a lower-scoring option.
 
 writes: the decision note.

@@ -11,19 +11,19 @@ Board: the direction note and the mock link on the row.
 
 ## Step 1
 
-Read the surface's purpose and the existing theme.
+Read the surface's purpose, its audience and the existing theme. The theme is the only palette and type source; the direction builds on it instead of replacing it.
 
 writes: the intent note.
 
 ## Step 2
 
-State the direction in words: type, colour, density, motion.
+Write a compact two-pass plan: 4-6 colour roles taken from the theme, the type roles and density, the motion rules (one attention moment, plus motion that answers an action), a layout concept sketched in one line, and the principles that make this page specific to its subject. Review the plan against the brief and revise any part that would fall out of the same prompt for any similar page.
 
 writes: the direction.
 
 ## Step 3
 
-Name the anti-template choices and what the page must not look like.
+Name the opening element, make each structural device carry meaning, and number a sequence only when the content really is one. Name the anti-template choices and what the page must not look like. Spend the boldness in one place: one memorable element, everything around it quiet. The brief's own words win over any house preference, and the copy follows the direction - sentence case, plain verbs, one name per action.
 
 writes: the restraint list.
 

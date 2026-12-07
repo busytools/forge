@@ -11,13 +11,13 @@ Board: none.
 
 ## Step 1
 
-Read the remote URL and the platform marker; name the platform and its CLI.
+Read the remote URL, the platform marker files and the available CLI; name the platform, its CLI and its term for the review unit - pull request or merge request - and use that term in user-facing text.
 
 writes: the platform finding.
 
 ## Step 2
 
-Map the commands the procedure needs to that platform's form and leave forge's own flow unchanged.
+Map the commands the procedure needs to that platform's form - issue view, list, create, close and comment, change request view, create, diff, merge and review, and repository metadata - and leave forge's own flow unchanged. When the platform has no standard CLI, use its REST endpoint or the web interface rather than inventing a command.
 
 writes: the command map.
 

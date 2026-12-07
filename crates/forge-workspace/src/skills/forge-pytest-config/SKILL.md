@@ -11,19 +11,19 @@ Board: none.
 
 ## Step 1
 
-Inventory every config location and the test layout; keep one config source.
+Inventory every config location and the test layout; keep one config source, with the discovery patterns, the marker list and strict markers so a typo'd marker fails rather than passing silently.
 
 writes: the config inventory.
 
 ## Step 2
 
-Define the shared fixtures with their scopes and the markers the suite uses.
+Define the shared fixtures with their scopes and the markers the suite uses; keep fixtures in the shared conftest, add an autouse isolation fixture, and allow no shared mutable state.
 
 writes: the fixture and marker list.
 
 ## Step 3
 
-Write the CI invocation that matches the local command.
+Write the CI invocation that matches the local command exactly - same selection, same environment - and the coverage settings when coverage is a gate.
 
 writes: the CI step.
 

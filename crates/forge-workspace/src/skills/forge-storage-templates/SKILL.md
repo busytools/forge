@@ -11,24 +11,24 @@ Board: none.
 
 ## Step 1
 
-Pick the maturity stage and the matching name pattern.
+Pick the maturity stage and the matching name pattern: seedling (dated, weeks), growing (plain name, months), evergreen (plain name, permanent), reference (tool and version, with an expiry), or archive (dated, with the reason and what supersedes it).
 
 writes: the filename and metadata.
 
 ## Step 2
 
-Fill the template's core content and provenance fields.
+Fill the template's core content and provenance fields - title, created, updated, maturity, tags and source - and link the related documents.
 
 writes: the document.
 
 ## Step 3
 
-Apply the promotion rule when the document has been read enough to earn the next stage.
+Apply the promotion rule when the document has been read enough to earn the next stage, and the demotion rule when its assumptions fail or it needs a significant rework; record each move.
 
 writes: the promoted document.
 
 ## Step 4
 
-Archive or remove a superseded document with the reason recorded.
+Archive or remove a superseded document with the reason recorded; archive by default and delete only content that is regenerable.
 
 writes: the archive note.

@@ -11,19 +11,19 @@ Board: the axis list or the research note on the row.
 
 ## Step 1
 
-Assert the work is read-only and file-disjoint; if not, serialize it.
+Assert the work is read-only and file-disjoint; if not, serialize it. Group failures by domain: unrelated ones fan out, related ones are investigated together first.
 
 writes: the split decision.
 
 ## Step 2
 
-Write each agent's charter: one question, output shape, sources and boundaries.
+Write each agent's charter: one question, output shape, sources, boundaries, the exact error or input to start from, and what it must not touch.
 
 writes: the charters.
 
 ## Step 3
 
-Dispatch in parallel and collect the reports.
+Dispatch every agent in one turn so they run concurrently, and collect the reports.
 
 writes: the reports.
 
@@ -32,3 +32,9 @@ writes: the reports.
 Merge duplicates and contradictions; record the settled answer.
 
 writes: the merged answer.
+
+## Step 5
+
+Check the combined result: no two agents changed the same file or resource, the project's check passes on the merged work, and a sample of each report's claims holds.
+
+writes: the verification note.

@@ -11,24 +11,24 @@ Board: each finding's state in the ledger.
 
 ## Step 1
 
-For each finding, reproduce or refute it at the named SHA.
+Read every finding before acting. For each, reproduce or refute it at the named SHA; ask about any item that is unclear rather than implementing the clear half, because partial understanding implements the wrong thing.
 
 writes: the finding verdict.
 
 ## Step 2
 
-Push back with evidence when a finding does not hold; never agree blindly.
+Push back with evidence when a finding does not hold; never agree blindly, and check a do-it-properly suggestion against actual use before adding what nothing calls.
 
 writes: the reply.
 
 ## Step 3
 
-Fix in one commit per finding, naming the finding in the subject.
+Fix in one commit per finding, naming the finding in the subject; order blocking issues first, then simple, then complex, and test each fix with no regression.
 
 writes: the fix commits.
 
 ## Step 4
 
-Update the ledger state and hand back the new head.
+Update the ledger state and hand back the new head; reply where the finding lives, stating the fix rather than thanks. If a pushback was wrong, say so factually and fix.
 
 writes: the ledger update.

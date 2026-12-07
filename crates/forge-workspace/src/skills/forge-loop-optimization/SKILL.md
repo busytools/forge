@@ -17,18 +17,18 @@ writes: the profile evidence.
 
 ## Step 2
 
-Classify each transform as the compiler's or worth doing by hand, with the reason.
+Classify each transform as the compiler's or worth doing by hand, with the reason: leave invariant motion, strength reduction and unrolling to the compiler, since manual unrolling can defeat the vectorizer. The transforms that still pay are explicit SIMD on a loop the compiler misses, fusion under a register and cache guard, and multi-accumulator unrolling for a floating-point reduction chain.
 
 writes: the decision table.
 
 ## Step 3
 
-For a hand transform, fix aliasing and loop shape first and read the optimizer report.
+For a hand transform, fix aliasing and loop shape first and read the optimizer report; confirm the vector code is actually emitted and executed rather than inferring it from source. A branch-elimination rewrite is a separate lever: apply it only to a branch whose outcome is unpredictable, and only after measuring the production selectivity range.
 
 writes: the optimizer report.
 
 ## Step 4
 
-Validate the claimed speedup on production-distribution data.
+Validate the claimed speedup on production-distribution data; a synthetic or reused input can invert the result, so a speedup without a representative measurement is not a claim.
 
 writes: the measured delta.

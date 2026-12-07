@@ -11,24 +11,24 @@ Board: none.
 
 ## Step 1
 
-Register each service with its endpoint, credential source and health check.
+Register each service with its endpoint, credential source, health check, timeout and the capability requirements a caller may state.
 
 writes: the registry rows.
 
 ## Step 2
 
-Define selection: health first, then quota headroom, then declared cost.
+Define selection: capability first, then health, then quota headroom, then declared cost.
 
 writes: the selection rule.
 
 ## Step 3
 
-Define failover and the report when every service is unhealthy.
+Define failover and the report when every service is unhealthy: a failing service opens its breaker for a cooldown and is probed once before traffic returns, and a health check stays cheap and periodic rather than per call.
 
 writes: the failover path.
 
 ## Step 4
 
-Log one usage entry per call with forge-usage-logging.
+Log one usage entry per call with forge-usage-logging, carrying the service, the outcome, the duration and the units, and no secret.
 
 writes: the log entries.

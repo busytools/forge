@@ -11,19 +11,19 @@ Board: none.
 
 ## Step 1
 
-When something in reach is stale, confusing or dead, record the small fix.
+When something in reach is stale, confusing or dead, record the small fix; take the stewardship-moment checklist - confusing code, a stale document, a typo or dead code, a clever abstraction, writing for yourself rather than the reader - and act on the first that fires.
 
 writes: the stewardship note.
 
 ## Step 2
 
-Decide whether it belongs to the cut; anything outside its scope goes in its own commit or an issue.
+Decide whether it belongs to the cut; anything outside its scope goes in its own commit or an issue, and a regression test rides with the fix it guards.
 
 writes: the disposition.
 
 ## Step 3
 
-Rewrite what you touch as a reader with no context would need it.
+Rewrite what you touch as a reader with no context would need it; before an abstraction, require three concrete uses, apply the seven-iteration test, and prefer the choice easier to change later. Over-commenting obvious code and performative documentation are not stewardship.
 
 writes: the improved text.
 

@@ -11,18 +11,18 @@ Board: none.
 
 ## Step 1
 
-Read the existing voice, palette and typography from the theme.
+Read the existing voice, palette and typography from the theme, and name the audience and the one message the asset carries.
 
 writes: the brand inventory.
 
 ## Step 2
 
-State the voice and identity rules the asset must follow.
+State 3-5 voice traits, each with a do and a do-not, the tone shift per context (support, error, announcement), and the identity rules: correct mark version, clear space, minimum size, and palette and type from the theme only.
 
 writes: the brand rules.
 
 ## Step 3
 
-Check the asset against them and return each deviation.
+Check the asset against them - naming, capitalisation, colour, type, mark and tone - and return each deviation with the fix.
 
 writes: the consistency check.

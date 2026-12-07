@@ -13,24 +13,24 @@ Forge ships no hooks. These steps are for a project that keeps its own hook conf
 
 ## Step 1
 
-Name the event and the exact decision or observation the hook makes; refuse a hook for anything shipped text can carry.
+Name the event and the exact decision or observation the hook makes; pick the earliest event that carries what the decision reads, and refuse a hook for anything shipped text can carry.
 
 writes: the event and purpose.
 
 ## Step 2
 
-Write the handler: validate the input, bound the work, fail closed where the decision is security-bearing.
+Write the handler: validate the fields the event actually sends and ignore the rest, bound the work with a timeout and non-blocking I/O, and never write a secret to a log - redact keys, tokens, passwords and credentials. Fail closed where the decision is security-bearing, so an error, a timeout or a malformed response blocks rather than passes; fail open only where silence is safe.
 
 writes: the hook.
 
 ## Step 3
 
-Test the allowed case, the denied case and the malformed input.
+Test the allowed case, the denied case, the malformed input and the slow case against the time bound. A blocking decision names its reason on the channel the person reads, so the block is explained rather than merely felt.
 
 writes: the test results.
 
 ## Step 4
 
-Hand the scope decision to forge-hook-scope-guide and the audit to forge-hooks-eval.
+Hand the scope decision to forge-hook-scope-guide and the audit to forge-hooks-eval, and check that every command the configuration references exists and is executable before it ships.
 
 writes: the hand-off.

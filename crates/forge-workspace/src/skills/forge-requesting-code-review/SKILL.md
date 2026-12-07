@@ -11,18 +11,18 @@ Board: the reviewed range and the ledger start on the row.
 
 ## Step 1
 
-Run the size gate and record a user-granted waiver.
+Run the size gate and record a user-granted waiver. Review is due after each slice, after a major change and before merge, not only at the end.
 
 writes: the size verdict.
 
 ## Step 2
 
-Resolve the base (origin/HEAD, upstream, then HEAD~1) and the head; name the rung.
+Resolve the base (origin/HEAD, upstream, then HEAD~1) and the head; name the rung. The base is the merge-base or the commit the slice started from, never HEAD~1 over a multi-commit slice.
 
 writes: the range on the row.
 
 ## Step 3
 
-Check the change is local or a PR, and that CI is at the head where a push happened.
+Check the change is local or a PR, and that CI is at the head where a push happened. Build the reviewer's packet: what changed, the requirements or plan, the acceptance and the range; the reviewer gets that packet, never the session history, and reads the head read-only.
 
 writes: the readiness note.

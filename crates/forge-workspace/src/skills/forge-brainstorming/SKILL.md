@@ -11,19 +11,19 @@ Board: the cut row's direction note and open questions.
 
 ## Step 1
 
-Read the brief and the user's words; state the problem in one paragraph.
+Read the brief and the user's words; state the problem, the intended outcome and the success criteria in one paragraph, separating what the user said from what you are assuming.
 
 writes: the problem statement.
 
 ## Step 2
 
-Explore requirements, edge cases, non-goals and existing behaviour with the user, one question at a time.
+Explore requirements, edge cases, non-goals and existing behaviour with the user, one question at a time. When the ask spans independent subsystems, split it into separate cuts before refining details.
 
 writes: the decision list.
 
 ## Step 3
 
-Stress-test the direction: name the strongest objection, the failure mode and the cheaper alternative.
+Stress-test the direction: name two or three approaches with their trade-offs and your recommendation, the strongest objection, the failure mode and the cheaper alternative; drop what nothing needs.
 
 writes: the open questions and their answers.
 
@@ -35,6 +35,6 @@ writes: the mock or the handed-off document.
 
 ## Step 5
 
-Record the agreed direction and the open questions on the row.
+Record the agreed direction and the open questions on the row. An approval covers the artifact presented: a direction approval is not approval of the spec or the plan.
 
 writes: the row's direction note.

@@ -17,12 +17,12 @@ writes: the surface list.
 
 ## Step 2
 
-Check interaction, form, copy and motion guidelines.
+Check the interaction, form, copy, motion, layout, typography and navigation guidelines, and keep the findings at file and line: visible labels and inline errors with a recovery path; loading, disabled and success feedback; one name for an action through its whole flow; errors that state the cause and the fix; empty states that invite the next action; reduced motion and interruptible animation; no horizontal scroll at the narrow width; reserved space so nothing jumps; one type scale and a readable line length; predictable Back that restores state; and no control that exists only on hover.
 
 writes: the findings.
 
 ## Step 3
 
-Return each with its location and the user impact.
+Return each with its location, the user impact and the severity.
 
 writes: the axis report.

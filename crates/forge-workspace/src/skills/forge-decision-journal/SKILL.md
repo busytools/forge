@@ -11,18 +11,18 @@ Board: the decision line on the cut row and the decisions file link.
 
 ## Step 1
 
-State the decision, the alternatives and the reason in one paragraph.
+State the decision, the alternatives and the reason in one paragraph; when it supersedes an earlier entry, add a new entry rather than rewriting the old one and link both ways.
 
 writes: the decision entry.
 
 ## Step 2
 
-Name the fact that would reopen it and who owns the rerun.
+Name the fact that would reopen it and who owns the rerun; a failed approach is an entry too - what happened, the root cause and what changed - written blamelessly.
 
 writes: the reopen condition.
 
 ## Step 3
 
-Append to the cut's decisions file and link it on the row.
+Append to the cut's decisions file with a stable id and a status, link the row, commit or PR it came from, and leave the entry append-only from then on.
 
 writes: the file entry.

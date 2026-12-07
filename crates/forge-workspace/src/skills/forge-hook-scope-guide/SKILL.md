@@ -13,18 +13,18 @@ Forge ships no hooks. These steps are for a project that keeps its own hook conf
 
 ## Step 1
 
-Answer the three questions: audience, version control, persistence.
+Answer the three questions: audience, version control, persistence. A hook only one person needs is not a team decision; a hook the team needs is not a private one; a hook that must persist beyond one project is not a project setting.
 
 writes: the answers.
 
 ## Step 2
 
-Select one scope and name its file and precedence.
+Select one scope and name its file and precedence: a plugin's hook file serves its users while the plugin is enabled and loads itself, so it is never listed again in the plugin manifest; a project setting is committed and serves everyone who checks out the tree; a person's own configuration serves every session on the machine and is never committed. Scopes do not override each other - every matching hook runs, in parallel - so state what else will run beside the chosen one.
 
 writes: the scope decision.
 
 ## Step 3
 
-For a person-wide scope, state that it applies to every session on the machine.
+Name the security note each scope carries: a person-wide scope applies to every session on the machine, and a committed scope runs for everyone who checks out the tree, so a guard one person relies on is reviewed as shared code rather than a local preference.
 
 writes: the security note.
