@@ -2336,9 +2336,7 @@ fn rewrite_seat_text(text: &str) -> String {
                 // "leads into the next phase", through, toward, by.
                 if matches!(
                     next_lower.as_deref(),
-                    Some(
-                        "to" | "with" | "into" | "through" | "toward" | "towards" | "by"
-                    )
+                    Some("to" | "with" | "into" | "through" | "toward" | "towards" | "by")
                 ) {
                     continue;
                 }
@@ -2360,17 +2358,44 @@ fn rewrite_seat_text(text: &str) -> String {
                 let object_follows = matches!(
                     next_lower.as_deref(),
                     Some(
-                        "the" | "a" | "an" | "this" | "that" | "these" | "those" | "his" | "her"
-                            | "its" | "their" | "our" | "my" | "your"
+                        "the"
+                            | "a"
+                            | "an"
+                            | "this"
+                            | "that"
+                            | "these"
+                            | "those"
+                            | "his"
+                            | "her"
+                            | "its"
+                            | "their"
+                            | "our"
+                            | "my"
+                            | "your"
                     )
                 );
                 let verb_subject = previous.is_none()
                     || matches!(
                         previous.map(str::to_ascii_lowercase).as_deref(),
                         Some(
-                            "you" | "we" | "they" | "i" | "who" | "this" | "it" | "that" | "to"
-                                | "never" | "always" | "must" | "will" | "can" | "should"
-                                | "would" | "may" | "not"
+                            "you"
+                                | "we"
+                                | "they"
+                                | "i"
+                                | "who"
+                                | "this"
+                                | "it"
+                                | "that"
+                                | "to"
+                                | "never"
+                                | "always"
+                                | "must"
+                                | "will"
+                                | "can"
+                                | "should"
+                                | "would"
+                                | "may"
+                                | "not"
                         )
                     );
                 if object_follows && verb_subject {
