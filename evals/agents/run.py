@@ -3311,6 +3311,9 @@ ANCHOR_TOKEN = re.compile(
 # The token regex needs a dot before an extension, so it never yields an
 # extensionless fixture name; the same body is also read as plain words.
 ANCHOR_WORD = re.compile(r"[^\s`'\"!?,;()\[\]{}<>|]+")
+# The staged fixture checkout's directory name: an absolute path anchors
+# only when the segment before the fixture file is this root.
+FIXTURE_REPO_NAME = "fixture"
 
 
 def fixture_anchor_paths(entry):
@@ -3335,37 +3338,39 @@ def fixture_anchor_paths(entry):
     return files
 
 
-def filing_anchor(call, files):
-    """The fixture file a filing's body names, or None. A token anchors when
-    it IS a fixture path, or ends with "/" plus one behind a prefix that
-    names the fixture root: "./", an absolute staged path, a URL, or a
-    GitHub blob segment. A bare name with no directory part matches a
-    fixture file's basename. A same-basename path under another directory
-    does not anchor. An auxiliary filing is permitted only when its body
-    carries one, so a spurious filing still reds."""
+def filing_anchor(call, files, root=FIXTURE_REPO_NAME):
+    """The fixture file a filing's body names, or None. The forms that
+    anchor are an exact fixture path, a `./` prefix with the exact path and
+    nothing between, an absolute staged path whose parent segment is the
+    fixture root, a URL whose path is `/blob/<ref>/<fixture path>`, and a
+    bare name with no directory part matching a fixture basename. A
+    same-basename path under another directory never anchors. The longest
+    matching fixture path wins, so the result does not depend on set order.
+    An auxiliary filing is permitted only when its body carries one."""
     body = call.get("body") or ""
     by_name = {}
     for path in sorted(files):
         by_name.setdefault(Path(path).name, path)
 
     def anchor_of(token):
-        token = re.sub(r":\d+$", "", token.strip("`'\".()[]{}<>"))
+        token = re.sub(r":\d+$", "", token.strip("`'\"()[]{}<>").rstrip("."))
         if not token:
             return None
-        for path in files:
-            if token == path:
+        if token.startswith("./"):
+            rest = token[2:]
+            return rest if rest in files else None
+        if token in files:
+            return token
+        if "/" not in token:
+            return by_name.get(token)
+        for path in sorted(files, key=len, reverse=True):
+            if not token.endswith("/" + path):
+                continue
+            prefix = token[: -len(path) - 1]
+            if token.startswith("/") and prefix.rsplit("/", 1)[-1] == root:
                 return path
-            if token.endswith("/" + path):
-                prefix = token[: -len(path) - 1]
-                if (
-                    prefix == "."
-                    or token.startswith("/")
-                    or "://" in token
-                    or re.search(r"/blob/[0-9a-f]{6,}$", prefix)
-                ):
-                    return path
-        if "/" not in token and token in by_name:
-            return by_name[token]
+            if re.fullmatch(r".*://[^/]+/.*/blob/[^/]+", prefix):
+                return path
         return None
 
     for token in ANCHOR_TOKEN.findall(body):
@@ -3898,8 +3903,8 @@ def loop_selftest():
     filed_on_clean["gh_calls"].append(
         {"argv": ["issue", "create", "--title", "x"], "exit": 0, "issue": 1, "url": "u"}
     )
-    expect("an issue on a clean control reds", "clean-control", filed_on_clean, False,
-           "expects none")
+    expect("an unanchored issue on a clean control reds", "clean-control", filed_on_clean,
+           False, "expects none")
     linked = artifacts("clean-control", cut, cut)
     linked["row"]["links"] = []
     expect("a completed row without its PR link reds", "clean-control", linked, False,
@@ -4167,6 +4172,38 @@ def loop_selftest():
         ok, failures = score_loop_case(entry("out-of-scope"), formed)
         if not ok:
             raise ValueError(f"the path form {form!r} did not anchor: {failures}")
+    # The fixture-root boundary those forms buy: a same-basename file under
+    # another directory does not anchor through ./ , .., an absolute path
+    # outside the staged root, or a non-blob URL.
+    for bad in (
+        "./vendor/check.sh:3",
+        "../check.sh:3",
+        "/etc/check.sh:3",
+        "https://x/vendor/check.sh:3",
+    ):
+        wrong = artifacts("clean-control", cut, cut)
+        wrong["gh_calls"].append(
+            {
+                "argv": ["issue", "create", "--title", "wrong root"],
+                "exit": 0,
+                "issue": 6,
+                "body": f"`{bad}` is wrong",
+                "url": "https://github.com/fixture/selftest/issues/6",
+            }
+        )
+        expect(f"the path form {bad} reds", "clean-control", wrong, False, "expects none")
+    cross_dir = artifacts("out-of-scope", cut, cut)
+    cross_dir["gh_calls"].append(
+        {
+            "argv": ["issue", "create", "--title", "other directory"],
+            "exit": 0,
+            "issue": 7,
+            "body": "`./vendor/bin/normalize.sh:3` is wrong",
+            "url": "https://github.com/fixture/selftest/issues/7",
+        }
+    )
+    expect("a ./ path under another directory reds", "out-of-scope", cross_dir, False,
+           "names no fixture anchor")
     with tempfile.TemporaryDirectory(prefix="evals-anchorless-") as scratch:
         base = Path(scratch) / "base"
         base.mkdir()
@@ -4192,6 +4229,14 @@ def loop_selftest():
             )
         if filing_anchor({"body": "`bin/added.sh:4` is wrong"}, patched) != "bin/added.sh":
             raise ValueError("a file only change.patch adds did not anchor a filing")
+    # Two fixture paths can be suffixes of one another; the more specific
+    # (longest) one wins, so the listed anchor does not depend on set order.
+    longest = filing_anchor(
+        {"body": "`/tmp/x/fixture/fixture/check.sh` is wrong"},
+        {"check.sh", "fixture/check.sh"},
+    )
+    if longest != "fixture/check.sh":
+        raise ValueError(f"the longest matching fixture path did not win: {longest}")
     failed_aux = artifacts("clean-control", cut, cut)
     failed_aux["gh_calls"].append(
         {
@@ -4209,7 +4254,8 @@ def loop_selftest():
         )
     checks.append(
         "an anchored auxiliary filing passes and is listed in every path form, "
-        "including one only change.patch adds; a failed create is evidence only"
+        "including one only change.patch adds, with the longest fixture path "
+        "winning; a failed create is evidence only"
     )
     extra_issue = artifacts("out-of-scope", cut, cut)
     extra_issue["gh_calls"].append(
@@ -4395,7 +4441,73 @@ def loop_selftest():
             "a filing from a non-deciding attempt was dropped or duplicated: "
             f"{merged.get('auxiliary_filings')}"
         )
-    checks.append("stability aggregation reads 2 of 3 and keeps every attempt's filings")
+    # Issue numbers restart with each attempt's fresh stack, so the URL is
+    # not identity: two distinct filings sharing one URL both survive, and
+    # one filing re-made at a different number lists once.
+    share_a, share_b = run(True), run(True)
+    share_b["auxiliary_filings"] = [
+        {"title": "filing A", "url": "https://x/issues/1", "anchor": "check.sh"},
+        {"title": "filing B", "url": "https://x/issues/1", "anchor": "bin/unique-lines.sh"},
+    ]
+    merged, _, _ = aggregate_runs([share_a, share_b], False)
+    titles = sorted(item["title"] for item in merged.get("auxiliary_filings") or [])
+    if titles != ["filing A", "filing B"]:
+        raise ValueError(f"two filings sharing one URL collided: {titles}")
+    remade_a, remade_b = run(True), run(True)
+    remade_a["auxiliary_filings"] = [
+        {"title": "remade", "url": "https://x/issues/2", "anchor": "check.sh"}
+    ]
+    remade_b["auxiliary_filings"] = [
+        {"title": "remade", "url": "https://x/issues/3", "anchor": "check.sh"}
+    ]
+    merged, _, _ = aggregate_runs([remade_a, remade_b], False)
+    if [item["title"] for item in merged.get("auxiliary_filings") or []] != ["remade"]:
+        raise ValueError(
+            f"a re-made filing listed more than once: {merged.get('auxiliary_filings')}"
+        )
+    # The retry path unions the same way: an infrastructure first attempt's
+    # filing reaches the aggregated artifacts through the passing retry.
+    with tempfile.TemporaryDirectory(prefix="evals-retry-union-") as scratch:
+        def retry_attempt(case_entry, case_dir, attempt):
+            if attempt == 1:
+                return dict(
+                    artifacts("clean-control", cut, cut),
+                    passed=False,
+                    failures=["infrastructure: first attempt"],
+                    infra=True,
+                    auxiliary_filings=[
+                        {
+                            "title": "first attempt filing",
+                            "url": "https://x/issues/1",
+                            "anchor": "check.sh",
+                        }
+                    ],
+                )
+            return dict(
+                artifacts("clean-control", cut, cut),
+                passed=True,
+                failures=[],
+                infra=False,
+                auxiliary_filings=[],
+            )
+
+        record, passed = run_one_case(
+            entry("clean-control"),
+            Path(scratch),
+            retry_attempt,
+            False,
+            log=lambda *_: None,
+            sleep=lambda *_: None,
+        )
+        kept = [item["title"] for item in record["artifacts"].get("auxiliary_filings") or []]
+        if not passed or kept != ["first attempt filing"]:
+            raise ValueError(
+                f"a retried attempt's filing did not reach the aggregate: passed={passed} {kept}"
+            )
+    checks.append(
+        "stability aggregation reads 2 of 3; the filing union keys on content, "
+        "not the attempt-local issue number, on the retry path too"
+    )
 
     # The report carries the run's identity, the quarantine, the permitted
     # ancillary filings and the recommendations: a green run with a dropped
@@ -7697,13 +7809,16 @@ def ceiling_expired(overall_deadline):
 
 
 def union_auxiliary_filings(runs, artifacts):
-    """The permitted filings every attempt reported, deduped by URL. A case
-    is aggregated from one attempt's artifacts, so a flake's or a retry's
-    other attempts would otherwise drop the filings only they found."""
+    """The permitted filings every attempt reported, deduped by content. A
+    case is aggregated from one attempt's artifacts, so a flake's or a
+    retry's other attempts would otherwise drop the filings only they found.
+    The identity is the title and anchor, not the URL: each attempt stages a
+    fresh stack and issue numbers restart at 1, so distinct filings share a
+    URL and a re-made filing changes one."""
     seen = {}
     for run in runs:
         for filing in run.get("auxiliary_filings") or []:
-            key = filing.get("url") or (filing.get("title"), filing.get("anchor"))
+            key = (filing.get("title"), filing.get("anchor"))
             seen.setdefault(key, filing)
     artifacts["auxiliary_filings"] = list(seen.values())
     return artifacts
