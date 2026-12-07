@@ -415,7 +415,15 @@ describe('what the shell is told', () => {
       .filter((message) => message.kind === 'error' && message.what === 'subscribe')
       .map((message) => (message as { subject?: unknown }).subject);
     expect(told, 'the failed asks were not told').toEqual(['home', subject]);
-    expect(connection.holds('home'), 'a failed dial left the ask claimed').toBe(false);
+    // **The bookkeeping itself, not `holds`**: `holds` answers false for a
+    // closed connection whatever its maps say, so asserting through it could
+    // not fail. The queue is empty and nothing is claimed held.
+    const internals = connection as unknown as {
+      held: Map<string, unknown>;
+      beforeDial: unknown[];
+    };
+    expect(internals.beforeDial, 'the failed dial stranded an ask').toEqual([]);
+    expect(internals.held.size, 'a failed dial left an ask claimed').toBe(0);
     expect(
       invoke.mock.calls.filter(([command]) => command === 'client_subscribe'),
       'a queued ask crossed after the dial failed',
