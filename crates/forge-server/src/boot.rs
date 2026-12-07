@@ -385,18 +385,18 @@ fn skill_failure_consequence(name: &str) -> &'static str {
 /// folded into handoff's line.
 fn skill_installed_event(name: &str) -> &'static str {
     match name {
-        "handoff" => "handoff_skill_installed",
-        "wizard" => "wizard_skill_installed",
-        "review-loop" => "review_loop_skill_installed",
+        "forge-handoff" => "handoff_skill_installed",
+        "forge-wizard" => "wizard_skill_installed",
+        "forge-review-loop" => "review_loop_skill_installed",
         _ => "skill_installed",
     }
 }
 
 fn skill_install_failed_event(name: &str) -> &'static str {
     match name {
-        "handoff" => "handoff_skill_install_failed",
-        "wizard" => "wizard_skill_install_failed",
-        "review-loop" => "review_loop_skill_install_failed",
+        "forge-handoff" => "handoff_skill_install_failed",
+        "forge-wizard" => "wizard_skill_install_failed",
+        "forge-review-loop" => "review_loop_skill_install_failed",
         _ => "skill_install_failed",
     }
 }
@@ -1185,9 +1185,9 @@ mod tests {
         let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
 
         for (skill, event) in [
-            ("handoff", "handoff_skill_installed"),
-            ("wizard", "wizard_skill_installed"),
-            ("review-loop", "review_loop_skill_installed"),
+            ("forge-handoff", "handoff_skill_installed"),
+            ("forge-wizard", "wizard_skill_installed"),
+            ("forge-review-loop", "review_loop_skill_installed"),
         ] {
             assert!(
                 events.iter().any(|(level, fields)| {
@@ -1199,10 +1199,16 @@ mod tests {
                 "{skill}'s install line is named {event}: {events:?}",
             );
         }
-        assert_eq!(super::skill_install_failed_event("handoff"), "handoff_skill_install_failed");
-        assert_eq!(super::skill_install_failed_event("wizard"), "wizard_skill_install_failed");
         assert_eq!(
-            super::skill_install_failed_event("review-loop"),
+            super::skill_install_failed_event("forge-handoff"),
+            "handoff_skill_install_failed"
+        );
+        assert_eq!(
+            super::skill_install_failed_event("forge-wizard"),
+            "wizard_skill_install_failed"
+        );
+        assert_eq!(
+            super::skill_install_failed_event("forge-review-loop"),
             "review_loop_skill_install_failed"
         );
 
