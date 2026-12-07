@@ -14711,6 +14711,197 @@ provider = "anthropic"
         );
     }
 
+    fn write_orchestrator_threads_config(dir: &Path, project: &Path) {
+        let forge_dir = crate::config::ensure_forge_data_dir(dir).expect("forge dir");
+        fs::write(
+            forge_dir.join("forge.toml"),
+            format!(
+                r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "{}"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+                project.display()
+            ),
+        )
+        .expect("write forge.toml");
+    }
+
+    /// **The migration runs above the first durable load.** A pre-cut
+    /// thread labelled `orchestrator` is renamed, and the cron the boot then
+    /// loads already carries the legacy label. The seat row, the thread's
+    /// spawn text and a review author move with it.
+    #[test]
+    fn the_reserved_label_migration_runs_before_the_durable_loads() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        write_orchestrator_threads_config(dir.path(), project.path());
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(app_support.join("stores")).expect("stores dir");
+        let db = crate::store::Db::open(&crate::store::path_for(&app_support, dir.path()))
+            .expect("open the scratch store");
+        crate::store::sessions::put_raw_for_test(
+            &db,
+            "Default",
+            "forge",
+            "lead",
+            br#"{"session_id":"id-seat"}"#,
+        )
+        .expect("plant the seat row");
+        crate::store::sessions::put_raw_for_test(
+            &db,
+            "Default",
+            "forge",
+            "orchestrator",
+            br#"{"session_id":"id-thread","charter":"a worker charter","kick":"kick off","resume_kick":"resume it"}"#,
+        )
+        .expect("plant the pre-cut thread row");
+        {
+            let txn = db.database().begin_write().expect("begin reviews");
+            {
+                let reviews = txn
+                    .open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new("reviews"))
+                    .expect("reviews");
+                let mut reviews = reviews;
+                let body = serde_json::to_vec(&serde_json::json!([{
+                    "id": "rev-1",
+                    "verb": "comment",
+                    "comments": [{"author": {"Agent": {"label": "orchestrator"}}, "text": "ok"}],
+                }]))
+                .expect("review bytes");
+                reviews.insert(("forge", "branch"), body.as_slice()).expect("insert review");
+            }
+            txn.commit().expect("commit reviews");
+        }
+        let cron = forge_primitives::cron::CronEntry {
+            id: forge_primitives::cron::CronId::from("cron-1"),
+            project_name: "forge".to_owned(),
+            kind: forge_primitives::cron::CronKind::Recurring("* * * * *".to_owned()),
+            prompt: "work".to_owned(),
+            description: None,
+            created_at: SystemTime::UNIX_EPOCH,
+            last_fire: None,
+            next_fire: SystemTime::UNIX_EPOCH + Duration::from_secs(3600),
+            team_role: Some("orchestrator".to_owned()),
+            wake: true,
+        };
+        crate::store::cron::upsert(&db, &cron).expect("plant the cron");
+        drop(db);
+
+        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("boot");
+        let crons = workspace.crons_for_project("forge");
+        assert_eq!(crons.len(), 1, "the cron loaded");
+        assert_eq!(
+            crons[0].team_role.as_deref(),
+            Some("orchestrator-legacy-1"),
+            "the durable load already read the migrated row",
+        );
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("the boot's own store");
+
+        let sessions = redb::TableDefinition::<(&str, &str, &str), &[u8]>::new("sessions");
+        let txn = db.database().begin_read().expect("read");
+        let table = txn.open_table(sessions).expect("sessions");
+        let seat = table.get(("Default", "forge", "orchestrator")).expect("get").expect("seat");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(seat.value()).expect("seat")["session_id"],
+            "id-seat",
+        );
+        let thread = table
+            .get(("Default", "forge", "orchestrator-legacy-1"))
+            .expect("get")
+            .expect("the thread re-keyed");
+        let thread = serde_json::from_slice::<serde_json::Value>(thread.value()).expect("thread");
+        assert_eq!(thread["session_id"], "id-thread");
+        assert_eq!(
+            thread["charter"], "a thread charter",
+            "charter rewritten: {}",
+            thread["charter"]
+        );
+        assert_eq!(thread["kick"], "kick off");
+        assert_eq!(thread["resume_kick"], "resume it");
+        drop(table);
+        let reviews = txn
+            .open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new("reviews"))
+            .expect("reviews");
+        let review = reviews.get(("forge", "branch")).expect("get").expect("review");
+        let review = serde_json::from_slice::<serde_json::Value>(review.value()).expect("review");
+        assert_eq!(
+            review[0]["comments"][0]["author"]["Agent"]["label"], "orchestrator-legacy-1",
+            "the review author followed the thread",
+        );
+        drop(reviews);
+        drop(txn);
+        drop(guard);
+        drop(workspace);
+    }
+
+    /// **A collision the migration cannot resolve aborts the boot**, and the
+    /// error names the backup the reader restores from.
+    #[test]
+    fn a_reserved_label_collision_aborts_the_boot_with_the_backup_path() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        write_orchestrator_threads_config(dir.path(), project.path());
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(app_support.join("stores")).expect("stores dir");
+        let db = crate::store::Db::open(&crate::store::path_for(&app_support, dir.path()))
+            .expect("open the scratch store");
+        crate::store::sessions::put_raw_for_test(
+            &db,
+            "Default",
+            "forge",
+            "lead",
+            br#"{"session_id":"id-seat"}"#,
+        )
+        .expect("plant the seat");
+        crate::store::sessions::put_raw_for_test(
+            &db,
+            "Default",
+            "forge",
+            "orchestrator",
+            br#"{"session_id":"id-thread"}"#,
+        )
+        .expect("plant the thread");
+        crate::store::sessions::put_raw_for_test(
+            &db,
+            "Default",
+            "forge",
+            "orchestrator-legacy-1",
+            br#"{"session_id":"id-occupied"}"#,
+        )
+        .expect("plant the occupied legacy label");
+        drop(db);
+
+        let error =
+            Workspace::new_for_test(dir.path().to_owned()).err().expect("the collision aborts");
+        match error {
+            WorkspaceError::ReservedLabelMigration { message, backup } => {
+                assert!(
+                    message.contains("orchestrator label collision: orchestrator-legacy-1"),
+                    "the error names the collision: {message}"
+                );
+                assert_eq!(
+                    backup,
+                    app_support.join("backups").join("orchestrator-threads").join("latest"),
+                    "the error names the pre-install backup",
+                );
+            }
+            other => panic!("unexpected boot error: {other}"),
+        }
+    }
+
     /// **A bare boot opens exactly the seats that were open.** A mid-turn
     /// orchestrator takes the restart note, a parked one is resumed with nothing, a
     /// closed one is left shut, and a project whose orchestrator never spawned has
