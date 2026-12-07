@@ -606,6 +606,17 @@ impl SessionTask {
                     // so a swap that ends them loses the message outright
                     // (#3190). They come before what the window held: they
                     // were accepted first.
+                    //
+                    // **A prompt the window re-held is the window's.** Its
+                    // carry may also have left a queue entry under the same
+                    // id; routing both would run the words twice and settle
+                    // one claim on two routes. The held copy is the one that
+                    // runs, so the queue's copy leaves first (#3225, I2).
+                    if let Some(closed) = &closed {
+                        let held: std::collections::HashSet<&str> =
+                            closed.held.iter().map(|prompt| prompt.uuid.as_str()).collect();
+                        lost_prompts.retain(|prompt| !held.contains(prompt.uuid.as_str()));
+                    }
                     self.redispatch_lost_queued(std::mem::take(&mut lost_prompts), &mut replayed);
                     if let (Some(workspace), Some(closed)) = (self.workspace.upgrade(), closed) {
                         self.deliver_held_prompts(&workspace, &key, closed.held);
@@ -5895,6 +5906,73 @@ mod tests {
             task.domain.lock().take_slack_claim("slack-1").is_none(),
             "no claim is left to settle a second time",
         );
+    }
+
+    /// **A prompt the window re-held after it was recorded for the carry is
+    /// routed once.** The queue entry and the held copy share an id; routing
+    /// both runs the words twice and settles one claim on two routes
+    /// (#3225, I2).
+    #[tokio::test]
+    async fn a_prompt_both_queued_and_reheld_is_routed_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "double-route");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+
+        // The carry recorded the entry and routed it; the route reached the
+        // task only after a window opened, so the gate held a copy with the
+        // same id.
+        task.record_queued_for_carry("dup-1", PromptSource::Slack, "a slack delivery", &[]);
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("double-route"),
+            vec![message.clone()],
+        );
+        let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
+        task.domain.lock().adopted_attempt = Some(attempt);
+        workspace
+            .hold_prompt(
+                &slot,
+                crate::handoff::HeldPrompt {
+                    text: "a slack delivery".to_owned(),
+                    attachments: Vec::new(),
+                    source: PromptSource::Slack,
+                    uuid: "dup-1".to_owned(),
+                    sender: None,
+                    slack_delivery: Some(crate::handoff::SlackHeldDelivery {
+                        project: "forge".to_owned(),
+                        team_role: Some("double-route".to_owned()),
+                        messages: claimed,
+                    }),
+                },
+            )
+            .then_some(())
+            .expect("the window holds the copy");
+
+        task.translate_event(connected_event("new-session-id", "/tmp/forge"));
+
+        let routes = workspace
+            .drain_test_dispatch_buffer()
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    Command::PromptUnder { uuid, .. } if uuid == "dup-1"
+                )
+            })
+            .count();
+        assert_eq!(routes, 1, "the prompt is routed once, not by both carriers");
+
+        task.translate_event(command_lifecycle_event("dup-1", "started"));
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("double-route"), vec![message]);
+        assert!(pending.is_empty(), "the one route settles the claim as delivered");
+        assert!(held.is_empty(), "and leaves nothing in flight");
     }
 
     /// **A routed prompt that never starts gives its claim back.** The
