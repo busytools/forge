@@ -380,7 +380,11 @@ impl Tool for Create {
                     "description": "Where the task starts. Defaults to pending, the board's \
                                     Backlog: work kept to look at later, not by itself an \
                                     assignment. The drive nudges the orchestrator about unowned ready \
-                                    work, so take ownership to set one aside.",
+                                    work, so take ownership to set one aside. A `waiting` start \
+                                    needs `verify: \"user\"`: that row parks on its look, and \
+                                    `tasks__approve` records it. Any other row started in \
+                                    `waiting` is refused: create it in `pending` with its \
+                                    `owner`, then state the wait with `tasks__wait`.",
                 },
                 "owner": {
                     "type": "string",
@@ -563,7 +567,14 @@ impl Tool for Update {
          gone moot: it needs `detail`, the reason the ask is withdrawn, which lands on the row, \
          and a cancel stating none - or only what the row already says - is refused. A `due` \
          and `default` ride a wait the row keeps: a move that takes the row off `waiting` \
-         refuses the pair rather than write a deadline the same move drops. Any \
+         refuses the pair rather than write a deadline the same move drops. A \
+         `verify: \"user\"` row reaches the look two ways: completing it, which parks the \
+         completion on the look, or a move into `waiting` on a row holding no wait, which \
+         mints the same park; a row that still holds its wait is revived with that wait, \
+         not returned to the look; `tasks__approve` records the user's look, quoted, and \
+         completes the row. A status-only move into `waiting` on a row holding no wait and \
+         without the gate is refused: a waiting row holds a wait, and the wait is stated by \
+         `tasks__wait`, never by the status alone. Any \
          other move off `waiting` drops the wait the row held - except a completion on a row \
          whose completion waits on the user: while it is waiting on something else the gate \
          would trade that wait for a look park, so the completion is refused by name; move it \
@@ -626,7 +637,13 @@ impl Tool for Update {
                                     is canceled by the orchestrator with the close's verdict, named \
                                     on the row. \
                                     Being committed is not the claim; the `evidence` this move \
-                                    states is.",
+                                    states is. Moving a row minted `verify: \"user\"` to \
+                                    `waiting` on a row holding no wait mints the look park \
+                                    `tasks__approve` records; a row that still holds its wait \
+                                    is revived with that wait, not returned to the look. A \
+                                    status-only move into `waiting` on a row holding no wait \
+                                    and without the gate is refused, because the wait is \
+                                    stated by `tasks__wait`, never by the status alone.",
                 },
                 "owner": {
                     "type": "string",
@@ -1394,8 +1411,11 @@ impl Tool for Wait {
          duration with a `default` - escalate, expire or reask - gives an ask on the person a \
          deadline whose NAMED default runs when it passes; the two arrive together, there is no \
          approve default, and every other wait refuses the pair. Acknowledge and snooze are the \
-         person's own acts on the board, never tools. \
-         A user wait is the at-convenience channel: a orchestrator who can continue but wants the \
+         person's own acts on the board, never tools. A look is not this door's: it is the \
+         verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
+         row into `waiting` while it holds no wait, and `tasks__approve` records the look \
+         and completes the row. \
+         A user wait is the at-convenience channel: an orchestrator who can continue but wants the \
          person's answer puts the ask on a board row rather than in prose, because prose is not \
          a surface. **Urgency picks the channel**: an ask needed now goes to the person \
          directly, and an ask that is not immediate is raised here - a row waiting on the \
@@ -1642,7 +1662,12 @@ impl Tool for Approve {
          and must not be empty: it lands in the row's detail and is the evidence the board \
          draws as orchestrator-attested. This door is for a look only - never a decision or a \
          question, which are the user's to answer - and only the project orchestrator may call it. \
-         A verification wait on a row with no `verify: \"user\"` gate of its own is a stale \
+         A `verify: \"user\"` row reaches the look by completing - the gate parks the \
+         completion on it - or by a move into `waiting` on a row holding no wait, which \
+         mints the same park; a row that still holds its wait is revived with that wait, \
+         not returned to the look; either way `tasks__approve` records the look and \
+         completes the row. A verification wait \
+         on a row with no `verify: \"user\"` gate of its own is a stale \
          park, not a look: never attest it, and clear it with a move off waiting, or a \
          withdraw only when the ask is moot. \
          The user's own approve, send-back and cancel doors stay; the user's reopen strikes \
@@ -2098,6 +2123,94 @@ mod tests {
             ),
             "the stale park's own door and its moot condition are pinned: {}",
             approve.description(),
+        );
+    }
+
+    /// The look's sequence is shipped text (#3260): a row minted
+    /// `verify: "user"` reaches the look either by completing (the gate
+    /// parks the completion on it) or by a move into `waiting` on a row
+    /// holding no wait (which mints the same park); a row that still
+    /// holds its wait is revived with that wait, not returned to the
+    /// look. The three doors say so plainly, and a status-only move into
+    /// `waiting` on a row holding no wait and without the gate is named
+    /// as refused.
+    #[test]
+    fn the_task_descriptions_name_the_look_sequence() {
+        let update = Update { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let approve = Approve { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        for (site, text, clauses) in [
+            (
+                "tasks__update",
+                update.description().to_owned(),
+                vec![
+                    "A `verify: \"user\"` row reaches the look two ways: completing it, which \
+                     parks the completion on the look, or a move into `waiting` on a row \
+                     holding no wait, which mints the same park; a row that still holds its \
+                     wait is revived with that wait, not returned to the look; \
+                     `tasks__approve` records the user's look, quoted, and completes the row",
+                    "A status-only move into `waiting` on a row holding no wait and without \
+                     the gate is refused: a waiting row holds a wait, and the wait is stated \
+                     by `tasks__wait`, never by the status alone",
+                ],
+            ),
+            (
+                "tasks__wait",
+                wait.description().to_owned(),
+                vec![
+                    "A look is not this door's: it is the verify gate's, minted by a \
+                     `verify: \"user\"` row's completion or by moving that row into `waiting` \
+                     while it holds no wait, and `tasks__approve` records the look and \
+                     completes the row",
+                ],
+            ),
+            (
+                "tasks__approve",
+                approve.description().to_owned(),
+                vec![
+                    "A `verify: \"user\"` row reaches the look by completing - the gate parks \
+                     the completion on it - or by a move into `waiting` on a row holding no \
+                     wait, which mints the same park; a row that still holds its wait is \
+                     revived with that wait, not returned to the look; either way \
+                     `tasks__approve` records the look and completes the row",
+                ],
+            ),
+        ] {
+            for clause in clauses {
+                assert!(
+                    text.contains(clause),
+                    "{site} does not name the look sequence ({clause}): {text}",
+                );
+            }
+        }
+        let update_status = update.input_schema()["properties"]["status"]["description"]
+            .as_str()
+            .expect("the status property carries a description")
+            .to_owned();
+        assert!(
+            update_status.contains(
+                "Moving a row minted `verify: \"user\"` to `waiting` on a row holding no wait \
+                 mints the look park `tasks__approve` records"
+            ) && update_status.contains(
+                "a row that still holds its wait is revived with that wait, not returned to \
+                 the look"
+            ) && update_status.contains(
+                "A status-only move into `waiting` on a row holding no wait and without the \
+                 gate is refused"
+            ),
+            "the update status property names the mint, its limit and the revive: \
+             {update_status}",
+        );
+        let create = Create { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
+        let create_status = create.input_schema()["properties"]["status"]["description"]
+            .as_str()
+            .expect("the status property carries a description")
+            .to_owned();
+        assert!(
+            create_status.contains("A `waiting` start needs `verify: \"user\"`")
+                && create_status.contains("create it in `pending` with its `owner`"),
+            "the create door says which row takes a waiting start and how the rest is \
+             reached: {create_status}",
         );
     }
 

@@ -245,6 +245,66 @@ export function dispatchFrames(
   let taskType: string | null = null;
   let outputFile: string | null = null;
 
+  /**
+   * A child call's own task frames, folded onto the call they name.
+   *
+   * **One reader for both spellings of the parent.** The CLI sends these
+   * frames for a backgrounded command unparented, and the server stamps the
+   * ones a subagent's command fires with the dispatch that owns the call
+   * (session_task's `attribute_dispatch`); read from either side, the call's
+   * status and ending must land on the same row.
+   *
+   * A `task_progress` tick draws no line of its own - the card carries the
+   * instance's usage - but it names the call and proves the task is running,
+   * which keeps a later ending placeable when the started frame was never
+   * seen.
+   */
+  const foldTask = (frame: Frame): void => {
+    const call = str(frame.tool_use_id);
+    const task = str(frame.task_id);
+    if (
+      (frame.subtype === 'task_started' || frame.subtype === 'task_progress') &&
+      call !== null &&
+      at.has(call)
+    ) {
+      if (task !== null) owners.set(task, call);
+      const held = tasks.get(call);
+      tasks.set(call, {
+        status: 'in_progress',
+        note: held?.note ?? null,
+        backgrounded: held?.backgrounded ?? frame.is_backgrounded === true,
+      });
+    } else if (
+      (frame.subtype === 'task_updated' || frame.subtype === 'task_notification') &&
+      task !== null
+    ) {
+      // The frame's own call id first, the roster's link second: a
+      // notification whose `task_started` was never seen still names the
+      // call it ends, and dropping it would leave that call running.
+      const owner = (call !== null && at.has(call) ? call : undefined) ?? owners.get(task);
+      if (owner !== undefined) {
+        const held = tasks.get(owner) ?? {
+          status: 'in_progress' as const,
+          note: null,
+          backgrounded: false,
+        };
+        const wire = str(frame.status) ?? str(obj(frame.patch)['status']);
+        const summary = str(frame.summary);
+        tasks.set(owner, {
+          status: taskStatus(wire) ?? held.status,
+          // The session fold's own status line: the description a stopped
+          // task's ending repeats is not news, so the word the ending
+          // carries is, and an unknown status gets no tone at all.
+          note:
+            frame.subtype === 'task_notification' && summary !== null
+              ? taskLine(summary, wire)
+              : held.note,
+          backgrounded: held.backgrounded,
+        });
+      }
+    }
+  };
+
   for (const raw of messages) {
     const frame = obj(raw) as Frame;
     const parent = str(frame.parent_tool_use_id);
@@ -289,6 +349,10 @@ export function dispatchFrames(
           });
         }
       }
+      // A command the instance backgrounded carries the dispatch's stamp:
+      // its task frames settle the child call here rather than falling
+      // through the parented walk, which reads message content alone.
+      foldTask(frame);
       continue;
     }
 
@@ -375,46 +439,7 @@ export function dispatchFrames(
     // A CHILD call's own task frames - the same bookkeeping the session's fold
     // keeps, so a backgrounded call the instance made draws as the work it is
     // rather than as the settled launch ack it was answered with.
-    if (frame.type === 'system') {
-      const call = str(frame.tool_use_id);
-      const task = str(frame.task_id);
-      if (frame.subtype === 'task_started' && call !== null && at.has(call)) {
-        if (task !== null) owners.set(task, call);
-        tasks.set(call, {
-          status: 'in_progress',
-          note: null,
-          backgrounded: frame.is_backgrounded === true,
-        });
-      } else if (
-        (frame.subtype === 'task_updated' || frame.subtype === 'task_notification') &&
-        task !== null
-      ) {
-        // The frame's own call id first, the roster's link second: a
-        // notification whose `task_started` was never seen still names the
-        // call it ends, and dropping it would leave that call running.
-        const owner = (call !== null && at.has(call) ? call : undefined) ?? owners.get(task);
-        if (owner !== undefined) {
-          const held = tasks.get(owner) ?? {
-            status: 'in_progress' as const,
-            note: null,
-            backgrounded: false,
-          };
-          const wire = str(frame.status) ?? str(obj(frame.patch)['status']);
-          const summary = str(frame.summary);
-          tasks.set(owner, {
-            status: taskStatus(wire) ?? held.status,
-            // The session fold's own status line: the description a stopped
-            // task's ending repeats is not news, so the word the ending
-            // carries is, and an unknown status gets no tone at all.
-            note:
-              frame.subtype === 'task_notification' && summary !== null
-                ? taskLine(summary, wire)
-                : held.note,
-            backgrounded: held.backgrounded,
-          });
-        }
-      }
-    }
+    if (frame.type === 'system') foldTask(frame);
   }
 
   // A block with no following call cannot anchor: the session's own marker

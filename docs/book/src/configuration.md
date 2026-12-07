@@ -769,16 +769,19 @@ the user token it needs is covered in [Slack setup](./slack-setup.md).
 | ------------------ | ------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workspace`        | string  | none    | Label for this workspace, distinct per entry. An org or project binds to it with `workspace = "<label>"`; the Slack tools then act in it with no argument from the caller.                                                    |
 | `token`            | string  | none    | User token, `xoxp-...`.                                                                                                                                                                                                     |
+| `app_token`        | string  | none    | App-level token, `xapp-...`, that opens this workspace's Socket Mode connection. With it, events arrive as they happen; without it the workspace is polling-only. It acts for the Slack app rather than the user, so it can read nothing: every read still uses `token`. Changing it takes effect after a forge restart. |
 | `poll_seconds`     | integer | `5`     | Sweep interval for this workspace's conversations, in seconds. Values below 5 are raised to 5 - the floor is a conservative margin, not an exact boundary: each pass's slice is the share scaled to the interval, rounded down and clamped to at least one call, and that arithmetic is what holds the rate inside the tier - and 0 is refused at load. Followed-thread replies ride the replies share on their own cycle - about twenty minutes at the measured 725-thread set, about thirty when a busy batch leaves the walk its floor - so a faster clock does not shorten that cycle. |
 | `dm_poll_seconds`  | integer | `150`   | Sweep interval for the DM class, in seconds. It covers every DM in the workspace rather than a list and runs on its own slower clock; each pass reads only within its share of the call allowance and resumes where it stopped, so a large inbox cycles across passes rather than costing one history call per DM per pass. Values below 10 are raised to 10, and 0 is refused at load: "slack workspace '<label>' sets dm_poll_seconds = 0; the fastest DM sweep is 10 s". |
 | `thread_idle_days` | integer | `14`    | Drop a followed thread with nothing new for this many days. A thread the user is in gets four times this window - a longer bound, not an exemption - and a thread that quiet is resolved in practice, whatever its parent's age. |
 | `stale_after_hours` | integer | `24`    | Mark a delivered block's header with its newest message's age once that message is at or past this age. Zero turns the mark off; nothing is dropped.                                                                        |
 
-`workspace` and `token` are mandatory once an entry is present. Three
+`workspace` and `token` are mandatory once an entry is present. Four
 mistakes fail the load rather than booting a connector that cannot work:
-an empty `workspace`, an empty `token`, and two entries sharing a
-`workspace` label. An unknown key inside an entry is rejected, so a
-near-miss fails loudly.
+an empty `workspace`, an empty `token`, an `app_token` set to an empty
+string - "slack workspace '<label>' has an empty app_token; remove the
+key for a polling-only workspace" - and two entries sharing a `workspace`
+label. An unknown key inside an entry is rejected, so a near-miss fails
+loudly.
 
 A workspace becomes a project's workspace only when a scope binds it:
 
@@ -1169,6 +1172,7 @@ client_token = "CxxxxxxxxxxxxxxxA"
 [[slack]]
 workspace = "acme"
 token = "xoxp-xxxxxxxxxxxx"
+app_token = "xapp-xxxxxxxxxxxx"
 poll_seconds = 5
 dm_poll_seconds = 150
 thread_idle_days = 14

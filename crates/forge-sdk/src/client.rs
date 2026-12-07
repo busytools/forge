@@ -49,9 +49,12 @@ pub type ClientEvents = mpsc::UnboundedReceiver<Result<Message, Error>>;
 
 /// Removes a `pending_controls` entry when the awaiting future is
 /// dropped without a response having been routed - the drop guard
-/// `send_control` parks in its future.
+/// `send_control` parks in its future - and records the id as abandoned,
+/// so an answer that arrives later is read as the abandoned read it is
+/// rather than as an unexpected response.
 struct PendingGuard {
     pending: PendingControls,
+    abandoned: crate::client::runtime::AbandonedControls,
     request_id: String,
     defused: bool,
 }
@@ -60,18 +63,28 @@ impl Drop for PendingGuard {
         if self.defused {
             return;
         }
+        // The abandoned record is written while the pending lock is still
+        // held on both paths: the reader takes the same lock first, so it
+        // can never observe the removal before the record and misread a
+        // late answer as unexpected.
         match self.pending.try_lock() {
             Ok(mut pending) => {
-                pending.remove(&self.request_id);
+                if pending.remove(&self.request_id).is_some() {
+                    crate::client::runtime::record_abandoned(&self.abandoned, &self.request_id);
+                }
             }
             // The mutex is momentarily held (the reader routing a
             // response); the removal must still land, so finish it on a
             // task once the holder releases.
             Err(_) if tokio::runtime::Handle::try_current().is_ok() => {
                 let pending = Arc::clone(&self.pending);
+                let abandoned = Arc::clone(&self.abandoned);
                 let request_id = self.request_id.clone();
                 tokio::spawn(async move {
-                    pending.lock().await.remove(&request_id);
+                    let mut pending = pending.lock().await;
+                    if pending.remove(&request_id).is_some() {
+                        crate::client::runtime::record_abandoned(&abandoned, &request_id);
+                    }
                 });
             }
             Err(_) => {
@@ -140,6 +153,9 @@ struct ClientInner {
     /// In-flight outbound `control_request`s waiting on responses.
     /// The reader task routes incoming `control_response`s here.
     pending_controls: PendingControls,
+    /// Ids whose waiter was dropped before an answer arrived; the reader
+    /// reads a late answer for one at debug instead of warning.
+    abandoned_controls: crate::client::runtime::AbandonedControls,
     /// Reader task handle. Awaited on [`Client::disconnect`].
     reader_task: Mutex<Option<JoinHandle<()>>>,
     /// Shutdown signal for the reader task. `take()`'d on the first
@@ -175,6 +191,9 @@ impl Client {
     ///
     /// Any [`Error`] variant; see field docs.
     pub async fn spawn(options: Options) -> Result<(Self, ClientEvents), Error> {
+        if let Some(name) = options.conflicting_mcp_server_name() {
+            return Err(Error::McpServerNameConflict { name: name.to_owned() });
+        }
         let mut sub = Subprocess::spawn(&options).await?;
         let writer = sub.clone_writer();
         // Capture the PID before the reader task consumes `sub`. It
@@ -206,29 +225,16 @@ impl Client {
         // the same field-inclusion rules:
         // `hooks` always present (null when empty), `excludeDynamicSections`
         // only when explicitly set.
-        let exclude_dynamic_sections = match &options.system_prompt {
-            Some(crate::options::SystemPromptKind::Preset {
-                exclude_dynamic_sections: Some(v),
-                ..
-            }) => Some(*v),
-            _ => None,
-        };
         let hooks_field = if hook_payload.as_object().is_some_and(serde_json::Map::is_empty) {
             serde_json::Value::Null
         } else {
             hook_payload
         };
-        let mut init_body = serde_json::Map::new();
-        init_body.insert("subtype".into(), serde_json::Value::String("initialize".into()));
-        init_body.insert("hooks".into(), hooks_field);
-        if let Some(flag) = exclude_dynamic_sections {
-            init_body.insert("excludeDynamicSections".into(), serde_json::Value::Bool(flag));
-        }
         let init_request_id = crate::request_id::next();
         let init_envelope = serde_json::json!({
             "type": "control_request",
             "request_id": init_request_id,
-            "request": serde_json::Value::Object(init_body),
+            "request": initialize_body(&options, hooks_field),
         });
         let mut init_line = serde_json::to_string(&init_envelope)
             .map_err(|e| Error::encode("initialize body", e))?;
@@ -391,6 +397,7 @@ impl Client {
         debug!("client init handshake complete");
 
         let pending_controls: PendingControls = Arc::new(Mutex::new(HashMap::new()));
+        let abandoned_controls: crate::client::runtime::AbandonedControls = Arc::default();
         let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
@@ -398,6 +405,7 @@ impl Client {
             sub,
             dispatch,
             pending_controls.clone(),
+            Arc::clone(&abandoned_controls),
             events_tx,
             pre_init_messages.into_iter().collect(),
             shutdown_rx,
@@ -410,6 +418,7 @@ impl Client {
             cached_init_data,
             session_id,
             pending_controls,
+            abandoned_controls,
             reader_task: Mutex::new(Some(reader_task)),
             shutdown_tx: Mutex::new(Some(shutdown_tx)),
             disconnect_requested: AtomicBool::new(false),
@@ -664,6 +673,7 @@ impl Client {
         }
         let mut guard = PendingGuard {
             pending: Arc::clone(&self.inner.pending_controls),
+            abandoned: Arc::clone(&self.inner.abandoned_controls),
             request_id: request_id.clone(),
             defused: false,
         };
@@ -684,6 +694,44 @@ impl Client {
         guard.defused = true;
         outcome
     }
+}
+
+/// The initialize control_request body.
+///
+/// In-process ("sdk") MCP servers are declared HERE, in `sdkMcpServers`
+/// (their names) and `sdkMcpServerConfigs` (an empty object per server) -
+/// the reference SDK's own contract, and the declaration an engine uses to
+/// dial an in-process server over the control channel at boot. They are
+/// kept out of `--mcp-config` on purpose: an engine handed the same
+/// server through both places registers two rows for it, and the
+/// duplicate rows shadow each other, so the boot dial can land on the
+/// pending one and the session runs with zero tools.
+fn initialize_body(options: &Options, hooks_field: serde_json::Value) -> serde_json::Value {
+    let exclude_dynamic_sections = match &options.system_prompt {
+        Some(crate::options::SystemPromptKind::Preset {
+            exclude_dynamic_sections: Some(v),
+            ..
+        }) => Some(*v),
+        _ => None,
+    };
+    let mut init_body = serde_json::Map::new();
+    init_body.insert("subtype".into(), serde_json::Value::String("initialize".into()));
+    init_body.insert("hooks".into(), hooks_field);
+    if let Some(flag) = exclude_dynamic_sections {
+        init_body.insert("excludeDynamicSections".into(), serde_json::Value::Bool(flag));
+    }
+    if !options.mcp_servers.is_empty() {
+        let mut names: Vec<&str> = Vec::with_capacity(options.mcp_servers.len());
+        let mut configs = serde_json::Map::new();
+        for (name, _) in &options.mcp_servers {
+            if configs.insert(name.clone(), serde_json::json!({})).is_none() {
+                names.push(name.as_str());
+            }
+        }
+        init_body.insert("sdkMcpServers".into(), serde_json::json!(names));
+        init_body.insert("sdkMcpServerConfigs".into(), serde_json::Value::Object(configs));
+    }
+    serde_json::Value::Object(init_body)
 }
 
 #[cfg(test)]
@@ -719,6 +767,10 @@ mod tests {
             client.inner.pending_controls.lock().await.is_empty(),
             "the dropped request's pending entry must be removed"
         );
+        assert!(
+            !client.inner.abandoned_controls.lock().is_empty(),
+            "the dropped waiter is remembered, so a late answer reads as abandoned"
+        );
         client.disconnect().await.expect("disconnect");
     }
 
@@ -731,8 +783,10 @@ mod tests {
         let (tx, _rx) = tokio::sync::oneshot::channel::<crate::client::runtime::ControlOutcome>();
         pending.lock().await.insert("req-1".to_owned(), tx);
 
+        let abandoned: crate::client::runtime::AbandonedControls = Arc::default();
         let guard = PendingGuard {
             pending: Arc::clone(&pending),
+            abandoned: Arc::clone(&abandoned),
             request_id: "req-1".to_owned(),
             defused: false,
         };
@@ -743,11 +797,87 @@ mod tests {
         drop(held);
 
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while !pending.lock().await.is_empty() {
+            loop {
+                // The removal and its abandoned record share one critical
+                // section, so both must be visible before the retry is done.
+                let drained = pending.lock().await.is_empty()
+                    && abandoned.lock().iter().any(|id| id == "req-1");
+                if drained {
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
         })
         .await
         .expect("removal retried after the lost race");
+    }
+
+    /// A dropped waiter is recorded whether or not the pending map was
+    /// contended at drop time; a request answered normally is not.
+    #[tokio::test]
+    async fn an_answered_request_is_not_recorded_as_abandoned() {
+        let abandoned: crate::client::runtime::AbandonedControls = Arc::default();
+        let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, _rx) = tokio::sync::oneshot::channel::<crate::client::runtime::ControlOutcome>();
+        pending.lock().await.insert("req-answered".to_owned(), tx);
+        let mut guard = PendingGuard {
+            pending: Arc::clone(&pending),
+            abandoned: Arc::clone(&abandoned),
+            request_id: "req-answered".to_owned(),
+            defused: false,
+        };
+        // The reader routed the answer: the guard is defused and the entry
+        // is gone, so the drop must not record an abandonment.
+        pending.lock().await.remove("req-answered");
+        guard.defused = true;
+        drop(guard);
+        assert!(abandoned.lock().is_empty(), "an answered request is not abandoned");
+    }
+
+    /// A spawn refuses a name declared both in-process and external before
+    /// touching the engine: one name is one registration.
+    #[tokio::test]
+    async fn a_name_declared_on_both_sides_refuses_the_spawn() {
+        let server = crate::mcp::McpServerBuilder::new("dup", "0.1.0").build();
+        let mut opts =
+            OptionsBuilder::new().binary(control_mock_binary()).mcp_server("dup", server).build();
+        opts.external_mcp_servers.insert(
+            "dup".to_owned(),
+            forge_primitives::McpServerConfig::Stdio {
+                command: "probe".to_owned(),
+                args: Vec::new(),
+                env: std::collections::HashMap::default(),
+            },
+        );
+        let error = Client::spawn(opts).await.expect_err("the conflict is refused");
+        assert!(
+            matches!(error, crate::Error::McpServerNameConflict { ref name } if name == "dup"),
+            "the spawn names the conflicting server: {error:?}"
+        );
+    }
+
+    /// The reference SDK declares in-process servers in the initialize
+    /// body; an engine without the declaration falls back to routing them
+    /// from configuration, which forge-sdk no longer sends for them.
+    #[test]
+    fn initialize_body_declares_in_process_servers() {
+        let forge = crate::mcp::McpServerBuilder::new("forge", "0.1.0").build();
+        let probe = crate::mcp::McpServerBuilder::new("probe", "0.2.0").build();
+        let options =
+            OptionsBuilder::new().mcp_server("forge", forge).mcp_server("probe", probe).build();
+        let body = super::initialize_body(&options, serde_json::Value::Null);
+        assert_eq!(body["sdkMcpServers"], serde_json::json!(["forge", "probe"]));
+        assert_eq!(body["sdkMcpServerConfigs"], serde_json::json!({"forge": {}, "probe": {}}));
+        assert_eq!(body["hooks"], serde_json::Value::Null);
+    }
+
+    /// A session with no in-process servers carries neither field: the
+    /// declaration is per-spawn, not a constant.
+    #[test]
+    fn initialize_body_omits_sdk_fields_without_in_process_servers() {
+        let options = OptionsBuilder::new().build();
+        let body = super::initialize_body(&options, serde_json::Value::Null);
+        assert!(body.get("sdkMcpServers").is_none());
+        assert!(body.get("sdkMcpServerConfigs").is_none());
     }
 }

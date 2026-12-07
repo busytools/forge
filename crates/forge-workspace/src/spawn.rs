@@ -974,6 +974,20 @@ fn starts_thread(message: &SlackMessage) -> bool {
 /// the block drops, since an id is never a name to print.
 fn member_line(message: &SlackMessage) -> String {
     let author = message.author.as_deref().or(message.user.as_deref()).unwrap_or("unknown");
+    // A delete and a reaction are notices about a message, not the message:
+    // both carry the message's `ts`, and neither may claim a thread clause
+    // or a reply instruction, because the thing it names is gone or was
+    // never the notice's own text.
+    if message.deleted {
+        return format!("{author}: {} [ts {} deleted]", message.text, message.ts);
+    }
+    if let Some(reaction) = &message.reaction {
+        let verb = if reaction.added { "added" } else { "removed" };
+        return format!(
+            "{author}: reaction :{}: {verb} [ts {} reaction]",
+            reaction.name, message.ts
+        );
+    }
     let mut out = format!("{author}: {} [ts {}", message.text, message.ts);
     // An edited message keeps its ts, so a correction must be marked or it
     // reads as a duplicate - and it goes before the thread clause, where
@@ -3818,6 +3832,8 @@ provider = "anthropic"
             latest_reply: None,
             edited: None,
             files: Vec::new(),
+            deleted: false,
+            reaction: None,
         }
     }
 
@@ -4125,6 +4141,7 @@ provider = "anthropic"
             forge_primitives::slack::SlackConfig {
                 workspace: "acme".to_owned(),
                 token: "xoxp-test".to_owned(),
+                app_token: None,
                 poll_seconds: 30,
                 dm_poll_seconds: 150,
                 thread_idle_days: 14,
@@ -4133,6 +4150,7 @@ provider = "anthropic"
             forge_primitives::slack::SlackConfig {
                 workspace: "live".to_owned(),
                 token: "xoxp-test".to_owned(),
+                app_token: None,
                 poll_seconds: 30,
                 dm_poll_seconds: 150,
                 thread_idle_days: 14,
@@ -6730,6 +6748,33 @@ heal_stable = "30s"
             "[Slack - workspace 'acme', U9] id D1 ts 100.000001\nU9: hello there [ts \
              100.000001 at root - reply with its ts as thread_ts to answer in a thread]",
             "the exact prose forge_server::envelope::detect_inbound keys on",
+        );
+    }
+
+    /// A delete and a reaction are notices about a message, not message
+    /// bodies: each names its `ts` and stops there. A thread clause on a
+    /// deleted message would invite a reply to something that is gone.
+    #[test]
+    fn slack_prose_marks_a_delete_and_a_reaction_without_message_clauses() {
+        let deleted =
+            SlackMessage { text: "deploy is done".to_owned(), deleted: true, ..slack_msg("") };
+        assert_eq!(
+            member_line(&deleted),
+            "U9: deploy is done [ts 100.000001 deleted]",
+            "a delete names the ts and the marker",
+        );
+        let reaction = SlackMessage {
+            text: String::new(),
+            reaction: Some(forge_primitives::slack::SlackReaction {
+                name: "white_check_mark".to_owned(),
+                added: true,
+            }),
+            ..slack_msg("")
+        };
+        assert_eq!(
+            member_line(&reaction),
+            "U9: reaction :white_check_mark: added [ts 100.000001 reaction]",
+            "a reaction names the shortcode and the message it landed on",
         );
     }
 

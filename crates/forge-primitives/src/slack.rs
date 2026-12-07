@@ -18,6 +18,12 @@ pub struct SlackConfig {
     pub workspace: String,
     /// User token, `xoxp-...`.
     pub token: String,
+    /// App-level token, `xapp-...`, that opens this workspace's Socket Mode
+    /// connection. Optional: an entry without one is polling-only. The token
+    /// acts for the app rather than the user, so it opens the socket but can
+    /// read nothing; every read still goes through `token`.
+    #[serde(default)]
+    pub app_token: Option<String>,
     /// Sweep interval for this workspace, in seconds.
     #[serde(default = "default_poll_seconds")]
     pub poll_seconds: u64,
@@ -113,6 +119,7 @@ impl std::fmt::Debug for SlackConfig {
         f.debug_struct("SlackConfig")
             .field("workspace", &self.workspace)
             .field("token", &"[redacted]")
+            .field("app_token", &self.app_token.as_ref().map(|_| "[redacted]"))
             .field("poll_seconds", &self.poll_seconds)
             .field("dm_poll_seconds", &self.dm_poll_seconds)
             .field("thread_idle_days", &self.thread_idle_days)
@@ -536,6 +543,24 @@ pub struct SlackMessage {
     /// Files shared on the message. A file-share with no text is a real
     /// message, and the ids are what `slack__attachment` fetches with.
     pub files: Vec<SlackFile>,
+    /// True on a notice the Events API reported deleted. `text` carries
+    /// whatever the delete event still knew of the message, which may be
+    /// nothing: polling cannot see a delete at all, so this marker exists
+    /// only on the push path.
+    pub deleted: bool,
+    /// Set on a reaction notice. The event names a reaction on a message,
+    /// not a message body: `ts` is the message it landed on and `text` is
+    /// empty.
+    pub reaction: Option<SlackReaction>,
+}
+
+/// One reaction an event reported on a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackReaction {
+    /// Slack's shortcode without colons, e.g. `white_check_mark`.
+    pub name: String,
+    /// Whether the reaction was added (`true`) or removed (`false`).
+    pub added: bool,
 }
 
 #[cfg(test)]
@@ -547,6 +572,7 @@ mod tests {
         let config = SlackConfig {
             workspace: "acme".to_owned(),
             token: "xoxp-supersecret".to_owned(),
+            app_token: Some("xapp-appsupersecret".to_owned()),
             poll_seconds: 30,
             dm_poll_seconds: 150,
             thread_idle_days: 14,
@@ -554,7 +580,18 @@ mod tests {
         };
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("supersecret"), "token leaked: {rendered}");
+        assert!(!rendered.contains("appsupersecret"), "app token leaked: {rendered}");
         assert!(rendered.contains("acme"), "the label stays readable: {rendered}");
+    }
+
+    /// An entry written before the push transport existed carries no
+    /// `app_token` key, and the field is the switch between polling-only
+    /// and Socket Mode: dropping it at decode would fail every old entry.
+    #[test]
+    fn an_entry_without_an_app_token_decodes_as_polling_only() {
+        let entry = r#"{"workspace":"acme","token":"xoxp-test"}"#;
+        let config: SlackConfig = serde_json::from_str(entry).expect("the old shape decodes");
+        assert_eq!(config.app_token, None, "no app token means polling only");
     }
 
     /// Records written before conversation names were captured carry no

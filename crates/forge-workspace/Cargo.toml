@@ -86,6 +86,9 @@ forge-primitives = { workspace = true, features = ["test-helpers"] }
 # stagger tests (#259) - without paused-time control they'd race the
 # real-time `KICK_DISPATCH_INTERVAL` sleep.
 tokio = { workspace = true, features = ["test-util"] }
+# The live Slack tests build TLS clients without the server's boot, which is
+# what installs the process-wide crypto provider in production.
+rustls = { workspace = true }
 tempfile = { workspace = true }
 # `tests/bench.rs` reads the fixture corpus' wavs and digests the manifest;
 # its cold/warm load test times the ASR weights through the runtime that

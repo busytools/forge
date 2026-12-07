@@ -182,6 +182,14 @@ pub(crate) enum MoveError {
     /// give: neither an ask nor a verification park, it would draw as a
     /// card with no door. Every park on the user is one or the other.
     BareUserWait,
+    /// A status-only move into `waiting` states no wait: the approve and
+    /// the answer both refuse a waiting row until one is stated, while an
+    /// edit or owner write lands and the owner states the wait with
+    /// `tasks__wait`. On a row bound `verify: user` and holding no wait
+    /// the move mints the look park instead, and one that still holds its
+    /// wait is revived with it; this refusal is the rows without the gate
+    /// and holding no wait moving into waiting.
+    DoorlessWait,
     /// A teaching's policy note could not be stored, so the answer was not
     /// recorded: a success that leaves the lesson on nothing is not one.
     /// The class rides it.
@@ -252,6 +260,27 @@ pub(crate) fn default_user_deadline(at: SystemTime) -> Deadline {
         default: DefaultIfIgnored::Escalate,
         ran_at: None,
         period_secs: Some(USER_WAIT_DEADLINE_SECS),
+    }
+}
+
+/// The look park a row bound `verify: user` lands: a completion's gate
+/// parks it, a move of that row into `waiting` mints it, a reopen
+/// re-arms it, and a row can be created on it. One shape for every door,
+/// so the park the approve expects cannot drift between them (#3260).
+pub(crate) fn look_park(at: SystemTime) -> Waiting {
+    Waiting {
+        kind: Some(WaitingKind::User),
+        detail: None,
+        on: None,
+        verification: true,
+        parked: false,
+        replan: false,
+        question: None,
+        due: Some(default_user_deadline(at)),
+        acknowledged_at: None,
+        snoozed: None,
+        expired_at: None,
+        since: Some(at),
     }
 }
 
@@ -703,6 +732,18 @@ impl std::fmt::Display for MoveError {
                 "a wait on the user states what they answer: pass `ask` with the kind and the \
                  question, or park a finished row on their look. A bare user wait has no door"
             ),
+            Self::DoorlessWait => write!(
+                f,
+                "a row in `waiting` holds a wait, and a status-only move states none: no \
+                 approve or answer accepts it until a wait is stated; an edit or owner write \
+                 lands, and its owner states the wait with `tasks__wait` - a dependency names \
+                 its row in `on`; a resource carries its kind and `detail`; the lead's answer \
+                 carries its `question`; an ask on the user carries `ask` and `question`. A \
+                 row minted `verify: \"user\"` and holding no wait needs no wait stated: a \
+                 move into `waiting` parks it on the user's look, and `tasks__approve` \
+                 records it; a row that still holds its wait is revived with it, not \
+                 returned to the look"
+            ),
             Self::PolicyWriteFailed(class) => write!(
                 f,
                 "the project's policy note for class \"{class}\" could not be stored, so the \
@@ -958,10 +999,15 @@ impl Workspace {
     /// a verify=user row, where a seat's completion is refused by name
     /// while the row waits: the gate would trade its wait for a look park
     /// and answer with the status unchanged (#2414). The user's own move
-    /// off waiting to completed keeps that path and parks on the look;
-    /// and completing a ROOT row closes it - the whole tree moves to the
-    /// archive, refused while any child is still open or while any row in
-    /// the tree is parked on the user (#2251).
+    /// off waiting to completed keeps that path and parks on the look. A
+    /// move INTO waiting that would hold no wait is not left so: a
+    /// verify=user row mints the look park the approve expects, and any
+    /// other move into waiting from another state is refused by name
+    /// (#3260); a row that already holds its wait is revived by the move,
+    /// not refused, and an edit of a pre-fix waiting row lands. Completing
+    /// a ROOT row closes it - the whole tree moves to the archive, refused
+    /// while any child is still open or while any row in the tree is
+    /// parked on the user (#2251).
     pub(crate) fn update_task(
         &self,
         project_name: &str,
@@ -1143,23 +1189,32 @@ impl Workspace {
                         tasks[index].waiting_on.as_ref(),
                     )));
                 }
-                next.waiting_on = Some(Waiting {
-                    kind: Some(WaitingKind::User),
-                    detail: None,
-                    on: None,
-                    verification: true,
-                    parked: false,
-                    replan: false,
-                    question: None,
-                    // A look carries a deadline too, and its default
-                    // escalates: a look is never approved by a timer.
-                    due: Some(default_user_deadline(at)),
-                    acknowledged_at: None,
-                    snoozed: None,
-                    expired_at: None,
-                    since: Some(at),
-                });
+                // A look carries a deadline too, and its default
+                // escalates: a look is never approved by a timer.
+                next.waiting_on = Some(look_park(at));
                 next.status = TaskStatus::Waiting;
+            }
+            // **A row in `waiting` holds a wait, and every wait has a
+            // door.** A status-only move into `waiting` states neither:
+            // no approve or answer accepts a waiting row whose wait is
+            // unstated, and the row sits unusable until its owner states
+            // one with `tasks__wait`. A row bound `verify: user` has one
+            // wait its state can mean - the look - so the move mints the
+            // same park a completion lands and the approve records; on
+            // any other row the move is refused by name (#3260).
+            //
+            // The refusal keys on the TRANSITION: a store written before
+            // the rule can already hold a `waiting` row with no wait (the
+            // old drag dropped it for every move, the old create accepted
+            // a waiting start), and edits or owner writes on that row must
+            // land so its owner can reach `tasks__wait`. The verify=user
+            // mint is every write's, repairing a pre-fix row in place.
+            if next.status == TaskStatus::Waiting && next.waiting_on.is_none() {
+                if bound_verify(&next) == Verify::User {
+                    next.waiting_on = Some(look_park(at));
+                } else if prior != TaskStatus::Waiting {
+                    return Err(MoveError::DoorlessWait);
+                }
             }
 
             let closing = next.parent.is_none() && next.status == TaskStatus::Completed;
@@ -1551,9 +1606,13 @@ impl Workspace {
     }
 
     /// The user moves a row's state directly - the drag across the board.
-    /// Any wait the row was holding drops with the move, and the verify
-    /// gate holds for the user's own drag too: a drag into `completed` on a
-    /// verify=user row lands in waiting for a look, not done.
+    /// A move to any state but `waiting` drops the wait the row was
+    /// holding; a drag into `waiting` states no wait, so the commit path
+    /// refuses it on a plain row, mints the look park on a `verify: user`
+    /// row holding no wait, and keeps the wait a row already holds - the
+    /// move revives it. The verify gate holds for the user's own drag
+    /// too: a drag into `completed` on a verify=user row lands in waiting
+    /// for a look, not done.
     pub(crate) fn user_move_task(
         &self,
         project_name: &str,
@@ -1561,7 +1620,12 @@ impl Workspace {
         to: TaskStatus,
     ) -> Result<Option<Task>, MoveError> {
         self.update_task(project_name, id, By::User, |task| {
-            task.waiting_on = None;
+            // A drag states no wait: a row already waiting keeps the wait
+            // it holds - a same-state drag is a re-order, never a wait's
+            // erasure.
+            if to != TaskStatus::Waiting {
+                task.waiting_on = None;
+            }
             task.status = to;
         })
     }
@@ -1641,20 +1705,7 @@ impl Workspace {
             }
             task.attested = None;
             task.verify = Some(Verify::User);
-            task.waiting_on = Some(Waiting {
-                kind: Some(WaitingKind::User),
-                detail: None,
-                on: None,
-                verification: true,
-                parked: false,
-                replan: false,
-                question: None,
-                due: Some(default_user_deadline(at)),
-                acknowledged_at: None,
-                snoozed: None,
-                expired_at: None,
-                since: Some(at),
-            });
+            task.waiting_on = Some(look_park(at));
             task.status = TaskStatus::Waiting;
             append_words(task, "Reopened by the user: the look is owed again.");
             Ok(())
@@ -3973,6 +4024,43 @@ mod tests {
         assert_eq!(ws.tasks_for_project("proj")[0].status, TaskStatus::Waiting);
     }
 
+    /// `look_park` is the one shape every look door mints (#3260
+    /// review): a completion's gate, a move into waiting, a reopen and a
+    /// row created on the look. The deadline is the standard look one -
+    /// escalate, never approve - and its start is the clock of the write
+    /// that parked it.
+    #[test]
+    fn look_park_is_the_one_look_shape() {
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let park = look_park(at);
+        assert_eq!(park.kind, Some(WaitingKind::User), "a wait on the person");
+        assert!(park.verification, "the look the gate owes");
+        assert!(!park.parked, "not the person's deferral");
+        assert!(!park.replan, "not the chase's");
+        assert_eq!(park.detail, None, "a look carries no words of its own");
+        assert_eq!(park.on, None);
+        assert_eq!(park.question, None);
+        assert_eq!(park.acknowledged_at, None);
+        assert_eq!(park.snoozed, None);
+        assert_eq!(park.expired_at, None);
+        assert_eq!(park.since, Some(at), "its start is the write's clock");
+        assert_eq!(
+            park.due,
+            Some(default_user_deadline(at)),
+            "the standard look deadline, one day out",
+        );
+        assert_eq!(
+            park.due.as_ref().map(|due| due.default),
+            Some(DefaultIfIgnored::Escalate),
+            "a look escalates, and is never approved by a timer",
+        );
+        assert_eq!(
+            park.due.map(|due| due.at),
+            Some(at + std::time::Duration::from_secs(USER_WAIT_DEADLINE_SECS)),
+            "the settle gets the wait's own day",
+        );
+    }
+
     /// The user drags a row across the board: the state moves, the wait the
     /// row was holding drops, and the move is stamped as the user's own.
     #[test]
@@ -4008,6 +4096,78 @@ mod tests {
         let last = history.last().expect("a last transition");
         assert_eq!((last.from, last.to), (Some(TaskStatus::Waiting), TaskStatus::InProgress));
         assert_eq!(last.by, By::User, "the drag is the user's own move");
+    }
+
+    /// A drag into `waiting` states no wait of its own (#3260): on a
+    /// verify=user row holding no wait it mints the look park, a row
+    /// already holding its wait keeps it, and on any other row it is
+    /// refused, because the approve and the answer both refuse a waiting
+    /// row until a wait is stated.
+    #[test]
+    fn a_user_drag_into_waiting_states_a_wait_or_is_refused() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-drag-waiting");
+        ws.push_task(Task { verify: Some(Verify::User), ..sample_task("t-look", "proj") });
+        ws.push_task(sample_task("t-plain", "proj"));
+        let mut held = sample_task("t-held", "proj");
+        held.status = TaskStatus::Waiting;
+        held.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: Some("the blocker lands first".to_owned()),
+            on: Some(TaskId::from("t-plain")),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.push_task(held);
+
+        let parked = ws
+            .user_move_task("proj", &TaskId::from("t-look"), TaskStatus::Waiting)
+            .expect("no refusal")
+            .expect("the row is there");
+        assert_eq!(parked.status, TaskStatus::Waiting, "the drag parks it");
+        assert!(
+            parked.waiting_on.as_ref().is_some_and(|wait| wait.verification),
+            "on the look its own gate owes: {parked:?}",
+        );
+
+        let plain_before = ws
+            .tasks_for_project("proj")
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-plain"))
+            .expect("the plain row is there");
+        let refused = ws
+            .user_move_task("proj", &TaskId::from("t-plain"), TaskStatus::Waiting)
+            .expect_err("a waiting row holds a wait");
+        assert_eq!(refused, MoveError::DoorlessWait, "the refusal names the state");
+        let stored = ws.tasks_for_project("proj");
+        let plain = stored
+            .iter()
+            .find(|task| task.id == TaskId::from("t-plain"))
+            .expect("the refused row is still there");
+        assert_eq!(
+            plain, &plain_before,
+            "the refused drag left the whole row alone - no field, no version bump",
+        );
+
+        // A same-lane drop is a re-order, never a wait's erasure: the row
+        // keeps the wait it was holding.
+        let kept = ws
+            .user_move_task("proj", &TaskId::from("t-held"), TaskStatus::Waiting)
+            .expect("no refusal")
+            .expect("the row is there");
+        assert_eq!(
+            kept.waiting_on.as_ref().and_then(|wait| wait.kind),
+            Some(WaitingKind::Dependency),
+            "the stated wait survives the same-state drag: {kept:?}",
+        );
     }
 
     /// The gate holds for the user's own drag too: completing a verify=user

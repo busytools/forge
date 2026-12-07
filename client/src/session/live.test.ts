@@ -98,6 +98,13 @@ async function stubServer(
   /** Every history read the client sent, which is what a walk above the page is. */
   const reads: Subscribe[] = [];
   const shown: (SessionSlot | null)[] = [];
+  /**
+   * Every message the page sent, in the order it landed: a seat subscribe's
+   * key, or a showing's seat. **The seam a switch's order is read at**: the
+   * shell's catch-up joins a seat's own ask only while that ask is out, which
+   * is this order and nothing else `client/src-tauri/src/bridge.rs` sees.
+   */
+  const trail: string[] = [];
   const held: { socket: import('ws').WebSocket; before: string }[] = [];
   const sockets = new Set<import('ws').WebSocket>();
   server.on('connection', (socket) => {
@@ -113,7 +120,17 @@ async function stubServer(
       const message = JSON.parse(text(data)) as Subscribe;
       if (message.kind === 'showing') {
         shown.push(message.seat ?? null);
+        if (message.seat !== null && message.seat !== undefined) {
+          trail.push(`showing ${subjectKey({ session: message.seat })}`);
+        }
         return;
+      }
+      if (
+        message.kind === 'subscribe' &&
+        typeof message.what === 'object' &&
+        message.what !== null
+      ) {
+        trail.push(`subscribe ${subjectKey(message.what as Subject)}`);
       }
       if (message.kind === 'unsubscribe') {
         gone.push(message);
@@ -205,6 +222,8 @@ async function stubServer(
     reads,
     /** The shown seat after every `showing` frame, in order. */
     shown,
+    /** Every seat subscribe and showing, in the order they landed. */
+    trail,
     /**
      * Drop every socket the client holds, as a laptop left open overnight
      * does: the client reconnects on its own, and nothing about it is asked.
@@ -808,6 +827,46 @@ describe('the session page over a socket', () => {
       seatSubscribe()?.answering,
       'the seat was subscribed under a weaker role than the page declares',
     ).toBe(true);
+  });
+
+  /**
+   * **A switch asks for its seat before it names it shown.**
+   *
+   * The shell's catch-up, owed when a switch draws a seat the page has to
+   * open itself, joins that ask instead of reading the seat a second time
+   * (`client/src-tauri/src/bridge.rs`, `State::page_asks`). The join needs
+   * the ask still outstanding when the `showing` lands, and this case pins
+   * the page's own half of that order: its session page asks for the seat
+   * before its router names the seat shown. **Both transports share this
+   * page, so both make the calls in this order; what this case does not
+   * prove is how the desktop delivers them** - the two IPC invokes cross in
+   * the order they are made, and that is the shell's own behaviour, not
+   * anything this file can see.
+   */
+  it('asks for a seat on a switch before it names it shown', async () => {
+    const W1: SessionSlot = { ...LEAD, label: 'w1' };
+    server = await stubServer(sessionFixture);
+    connection = connect(server.url);
+    const route = writable<Route>({ name: 'session', slot: LEAD });
+    app = mount(Routes, {
+      target: document.body,
+      props: { route, props: routerProps() },
+    });
+    await settle();
+
+    const key = subjectKey({ session: W1 });
+    route.set({ name: 'session', slot: W1 });
+    await until(
+      () =>
+        (server?.trail.includes(`subscribe ${key}`) ?? false) &&
+        server?.shown.at(-1)?.label === 'w1',
+      'the switch to ask for w1 and name it shown',
+    );
+    const asked = server?.trail.indexOf(`subscribe ${key}`) ?? -1;
+    const shown = server?.trail.indexOf(`showing ${key}`) ?? -1;
+    expect(asked, 'the switch never asked for w1').toBeGreaterThanOrEqual(0);
+    expect(shown, 'the switch never named w1 shown').toBeGreaterThanOrEqual(0);
+    expect(asked, 'the seat was named shown before the page asked for it').toBeLessThan(shown);
   });
 
   /**

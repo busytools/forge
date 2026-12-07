@@ -2386,10 +2386,28 @@ mod tests {
         // The pass captured its clock here.
         ws.set_test_wall_clock(Some(epoch(200)));
         // Another seat moves the row out and back in after that capture;
-        // its transitions are stamped with the real clock.
+        // its transitions are stamped with the real clock. A row entering
+        // `waiting` states the wait it holds, so the waypoint carries one
+        // the move back in drops.
         for status in [TaskStatus::Waiting, TaskStatus::InProgress] {
             ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
                 task.status = status;
+                if status == TaskStatus::Waiting {
+                    task.waiting_on = Some(Waiting {
+                        kind: Some(WaitingKind::Resource),
+                        detail: Some("another seat's waypoint".to_owned()),
+                        on: None,
+                        verification: false,
+                        parked: false,
+                        replan: false,
+                        question: None,
+                        due: None,
+                        acknowledged_at: None,
+                        snoozed: None,
+                        expired_at: None,
+                        since: Some(epoch(200)),
+                    });
+                }
             })
             .expect("no refusal")
             .expect("the row is there");
