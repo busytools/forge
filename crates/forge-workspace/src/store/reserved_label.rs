@@ -1371,8 +1371,17 @@ fn check_collisions(plan: &Plan, projects: &[ProjectIdentity]) -> anyhow::Result
             ));
         }
     }
-    let session_keys: BTreeMap<(String, String, String), &Change<(String, String, String)>> =
-        plan.sessions.iter().map(|change| (change.new_key.clone(), change)).collect();
+    // A session row renamed to the same legacy label is the paired row for
+    // the same seat (the pre-scan numbers the pair together), and the sweep
+    // merges the pair back onto it by design. Only a row that already
+    // carried the minted label before this migration is a thread the rename
+    // would overwrite.
+    let preexisting_session_keys: BTreeSet<(String, String, String)> = plan
+        .sessions
+        .iter()
+        .filter(|change| change.old_key.2 != sessions::ORCHESTRATOR_LABEL)
+        .map(|change| change.new_key.clone())
+        .collect();
     for change in
         plan.dynamic.iter().filter(|change| change.old_key.1 == sessions::ORCHESTRATOR_LABEL)
     {
@@ -1382,15 +1391,7 @@ fn check_collisions(plan: &Plan, projects: &[ProjectIdentity]) -> anyhow::Result
             continue;
         };
         let key = (identity.org.clone(), identity.name.clone(), change.new_key.1.clone());
-        let Some(collision) = session_keys.get(&key) else {
-            continue;
-        };
-        // A session row renamed to the same legacy label is the paired row
-        // for the same seat (the pre-scan numbers the pair together), and
-        // the sweep merges the pair back onto it by design. Only a row that
-        // already carried the minted label before this migration is a
-        // thread the rename would overwrite.
-        if collision.old_key.2 == sessions::ORCHESTRATOR_LABEL {
+        if !preexisting_session_keys.contains(&key) {
             continue;
         }
         return Err(anyhow!(
@@ -1398,9 +1399,9 @@ fn check_collisions(plan: &Plan, projects: &[ProjectIdentity]) -> anyhow::Result
             change.new_key.1,
             change.old_key.0,
             change.old_key.1,
-            collision.new_key.0,
-            collision.new_key.1,
-            collision.new_key.2,
+            key.0,
+            key.1,
+            key.2,
         ));
     }
     Ok(())
