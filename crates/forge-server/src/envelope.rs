@@ -6,14 +6,15 @@
 //! and `Slack` external sources, and forge's own `Voice` note. Nothing here
 //! renders or holds state.
 //!
-//! **Three of the parser's arms are replay-only.** The `Question` and
-//! `Reply` headers and the `Ask ... failed to deliver` header are what a
-//! transcript recorded before the peer surface collapsed to one verb
-//! holds, and resuming replays that history through this same parser -
-//! so those rows keep drawing as peer blocks rather than as raw bracket
-//! text. The two message headers resolve to the one kind that replaced
-//! them; the recorded failure keeps its own, which is still the failure
-//! kind today.
+//! **Four of the parser's arms are replay-only.** The `Question` and
+//! `Reply` headers, the `Ask ... failed to deliver` header and the
+//! `Worker '<label>' spawn failed` header are what a transcript recorded
+//! before the peer surface collapsed to one verb, and before the
+//! role rename, holds. Resuming replays that history through this same
+//! parser - so those rows keep drawing as peer blocks rather than as raw
+//! bracket text. The two message headers and the worker header resolve to
+//! the one kind that replaced them; the recorded failure keeps its own,
+//! which is still the failure kind today.
 
 /// One inbound peer block parsed from the user-turn text.
 ///
@@ -195,6 +196,21 @@ pub fn detect_inbound(text: &str) -> Option<PeerInboundKind> {
                 .unwrap_or_default();
             return Some(PeerInboundKind::DeliveryFailure { target, org, reason });
         }
+    }
+
+    // replay-only: the `Worker '<label>' spawn failed ...` header a transcript
+    // recorded before the role rename. Resuming replays that history through
+    // this same parser, and the row is the turn boundary `transcript.rs`
+    // reads - so it resolves to the one kind that replaced it. Reading old
+    // stored data is not a compatibility shim (rule 25; section 4 of the
+    // orchestrator+threads design's precedent).
+    if let Some(rest) = header.strip_prefix("Worker '") {
+        let (label, rest) = take_until(rest, "' spawn failed id=")?;
+        let (_id, reason) = take_until(rest, ": ")?;
+        return Some(PeerInboundKind::ThreadSpawnFailed {
+            label: label.to_owned(),
+            reason: reason.to_owned(),
+        });
     }
 
     if let Some(rest) = header.strip_prefix("Thread '") {
@@ -511,6 +527,25 @@ mod tests {
         }
     }
 
+    /// Replay-only: a transcript recorded before the role rename carries
+    /// the `Worker` header, and resuming replays that history through this
+    /// parser. Reading old stored data is not a compatibility shim (rule 25
+    /// and section 4 of the orchestrator+threads design's precedent): the
+    /// row still has to parse, or `transcript.rs` loses the turn boundary
+    /// the delivery row is.
+    #[test]
+    fn detect_worker_spawn_failed_inbound() {
+        let text = "[Worker 'planner' spawn failed id=w-7f3a: spawned with --worktree but git CLI not found]\n\n";
+        let kind = detect_inbound(text).expect("worker spawn failed");
+        match kind {
+            PeerInboundKind::ThreadSpawnFailed { label, reason } => {
+                assert_eq!(label, "planner");
+                assert!(reason.contains("git CLI not found"), "reason text: {reason}");
+            }
+            other => panic!("expected ThreadSpawnFailed, got {other:?}"),
+        }
+    }
+
     /// Every real header shape, because the id keys the messaging
     /// group's collapse level. `DeliveryFailure` and
     /// `ThreadSpawnFailed` terminate the id with `:` rather than a
@@ -534,6 +569,8 @@ mod tests {
             // A failure header names no send id, so it keys positionally.
             ("[Message to agent 'x' (org 'forge') failed to deliver: gone]", None),
             ("[Thread 'runner' spawn failed id=w-5: boom]", Some("w-5")),
+            // replay-only: the header recorded before the role rename.
+            ("[Worker 'runner' spawn failed id=w-5: boom]", Some("w-5")),
             // The label is caller-supplied and precedes the id, so the
             // `id=` anchor has to be the space-prefixed one or a label
             // containing `id=` wins the match.
