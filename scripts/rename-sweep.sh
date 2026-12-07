@@ -7,13 +7,16 @@
 # generic senses in 03 section 2 plus the exceptions in 04 section 6, which a
 # regex cannot decide.
 #
-# **The gate proves it can fail.** Before the greps run, a planted-word
-# control builds a throwaway repository, runs a copy of this script there and
-# requires exit 0 on a clean tree, then plants an old seat word in a tracked
-# file and requires a nonzero exit. The control is the negative this gate
-# needs: a broken pattern that matches nothing reads exactly like a clean
-# tree. `RENAME_SWEEP_CONTROL=0` skips it for a debugging run only; the gate
-# itself sets that variable for the child copy.
+# **The gate proves it can fail.** Before the greps run, a control builds a
+# throwaway repository and runs a copy of this script there. It requires exit
+# 0 on a clean tree; then plants one old word per hard check in a tracked
+# file, requiring a nonzero exit that NAMES the check the plant exists for;
+# then forces a git grep error through a PATH shim and requires the named
+# broken-reader failure; then runs a copy outside any work tree and requires
+# the refusal. The control is the negative this gate needs: a broken pattern
+# that matches nothing, a swallowed reader error and a missing work tree all
+# read exactly like a clean tree. `RENAME_SWEEP_CONTROL=0` skips it for a
+# debugging run only; the gate itself sets that variable for the child copy.
 #
 # Exclusions encoded here, each an 04 section 6 row:
 # - the script itself, whose own patterns and prose name the old words
