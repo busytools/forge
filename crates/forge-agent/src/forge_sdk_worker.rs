@@ -6214,6 +6214,42 @@ mod tests_reader_terminal {
         );
     }
 
+    /// A re-add that reports nothing added is a failed arm of its own: the
+    /// heal says so and names the recovery step.
+    #[tokio::test]
+    async fn the_heal_records_a_re_add_that_added_nothing() {
+        let events = heal_events_with(
+            r#"{"mcpServers":[{"name":"forge","status":"connected","tools":[{"name":"tool"}]}]}"#,
+            r#"{"added":[],"removed":[],"errors":{}}"#,
+        )
+        .await;
+        let record = events
+            .iter()
+            .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_not_added"))
+            .unwrap_or_else(|| panic!("the empty re-add is recorded: {events:?}"));
+        assert_eq!(record.field("outcome"), Some("failed"));
+        assert!(
+            record.field("message").is_some_and(|message| message.contains("still missing")),
+            "the record carries its recovery step: {record:?}"
+        );
+    }
+
+    /// A status answer the typed response cannot parse is the unverified
+    /// arm, not a silent success.
+    #[tokio::test]
+    async fn the_heal_records_a_status_the_response_cannot_parse() {
+        let events = heal_events(r#"{"mcpServers":"not-a-list"}"#).await;
+        let record = events
+            .iter()
+            .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_unverified"))
+            .unwrap_or_else(|| panic!("the unparseable status is recorded: {events:?}"));
+        assert_eq!(record.field("outcome"), Some("failed"));
+        assert!(
+            record.field("message").is_some_and(|message| message.contains("unverified")),
+            "the record says the surface is unverified: {record:?}"
+        );
+    }
+
     /// An engine-controlled error sentence rides the heal record only
     /// bounded, like the sibling status record's.
     #[tokio::test]
