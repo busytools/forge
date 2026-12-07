@@ -189,7 +189,7 @@ pub(crate) enum MoveError {
     /// `tasks__wait`. On a row bound `verify: user` and holding no wait
     /// the move mints the look park instead, and one that still holds its
     /// wait is revived with it; this refusal is the rows without the gate
-    /// moving into waiting.
+    /// and holding no wait moving into waiting.
     DoorlessWait,
     /// A teaching's policy note could not be stored, so the answer was not
     /// recorded: a success that leaves the lesson on nothing is not one.
