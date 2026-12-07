@@ -109,8 +109,9 @@ pub struct ReservedLabelOutcome {
     pub other_rows_rewritten: usize,
     /// The `orchestrator`-labelled thread rows moved to a legacy label.
     pub renamed: Vec<SeatRename>,
-    /// Rows that would not decode. They are logged, left as they are, and
-    /// exempt from the postcondition.
+    /// Rows that would not decode. They are logged and exempt from the
+    /// postcondition; one already sitting on the project seat's future key
+    /// is re-keyed to its legacy label rather than overwritten.
     pub skipped: usize,
 }
 
@@ -591,8 +592,10 @@ fn review_names_seat(bytes: &[u8], label: &str) -> bool {
     walk(&value, label)
 }
 
-/// One row the plan will rewrite: its old key, its new key, and the bytes
-/// to store under it. `None` bytes mean the row is skipped (undecodable).
+/// One row the plan read: its old key, its new key, and the bytes to store
+/// under it. `changed` is false for a row that only needed reading - a
+/// session row keeps its place in the plan so the collision checks see every
+/// key, and apply writes only the changed ones.
 struct Change<K> {
     old_key: K,
     new_key: K,
@@ -1895,6 +1898,104 @@ fn check_postcondition(txn: &redb::WriteTransaction, plan: &Plan) -> anyhow::Res
             if review_names_old_seat(&body) {
                 let (project, branch) = key.value();
                 failures.push(format!("{name}:{project}/{branch}"));
+            }
+        }
+    }
+
+    // The durable families, read back as a fact about the store: a cron,
+    // Gotify or Slack row whose `team_role` still names the project seat
+    // would fire onto the orchestrator, deliver into its chat, or never be
+    // removed by the renamed thread's own teardown. The chase subject is
+    // the same statement for the ledger, in both its key and its body.
+    if !plan.unreadable.contains("crons") {
+        let table = txn.open_table(CRONS)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
+                continue;
+            };
+            if body.get("team_role").and_then(Value::as_str)
+                == Some(sessions::ORCHESTRATOR_LABEL)
+            {
+                failures.push(format!("crons:{}", key.value()));
+            }
+        }
+    }
+    if !plan.unreadable.contains("subscriptions") {
+        let table = txn.open_table(GOTIFY_SUBS)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
+                continue;
+            };
+            if body.get("team_role").and_then(Value::as_str)
+                == Some(sessions::ORCHESTRATOR_LABEL)
+            {
+                failures.push(format!("subscriptions:{}", uuid::Uuid::from_bytes(key.value())));
+            }
+        }
+    }
+    if !plan.unreadable.contains("slack_subscriptions") {
+        let table = txn.open_table(SLACK_SUBS)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
+                continue;
+            };
+            if body.get("team_role").and_then(Value::as_str)
+                == Some(sessions::ORCHESTRATOR_LABEL)
+            {
+                failures.push(format!(
+                    "slack_subscriptions:{}",
+                    uuid::Uuid::from_bytes(key.value())
+                ));
+            }
+        }
+    }
+    if !plan.unreadable.contains("slack_threads") {
+        let table = txn.open_table(SLACK_THREADS)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Ok(body) = serde_json::from_str::<Value>(value.value()) else {
+                continue;
+            };
+            let residual = slack_thread_owners(&body).iter().any(|owner| {
+                owner.get("team_role").and_then(Value::as_str)
+                    == Some(sessions::ORCHESTRATOR_LABEL)
+            });
+            if residual {
+                failures.push(format!("slack_threads:{}", key.value()));
+            }
+        }
+    }
+    if !plan.unreadable.contains("slack_own_post_owners") {
+        let table = txn.open_table(SLACK_OWN_POST_OWNERS)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
+                continue;
+            };
+            if body.get("team_role").and_then(Value::as_str)
+                == Some(sessions::ORCHESTRATOR_LABEL)
+            {
+                failures.push(format!("slack_own_post_owners:{}", key.value()));
+            }
+        }
+    }
+    if !plan.unreadable.contains("task_chases") {
+        let table = txn.open_table(TASK_CHASES)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let key_subject = chase_subject(key.value());
+            let body_subject = serde_json::from_slice::<Value>(value.value())
+                .ok()
+                .and_then(|body| {
+                    body.get("subject").and_then(Value::as_str).map(str::to_owned)
+                });
+            if key_subject == Some(sessions::ORCHESTRATOR_LABEL)
+                || body_subject.as_deref() == Some(sessions::ORCHESTRATOR_LABEL)
+            {
+                failures.push(format!("task_chases:{}", key.value()));
             }
         }
     }
