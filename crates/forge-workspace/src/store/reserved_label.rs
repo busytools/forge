@@ -2737,8 +2737,14 @@ mod tests {
         let seat = read_session(&db, "Busytools", "forge", "orchestrator").expect("re-keyed seat");
         assert_eq!(seat["session_id"], "s-seat", "the occupant survives the re-key");
         let charter = seat["charter"].as_str().expect("charter");
-        assert!(!charter.contains("Lead the project"), "charter rewritten: {charter}");
-        assert!(charter.contains("orchestrator"), "charter names the orchestrator: {charter}");
+        assert!(
+            charter.contains("Threads report to the orchestrator"),
+            "the seat noun in the charter is rewritten: {charter}"
+        );
+        assert!(
+            charter.contains("Lead the project"),
+            "the imperative keeps its verb (03 section 2): {charter}"
+        );
         assert!(
             session_labels(&db).iter().filter(|(_, _, label)| label == "orchestrator").count() == 1,
             "exactly one project-seat row",
