@@ -1605,8 +1605,9 @@ impl Workspace {
     /// The user moves a row's state directly - the drag across the board.
     /// A move to any state but `waiting` drops the wait the row was
     /// holding; a drag into `waiting` states no wait, so the commit path
-    /// refuses it on a plain row and mints the look park on a
-    /// `verify: user` row. The verify gate holds for the user's own drag
+    /// refuses it on a plain row, mints the look park on a `verify: user`
+    /// row holding no wait, and keeps the wait a row already holds - the
+    /// move revives it. The verify gate holds for the user's own drag
     /// too: a drag into `completed` on a verify=user row lands in waiting
     /// for a look, not done.
     pub(crate) fn user_move_task(
@@ -4074,9 +4075,10 @@ mod tests {
     }
 
     /// A drag into `waiting` states no wait of its own (#3260): on a
-    /// verify=user row holding no wait it mints the look park, and on any
-    /// other row it is refused, because the approve and the answer both
-    /// refuse a waiting row until a wait is stated.
+    /// verify=user row holding no wait it mints the look park, a row
+    /// already holding its wait keeps it, and on any other row it is
+    /// refused, because the approve and the answer both refuse a waiting
+    /// row until a wait is stated.
     #[test]
     fn a_user_drag_into_waiting_states_a_wait_or_is_refused() {
         let dir = tempdir().expect("tempdir");

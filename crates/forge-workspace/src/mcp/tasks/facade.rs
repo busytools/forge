@@ -636,10 +636,10 @@ impl TasksFacade for ProdTasksFacade {
             }
         }
         // **A row in `waiting` holds a wait, and every wait has a door.**
-        // A create states no wait: on a row minted verify=user the waiting
-        // start is the look the gate owes, so it mints the same park a
-        // completion lands; on any other row it is refused by name, since
-        // no door accepts a waiting row whose wait is unstated (#3260).
+        // A create states no wait, and a fresh row holds none to revive:
+        // on a row minted verify=user the waiting start is the look the
+        // gate owes, so it mints the same park a completion lands; on any
+        // other row it is refused by name (#3260).
         if task.status == TaskStatus::Waiting && task.waiting_on.is_none() {
             if task.verify == Some(Verify::User) {
                 task.waiting_on = Some(crate::tasks::look_park(now));
