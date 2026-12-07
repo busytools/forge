@@ -833,10 +833,8 @@ mod tests {
     #[tokio::test]
     async fn a_name_declared_on_both_sides_refuses_the_spawn() {
         let server = crate::mcp::McpServerBuilder::new("dup", "0.1.0").build();
-        let mut opts = OptionsBuilder::new()
-            .binary(control_mock_binary())
-            .mcp_server("dup", server)
-            .build();
+        let mut opts =
+            OptionsBuilder::new().binary(control_mock_binary()).mcp_server("dup", server).build();
         opts.external_mcp_servers.insert(
             "dup".to_owned(),
             forge_primitives::McpServerConfig::Stdio {

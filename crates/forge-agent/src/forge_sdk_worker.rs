@@ -2819,7 +2819,10 @@ mod tests {
         let status = McpStatusResponse { mcp_servers: vec![row] };
         let problems = super::surface_problems(&status, &["forge".to_owned()]);
         assert_eq!(problems.len(), 1);
-        assert!(problems[0].starts_with("forge: failed (xxx"), "the sentence is kept: {problems:?}");
+        assert!(
+            problems[0].starts_with("forge: failed (xxx"),
+            "the sentence is kept: {problems:?}"
+        );
         assert!(problems[0].contains("...)"), "the sentence is bounded: {problems:?}");
         assert!(
             problems[0].chars().count() < 230,
@@ -2884,8 +2887,7 @@ mod tests {
         };
         assert_eq!(
             super::surface_problems(&status, &["forge".to_owned()]),
-            vec!["forge: 2 duplicate rows (connected (tools=2); connected (tools=1))"
-                .to_owned()],
+            vec!["forge: 2 duplicate rows (connected (tools=2); connected (tools=1))".to_owned()],
             "two live copies disagree about the surface they serve"
         );
     }
@@ -6027,11 +6029,8 @@ mod tests_reader_terminal {
     /// The control-request mock: the fixture that answers typed
     /// `control_request`s, including `mcp_set_servers` and `mcp_status`.
     fn control_mock_binary() -> String {
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../forge-sdk/tests/fixtures/mock_claude_control.sh"
-        )
-        .to_owned()
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../forge-sdk/tests/fixtures/mock_claude_control.sh")
+            .to_owned()
     }
 
     /// Run the sdk MCP heal against the control mock with the given
@@ -6087,19 +6086,14 @@ mod tests_reader_terminal {
 
     #[tokio::test]
     async fn the_heal_warns_when_mcp_status_shows_the_server_pending() {
-        let events = heal_events(
-            r#"{"mcpServers":[{"name":"forge","status":"pending"}]}"#,
-        )
-        .await;
+        let events = heal_events(r#"{"mcpServers":[{"name":"forge","status":"pending"}]}"#).await;
         let warning = events
             .iter()
             .find(|event| event.field("event_name") == Some("sdk_mcp_tool_heal_unverified"))
             .unwrap_or_else(|| panic!("a pending row must warn: {events:?}"));
         assert_eq!(warning.field("outcome"), Some("failed"));
         assert!(
-            warning
-                .field("message")
-                .is_some_and(|message| message.contains("NOT restored")),
+            warning.field("message").is_some_and(|message| message.contains("NOT restored")),
             "the warning says the surface was not restored: {warning:?}"
         );
         assert!(
