@@ -1190,13 +1190,21 @@ fn connection_status_word(status: forge_primitives::McpServerConnectionStatus) -
     }
 }
 
-/// One status row's state, as the heal's record spells it.
+/// One status row's state, as the heal's record spells it. A row that is
+/// not connected carries its own sentence when it has one, so a failed copy
+/// among duplicates loses nothing the single-row path keeps.
 fn status_fragment(row: &forge_primitives::McpServerStatus) -> String {
     match row.status {
         forge_primitives::McpServerConnectionStatus::Connected => {
             format!("connected (tools={})", row.tools.as_ref().map_or(0, Vec::len))
         }
-        other => connection_status_word(other).to_owned(),
+        other => {
+            let word = connection_status_word(other);
+            match row.error.as_deref().filter(|error| !error.is_empty()) {
+                Some(error) => format!("{word} ({})", error_excerpt(error)),
+                None => word.to_owned(),
+            }
+        }
     }
 }
 
@@ -2882,6 +2890,29 @@ mod tests {
             super::surface_problems(&status, &["forge".to_owned()]),
             vec!["forge: 2 duplicate rows (pending; connected (tools=2))".to_owned()],
             "row order must not decide whether a duplicate is reported"
+        );
+    }
+
+    /// A failed copy among duplicates keeps its own sentence, as the
+    /// single-row path does.
+    #[test]
+    fn a_duplicate_failed_row_carries_its_error() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let mut failed = status_row("forge", McpServerConnectionStatus::Failed, 0);
+        failed.error = Some("HTTP 401 Unauthorized".to_owned());
+        let status = McpStatusResponse {
+            mcp_servers: vec![
+                failed,
+                status_row("forge", McpServerConnectionStatus::Connected, 2),
+            ],
+        };
+        assert_eq!(
+            super::surface_problems(&status, &["forge".to_owned()]),
+            vec![
+                "forge: 2 duplicate rows (failed (HTTP 401 Unauthorized); connected (tools=2))"
+                    .to_owned()
+            ],
+            "the failed copy's sentence is not lost"
         );
     }
 
