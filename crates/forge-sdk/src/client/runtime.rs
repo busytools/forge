@@ -377,9 +377,10 @@ fn control_request_id(line: &str) -> Option<String> {
 
 async fn close_subprocess(subprocess: &mut Subprocess) {
     if let Err(e) = subprocess.close().await {
-        // warn, not debug: `sdk.reader` is not raised to debug by the
-        // default directives or any diagnostics preset, so a debug event
-        // here is dropped at the filter on every shipped configuration.
+        // warn, not debug: a failed close is forge's own problem (a child
+        // that outlives its reader), which is the level's meaning; the
+        // reader target's default debug is for the cancel/abandoned
+        // bookkeeping, not this.
         tracing::warn!(
             target: crate::logging::targets::SDK_READER,
             error = %e,

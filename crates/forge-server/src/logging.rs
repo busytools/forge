@@ -146,6 +146,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     app.input=debug,\
     app.lifecycle=debug,\
     bridge.lifecycle=debug,\
+    sdk.reader=debug,\
     agent.env_git=debug,\
     forge_agent::env::config_watch=debug,\
     forge_server=debug,\
@@ -488,6 +489,17 @@ mod tests {
         // regresses the always-on debug coverage we ship for triage.
         assert!(DEFAULT_LOG_DIRECTIVES.contains("app.input=debug"));
         assert!(DEFAULT_LOG_DIRECTIVES.contains("bridge.lifecycle=debug"));
+        // `sdk.reader` carries the control reader's own bookkeeping - a
+        // cancelled dispatch and, since round 1's demotion off WARN, an
+        // answer for an abandoned request. They are `debug` and land
+        // nowhere without the directive, which is how the record stayed
+        // unreadable despite existing.
+        let reader_target = "sdk.reader=debug";
+        assert!(
+            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == reader_target),
+            "the reader's cancelled and abandoned control records stay readable \
+             ({reader_target}): {DEFAULT_LOG_DIRECTIVES}",
+        );
         // `agent.env_git` is the target whose records were demoted out of
         // WARN; dropping it from this set would silence the git probe miss
         // entirely, which is the state the levels moved away from.
