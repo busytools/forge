@@ -3837,6 +3837,39 @@ mod prod_facade_tests {
         assert_eq!(wait.on, Some(TaskId::from("blocker")), "on the blocker it named");
     }
 
+    /// The verify=user mint is every write's (#3260 review): a pre-fix
+    /// store can hold a gated row `waiting` with no wait, and an ordinary
+    /// edit repairs it in place - the look park lands and the approve
+    /// accepts it.
+    #[test]
+    fn an_edit_repairs_a_pre_fix_gated_row_with_the_look_park() {
+        let (ws, facade, lead, _worker) = fixture();
+        let mut broken = seeded_task("gated", "a pre-fix gated waiting row");
+        broken.status = TaskStatus::Waiting;
+        broken.waiting_on = None;
+        broken.verify = Some(Verify::User);
+        ws.seed_test_task(broken);
+
+        let edited = facade
+            .update_task(
+                &lead,
+                &TaskId::from("gated"),
+                TaskPatch {
+                    detail: Some("the edit repairs it".to_owned()),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("an edit on a pre-fix gated row lands");
+        assert_eq!(edited.detail.as_deref(), Some("the edit repairs it"));
+        let wait = edited.waiting_on.as_ref().expect("the mint repaired the row");
+        assert!(wait.verification, "with the look the gate owes: {edited:?}");
+
+        let approved = facade
+            .attest_task(&lead, &TaskId::from("gated"), "looked and right", edited.version)
+            .expect("the look the edit minted is the one the approve records");
+        assert_eq!(approved.status, TaskStatus::Completed, "the approval completes it");
+    }
+
     /// A row started in `waiting` obeys the same rule: with the gate it
     /// parks on the look, and without it the create is refused rather
     /// than minting a doorless row.
