@@ -21,9 +21,31 @@ use forge_primitives::{
 use crate::SessionSlot;
 use crate::protocol::{Command, NoticeSeverity, SessionUpdate};
 use crate::skills_assets::{
-    FORGE_ANCHOR, FORGE_BOARD_SWEEP, FORGE_BUILD, FORGE_CUT_BRIEF, FORGE_INCIDENT_TRIAGE,
-    FORGE_LAND, FORGE_ORCHESTRATE, FORGE_PEER_HANDOFF, FORGE_PLAN_AUDIT, FORGE_REVIEW,
-    FORGE_ROUTER, FORGE_SPEC, FORGE_THREAD, FORGE_THREAD_LIFECYCLE,
+    FORGE_ACCESSIBILITY, FORGE_ANCHOR, FORGE_API_REVIEW, FORGE_ARCHITECTURE_REVIEW,
+    FORGE_AUTHENTICATION_PATTERNS, FORGE_BANNER, FORGE_BLAST_RADIUS, FORGE_BOARD_SWEEP,
+    FORGE_BRAINSTORMING, FORGE_BRAND, FORGE_BUG_REVIEW, FORGE_BUILD, FORGE_CODE_REFINEMENT,
+    FORGE_CONTENT_SANITIZATION, FORGE_CUT_BRIEF, FORGE_DAMAGE_CONTROL, FORGE_DATAVIZ,
+    FORGE_DECISION_JOURNAL, FORGE_DESIGN_DIRECTION, FORGE_DESIGN_REVIEW, FORGE_DESIGN_SYSTEM,
+    FORGE_DISPATCHING_PARALLEL_AGENTS, FORGE_DOCUMENT_CONVERSION, FORGE_DRAWING_FIRST,
+    FORGE_ERROR_PATTERNS, FORGE_ESCALATION_GOVERNANCE, FORGE_EVALUATION_FRAMEWORK,
+    FORGE_EXECUTING_PLANS, FORGE_FINISHING_A_DEVELOPMENT_BRANCH, FORGE_FRICTION_DETECTOR,
+    FORGE_GIT_PLATFORM, FORGE_HARDEN, FORGE_HOOK_AUTHORING, FORGE_HOOK_SCOPE_GUIDE,
+    FORGE_HOOKS_EVAL, FORGE_INCIDENT_TRIAGE, FORGE_LAND, FORGE_LOOP_OPTIMIZATION,
+    FORGE_MAKEFILE_REVIEW, FORGE_MARKDOWN_FORMATTING, FORGE_MATH_REVIEW,
+    FORGE_METACOGNITIVE_SELF_MOD, FORGE_METHODOLOGY_CURATOR, FORGE_MODULAR_SKILLS,
+    FORGE_MUTATION_TESTING, FORGE_ORCHESTRATE, FORGE_PEER_HANDOFF, FORGE_PERFORMANCE_REVIEW,
+    FORGE_PLAN_AUDIT, FORGE_PLUGIN_REVIEW, FORGE_PROGRESSIVE_LOADING, FORGE_PYTEST_CONFIG,
+    FORGE_QUOTA_MANAGEMENT, FORGE_RECEIVING_CODE_REVIEW, FORGE_REQUESTING_CODE_REVIEW,
+    FORGE_REVIEW, FORGE_RISK_CLASSIFICATION, FORGE_ROUTER, FORGE_RULES_EVAL, FORGE_RUST_REVIEW,
+    FORGE_SAFETY_CRITICAL_PATTERNS, FORGE_SEM_INTEGRATION, FORGE_SERVICE_REGISTRY,
+    FORGE_SESSION_DIAGNOSIS, FORGE_SHELL_REVIEW, FORGE_SKILL_AUTHORING, FORGE_SKILL_GRAPH_AUDIT,
+    FORGE_SKILL_PORTFOLIO_REVIEW, FORGE_SKILLS_EVAL, FORGE_SLIDES, FORGE_SPEC, FORGE_STEWARDSHIP,
+    FORGE_STORAGE_TEMPLATES, FORGE_SUBAGENT_DRIVEN_DEVELOPMENT, FORGE_SUBAGENT_TESTING,
+    FORGE_SUPPLY_CHAIN_ADVISORY, FORGE_SYSTEMATIC_DEBUGGING, FORGE_TEST_DRIVEN_DEVELOPMENT,
+    FORGE_TEST_REVIEW, FORGE_TESTING_QUALITY_STANDARDS, FORGE_THREAD, FORGE_THREAD_LIFECYCLE,
+    FORGE_TIERED_AUDIT, FORGE_TOUCH_AND_MOBILE, FORGE_UI_BUILD, FORGE_UNIFIED_REVIEW,
+    FORGE_USAGE_LOGGING, FORGE_USING_GIT_WORKTREES, FORGE_UTILITY, FORGE_UX_REVIEW,
+    FORGE_VERIFICATION_BEFORE_COMPLETION, FORGE_WRITING_PLANS,
 };
 
 /// The judgment half's ceiling, in the characters it renders with. The
@@ -936,6 +958,364 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
     },
     ShippedSkill { name: "forge-anchor", files: &[("SKILL.md", FORGE_ANCHOR)], retired: &[] },
     ShippedSkill { name: "forge-land", files: &[("SKILL.md", FORGE_LAND)], retired: &[] },
+    ShippedSkill {
+        name: "forge-brainstorming",
+        files: &[("SKILL.md", FORGE_BRAINSTORMING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-writing-plans",
+        files: &[("SKILL.md", FORGE_WRITING_PLANS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-executing-plans",
+        files: &[("SKILL.md", FORGE_EXECUTING_PLANS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-subagent-driven-development",
+        files: &[("SKILL.md", FORGE_SUBAGENT_DRIVEN_DEVELOPMENT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-dispatching-parallel-agents",
+        files: &[("SKILL.md", FORGE_DISPATCHING_PARALLEL_AGENTS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-test-driven-development",
+        files: &[("SKILL.md", FORGE_TEST_DRIVEN_DEVELOPMENT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-systematic-debugging",
+        files: &[("SKILL.md", FORGE_SYSTEMATIC_DEBUGGING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-verification-before-completion",
+        files: &[("SKILL.md", FORGE_VERIFICATION_BEFORE_COMPLETION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-requesting-code-review",
+        files: &[("SKILL.md", FORGE_REQUESTING_CODE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-receiving-code-review",
+        files: &[("SKILL.md", FORGE_RECEIVING_CODE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-using-git-worktrees",
+        files: &[("SKILL.md", FORGE_USING_GIT_WORKTREES)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-finishing-a-development-branch",
+        files: &[("SKILL.md", FORGE_FINISHING_A_DEVELOPMENT_BRANCH)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-session-diagnosis",
+        files: &[("SKILL.md", FORGE_SESSION_DIAGNOSIS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skill-authoring",
+        files: &[("SKILL.md", FORGE_SKILL_AUTHORING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-api-review",
+        files: &[("SKILL.md", FORGE_API_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-architecture-review",
+        files: &[("SKILL.md", FORGE_ARCHITECTURE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-blast-radius",
+        files: &[("SKILL.md", FORGE_BLAST_RADIUS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-bug-review",
+        files: &[("SKILL.md", FORGE_BUG_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-code-refinement",
+        files: &[("SKILL.md", FORGE_CODE_REFINEMENT)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-harden", files: &[("SKILL.md", FORGE_HARDEN)], retired: &[] },
+    ShippedSkill {
+        name: "forge-makefile-review",
+        files: &[("SKILL.md", FORGE_MAKEFILE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-math-review",
+        files: &[("SKILL.md", FORGE_MATH_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-performance-review",
+        files: &[("SKILL.md", FORGE_PERFORMANCE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-rust-review",
+        files: &[("SKILL.md", FORGE_RUST_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-safety-critical-patterns",
+        files: &[("SKILL.md", FORGE_SAFETY_CRITICAL_PATTERNS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-shell-review",
+        files: &[("SKILL.md", FORGE_SHELL_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-test-review",
+        files: &[("SKILL.md", FORGE_TEST_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-tiered-audit",
+        files: &[("SKILL.md", FORGE_TIERED_AUDIT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-unified-review",
+        files: &[("SKILL.md", FORGE_UNIFIED_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-risk-classification",
+        files: &[("SKILL.md", FORGE_RISK_CLASSIFICATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-evaluation-framework",
+        files: &[("SKILL.md", FORGE_EVALUATION_FRAMEWORK)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-supply-chain-advisory",
+        files: &[("SKILL.md", FORGE_SUPPLY_CHAIN_ADVISORY)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-content-sanitization",
+        files: &[("SKILL.md", FORGE_CONTENT_SANITIZATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-damage-control",
+        files: &[("SKILL.md", FORGE_DAMAGE_CONTROL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-decision-journal",
+        files: &[("SKILL.md", FORGE_DECISION_JOURNAL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-markdown-formatting",
+        files: &[("SKILL.md", FORGE_MARKDOWN_FORMATTING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-progressive-loading",
+        files: &[("SKILL.md", FORGE_PROGRESSIVE_LOADING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-error-patterns",
+        files: &[("SKILL.md", FORGE_ERROR_PATTERNS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-testing-quality-standards",
+        files: &[("SKILL.md", FORGE_TESTING_QUALITY_STANDARDS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skills-eval",
+        files: &[("SKILL.md", FORGE_SKILLS_EVAL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-subagent-testing",
+        files: &[("SKILL.md", FORGE_SUBAGENT_TESTING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skill-graph-audit",
+        files: &[("SKILL.md", FORGE_SKILL_GRAPH_AUDIT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-methodology-curator",
+        files: &[("SKILL.md", FORGE_METHODOLOGY_CURATOR)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-modular-skills",
+        files: &[("SKILL.md", FORGE_MODULAR_SKILLS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-design-direction",
+        files: &[("SKILL.md", FORGE_DESIGN_DIRECTION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-design-system",
+        files: &[("SKILL.md", FORGE_DESIGN_SYSTEM)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-ui-build", files: &[("SKILL.md", FORGE_UI_BUILD)], retired: &[] },
+    ShippedSkill { name: "forge-ux-review", files: &[("SKILL.md", FORGE_UX_REVIEW)], retired: &[] },
+    ShippedSkill {
+        name: "forge-accessibility",
+        files: &[("SKILL.md", FORGE_ACCESSIBILITY)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-touch-and-mobile",
+        files: &[("SKILL.md", FORGE_TOUCH_AND_MOBILE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-drawing-first",
+        files: &[("SKILL.md", FORGE_DRAWING_FIRST)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-design-review",
+        files: &[("SKILL.md", FORGE_DESIGN_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-dataviz", files: &[("SKILL.md", FORGE_DATAVIZ)], retired: &[] },
+    ShippedSkill {
+        name: "forge-mutation-testing",
+        files: &[("SKILL.md", FORGE_MUTATION_TESTING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skill-portfolio-review",
+        files: &[("SKILL.md", FORGE_SKILL_PORTFOLIO_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-authentication-patterns",
+        files: &[("SKILL.md", FORGE_AUTHENTICATION_PATTERNS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-document-conversion",
+        files: &[("SKILL.md", FORGE_DOCUMENT_CONVERSION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-git-platform",
+        files: &[("SKILL.md", FORGE_GIT_PLATFORM)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-loop-optimization",
+        files: &[("SKILL.md", FORGE_LOOP_OPTIMIZATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-pytest-config",
+        files: &[("SKILL.md", FORGE_PYTEST_CONFIG)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-quota-management",
+        files: &[("SKILL.md", FORGE_QUOTA_MANAGEMENT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-sem-integration",
+        files: &[("SKILL.md", FORGE_SEM_INTEGRATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-service-registry",
+        files: &[("SKILL.md", FORGE_SERVICE_REGISTRY)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-stewardship",
+        files: &[("SKILL.md", FORGE_STEWARDSHIP)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-storage-templates",
+        files: &[("SKILL.md", FORGE_STORAGE_TEMPLATES)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-usage-logging",
+        files: &[("SKILL.md", FORGE_USAGE_LOGGING)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-utility", files: &[("SKILL.md", FORGE_UTILITY)], retired: &[] },
+    ShippedSkill {
+        name: "forge-escalation-governance",
+        files: &[("SKILL.md", FORGE_ESCALATION_GOVERNANCE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-friction-detector",
+        files: &[("SKILL.md", FORGE_FRICTION_DETECTOR)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-hook-authoring",
+        files: &[("SKILL.md", FORGE_HOOK_AUTHORING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-hook-scope-guide",
+        files: &[("SKILL.md", FORGE_HOOK_SCOPE_GUIDE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-hooks-eval",
+        files: &[("SKILL.md", FORGE_HOOKS_EVAL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-metacognitive-self-mod",
+        files: &[("SKILL.md", FORGE_METACOGNITIVE_SELF_MOD)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-plugin-review",
+        files: &[("SKILL.md", FORGE_PLUGIN_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-rules-eval",
+        files: &[("SKILL.md", FORGE_RULES_EVAL)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-brand", files: &[("SKILL.md", FORGE_BRAND)], retired: &[] },
+    ShippedSkill { name: "forge-slides", files: &[("SKILL.md", FORGE_SLIDES)], retired: &[] },
+    ShippedSkill { name: "forge-banner", files: &[("SKILL.md", FORGE_BANNER)], retired: &[] },
 ];
 
 /// The skills forge installs at boot.
@@ -3252,8 +3632,87 @@ fix the parser, then the client row.";
                 "forge-plan-audit",
                 "forge-anchor",
                 "forge-land",
+                "forge-brainstorming",
+                "forge-writing-plans",
+                "forge-executing-plans",
+                "forge-subagent-driven-development",
+                "forge-dispatching-parallel-agents",
+                "forge-test-driven-development",
+                "forge-systematic-debugging",
+                "forge-verification-before-completion",
+                "forge-requesting-code-review",
+                "forge-receiving-code-review",
+                "forge-using-git-worktrees",
+                "forge-finishing-a-development-branch",
+                "forge-session-diagnosis",
+                "forge-skill-authoring",
+                "forge-api-review",
+                "forge-architecture-review",
+                "forge-blast-radius",
+                "forge-bug-review",
+                "forge-code-refinement",
+                "forge-harden",
+                "forge-makefile-review",
+                "forge-math-review",
+                "forge-performance-review",
+                "forge-rust-review",
+                "forge-safety-critical-patterns",
+                "forge-shell-review",
+                "forge-test-review",
+                "forge-tiered-audit",
+                "forge-unified-review",
+                "forge-risk-classification",
+                "forge-evaluation-framework",
+                "forge-supply-chain-advisory",
+                "forge-content-sanitization",
+                "forge-damage-control",
+                "forge-decision-journal",
+                "forge-markdown-formatting",
+                "forge-progressive-loading",
+                "forge-error-patterns",
+                "forge-testing-quality-standards",
+                "forge-skills-eval",
+                "forge-subagent-testing",
+                "forge-skill-graph-audit",
+                "forge-methodology-curator",
+                "forge-modular-skills",
+                "forge-design-direction",
+                "forge-design-system",
+                "forge-ui-build",
+                "forge-ux-review",
+                "forge-accessibility",
+                "forge-touch-and-mobile",
+                "forge-drawing-first",
+                "forge-design-review",
+                "forge-dataviz",
+                "forge-mutation-testing",
+                "forge-skill-portfolio-review",
+                "forge-authentication-patterns",
+                "forge-document-conversion",
+                "forge-git-platform",
+                "forge-loop-optimization",
+                "forge-pytest-config",
+                "forge-quota-management",
+                "forge-sem-integration",
+                "forge-service-registry",
+                "forge-stewardship",
+                "forge-storage-templates",
+                "forge-usage-logging",
+                "forge-utility",
+                "forge-escalation-governance",
+                "forge-friction-detector",
+                "forge-hook-authoring",
+                "forge-hook-scope-guide",
+                "forge-hooks-eval",
+                "forge-metacognitive-self-mod",
+                "forge-plugin-review",
+                "forge-rules-eval",
+                "forge-brand",
+                "forge-slides",
+                "forge-banner",
             ],
-            "the shipped set is the three pre-existing skills, then the fourteen core assets"
+            "the shipped set is the three pre-existing skills, the fourteen core assets, \
+             the fifty-five planned portfolio assets and the twenty-three expansion assets"
         );
 
         for skill in shipped_skills() {
@@ -3631,12 +4090,11 @@ fix the parser, then the client row.";
     /// The `forge-*` compounds the eval runner's guidance check allows
     /// (`GUIDANCE_COMPOUNDS` in `evals/agents/run.py`), because they name the
     /// project rather than an agent type. **Every skill asset that ships in
-    /// the tree is a `forge-*` name too** - the three pre-existing bodies,
-    /// the fourteen core assets this cut registers, and the authored
-    /// portfolio the next batch installs - and a shipped skill may name its
-    /// neighbours; a skill token is not an agent type, so the surface guard
-    /// allows the set.
-    const GUIDANCE_COMPOUNDS: [&str; 91] = [
+    /// the tree is a `forge-*` name too** - the three pre-existing bodies and
+    /// the ninety-two assets the portfolio registers - and a shipped skill
+    /// may name its neighbours; a skill token is not an agent type, so the
+    /// surface guard allows the set.
+    const GUIDANCE_COMPOUNDS: [&str; 99] = [
         "forge-driven",
         "forge-reserved",
         "forge-sdk",
@@ -3679,25 +4137,33 @@ fix the parser, then the client row.";
         "forge-document-conversion",
         "forge-drawing-first",
         "forge-error-patterns",
+        "forge-escalation-governance",
         "forge-evaluation-framework",
         "forge-executing-plans",
         "forge-finishing-a-development-branch",
+        "forge-friction-detector",
         "forge-git-platform",
         "forge-harden",
+        "forge-hook-authoring",
+        "forge-hook-scope-guide",
+        "forge-hooks-eval",
         "forge-loop-optimization",
         "forge-makefile-review",
         "forge-markdown-formatting",
         "forge-math-review",
+        "forge-metacognitive-self-mod",
         "forge-methodology-curator",
         "forge-modular-skills",
         "forge-mutation-testing",
         "forge-performance-review",
+        "forge-plugin-review",
         "forge-progressive-loading",
         "forge-pytest-config",
         "forge-quota-management",
         "forge-receiving-code-review",
         "forge-requesting-code-review",
         "forge-risk-classification",
+        "forge-rules-eval",
         "forge-rust-review",
         "forge-safety-critical-patterns",
         "forge-sem-integration",
@@ -3731,7 +4197,7 @@ fix the parser, then the client row.";
     ];
 
     /// The commands forge ships, so a slash reference to one is not foreign.
-    const SHIPPED_COMMANDS: [&str; 17] = [
+    const SHIPPED_COMMANDS: [&str; 95] = [
         "forge-handoff",
         "forge-wizard",
         "forge-review-loop",
@@ -3749,6 +4215,84 @@ fix the parser, then the client row.";
         "forge-plan-audit",
         "forge-anchor",
         "forge-land",
+        "forge-brainstorming",
+        "forge-writing-plans",
+        "forge-executing-plans",
+        "forge-subagent-driven-development",
+        "forge-dispatching-parallel-agents",
+        "forge-test-driven-development",
+        "forge-systematic-debugging",
+        "forge-verification-before-completion",
+        "forge-requesting-code-review",
+        "forge-receiving-code-review",
+        "forge-using-git-worktrees",
+        "forge-finishing-a-development-branch",
+        "forge-session-diagnosis",
+        "forge-skill-authoring",
+        "forge-api-review",
+        "forge-architecture-review",
+        "forge-blast-radius",
+        "forge-bug-review",
+        "forge-code-refinement",
+        "forge-harden",
+        "forge-makefile-review",
+        "forge-math-review",
+        "forge-performance-review",
+        "forge-rust-review",
+        "forge-safety-critical-patterns",
+        "forge-shell-review",
+        "forge-test-review",
+        "forge-tiered-audit",
+        "forge-unified-review",
+        "forge-risk-classification",
+        "forge-evaluation-framework",
+        "forge-supply-chain-advisory",
+        "forge-content-sanitization",
+        "forge-damage-control",
+        "forge-decision-journal",
+        "forge-markdown-formatting",
+        "forge-progressive-loading",
+        "forge-error-patterns",
+        "forge-testing-quality-standards",
+        "forge-skills-eval",
+        "forge-subagent-testing",
+        "forge-skill-graph-audit",
+        "forge-methodology-curator",
+        "forge-modular-skills",
+        "forge-design-direction",
+        "forge-design-system",
+        "forge-ui-build",
+        "forge-ux-review",
+        "forge-accessibility",
+        "forge-touch-and-mobile",
+        "forge-drawing-first",
+        "forge-design-review",
+        "forge-dataviz",
+        "forge-mutation-testing",
+        "forge-skill-portfolio-review",
+        "forge-authentication-patterns",
+        "forge-document-conversion",
+        "forge-git-platform",
+        "forge-loop-optimization",
+        "forge-pytest-config",
+        "forge-quota-management",
+        "forge-sem-integration",
+        "forge-service-registry",
+        "forge-stewardship",
+        "forge-storage-templates",
+        "forge-usage-logging",
+        "forge-utility",
+        "forge-escalation-governance",
+        "forge-friction-detector",
+        "forge-hook-authoring",
+        "forge-hook-scope-guide",
+        "forge-hooks-eval",
+        "forge-metacognitive-self-mod",
+        "forge-plugin-review",
+        "forge-rules-eval",
+        "forge-brand",
+        "forge-slides",
+        "forge-banner",
     ];
 
     /// The first path segments a shipped skill may name. Without these a
@@ -3916,9 +4460,11 @@ fix the parser, then the client row.";
         }
     }
 
-    /// The skills whose bodies predate the asset contract. Their pinning
-    /// tests own them, so the contract below covers only the fourteen
-    /// assets this cut registers.
+    /// The three skills whose bodies predate the asset contract, and the
+    /// tests that own each: `forge-handoff` is pinned by the judgment-prompt
+    /// tests, `forge-wizard` whole by `the_wizard_asset_is_whole`, and
+    /// `forge-review-loop` clause by clause by the review-loop tests. The
+    /// contract below covers the ninety-two registered assets.
     const PRE_EXISTING_SKILLS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
 
     /// The user-scope skill names a shipped asset may not carry, bare or
@@ -3943,6 +4489,29 @@ fix the parser, then the client row.";
         "unslop",
         "writing-for-agents",
     ];
+
+    /// The user-scope skill references in `text` as `(the name, the token)`
+    /// pairs. A `forge-` compound is the portfolio's own translated name,
+    /// not a reference to one of these, so it is skipped before matching.
+    fn banned_user_scope_references(text: &str) -> Vec<(&'static str, String)> {
+        let mut references = Vec::new();
+        for token in surface_tokens(text) {
+            if token.starts_with("forge-") {
+                continue;
+            }
+            let bare = token.trim_start_matches('/');
+            for banned in BANNED_USER_SCOPE_NAMES {
+                let bare_name = bare == banned
+                    || bare
+                        .strip_suffix(banned)
+                        .is_some_and(|prefix| prefix.ends_with(':') || prefix.ends_with('/'));
+                if bare_name {
+                    references.push((banned, token.to_owned()));
+                }
+            }
+        }
+        references
+    }
 
     /// **A new asset is a skill the model has to choose by its frontmatter
     /// and its neighbours.** The `name:` equals the directory, the
@@ -4004,25 +4573,14 @@ fix the parser, then the client row.";
                 "{} carries no URL",
                 skill.name,
             );
-            for token in surface_tokens(body) {
-                if token.starts_with("forge-") {
-                    continue;
-                }
-                let bare = token.trim_start_matches('/');
-                for banned in BANNED_USER_SCOPE_NAMES {
-                    let bare_name = bare == banned
-                        || bare
-                            .strip_suffix(banned)
-                            .is_some_and(|prefix| prefix.ends_with(':') || prefix.ends_with('/'));
-                    assert!(
-                        !bare_name,
-                        "{} names the user-scope skill '{banned}' (in '{token}')",
-                        skill.name,
-                    );
-                }
-            }
+            let references = banned_user_scope_references(body);
+            assert!(
+                references.is_empty(),
+                "{} names a user-scope skill: {references:?}",
+                skill.name,
+            );
         }
-        assert_eq!(checked, 14, "the fourteen assets this cut registers are all checked");
+        assert_eq!(checked, 92, "the ninety-two registered assets are all checked");
     }
 
     /// The skill assets that ship in the source tree: the fourteen core
@@ -4058,10 +4616,11 @@ fix the parser, then the client row.";
             .collect()
     }
 
-    /// **A neighbour a shipped skill names must exist.** Every `forge-*`
-    /// token resolves to a shipped skill, a skill asset in the tree, or a
-    /// shipped agent; a typo'd neighbour is otherwise invisible until a
-    /// session reaches for it. The control proves the rule can fire.
+    /// **A neighbour a shipped skill names must exist.** Across all
+    /// ninety-five shipped assets, every `forge-*` token resolves to a
+    /// shipped skill, a skill asset in the tree, or a shipped agent; a
+    /// typo'd neighbour is otherwise invisible until a session reaches for
+    /// it. The control proves the rule can fire.
     #[test]
     fn every_skill_neighbour_resolves() {
         let mut skills: Vec<String> =
@@ -4088,6 +4647,111 @@ fix the parser, then the client row.";
             vec!["forge-not-a-skill".to_owned()],
             "an unresolved neighbour is caught",
         );
+    }
+
+    /// **The workflow composition is checked statically, with no live
+    /// dispatch and no CLI.** Every `forge-*` token the five composition
+    /// assets name resolves to a shipped skill or agent; a directed graph
+    /// from those five over every skill body reaches all ninety-five
+    /// shipped skills; and no shipped asset names a user-scope skill. Both
+    /// controls trip before the clean answer is believed: a name no asset
+    /// defines fails resolution, and removing every mention of one leaf
+    /// from the composed bodies leaves that leaf unreachable.
+    #[test]
+    fn every_workflow_named_skill_exists_and_every_shipped_skill_is_reachable() {
+        use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+        /// The skills reachable from the five composition assets: the
+        /// composition assets point to every skill they name, and each
+        /// reached skill points to every skill its own body names. Agents
+        /// are leaves and end a walk.
+        fn reachable_from_composition<S: AsRef<str>>(
+            bodies: &BTreeMap<&str, S>,
+            skills: &[String],
+            roots: &[&str],
+        ) -> BTreeSet<String> {
+            let mut reached: BTreeSet<String> =
+                roots.iter().map(|root| (*root).to_owned()).collect();
+            let mut queue: VecDeque<String> = roots.iter().map(|root| (*root).to_owned()).collect();
+            while let Some(name) = queue.pop_front() {
+                let Some(body) = bodies.get(name.as_str()) else {
+                    continue;
+                };
+                for token in surface_tokens(body.as_ref()) {
+                    let token = token.trim_end_matches(':');
+                    if skills.iter().any(|skill| skill.as_str() == token)
+                        && reached.insert(token.to_owned())
+                    {
+                        queue.push_back(token.to_owned());
+                    }
+                }
+            }
+            reached
+        }
+
+        const COMPOSITION: [&str; 5] =
+            ["forge-router", "forge-orchestrate", "forge-thread", "forge-build", "forge-review"];
+        let skills: Vec<String> =
+            shipped_skills().iter().map(|skill| skill.name.to_owned()).collect();
+        let agents: Vec<&str> =
+            crate::agents::shipped_agents().iter().map(|agent| agent.name).collect();
+        let bodies: BTreeMap<&str, &str> = shipped_skills()
+            .iter()
+            .map(|skill| {
+                let body = skill
+                    .files
+                    .iter()
+                    .find_map(|(file, contents)| (*file == "SKILL.md").then_some(*contents))
+                    .expect("every shipped skill carries SKILL.md");
+                (skill.name, body)
+            })
+            .collect();
+
+        for composition in COMPOSITION {
+            let body = bodies.get(composition).copied().expect("a composition asset");
+            let dangling = unresolved_forge_tokens(body, &skills, &agents);
+            assert!(
+                dangling.is_empty(),
+                "{composition} names tokens that resolve to no skill or agent: {dangling:?}",
+            );
+        }
+
+        let reached = reachable_from_composition(&bodies, &skills, &COMPOSITION);
+        let unreached: Vec<&str> =
+            skills.iter().map(String::as_str).filter(|skill| !reached.contains(*skill)).collect();
+        assert!(
+            unreached.is_empty(),
+            "the workflow composition never reaches these shipped skills: {unreached:?}",
+        );
+
+        for skill in shipped_skills() {
+            for (file, contents) in skill.files {
+                let references = banned_user_scope_references(contents);
+                assert!(
+                    references.is_empty(),
+                    "{}/{} names a user-scope skill: {references:?}",
+                    skill.name,
+                    file,
+                );
+            }
+        }
+
+        // Control one: a name no asset defines fails the resolver.
+        let mut fake = bodies["forge-router"].to_owned();
+        fake.push_str("\nSee forge-not-a-skill.\n");
+        assert_eq!(
+            unresolved_forge_tokens(&fake, &skills, &agents),
+            vec!["forge-not-a-skill".to_owned()],
+            "a token that resolves to no skill or agent is caught",
+        );
+
+        // Control two: removing every mention of one leaf from the composed
+        // bodies leaves that leaf unreachable.
+        let leaf = "forge-brand";
+        let without: BTreeMap<&str, String> =
+            bodies.iter().map(|(name, body)| (*name, body.replace(leaf, "the asset"))).collect();
+        let reached = reachable_from_composition(&without, &skills, &COMPOSITION);
+        assert!(!reached.contains(leaf), "removing every mention of {leaf} leaves it unreachable");
     }
 
     /// The review loop runs before the push: the reviewed head is a local
