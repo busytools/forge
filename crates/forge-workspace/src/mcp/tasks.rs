@@ -2105,10 +2105,12 @@ mod tests {
 
     /// The look's sequence is shipped text (#3260): a row minted
     /// `verify: "user"` reaches the look either by completing (the gate
-    /// parks the completion on it) or by a move into `waiting` (which
-    /// mints the same park), and `tasks__approve` records the look. The
-    /// three doors say so plainly, and a status-only move into `waiting`
-    /// on any other row is named as refused.
+    /// parks the completion on it) or by a move into `waiting` on a row
+    /// holding no wait (which mints the same park); a row that still
+    /// holds its wait is revived with that wait, not returned to the
+    /// look. The three doors say so plainly, and a status-only move into
+    /// `waiting` on a row holding no wait and without the gate is named
+    /// as refused.
     #[test]
     fn the_task_descriptions_name_the_look_sequence() {
         let update = Update { facade: MockTasksFacade::new().into_arc(), slot: lead_slot() };
