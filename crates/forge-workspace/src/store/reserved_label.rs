@@ -55,6 +55,8 @@ const CRONS: TableDefinition<&str, &[u8]> = TableDefinition::new("crons");
 const GOTIFY_SUBS: TableDefinition<[u8; 16], &[u8]> = TableDefinition::new("subscriptions");
 const SLACK_SUBS: TableDefinition<[u8; 16], &[u8]> = TableDefinition::new("slack_subscriptions");
 const SLACK_THREADS: TableDefinition<&str, &str> = TableDefinition::new("slack_threads");
+const SLACK_THREAD_DELIVERIES: TableDefinition<&str, &str> =
+    TableDefinition::new("slack_thread_deliveries");
 const SLACK_OWN_POST_OWNERS: TableDefinition<&str, &[u8]> =
     TableDefinition::new("slack_own_post_owners");
 
@@ -163,6 +165,7 @@ struct Snapshot {
     gotify: Vec<([u8; 16], Vec<u8>)>,
     slack: Vec<([u8; 16], Vec<u8>)>,
     slack_threads: Vec<(String, String)>,
+    slack_thread_deliveries: Vec<(String, String)>,
     slack_own_post_owners: Vec<(String, Vec<u8>)>,
     /// Tables that exist under a type this build does not read. They are
     /// skipped (warned, exempt from the postcondition) rather than
@@ -359,6 +362,20 @@ fn read_snapshot(db: &Db) -> anyhow::Result<Snapshot> {
             unreadable.insert("slack_threads");
         }
     }
+    let mut slack_thread_deliveries = Vec::new();
+    match txn.open_table(SLACK_THREAD_DELIVERIES) {
+        Ok(table) => {
+            for entry in table.iter()? {
+                let (key, value) = entry?;
+                slack_thread_deliveries.push((key.value().to_owned(), value.value().to_owned()));
+            }
+        }
+        Err(redb::TableError::TableDoesNotExist(_)) => {}
+        Err(error) => {
+            warn_unreadable("slack_thread_deliveries", &error);
+            unreadable.insert("slack_thread_deliveries");
+        }
+    }
     let mut slack_own_post_owners = Vec::new();
     match txn.open_table(SLACK_OWN_POST_OWNERS) {
         Ok(table) => {
@@ -387,6 +404,7 @@ fn read_snapshot(db: &Db) -> anyhow::Result<Snapshot> {
         gotify,
         slack,
         slack_threads,
+        slack_thread_deliveries,
         slack_own_post_owners,
         unreadable,
     })
@@ -522,6 +540,16 @@ fn seat_candidates(
             note_candidate(&mut out, projects, None, project);
         }
     }
+    // A delivery row carries its owner in the key rather than a body: the
+    // last segment is `1<role>` for a thread destination.
+    for (key, _) in &snapshot.slack_thread_deliveries {
+        let parts: Vec<&str> = key.split('\u{0}').collect();
+        if parts.len() == 5
+            && parts[4].strip_prefix('1') == Some(sessions::ORCHESTRATOR_LABEL)
+        {
+            note_candidate(&mut out, projects, None, parts[3]);
+        }
+    }
     out
 }
 
@@ -588,6 +616,7 @@ struct Plan {
     gotify: Vec<Change<[u8; 16]>>,
     slack: Vec<Change<[u8; 16]>>,
     slack_threads: Vec<Change<String>>,
+    slack_thread_deliveries: Vec<Change<String>>,
     slack_own_post_owners: Vec<Change<String>>,
     /// The old `orchestrator` thread label in a project, moved to its
     /// legacy name. Keyed by `(org, project)` for session-scoped rows and
@@ -729,6 +758,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
         gotify: Vec::new(),
         slack: Vec::new(),
         slack_threads: Vec::new(),
+        slack_thread_deliveries: Vec::new(),
         slack_own_post_owners: Vec::new(),
         legacy_by_project,
         legacy_by_name,
@@ -1071,6 +1101,25 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
             }
         }
     }
+    for (key, value) in &snapshot.slack_thread_deliveries {
+        match rewrite_delivery_row(key, value, &plan) {
+            Ok(Some(change)) => plan.slack_thread_deliveries.push(change),
+            Ok(None) => {}
+            Err(error) => {
+                if error.downcast_ref::<UnmappableSeat>().is_some() {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    target: "forge_workspace::store::reserved_label",
+                    table = "slack_thread_deliveries",
+                    key = %key,
+                    %error,
+                    "skipping a Slack delivery row that failed to rewrite",
+                );
+                plan.skipped += 1;
+            }
+        }
+    }
     for (key, bytes) in &snapshot.slack_own_post_owners {
         match rewrite_team_role_row(key, bytes, &plan, "project", "slack_own_post_owners") {
             Ok(Some(change)) => plan.slack_own_post_owners.push(change),
@@ -1207,6 +1256,50 @@ fn rewrite_team_role(
     }
     set_string(value, &["team_role"], &new_role);
     Ok(true)
+}
+
+/// Re-key one Slack delivery high-water row whose destination is a thread.
+///
+/// The key is `workspace, conversation, parent_ts, project, 1<role>`; the
+/// role segment is re-keyed with the thread it names, so the destination
+/// keeps its place instead of starting from no delivery on the first sweep
+/// after the upgrade, which would hand it the whole overlap window again.
+fn rewrite_delivery_row(
+    key: &str,
+    value: &str,
+    plan: &Plan,
+) -> anyhow::Result<Option<Change<String>>> {
+    let parts: Vec<&str> = key.split('\u{0}').collect();
+    if parts.len() != 5 {
+        return Ok(None);
+    }
+    let Some(role) = parts[4].strip_prefix('1') else {
+        return Ok(None);
+    };
+    if role != sessions::ORCHESTRATOR_LABEL {
+        return Ok(None);
+    }
+    let project = parts[3];
+    let new_role = renamed_label(
+        plan,
+        role,
+        None,
+        project,
+        &format!("slack_thread_deliveries:{key}"),
+    )?;
+    if new_role == role {
+        return Ok(None);
+    }
+    let new_key = format!(
+        "{}\u{0}{}\u{0}{}\u{0}{}\u{0}1{}",
+        parts[0], parts[1], parts[2], parts[3], new_role
+    );
+    Ok(Some(Change {
+        old_key: key.to_owned(),
+        new_key,
+        value: value.as_bytes().to_vec(),
+        changed: true,
+    }))
 }
 
 /// Rewrite the `team_role` of every owner and participant on a followed
@@ -1412,6 +1505,22 @@ fn apply(db: &Db, plan: &Plan) -> anyhow::Result<ReservedLabelOutcome> {
                 table.insert(change.new_key.as_str(), text)?;
             }
         }
+        if !plan.slack_thread_deliveries.is_empty() {
+            let mut table = txn.open_table(SLACK_THREAD_DELIVERIES)?;
+            for change in &plan.slack_thread_deliveries {
+                if change.changed && change.old_key != change.new_key {
+                    table.remove(change.old_key.as_str())?;
+                }
+            }
+            for change in &plan.slack_thread_deliveries {
+                if !change.changed {
+                    continue;
+                }
+                let value = std::str::from_utf8(&change.value)
+                    .context("re-encode the migrated Slack delivery record")?;
+                table.insert(change.new_key.as_str(), value)?;
+            }
+        }
         check_postcondition(&txn, plan)?;
         let mut versions = txn.open_table(MIGRATION_VERSIONS)?;
         versions.insert(RESERVED_LABEL_MIGRATION, timestamp.as_str())?;
@@ -1429,6 +1538,7 @@ fn apply(db: &Db, plan: &Plan) -> anyhow::Result<ReservedLabelOutcome> {
             .chain(&plan.task_history)
             .chain(&plan.task_chases)
             .chain(&plan.crons)
+            .chain(&plan.slack_thread_deliveries)
             .chain(&plan.slack_own_post_owners)
             .filter(|change| change.changed)
             .count()
@@ -1597,6 +1707,20 @@ fn check_postcondition(txn: &redb::WriteTransaction, plan: &Plan) -> anyhow::Res
                 failures.push(format!(
                     "dynamic_workers:{}/{} did not re-key",
                     change.old_key.0, change.old_key.1
+                ));
+            }
+        }
+    }
+    if !plan.unreadable.contains("slack_thread_deliveries") {
+        // A delivery high-water row re-keyed by the plan must be on the
+        // store under its new key: left behind, the first sweep after the
+        // upgrade re-hands the overlap window to the renamed thread.
+        let table = txn.open_table(SLACK_THREAD_DELIVERIES)?;
+        for change in plan.slack_thread_deliveries.iter().filter(|change| change.changed) {
+            if table.get(change.new_key.as_str())?.is_none() {
+                failures.push(format!(
+                    "slack_thread_deliveries:{} did not re-key",
+                    change.old_key
                 ));
             }
         }
@@ -2817,6 +2941,8 @@ mod tests {
         }))
         .expect("thread text");
         seed_text_row(&db, SLACK_THREADS, "ws\u{0}C1\u{0}100.1", &thread_text);
+        let delivery_key = "ws\u{0}C1\u{0}100.1\u{0}forge\u{0}1orchestrator";
+        seed_text_row(&db, SLACK_THREAD_DELIVERIES, delivery_key, "100.5");
         let old_chase = format!("forge\u{0}-\u{0}orchestrator\u{0}Unaccounted\u{0}{:040}", 0);
         seed_bytes(
             &db,
@@ -2858,6 +2984,15 @@ mod tests {
         let new_chase = format!("forge\u{0}-\u{0}{legacy}\u{0}Unaccounted\u{0}{:040}", 0);
         let chase = read_bytes(&db, TASK_CHASES, &new_chase).expect("re-keyed chase");
         assert_eq!(chase["subject"], legacy.as_str());
+
+        assert!(
+            read_text_row(&db, SLACK_THREAD_DELIVERIES, delivery_key).is_none(),
+            "the delivery high-water row leaves the role the seat now claims"
+        );
+        let new_delivery_key = format!("ws\u{0}C1\u{0}100.1\u{0}forge\u{0}1{legacy}");
+        let delivery = read_text_row(&db, SLACK_THREAD_DELIVERIES, &new_delivery_key)
+            .expect("the delivery row follows its thread's role");
+        assert_eq!(delivery, serde_json::json!(100.5));
 
         let seat = read_session(&db, "Busytools", "forge", "orchestrator").expect("seat");
         assert_eq!(seat["session_id"], "s-seat");
