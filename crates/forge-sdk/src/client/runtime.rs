@@ -95,7 +95,7 @@ pub(crate) struct SkipCounters {
 /// to a session-visible error. A sparse bad frame still just skips.
 const UNPARSABLE_ESCALATE_AFTER: u64 = 50;
 
-/// What [`handle_line`] decided about one decoded line.
+/// What [`handle_line_with_abandoned`] decided about one decoded line.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LineOutcome {
     /// Handled normally; keep reading.
