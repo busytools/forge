@@ -17,7 +17,8 @@ we can agree the direction before you write it.
 just check
 ```
 
-That is `cargo fmt --check`, the Unicode punctuation gate, the book's
+That is `cargo fmt --check`, the Unicode punctuation gate, the
+orchestrator/thread rename sweep (`rename-sweep`), the book's
 client-page word-count gate, the scripts' own tests, the shipped agent
 definitions' static gate (`agent-evals-static`), the shell crate's
 rustfmt check (`client-tauri-fmt`), the
