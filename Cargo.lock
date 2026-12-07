@@ -2079,6 +2079,7 @@ dependencies = [
  "redb",
  "reqwest",
  "rustix 1.1.6",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

@@ -23,8 +23,14 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 pub mod facade;
+mod socket;
 pub mod subsystem;
 mod tools;
+
+// `RateLimitWindow` is public surface for the pump's test harness: a caller
+// driving `run_socket_pump` directly (the live test) owns one window across
+// the connections it starts.
+pub use socket::{RateLimitWindow, SlackSocketClient, SocketApi, run_socket_pump};
 
 /// What one hand-off attempt did with a block. **A claim by another
 /// in-flight hand-off is not a completed delivery**: its outcome is not
@@ -78,6 +84,16 @@ pub trait SlackHost: Send + Sync {
     /// object is what the pump drives - a test host can hand back a double
     /// instead of a live client.
     fn client(&self, workspace: &str, timeout: Duration) -> Result<Arc<dyn SlackApi>, String>;
+
+    /// The Socket Mode credential for this workspace, or `None` when the
+    /// entry names no `app_token` and the workspace is polling-only. The
+    /// app token acts for the app, so it opens the socket and reads nothing:
+    /// this is deliberately not the [`SlackApi`] client above.
+    fn socket_api(
+        &self,
+        workspace: &str,
+        timeout: Duration,
+    ) -> Result<Option<Arc<dyn SocketApi>>, String>;
 
     /// The authenticated user's id for a workspace, resolved at boot.
     /// Needed to recognise `<@U...>` mentions.
@@ -375,6 +391,16 @@ pub trait SlackHost: Send + Sync {
 
     /// Liveness for the Inspector's status line.
     fn set_connected(&self, workspace: &str, connected: bool);
+
+    /// Liveness for one pump instance. **Liveness belongs to a pump
+    /// instance, not to a label**: the write is accepted only from the
+    /// generation the registry currently holds, so a pump a stop removed
+    /// can never write again. A host with no registry (a test double)
+    /// accepts every write.
+    fn set_connected_if_current(&self, workspace: &str, generation: u64, connected: bool) {
+        let _ = generation;
+        self.set_connected(workspace, connected);
+    }
 
     /// Fill in a conversation's display name on any subscription that has
     /// none, so the Inspector can render the name rather than the raw id.
@@ -1677,6 +1703,27 @@ impl SweepCalls {
             thread_slice_deferred = self.deferred,
             retry_after_secs = rate_limited.map(|delay| delay.as_secs()),
             "slack sweep spent its calls",
+        );
+    }
+
+    /// The socket path's call record: the same meter the sweeps write, so
+    /// an operator reads one place for every path that spends Slack calls.
+    /// A directory walk's pages and an author lookup are calls like any
+    /// other, whether a sweep or an event asked for them.
+    fn report_socket(&self, workspace: &str, rate_limited: Option<Duration>) {
+        tracing::debug!(
+            target: "forge_tools::slack::budget",
+            event_name = "slack_sweep_budget",
+            workspace,
+            scope = "socket",
+            users_conversations = self.conversations,
+            conversations_history = self.history,
+            conversations_replies = self.replies,
+            search = self.search,
+            auth_test = self.auth_test,
+            users_info = self.users_info,
+            retry_after_secs = rate_limited.map(|delay| delay.as_secs()),
+            "slack socket spent its calls",
         );
     }
 
@@ -3294,6 +3341,8 @@ async fn sweep_pass(
                     latest_reply: message.latest_reply.clone(),
                     edited: message.edited.clone(),
                     files: message.files.clone(),
+                    deleted: false,
+                    reaction: None,
                 })
                 .collect();
             // **A claim by another hand-off is not a delivery.** This call
@@ -4307,6 +4356,8 @@ async fn sweep_pass(
                     latest_reply: reply.latest_reply.clone(),
                     edited: reply.edited.clone(),
                     files: reply.files.clone(),
+                    deleted: false,
+                    reaction: None,
                 })
                 .collect();
             if messages.is_empty() {
@@ -4850,6 +4901,8 @@ async fn sweep_mentions_pass(
                 latest_reply: None,
                 edited: None,
                 files: hit.files.clone(),
+                deleted: false,
+                reaction: None,
             };
             let mut all_handed = true;
             for subscription in &mention_subscriptions {
@@ -5188,8 +5241,10 @@ pub async fn run_workspace_pump(
     workspace: String,
     poll_seconds: u64,
     dm_poll_seconds: u64,
-    mut shutdown: oneshot::Receiver<()>,
+    generation: u64,
+    shutdown: oneshot::Receiver<()>,
 ) {
+    let mut shutdown = socket::Shutdown::new(shutdown);
     let clocks =
         pump_clocks(Duration::from_secs(poll_seconds), Duration::from_secs(dm_poll_seconds));
     let interval = clocks.poll;
@@ -5207,13 +5262,26 @@ pub async fn run_workspace_pump(
     // The DM class runs on its own task, not on this loop's tick: one pass is
     // a sequential call per DM, so on a large inbox it would otherwise hold
     // the conversation targets and the mention stream for the whole walk.
+    // Each interval pump runs under a supervisor: a task that dies is
+    // restarted with bounded backoff instead of silently stopping its clock.
     let (dm_shutdown_tx, dm_shutdown_rx) = oneshot::channel();
-    let dm_pump = tokio::spawn(run_dm_pump(
-        Arc::clone(&host),
-        Arc::clone(&client),
+    let dm_host = Arc::clone(&host);
+    let dm_client = Arc::clone(&client);
+    let dm_workspace = workspace.clone();
+    let dm_pump = tokio::spawn(supervise_interval_pump(
+        "dm",
         workspace.clone(),
-        dm_interval,
         dm_shutdown_rx,
+        move |shutdown| {
+            Box::pin(run_dm_pump(
+                Arc::clone(&dm_host),
+                Arc::clone(&dm_client),
+                dm_workspace.clone(),
+                dm_interval,
+                generation,
+                shutdown,
+            ))
+        },
     ));
 
     // The mention stream runs on its own task and its own 15 s clock: one
@@ -5221,30 +5289,81 @@ pub async fn run_workspace_pump(
     // minute against Tier 2's 20+, and the conversation clock's allowance
     // stays its own.
     let (mention_shutdown_tx, mention_shutdown_rx) = oneshot::channel();
-    let mention_pump = tokio::spawn(run_mention_pump(
-        Arc::clone(&host),
-        Arc::clone(&client),
+    let mention_host = Arc::clone(&host);
+    let mention_client = Arc::clone(&client);
+    let mention_workspace = workspace.clone();
+    let mention_interval = clocks.mention;
+    let mention_pump = tokio::spawn(supervise_interval_pump(
+        "mention",
         workspace.clone(),
-        clocks.mention,
         mention_shutdown_rx,
+        move |shutdown| {
+            Box::pin(run_mention_pump(
+                Arc::clone(&mention_host),
+                Arc::clone(&mention_client),
+                mention_workspace.clone(),
+                mention_interval,
+                generation,
+                shutdown,
+            ))
+        },
     ));
     // The threads probe is the polling approximation of push: a thread Ved
     // starts in a channel forge does not watch is only reachable by a search
     // for his own threads, on its own 60 s clock beside the mention sweep.
     let (probe_shutdown_tx, probe_shutdown_rx) = oneshot::channel();
-    let thread_probe = tokio::spawn(run_thread_probe(
-        Arc::clone(&host),
-        Arc::clone(&client),
+    let probe_host = Arc::clone(&host);
+    let probe_client = Arc::clone(&client);
+    let probe_workspace = workspace.clone();
+    let probe_interval = clocks.probe;
+    let thread_probe = tokio::spawn(supervise_interval_pump(
+        "probe",
         workspace.clone(),
-        clocks.probe,
         probe_shutdown_rx,
+        move |shutdown| {
+            Box::pin(run_thread_probe(
+                Arc::clone(&probe_host),
+                Arc::clone(&probe_client),
+                probe_workspace.clone(),
+                probe_interval,
+                generation,
+                shutdown,
+            ))
+        },
     ));
+    // The Socket Mode receive path runs beside the sweep when the entry
+    // names an app token: events arrive as they happen, and the sweep stays
+    // the backfill for everything a disconnect or a failed handling misses.
+    let socket_pump = match host.socket_api(&workspace, REQUEST_TIMEOUT) {
+        Ok(Some(socket)) => {
+            let (socket_shutdown_tx, socket_shutdown_rx) = oneshot::channel();
+            let pump = tokio::spawn(supervise_socket_pump(
+                Arc::clone(&host),
+                Arc::clone(&client),
+                socket,
+                workspace.clone(),
+                socket_shutdown_rx,
+            ));
+            Some((socket_shutdown_tx, pump))
+        }
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(
+                target: "forge_tools::slack::socket",
+                event_name = "slack_socket_without_client",
+                workspace = %workspace,
+                %error,
+                "no Socket Mode client for this workspace; delivery stays on the sweep",
+            );
+            None
+        }
+    };
 
     let mut throttle = ThrottleEpisode::default();
     let mut wait = interval;
     loop {
         tokio::select! {
-            _ = &mut shutdown => break,
+            () = &mut shutdown => break,
             () = tokio::time::sleep(wait) => {}
         }
         wait = interval;
@@ -5262,7 +5381,7 @@ pub async fn run_workspace_pump(
                 // conversation is recorded per conversation and skipped on
                 // later passes; it must not hold every other conversation's
                 // delivery down.
-                host.set_connected(&workspace, true);
+                host.set_connected_if_current(&workspace, generation, true);
                 tracing::debug!(
                     target: "forge_tools::slack",
                     workspace = %workspace,
@@ -5275,7 +5394,7 @@ pub async fn run_workspace_pump(
                 wait = next_interval(interval, outcome.rate_limited);
             }
             Err(error) => {
-                host.set_connected(&workspace, false);
+                host.set_connected_if_current(&workspace, generation, false);
                 tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_sweep_failed",
@@ -5286,15 +5405,143 @@ pub async fn run_workspace_pump(
             }
         }
     }
-    // Dropping the senders is what stops the two tasks: each selects on its
-    // receiver, so the pump's own exit reaches both.
+    // Dropping the senders is what stops the tasks: each supervisor selects
+    // on its receiver, so the pump's own exit reaches all of them.
     drop(dm_shutdown_tx);
     drop(mention_shutdown_tx);
     drop(probe_shutdown_tx);
     let _ = dm_pump.await;
     let _ = mention_pump.await;
     let _ = thread_probe.await;
-    host.set_connected(&workspace, false);
+    if let Some((socket_shutdown_tx, socket_pump)) = socket_pump {
+        drop(socket_shutdown_tx);
+        let _ = socket_pump.await;
+    }
+    // **No liveness write here.** The stop that signalled this pump already
+    // wrote "disconnected" under the pump lock and removed the entry, so
+    // every write this instance could still attempt is refused by the
+    // registry's generation check. A pump that dies on its own (a panic of
+    // this task) leaves the last written value standing; the next start
+    // reaps the finished entry and its first pass rewrites the glyph.
+}
+
+/// Run the socket pump under a supervisor. The pump's own loop survives a
+/// disconnect, so a task that dies got there by panicking; restarting it
+/// keeps push alive instead of leaving the sweep to report a healthy
+/// connector while events stop arriving.
+async fn supervise_socket_pump(
+    host: Arc<dyn SlackHost>,
+    client: Arc<dyn SlackApi>,
+    socket: Arc<dyn SocketApi>,
+    workspace: String,
+    shutdown: oneshot::Receiver<()>,
+) {
+    let mut shutdown = socket::Shutdown::new(shutdown);
+    // **The rate-limit window outlives every connection this supervisor
+    // starts**, so a 429 discovered by one connection is still waited out by
+    // the next.
+    let window = RateLimitWindow::new();
+    let mut backoff = crate::slack::socket::SOCKET_BACKOFF_START;
+    loop {
+        let started = std::time::Instant::now();
+        let (child_tx, child_rx) = oneshot::channel();
+        let mut pump = tokio::spawn(crate::slack::socket::run_socket_pump(
+            Arc::clone(&host),
+            Arc::clone(&client),
+            Arc::clone(&socket),
+            workspace.clone(),
+            window.clone(),
+            child_rx,
+        ));
+        tokio::select! {
+            () = &mut shutdown => {
+                let _ = child_tx.send(());
+                let _ = (&mut pump).await;
+                return;
+            }
+            died = &mut pump => {
+                // A normal return is the pump's own shutdown, which only
+                // this task fires; anything else is a panic.
+                let error = match died {
+                    Ok(()) => return,
+                    Err(error) => error,
+                };
+                let healthy =
+                    started.elapsed() >= crate::slack::socket::SOCKET_HEALTHY_UPTIME;
+                let next = crate::slack::socket::next_socket_backoff(
+                    backoff,
+                    healthy,
+                    crate::slack::socket::socket_entropy(),
+                );
+                let delay = window.floor(next);
+                tracing::warn!(
+                    target: "forge_tools::slack::socket",
+                    event_name = "slack_socket_supervisor_restart",
+                    workspace = %workspace,
+                    %error,
+                    retry_secs = delay.as_secs(),
+                    "the socket task died; restarting it",
+                );
+                if !crate::slack::socket::sleep_backoff(&mut shutdown, delay).await {
+                    return;
+                }
+                backoff = next;
+            }
+        }
+    }
+}
+
+/// Supervise one interval pump (the DM class, the mention search, the thread
+/// probe): a task that dies is restarted with bounded backoff, so one crash
+/// does not stop its clock while the others keep running.
+async fn supervise_interval_pump<F>(
+    name: &'static str,
+    workspace: String,
+    shutdown: oneshot::Receiver<()>,
+    mut run: F,
+) where
+    F: FnMut(oneshot::Receiver<()>) -> futures::future::BoxFuture<'static, ()>,
+{
+    let mut shutdown = socket::Shutdown::new(shutdown);
+    let mut backoff = crate::slack::socket::SOCKET_BACKOFF_START;
+    loop {
+        let started = std::time::Instant::now();
+        let (child_tx, child_rx) = oneshot::channel();
+        let mut task = tokio::spawn(run(child_rx));
+        tokio::select! {
+            () = &mut shutdown => {
+                let _ = child_tx.send(());
+                let _ = (&mut task).await;
+                return;
+            }
+            died = &mut task => {
+                let error = match died {
+                    Ok(()) => return,
+                    Err(error) => error,
+                };
+                let healthy =
+                    started.elapsed() >= crate::slack::socket::SOCKET_HEALTHY_UPTIME;
+                let next = crate::slack::socket::next_socket_backoff(
+                    backoff,
+                    healthy,
+                    crate::slack::socket::socket_entropy(),
+                );
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_pump_restart",
+                    workspace = %workspace,
+                    pump = name,
+                    %error,
+                    retry_secs = next.as_secs(),
+                    "a Slack pump task died; restarting it",
+                );
+                if !crate::slack::socket::sleep_backoff(&mut shutdown, next).await {
+                    return;
+                }
+                backoff = next;
+            }
+        }
+    }
 }
 
 /// Sweep the DM class on its own task and its own clock, until `shutdown`
@@ -5305,13 +5552,15 @@ async fn run_dm_pump(
     client: Arc<dyn SlackApi>,
     workspace: String,
     interval: Duration,
-    mut shutdown: oneshot::Receiver<()>,
+    generation: u64,
+    shutdown: oneshot::Receiver<()>,
 ) {
+    let mut shutdown = socket::Shutdown::new(shutdown);
     let mut throttle = ThrottleEpisode::default();
     let mut wait = Duration::ZERO;
     loop {
         tokio::select! {
-            _ = &mut shutdown => break,
+            () = &mut shutdown => break,
             () = tokio::time::sleep(wait) => {}
         }
         match sweep_scope(
@@ -5337,7 +5586,7 @@ async fn run_dm_pump(
                 // The glyph goes down but never up from here: the
                 // conversation pass owns raising it, and a DM-only row is not
                 // its to declare healthy.
-                host.set_connected(&workspace, false);
+                host.set_connected_if_current(&workspace, generation, false);
                 tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_dm_sweep_failed",
@@ -5361,13 +5610,15 @@ async fn run_mention_pump(
     client: Arc<dyn SlackApi>,
     workspace: String,
     interval: Duration,
-    mut shutdown: oneshot::Receiver<()>,
+    generation: u64,
+    shutdown: oneshot::Receiver<()>,
 ) {
+    let mut shutdown = socket::Shutdown::new(shutdown);
     let mut throttle = ThrottleEpisode::default();
     let mut wait = Duration::ZERO;
     loop {
         tokio::select! {
-            _ = &mut shutdown => break,
+            () = &mut shutdown => break,
             () = tokio::time::sleep(wait) => {}
         }
         match sweep_mentions(host.as_ref(), client.as_ref(), &workspace).await {
@@ -5391,7 +5642,7 @@ async fn run_mention_pump(
                     .iter()
                     .any(|sub| matches!(sub.target, SlackSubscriptionTarget::Mentions))
                 {
-                    host.set_connected(&workspace, false);
+                    host.set_connected_if_current(&workspace, generation, false);
                 }
                 tracing::warn!(
                     target: "forge_tools::slack",
@@ -5414,13 +5665,15 @@ async fn run_thread_probe(
     api: Arc<dyn SlackApi>,
     workspace: String,
     interval: Duration,
-    mut shutdown: oneshot::Receiver<()>,
+    generation: u64,
+    shutdown: oneshot::Receiver<()>,
 ) {
+    let mut shutdown = socket::Shutdown::new(shutdown);
     let mut throttle = ThrottleEpisode::default();
     let mut wait = Duration::ZERO;
     loop {
         tokio::select! {
-            _ = &mut shutdown => break,
+            () = &mut shutdown => break,
             () = tokio::time::sleep(wait) => {}
         }
         match probe_threads(host.as_ref(), api.as_ref(), &workspace).await {
@@ -5443,7 +5696,7 @@ async fn run_thread_probe(
                     .iter()
                     .any(|sub| matches!(sub.target, SlackSubscriptionTarget::Mentions))
                 {
-                    host.set_connected(&workspace, false);
+                    host.set_connected_if_current(&workspace, generation, false);
                 }
                 tracing::warn!(
                     target: "forge_tools::slack",
@@ -7004,6 +7257,13 @@ mod tests {
         /// pump's `client()` drives the seeded double instead of a live
         /// client.
         api_self: std::sync::Mutex<Option<Arc<dyn SlackApi>>>,
+        /// The Socket Mode double the pump's `socket_api()` hands back.
+        /// `None` keeps a workspace polling-only, which is what every sweep
+        /// test wants; a pump-level socket test sets one.
+        socket_self: std::sync::Mutex<Option<Arc<dyn SocketApi>>>,
+        /// Blocks `users.info` until the test releases it, so a test can
+        /// observe what the socket read loop does while handling waits.
+        users_info_gate: std::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>,
         rate_limited: Option<Duration>,
         conversations: std::sync::Mutex<Vec<SlackConversation>>,
         history: std::sync::Mutex<HashMap<String, Vec<Vec<SlackHistoryMessage>>>>,
@@ -7255,6 +7515,20 @@ mod tests {
         /// be called on the Arc before a pump test runs.
         fn set_api_self(me: &Arc<Self>) {
             *me.api_self.lock().expect("lock") = Some(Arc::clone(me) as Arc<dyn SlackApi>);
+        }
+
+        /// Hand the pump a Socket Mode double, so the workspace's entry
+        /// looks like it names an app token.
+        fn set_socket_api(&self, socket: Arc<dyn SocketApi>) {
+            *self.socket_self.lock().expect("lock") = Some(socket);
+        }
+
+        /// Gate `users.info` behind the returned semaphore: each call waits
+        /// for a permit the test adds.
+        fn gate_users_info(&self) -> Arc<tokio::sync::Semaphore> {
+            let gate = Arc::new(tokio::sync::Semaphore::new(0));
+            *self.users_info_gate.lock().expect("lock") = Some(Arc::clone(&gate));
+            gate
         }
 
         fn seed_history(&self, channel: &str, messages: Vec<SlackHistoryMessage>) {
@@ -7644,6 +7918,14 @@ mod tests {
             exposed.ok_or("the fake exposes no API; call set_api_self first".to_owned())
         }
 
+        fn socket_api(
+            &self,
+            _workspace: &str,
+            _timeout: Duration,
+        ) -> Result<Option<Arc<dyn SocketApi>>, String> {
+            Ok(self.socket_self.lock().expect("lock").clone())
+        }
+
         fn user_id(&self, _workspace: &str) -> Option<String> {
             self.user_id_slot.lock().expect("lock").clone()
         }
@@ -7796,12 +8078,8 @@ mod tests {
                 let mut memory = self.delivered_memory.lock().expect("lock");
                 send.into_iter()
                     .filter(|message| {
-                        memory.insert((
-                            project.to_owned(),
-                            team_role.map(str::to_owned),
-                            message.conversation.clone(),
-                            message.ts.clone(),
-                            message.edited.clone(),
+                        memory.insert(subsystem::Slack::slack_delivery_key(
+                            project, team_role, message,
                         ))
                     })
                     .collect()
@@ -8776,6 +9054,10 @@ mod tests {
 
         async fn user_info(&self, user: &str) -> Result<SlackUser, SlackError> {
             *self.user_info_calls.lock().expect("lock") += 1;
+            let gate = self.users_info_gate.lock().expect("lock").clone();
+            if let Some(gate) = gate {
+                let _permit = gate.acquire().await.expect("the test keeps the gate open");
+            }
             if let Some(retry_after) = *self.user_info_rate_limited.lock().expect("lock") {
                 return Err(SlackError::RateLimited {
                     method: "users.info".to_owned(),
@@ -9105,6 +9387,44 @@ mod tests {
         );
     }
 
+    /// `apps.connections.open` carries the app token and answers the socket
+    /// URL; a refusal maps to the API error the pump logs.
+    #[tokio::test]
+    async fn the_socket_open_call_sends_the_app_token_and_reads_the_url() {
+        let (url, seen) =
+            spawn_one_shot_server("200 OK", r#"{"ok":true,"url":"wss://example.test/socket"}"#);
+        let root = url.trim_end_matches("/file").to_owned();
+        let client = super::socket::SlackSocketClient::with_api_root(
+            reqwest::Client::new(),
+            "xapp-test".to_owned(),
+            root,
+        );
+        let opened = client.open_connection().await.expect("the call lands");
+        assert_eq!(opened, "wss://example.test/socket");
+        assert_eq!(
+            seen.join().expect("server thread").authorization.as_deref(),
+            Some("Bearer xapp-test"),
+            "the app-level token is the credential this call carries",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_socket_open_names_slacks_error() {
+        let (url, seen) = spawn_one_shot_server("200 OK", r#"{"ok":false,"error":"invalid_auth"}"#);
+        let root = url.trim_end_matches("/file").to_owned();
+        let client = super::socket::SlackSocketClient::with_api_root(
+            reqwest::Client::new(),
+            "xapp-revoked".to_owned(),
+            root,
+        );
+        let error = client.open_connection().await.expect_err("a refusal is an error");
+        assert!(
+            format!("{error}").contains("invalid_auth"),
+            "the error carries Slack's own string: {error}",
+        );
+        seen.join().expect("server thread");
+    }
+
     fn history_message(ts: &str, user: &str, text: &str) -> SlackHistoryMessage {
         SlackHistoryMessage {
             ts: ts.to_owned(),
@@ -9421,7 +9741,7 @@ mod tests {
         );
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 100, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 100, 0, rx));
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if !host.delivered().is_empty() {
@@ -9984,7 +10304,7 @@ mod tests {
         host.seed_search(vec![search_match("1700000000.000100", "C1", "ping <@U1>")]);
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 60, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 60, 0, rx));
         tokio::time::sleep(Duration::from_millis(2_500)).await;
         let mentioned =
             host.search_queries().iter().filter(|query| query.contains("<@U1>")).count();
@@ -10061,6 +10381,7 @@ mod tests {
             api,
             "acme".to_owned(),
             Duration::from_secs(1),
+            0,
             rx,
         ));
         for _ in 0..40 {
@@ -16543,7 +16864,7 @@ mod tests {
         );
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, 0, rx));
         // The DM pump's first pass runs at once and the conversation pump's
         // writes the glyph after one interval; wait for both.
         for _ in 0..60 {
@@ -16825,7 +17146,7 @@ mod tests {
         host.set_watermark("acme", "D2", "100.0");
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, 0, rx));
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             // **The failing DM spends the whole one-call DM slice**, so the
@@ -16953,7 +17274,7 @@ mod tests {
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let (tx, rx) = oneshot::channel();
-        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
+        let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, 0, rx));
         for _ in 0..160 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let seen = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
@@ -17016,6 +17337,7 @@ mod tests {
             api,
             "acme".to_owned(),
             Duration::from_secs(1),
+            0,
             rx,
         ));
         for _ in 0..80 {
@@ -17504,14 +17826,21 @@ mod tests {
         FakeHost::set_api_self(&host);
         let (tx, rx) = oneshot::channel();
         let pump =
-            tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 3600, 3600, rx));
+            tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 3600, 3600, 0, rx));
         tokio::time::sleep(Duration::from_millis(50)).await;
         tx.send(()).expect("signal shutdown");
         tokio::time::timeout(Duration::from_secs(2), pump)
             .await
             .expect("the pump must not outlive its shutdown")
             .expect("no panic");
-        assert_eq!(host.connected(), Some(false), "the pump marks itself disconnected on exit");
+        // **The pump writes no liveness on its way out.** A stopping pump
+        // that drew the workspace dead could race its replacement's first
+        // successful pass; the stop that signalled it owns that write.
+        assert_eq!(
+            host.connected(),
+            None,
+            "the pump leaves the liveness to the stop that signalled it",
+        );
     }
 
     #[test]
@@ -17539,5 +17868,1250 @@ mod tests {
         let client = SlackClient::new(reqwest::Client::new(), "xoxp-supersecret".to_owned());
         let rendered = format!("{client:?}");
         assert!(!rendered.contains("supersecret"), "token leaked: {rendered}");
+    }
+
+    // ---- Socket Mode receive ----
+
+    use super::socket::{SocketEvent, SocketMessage, handle_event};
+    use futures::{SinkExt as _, StreamExt as _};
+
+    fn socket_message(
+        channel: &str,
+        channel_type: &str,
+        ts: &str,
+        user: &str,
+        text: &str,
+    ) -> SocketMessage {
+        SocketMessage {
+            channel: channel.to_owned(),
+            channel_type: Some(channel_type.to_owned()),
+            ts: ts.to_owned(),
+            thread_ts: None,
+            user: Some(user.to_owned()),
+            text: text.to_owned(),
+            files: Vec::new(),
+            edited: None,
+            bot_name: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_socket_dm_message_reaches_the_dm_subscriber() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        let delivered = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Message(socket_message("D1", "im", "100.1", "U9", "hello")),
+        )
+        .await
+        .expect("handled");
+        assert_eq!(delivered, 1, "the DM class delivers it");
+        assert_eq!(host.delivered()[0].text, "hello");
+    }
+
+    #[tokio::test]
+    async fn a_socket_message_follows_the_conversation_mode() {
+        let host = FakeHost::with_subscriptions(vec![sub_channel(
+            "acme",
+            "C1",
+            SlackWatchMode::MentionsOnly,
+        )]);
+        host.set_user_id(Some("U-me".to_owned()));
+        let quiet = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Message(socket_message("C1", "channel", "100.1", "U9", "hi all")),
+        )
+        .await
+        .expect("handled");
+        assert_eq!(quiet, 0, "a mentions-only watch does not take an unaddressed message");
+        let named = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Message(socket_message("C1", "channel", "101.1", "U9", "hi <@U-me>")),
+        )
+        .await
+        .expect("handled");
+        assert_eq!(named, 1, "the same watch takes the message that names the user");
+    }
+
+    #[tokio::test]
+    async fn a_socket_mention_reaches_the_mention_subscriber_and_subscribes_the_conversation() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        let delivered = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Message(socket_message("C2", "channel", "100.1", "U9", "ping <@U-me>")),
+        )
+        .await
+        .expect("handled");
+        assert_eq!(delivered, 1, "the mention subscriber takes it");
+        assert_eq!(
+            host.auto_subscribed(),
+            vec!["C2".to_owned()],
+            "a delivered mention pulls the session into the conversation",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_socket_thread_reply_reaches_a_seeded_participant() {
+        let host = FakeHost::with_subscriptions(Vec::new());
+        host.set_user_id(Some("U-me".to_owned()));
+        host.seed_thread(
+            "acme",
+            "C1",
+            "90.0",
+            "90.0",
+            Vec::new(),
+            vec![thread_owner("forge", Some("tester"))],
+        );
+        let mut reply = socket_message("C1", "channel", "100.1", "U9", "in the thread");
+        reply.thread_ts = Some("90.0".to_owned());
+        let delivered =
+            handle_event(&host, &host, "acme", SocketEvent::Message(reply)).await.expect("handled");
+        assert_eq!(delivered, 1, "a thread participant keeps receiving its replies");
+        assert_eq!(host.delivered()[0].thread_ts.as_deref(), Some("90.0"));
+    }
+
+    #[tokio::test]
+    async fn a_socket_edit_carries_its_edit_stamp() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        let mut changed = socket_message("D1", "im", "100.1", "U9", "the new text");
+        changed.edited = Some("200.2".to_owned());
+        let delivered = handle_event(&host, &host, "acme", SocketEvent::Changed(changed))
+            .await
+            .expect("handled");
+        assert_eq!(delivered, 1);
+        assert_eq!(
+            host.delivered()[0].edited.as_deref(),
+            Some("200.2"),
+            "the correction is distinct from the delivery it corrects",
+        );
+        assert_eq!(host.delivered()[0].text, "the new text");
+    }
+
+    #[tokio::test]
+    async fn a_socket_delete_is_delivered_as_a_delete_notice() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        let previous = socket_message("D1", "im", "100.1", "U9", "gone now");
+        let delivered = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Deleted {
+                channel: "D1".to_owned(),
+                ts: "100.1".to_owned(),
+                previous: Some(previous),
+            },
+        )
+        .await
+        .expect("handled");
+        assert_eq!(delivered, 1);
+        assert!(host.delivered()[0].deleted, "the notice is marked deleted");
+        assert_eq!(host.delivered()[0].text, "gone now", "the text the event still knew");
+    }
+
+    #[tokio::test]
+    async fn a_socket_reaction_is_delivered_unless_the_user_reacted() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        // A reaction's item carries no channel type; the directory is where
+        // its DM class comes from, as it does in production.
+        host.seed_history("D1", Vec::new());
+        let delivered = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Reaction {
+                channel: "D1".to_owned(),
+                ts: "100.1".to_owned(),
+                name: "eyes".to_owned(),
+                actor: Some("U9".to_owned()),
+                added: true,
+            },
+        )
+        .await
+        .expect("handled");
+        assert_eq!(delivered, 1);
+        assert_eq!(
+            host.delivered()[0].reaction,
+            Some(forge_primitives::slack::SlackReaction { name: "eyes".to_owned(), added: true }),
+        );
+        let own = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Reaction {
+                channel: "D1".to_owned(),
+                ts: "100.1".to_owned(),
+                name: "eyes".to_owned(),
+                actor: Some("U-me".to_owned()),
+                added: false,
+            },
+        )
+        .await
+        .expect("handled");
+        assert_eq!(own, 0, "the token user's own reaction is not news");
+    }
+
+    #[tokio::test]
+    async fn a_socket_event_waits_out_a_post_in_flight_and_the_sweep_backfills() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        host.set_post_in_flight("acme", "D1", true);
+        let delivered = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Message(socket_message("D1", "im", "100.1", "U9", "hello")),
+        )
+        .await
+        .expect("handled");
+        assert_eq!(delivered, 0, "a post in flight is skipped, not delivered as news");
+        assert!(host.delivered().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_socket_event_refuses_the_poster_its_own_echo() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        host.record_own_post("acme", "D1", "100.1", Some(thread_owner("forge", None)));
+        let delivered = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Message(socket_message("D1", "im", "100.1", "U-me", "my own words")),
+        )
+        .await
+        .expect("handled");
+        assert_eq!(delivered, 0, "the session that posted through forge is not handed its echo");
+    }
+
+    /// **At-least-once is the accepted outcome across a restart.** The
+    /// socket advances no durable cursor, so a message it delivered is
+    /// offered again by the sweep once the in-memory delivery memory is
+    /// gone (a restart). This test pins the trade rather than leaving it
+    /// unexercised; a duplicate is the price of never losing one.
+    #[tokio::test]
+    async fn a_socket_delivered_message_is_offered_again_after_a_restart() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_user_id(Some("U-me".to_owned()));
+        // Slack timestamps compare as same-width strings; a shorter literal
+        // would order the wrong way against a longer cursor.
+        host.seed_history(
+            "C1",
+            vec![history_message("1765000100.000100", "U9", "over the socket")],
+        );
+        host.set_watermark("acme", "C1", "1765000000.000000");
+        let delivered = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Message(socket_message(
+                "C1",
+                "channel",
+                "1765000100.000100",
+                "U9",
+                "over the socket",
+            )),
+        )
+        .await
+        .expect("handled");
+        assert_eq!(delivered, 1, "the socket hands it over once");
+        host.forget_deliveries();
+        let swept = sweep_scope(&host, &host, "acme", SweepScope::Conversations, 5)
+            .await
+            .expect("the sweep runs");
+        assert_eq!(
+            swept.delivered, 1,
+            "after a restart the sweep offers the same message again: at-least-once",
+        );
+    }
+
+    /// The pump end to end against a real websocket on loopback: an
+    /// `events_api` envelope is acknowledged with its own id and its message
+    /// reaches the DM subscriber.
+    #[tokio::test]
+    async fn the_socket_pump_acks_an_envelope_and_delivers_it() {
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        struct OneUrl {
+            url: String,
+            opens: std::sync::atomic::AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl super::socket::SocketApi for OneUrl {
+            async fn open_connection(&self) -> Result<String, SlackError> {
+                self.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(self.url.clone())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("handshake");
+            ws.send(WsMessage::text(serde_json::json!({ "type": "hello" }).to_string()))
+                .await
+                .expect("hello");
+            ws.send(WsMessage::text(
+                serde_json::json!({
+                    "envelope_id": "env-1",
+                    "type": "events_api",
+                    "payload": {
+                        "type": "event_callback",
+                        "event": {
+                            "type": "message",
+                            "channel": "D1",
+                            "channel_type": "im",
+                            "user": "U9",
+                            "text": "over the socket",
+                            "ts": "100.1"
+                        }
+                    }
+                })
+                .to_string(),
+            ))
+            .await
+            .expect("event");
+            let ack = ws.next().await.expect("an ack frame").expect("a readable frame");
+            let text = ack.to_text().expect("the ack is text").to_owned();
+            let _ = ack_tx.send(text);
+        });
+
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        let shared = std::sync::Arc::new(host);
+        let host_side: std::sync::Arc<dyn SlackHost> = shared.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = shared.clone();
+        let socket: std::sync::Arc<dyn super::socket::SocketApi> = std::sync::Arc::new(OneUrl {
+            url: format!("ws://{addr}"),
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let pump = tokio::spawn(super::socket::run_socket_pump(
+            host_side,
+            api_side,
+            socket,
+            "acme".to_owned(),
+            super::RateLimitWindow::new(),
+            shutdown_rx,
+        ));
+
+        let ack = tokio::time::timeout(std::time::Duration::from_secs(10), ack_rx)
+            .await
+            .expect("the pump acks in time")
+            .expect("the ack reaches the test");
+        assert_eq!(ack, r#"{"envelope_id":"env-1"}"#, "the envelope id goes back verbatim");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while shared.delivered().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(shared.delivered()[0].text, "over the socket");
+        drop(shutdown_tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), pump)
+            .await
+            .expect("the pump stops on shutdown")
+            .expect("the pump task ends cleanly");
+        server.await.expect("the server task ends");
+    }
+
+    /// A `disconnect` frame ends the connection and the pump redials; the
+    /// event on the second connection is still delivered. This is the
+    /// resume half of "the sweep backfills what a reconnect missed".
+    #[tokio::test]
+    async fn the_socket_pump_redials_after_a_disconnect_and_resumes_delivery() {
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        struct OneUrl {
+            url: String,
+            opens: std::sync::atomic::AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl super::socket::SocketApi for OneUrl {
+            async fn open_connection(&self) -> Result<String, SlackError> {
+                self.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(self.url.clone())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("first accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("first handshake");
+            ws.send(WsMessage::text(
+                serde_json::json!({ "type": "disconnect", "reason": "refresh_requested" })
+                    .to_string(),
+            ))
+            .await
+            .expect("disconnect");
+            let (stream, _) = listener.accept().await.expect("second accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("second handshake");
+            ws.send(WsMessage::text(serde_json::json!({ "type": "hello" }).to_string()))
+                .await
+                .expect("hello");
+            ws.send(WsMessage::text(
+                serde_json::json!({
+                    "envelope_id": "env-2",
+                    "type": "events_api",
+                    "payload": {
+                        "type": "event_callback",
+                        "event": {
+                            "type": "message",
+                            "channel": "D1",
+                            "channel_type": "im",
+                            "user": "U9",
+                            "text": "after the redial",
+                            "ts": "101.1"
+                        }
+                    }
+                })
+                .to_string(),
+            ))
+            .await
+            .expect("event");
+            let _ = ws.next().await.expect("an ack frame").expect("a readable frame");
+        });
+
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        let shared = std::sync::Arc::new(host);
+        let host_side: std::sync::Arc<dyn SlackHost> = shared.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = shared.clone();
+        let socket: std::sync::Arc<dyn super::socket::SocketApi> = std::sync::Arc::new(OneUrl {
+            url: format!("ws://{addr}"),
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let pump = tokio::spawn(super::socket::run_socket_pump(
+            host_side,
+            api_side,
+            socket,
+            "acme".to_owned(),
+            super::RateLimitWindow::new(),
+            shutdown_rx,
+        ));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        while shared.delivered().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            shared.delivered()[0].text,
+            "after the redial",
+            "the second connection's event is delivered",
+        );
+        drop(shutdown_tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), pump)
+            .await
+            .expect("the pump stops on shutdown")
+            .expect("the pump task ends cleanly");
+        server.await.expect("the server task ends");
+    }
+
+    /// A group DM is the DM class too: the event's `mpim` class must reach
+    /// the DirectMessages subscription, exactly as the directory's class
+    /// does for a reaction whose item names none.
+    #[tokio::test]
+    async fn an_mpim_message_reaches_the_dm_class_subscriber() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        let delivered = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Message(socket_message("G1", "mpim", "100.1", "U9", "group hello")),
+        )
+        .await
+        .expect("handled");
+        assert_eq!(delivered, 1, "the DM class covers a group DM");
+        assert_eq!(host.delivered()[0].conversation, "G1");
+    }
+
+    /// The workspace pump opens the socket its entry names and its shutdown
+    /// joins that task: the connection closes before the pump returns, so
+    /// no socket outlives the pump that owns it.
+    #[tokio::test]
+    async fn run_workspace_pump_opens_the_socket_and_joins_it_on_shutdown() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        struct OneUrl {
+            url: String,
+            opens: std::sync::Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl super::socket::SocketApi for OneUrl {
+            async fn open_connection(&self) -> Result<String, SlackError> {
+                self.opens.fetch_add(1, Ordering::SeqCst);
+                Ok(self.url.clone())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("handshake");
+            ws.send(WsMessage::text(serde_json::json!({ "type": "hello" }).to_string()))
+                .await
+                .expect("hello");
+            ws.send(WsMessage::text(
+                serde_json::json!({
+                    "envelope_id": "env-pump",
+                    "type": "events_api",
+                    "payload": {
+                        "type": "event_callback",
+                        "event": {
+                            "type": "message",
+                            "channel": "D1",
+                            "channel_type": "im",
+                            "user": "U9",
+                            "text": "over the pump socket",
+                            "ts": "100.1"
+                        }
+                    }
+                })
+                .to_string(),
+            ))
+            .await
+            .expect("event");
+            let ack = ws.next().await.expect("an ack frame").expect("a readable frame");
+            assert!(
+                ack.to_text().expect("the ack is text").contains("env-pump"),
+                "the pump acks before the test reads on",
+            );
+            // Hold the connection until the pump closes it on shutdown.
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        FakeHost::set_api_self(&host);
+        let opens = std::sync::Arc::new(AtomicUsize::new(0));
+        host.set_socket_api(std::sync::Arc::new(OneUrl {
+            url: format!("ws://{addr}"),
+            opens: std::sync::Arc::clone(&opens),
+        }));
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let pump = tokio::spawn(run_workspace_pump(
+            host_side,
+            "acme".to_owned(),
+            3_600,
+            3_600,
+            0,
+            shutdown_rx,
+        ));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        while host.delivered().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(host.delivered()[0].text, "over the pump socket");
+        assert_eq!(opens.load(Ordering::SeqCst), 1, "the pump opened the socket its entry names");
+        drop(shutdown_tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), pump)
+            .await
+            .expect("the pump stops on shutdown")
+            .expect("the pump task ends cleanly");
+        tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("the socket task ended with the pump")
+            .expect("the server saw the close");
+    }
+
+    /// The ack does not wait on delivery: while the author lookup is held,
+    /// the envelope is still acknowledged. That ordering is what keeps the
+    /// connection inside Slack's three-second window.
+    #[tokio::test]
+    async fn the_socket_ack_does_not_wait_for_delivery() {
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        struct OneUrl {
+            url: String,
+        }
+
+        #[async_trait::async_trait]
+        impl super::socket::SocketApi for OneUrl {
+            async fn open_connection(&self) -> Result<String, SlackError> {
+                Ok(self.url.clone())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("handshake");
+            ws.send(WsMessage::text(serde_json::json!({ "type": "hello" }).to_string()))
+                .await
+                .expect("hello");
+            ws.send(WsMessage::text(
+                serde_json::json!({
+                    "envelope_id": "env-ack",
+                    "type": "events_api",
+                    "payload": {
+                        "type": "event_callback",
+                        "event": {
+                            "type": "message",
+                            "channel": "D1",
+                            "channel_type": "im",
+                            "user": "U9",
+                            "text": "ack first",
+                            "ts": "100.1"
+                        }
+                    }
+                })
+                .to_string(),
+            ))
+            .await
+            .expect("event");
+            let ack = ws.next().await.expect("an ack frame").expect("a readable frame");
+            let _ = ack_tx.send(ack.to_text().expect("the ack is text").to_owned());
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let gate = host.gate_users_info();
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let socket: std::sync::Arc<dyn super::socket::SocketApi> =
+            std::sync::Arc::new(OneUrl { url: format!("ws://{addr}") });
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let pump = tokio::spawn(super::socket::run_socket_pump(
+            host_side,
+            api_side,
+            socket,
+            "acme".to_owned(),
+            super::RateLimitWindow::new(),
+            shutdown_rx,
+        ));
+
+        let ack = tokio::time::timeout(std::time::Duration::from_secs(10), ack_rx)
+            .await
+            .expect("the pump acks while handling is blocked")
+            .expect("the ack reaches the test");
+        assert!(ack.contains("env-ack"), "the envelope id goes back: {ack}");
+        assert!(
+            host.delivered().is_empty(),
+            "the delivery is still held in the author lookup, so the ack did not wait for it",
+        );
+        gate.add_permits(1);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while host.delivered().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(host.delivered()[0].text, "ack first");
+        drop(shutdown_tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), pump)
+            .await
+            .expect("the pump stops on shutdown")
+            .expect("the pump task ends cleanly");
+        let _ = server.await;
+    }
+
+    /// A connection that cannot take the acknowledgement is redialled, not
+    /// continued on: the pump asks for a fresh URL.
+    #[tokio::test]
+    async fn a_socket_that_cannot_take_an_ack_redials() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        struct OneUrl {
+            url: String,
+            opens: std::sync::Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl super::socket::SocketApi for OneUrl {
+            async fn open_connection(&self) -> Result<String, SlackError> {
+                self.opens.fetch_add(1, Ordering::SeqCst);
+                Ok(self.url.clone())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("handshake");
+            ws.send(WsMessage::text(
+                serde_json::json!({
+                    "envelope_id": "env-lost",
+                    "type": "events_api",
+                    "payload": {
+                        "type": "event_callback",
+                        "event": {
+                            "type": "message",
+                            "channel": "D1",
+                            "channel_type": "im",
+                            "user": "U9",
+                            "text": "no ack room",
+                            "ts": "100.1"
+                        }
+                    }
+                })
+                .to_string(),
+            ))
+            .await
+            .expect("event");
+            // Drop the connection without reading the ack: the pump cannot
+            // complete the write and must ask for a new URL.
+            drop(ws);
+        });
+
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        FakeHost::set_api_self(&host);
+        let opens = std::sync::Arc::new(AtomicUsize::new(0));
+        host.set_socket_api(std::sync::Arc::new(OneUrl {
+            url: format!("ws://{addr}"),
+            opens: std::sync::Arc::clone(&opens),
+        }));
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let socket: std::sync::Arc<dyn super::socket::SocketApi> = host
+            .socket_api("acme", std::time::Duration::from_secs(1))
+            .expect("the fake answers")
+            .expect("the fake has a socket");
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let pump = tokio::spawn(super::socket::run_socket_pump(
+            host_side,
+            api_side,
+            socket,
+            "acme".to_owned(),
+            super::RateLimitWindow::new(),
+            shutdown_rx,
+        ));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while opens.load(Ordering::SeqCst) < 2 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            opens.load(Ordering::SeqCst) >= 2,
+            "an ack that cannot be written ends the connection and redials",
+        );
+        drop(shutdown_tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), pump)
+            .await
+            .expect("the pump stops on shutdown")
+            .expect("the pump task ends cleanly");
+        let _ = server.await;
+    }
+
+    /// **A panic in the socket task is not a shutdown.** The supervisor
+    /// restarts the child with bounded backoff, and its restart record names
+    /// the cause.
+    #[tokio::test]
+    async fn the_supervisor_restarts_a_panicked_socket_pump() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        struct PanicOnce {
+            url: String,
+            opens: std::sync::Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl super::socket::SocketApi for PanicOnce {
+            async fn open_connection(&self) -> Result<String, SlackError> {
+                let call = self.opens.fetch_add(1, Ordering::SeqCst);
+                assert!(call > 0, "the socket double panics on its first open");
+                Ok(self.url.clone())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("handshake");
+            ws.send(WsMessage::text(serde_json::json!({ "type": "hello" }).to_string()))
+                .await
+                .expect("hello");
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        FakeHost::set_api_self(&host);
+        let opens = std::sync::Arc::new(AtomicUsize::new(0));
+        host.set_socket_api(std::sync::Arc::new(PanicOnce {
+            url: format!("ws://{addr}"),
+            opens: std::sync::Arc::clone(&opens),
+        }));
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let ((), log) = captured(async move {
+            let pump = tokio::spawn(run_workspace_pump(
+                host_side,
+                "acme".to_owned(),
+                3_600,
+                3_600,
+                0,
+                shutdown_rx,
+            ));
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+            while opens.load(Ordering::SeqCst) < 2 && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(
+                opens.load(Ordering::SeqCst),
+                2,
+                "the supervisor restarted the panicked child",
+            );
+            drop(shutdown_tx);
+            tokio::time::timeout(std::time::Duration::from_secs(10), pump)
+                .await
+                .expect("the pump stops on shutdown")
+                .expect("the pump task ends cleanly");
+        })
+        .await;
+        assert!(log.contains("slack_socket_supervisor_restart"), "the restart is recorded: {log}");
+        assert!(log.contains("panicked"), "the record names the cause: {log}");
+        let _ = server.await;
+    }
+
+    /// The interval pumps are supervised too: a task that panics is
+    /// restarted with bounded backoff, and the record names the pump.
+    #[tokio::test]
+    async fn an_interval_pump_supervisor_restarts_a_panicked_task() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let runs = std::sync::Arc::new(AtomicUsize::new(0));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let counter = std::sync::Arc::clone(&runs);
+        let ((), log) = captured(async move {
+            let supervisor = tokio::spawn(supervise_interval_pump(
+                "test",
+                "acme".to_owned(),
+                shutdown_rx,
+                move |_child| {
+                    let counter = std::sync::Arc::clone(&counter);
+                    Box::pin(async move {
+                        let run = counter.fetch_add(1, Ordering::SeqCst);
+                        assert!(run > 0, "the pump panics on its first run");
+                    }) as futures::future::BoxFuture<'static, ()>
+                },
+            ));
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+            while runs.load(Ordering::SeqCst) < 2 && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(
+                runs.load(Ordering::SeqCst),
+                2,
+                "the supervisor restarted the panicked task"
+            );
+            drop(shutdown_tx);
+            tokio::time::timeout(std::time::Duration::from_secs(10), supervisor)
+                .await
+                .expect("the supervisor stops on shutdown")
+                .expect("the supervisor task ends cleanly");
+        })
+        .await;
+        assert!(log.contains("slack_pump_restart"), "the restart is recorded: {log}");
+        assert!(log.contains("panicked"), "the record names the cause: {log}");
+        assert!(log.contains("pump=\"test\""), "the record names the pump: {log}");
+    }
+
+    /// **A second envelope is acked while the first is still being handled.**
+    /// The read loop never waits on delivery, which is what keeps acks inside
+    /// Slack's three-second window.
+    #[tokio::test]
+    async fn a_second_envelope_is_acked_while_the_first_is_gated() {
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        struct OneUrl {
+            url: String,
+        }
+
+        #[async_trait::async_trait]
+        impl super::socket::SocketApi for OneUrl {
+            async fn open_connection(&self) -> Result<String, SlackError> {
+                Ok(self.url.clone())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let (acks_tx, mut acks_rx) = tokio::sync::mpsc::channel(2);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("handshake");
+            ws.send(WsMessage::text(serde_json::json!({ "type": "hello" }).to_string()))
+                .await
+                .expect("hello");
+            for (envelope, ts) in [("env-1", "100.1"), ("env-2", "100.2")] {
+                ws.send(WsMessage::text(
+                    serde_json::json!({
+                        "envelope_id": envelope,
+                        "type": "events_api",
+                        "payload": {
+                            "type": "event_callback",
+                            "event": {
+                                "type": "message",
+                                "channel": "D1",
+                                "channel_type": "im",
+                                "user": "U9",
+                                "text": format!("event {ts}"),
+                                "ts": ts
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .await
+                .expect("event");
+            }
+            for _ in 0..2 {
+                let ack = ws.next().await.expect("an ack frame").expect("a readable frame");
+                acks_tx
+                    .send(ack.to_text().expect("the ack is text").to_owned())
+                    .await
+                    .expect("the test reads acks");
+            }
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let gate = host.gate_users_info();
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let socket: std::sync::Arc<dyn super::socket::SocketApi> =
+            std::sync::Arc::new(OneUrl { url: format!("ws://{addr}") });
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let pump = tokio::spawn(super::socket::run_socket_pump(
+            host_side,
+            api_side,
+            socket,
+            "acme".to_owned(),
+            super::RateLimitWindow::new(),
+            shutdown_rx,
+        ));
+        let first = tokio::time::timeout(std::time::Duration::from_secs(10), acks_rx.recv())
+            .await
+            .expect("the first ack in time")
+            .expect("the first ack reaches the test");
+        let second = tokio::time::timeout(std::time::Duration::from_secs(10), acks_rx.recv())
+            .await
+            .expect("the second ack in time")
+            .expect("the second ack reaches the test");
+        assert!(
+            first.contains("env-1") && second.contains("env-2"),
+            "both are acked: {first} {second}"
+        );
+        assert!(
+            host.delivered().is_empty(),
+            "the first event's handling is still gated, so the second ack did not wait for it",
+        );
+        gate.add_permits(2);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while host.delivered().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(host.delivered()[0].text, "event 100.1");
+        drop(shutdown_tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), pump)
+            .await
+            .expect("the pump stops on shutdown")
+            .expect("the pump task ends cleanly");
+        let _ = server.await;
+    }
+
+    /// **The 429 window belongs to the workspace, not to one connection.** A
+    /// worker that met a 429 opens it; a fresh worker over the same window
+    /// waits it out before its first event.
+    #[tokio::test]
+    async fn a_rate_limit_window_outlives_the_worker() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        *host.user_info_rate_limited.lock().expect("lock") =
+            Some(std::time::Duration::from_millis(300));
+        let window = super::RateLimitWindow::new();
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(SocketEvent::Message(socket_message("D1", "im", "100.1", "U9", "first")))
+            .await
+            .expect("queue the event");
+        drop(tx);
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        super::socket::deliver_events(host_side, api_side, "acme".to_owned(), window.clone(), rx)
+            .await;
+        assert!(window.remaining().is_some(), "the 429 opened the workspace window");
+        *host.user_info_rate_limited.lock().expect("lock") = None;
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(SocketEvent::Message(socket_message("D1", "im", "100.2", "U9", "second")))
+            .await
+            .expect("queue the event");
+        drop(tx);
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let started = std::time::Instant::now();
+        super::socket::deliver_events(host_side, api_side, "acme".to_owned(), window, rx).await;
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(150),
+            "the next worker waits out the window: {:?}",
+            started.elapsed(),
+        );
+    }
+
+    /// **A full queue never blocks the read loop.** All envelopes are acked
+    /// while the first handling is gated; the drops are one warning for the
+    /// episode and then debug, and the warning states both outcomes.
+    #[tokio::test]
+    async fn a_full_queue_drops_events_without_blocking_the_read_loop() {
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        const ENVELOPES: usize = 67;
+
+        struct OneUrl {
+            url: String,
+        }
+
+        #[async_trait::async_trait]
+        impl super::socket::SocketApi for OneUrl {
+            async fn open_connection(&self) -> Result<String, SlackError> {
+                Ok(self.url.clone())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let (acks_tx, mut acks_rx) = tokio::sync::mpsc::channel(ENVELOPES);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("handshake");
+            ws.send(WsMessage::text(serde_json::json!({ "type": "hello" }).to_string()))
+                .await
+                .expect("hello");
+            for index in 0..ENVELOPES {
+                ws.send(WsMessage::text(
+                    serde_json::json!({
+                        "envelope_id": format!("env-{index}"),
+                        "type": "events_api",
+                        "payload": {
+                            "type": "event_callback",
+                            "event": {
+                                "type": "message",
+                                "channel": "D1",
+                                "channel_type": "im",
+                                "user": "U9",
+                                "text": format!("event {index}"),
+                                "ts": format!("100.{index}")
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .await
+                .expect("event");
+            }
+            for _ in 0..ENVELOPES {
+                ws.next().await.expect("an ack frame").expect("a readable frame");
+                acks_tx.send(()).await.expect("the test counts acks");
+            }
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let gate = host.gate_users_info();
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let socket: std::sync::Arc<dyn super::socket::SocketApi> =
+            std::sync::Arc::new(OneUrl { url: format!("ws://{addr}") });
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let ((), log) = captured(async move {
+            let pump = tokio::spawn(super::socket::run_socket_pump(
+                host_side,
+                api_side,
+                socket,
+                "acme".to_owned(),
+                super::RateLimitWindow::new(),
+                shutdown_rx,
+            ));
+            for _ in 0..ENVELOPES {
+                tokio::time::timeout(std::time::Duration::from_secs(10), acks_rx.recv())
+                    .await
+                    .expect("an ack in time")
+                    .expect("every envelope is acked");
+            }
+            gate.add_permits(ENVELOPES);
+            drop(shutdown_tx);
+            tokio::time::timeout(std::time::Duration::from_secs(10), pump)
+                .await
+                .expect("the pump stops on shutdown")
+                .expect("the pump task ends cleanly");
+        })
+        .await;
+        assert_eq!(
+            log.matches("the socket delivery queue is full").count(),
+            1,
+            "the episode warns once: {log}",
+        );
+        assert!(log.contains("still full"), "later drops repeat at debug: {log}");
+        assert!(
+            log.contains("a message is backfilled by the sweep"),
+            "the warning states the message outcome: {log}",
+        );
+        assert!(
+            log.contains("a delete or a reaction is lost"),
+            "the warning states the notice outcome: {log}",
+        );
+        let _ = server.await;
+    }
+
+    /// One socket event writes the same budget record the sweeps do, with
+    /// scope `socket` and the directory page and author lookup counted.
+    #[tokio::test]
+    async fn one_socket_event_reports_its_calls_with_scope_socket() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let window = super::RateLimitWindow::new();
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(SocketEvent::Message(socket_message("D1", "im", "100.1", "U9", "hello")))
+            .await
+            .expect("queue the event");
+        drop(tx);
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let ((), log) = captured(async move {
+            super::socket::deliver_events(host_side, api_side, "acme".to_owned(), window, rx).await;
+        })
+        .await;
+        assert!(log.contains("scope=\"socket\""), "the record names the socket path: {log}");
+        assert!(
+            log.contains("users_conversations=1"),
+            "the directory walk's page is counted: {log}",
+        );
+        assert!(log.contains("users_info=1"), "the author lookup is counted: {log}");
+    }
+
+    /// **A throttled `apps.connections.open` opens the shared window and the
+    /// retry honours it.** The 429 is the one call the pump makes itself;
+    /// without the hold the next open would land inside Slack's window.
+    #[tokio::test]
+    async fn a_throttled_socket_open_opens_the_window_and_floors_the_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ThrottleOnce {
+            url: String,
+            opens: std::sync::Arc<AtomicUsize>,
+            first_at: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl super::socket::SocketApi for ThrottleOnce {
+            async fn open_connection(&self) -> Result<String, SlackError> {
+                let call = self.opens.fetch_add(1, Ordering::SeqCst);
+                if call == 0 {
+                    *self.first_at.lock().expect("lock") = Some(std::time::Instant::now());
+                    return Err(SlackError::RateLimited {
+                        method: "apps.connections.open".to_owned(),
+                        retry_after: std::time::Duration::from_secs(2),
+                    });
+                }
+                Ok(self.url.clone())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(stream).await.expect("handshake");
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let opens = std::sync::Arc::new(AtomicUsize::new(0));
+        let first_at = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let window = super::RateLimitWindow::new();
+        let socket: std::sync::Arc<dyn super::socket::SocketApi> =
+            std::sync::Arc::new(ThrottleOnce {
+                url: format!("ws://{addr}"),
+                opens: std::sync::Arc::clone(&opens),
+                first_at: std::sync::Arc::clone(&first_at),
+            });
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let pump = tokio::spawn(super::socket::run_socket_pump(
+            host_side,
+            api_side,
+            socket,
+            "acme".to_owned(),
+            window.clone(),
+            shutdown_rx,
+        ));
+        // The 429 opens the window.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while window.remaining().is_none() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(window.remaining().is_some(), "the throttled open opens the shared window");
+        // The retry honours the floor: no earlier than the window.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while opens.load(Ordering::SeqCst) < 2 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(opens.load(Ordering::SeqCst) >= 2, "the pump retried the open");
+        let elapsed =
+            first_at.lock().expect("lock").expect("the first attempt is stamped").elapsed();
+        assert!(
+            elapsed >= std::time::Duration::from_millis(1900),
+            "the retry waits out the throttled open's window: {elapsed:?}",
+        );
+        drop(shutdown_tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), pump)
+            .await
+            .expect("the pump stops on shutdown")
+            .expect("the pump task ends cleanly");
+        let _ = server.await;
+    }
+
+    /// **Only the bound is a warning.** A redial drain interrupted by a
+    /// shutdown is the deliberate stop the pump was asked for; the captured
+    /// record proves the production split.
+    #[tokio::test]
+    async fn the_drain_warning_fires_only_for_the_bound() {
+        let ((), timed_out) = captured(async {
+            super::socket::note_drain(super::socket::DrainOutcome::TimedOut, "acme", "closed");
+        })
+        .await;
+        assert!(
+            timed_out.contains("slack_socket_drain_abandoned"),
+            "the bound is a warning: {timed_out}",
+        );
+        let ((), stopped) = captured(async {
+            super::socket::note_drain(super::socket::DrainOutcome::Stopped, "acme", "closed");
+        })
+        .await;
+        assert!(
+            !stopped.contains("slack_socket_drain_abandoned"),
+            "a deliberate stop is not a warning: {stopped}",
+        );
     }
 }
