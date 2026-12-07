@@ -263,6 +263,24 @@ struct State {
     /// and `deferred_replace` asks it when the answer lands. Cleared by the
     /// answer, a refusal, or a new connection.
     refreshing: HashSet<String>,
+    /// Seats the page has asked for itself, and how many of those asks are
+    /// still unanswered.
+    ///
+    /// **The page asks before the shell hears the seat is shown.** A switch
+    /// whose want went with an old socket opens the seat as the page's own
+    /// read, and the `showing` that follows owes the park's catch-up - which
+    /// found the seat's read already on its way. A catch-up of its own there
+    /// is a second whole encode of the same seat, measured as a switch's two
+    /// reads 30-150 ms apart. So the catch-up joins the page's asks instead.
+    ///
+    /// **Counted rather than flagged**: a seat can have two asks out at once
+    /// (a switch's, and the read bound's re-ask of the same seat), and one
+    /// answer must not disarm the other - the catch-up would then buy a third
+    /// whole read. Each answer, a snapshot or a refusal, takes one off, and
+    /// the count dies with its last ask. A socket drop takes every count
+    /// made on the dead wire; asks made while it is down are held by the
+    /// socket and re-asked by the dial that opens, so their counts survive.
+    page_asks: HashMap<String, usize>,
     /// Seats whose catch-up read was refused (or released) and never
     /// answered.
     ///
@@ -317,6 +335,26 @@ struct State {
     shown: Option<SessionSlot>,
     /// The asks this half has announced, over the home reads it sees.
     asks: crate::asks::Asks,
+}
+
+impl State {
+    /// The page has asked this seat for a record, and is owed its answer.
+    fn page_asked(&mut self, key: &str) {
+        *self.page_asks.entry(key.to_owned()).or_insert(0) += 1;
+    }
+
+    /// One whole answer for this seat has landed, so one page ask is served.
+    ///
+    /// **Every answer counts, not only the page's own**: a snapshot for the
+    /// seat is a whole record the page's store takes, whatever subscription
+    /// it answered, so the page is no longer owed one.
+    fn page_answered(&mut self, key: &str) {
+        let Some(left) = self.page_asks.get_mut(key) else { return };
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            self.page_asks.remove(key);
+        }
+    }
 }
 
 /// Where a bridge's ask notices go.
@@ -426,6 +464,7 @@ impl Bridge {
                 suppressed: 0,
                 parked: VecDeque::new(),
                 refreshing: HashSet::new(),
+                page_asks: HashMap::new(),
                 catch_up_failed: HashSet::new(),
                 replace_for: HashMap::new(),
                 deferred_replace: HashMap::new(),
@@ -911,6 +950,7 @@ impl Bridge {
             state.last_beat = Some(Instant::now());
             state.suppressed = 0;
             state.refreshing.clear();
+            state.page_asks.clear();
             state.catch_up_failed.clear();
             // A new socket re-subscribes every held subject, so no
             // replacement mark survives it: the record it reads is current.
@@ -973,6 +1013,12 @@ impl Bridge {
         // that a seat is not skipped by the rule that leaves seats to the page
         // after a socket change.
         let carried = state.socket.is_some();
+        // **The page's ask is a whole read in flight** for a seat: a catch-up
+        // the shell owes that seat joins this ask rather than buying a second
+        // encode (see [`State::page_asks`]).
+        if carried && !what.is_string() {
+            state.page_asked(&key);
+        }
         if let Some(watch) = state.held.get_mut(&key) {
             watch.readers += 1;
             watch.answering |= answering;
@@ -1090,6 +1136,12 @@ impl Bridge {
         // here as `subscribe` creates it: one reader, marked `pending` when no
         // socket can carry it yet.
         let carried = state.socket.is_some();
+        // **The page's ask is a whole read in flight** for a seat: a catch-up
+        // the shell owes that seat joins this ask rather than buying a second
+        // encode (see [`State::page_asks`]).
+        if carried && !what.is_string() {
+            state.page_asked(&key);
+        }
         // **The declaration is the held one, with this ask's own review
         // scope**: the role only rises while the connection lives, and the
         // review read follows the page that last held the seat.
@@ -1175,6 +1227,12 @@ impl Bridge {
             .held
             .get(&key)
             .map_or((false, review.unwrap_or(false)), |watch| (watch.answering, watch.review));
+        // **The page's ask is a whole read in flight** for a seat: a catch-up
+        // the shell owes that seat joins this ask rather than buying a second
+        // encode (see [`State::page_asks`]).
+        if state.socket.is_some() && !what.is_string() {
+            state.page_asked(&key);
+        }
         if let Some(socket) = &state.socket {
             records::refresh(socket, what, answering, held_review);
         }
@@ -1581,9 +1639,27 @@ impl Bridge {
         // answer rather than encoding the seat again. A socket that cannot
         // carry the read leaves the old hand-off in place rather than a seat
         // with nothing.
-        if conversation > CATCH_UP_BOUND_BYTES
-            && let Some(socket) = &state.socket
-        {
+        if conversation > CATCH_UP_BOUND_BYTES && state.socket.is_some() {
+            // **The page's own ask is this read.** A switch opens the seat
+            // itself when the want it held went with an old socket, and that
+            // ask is a whole read already on its way. The `showing` that
+            // follows owes the park's catch-up, and a read of its own here is
+            // the second whole encode of the same seat - measured as a
+            // switch's two reads 30-150 ms apart. The answer that lands is
+            // current, so the park's mark is spent with it rather than read
+            // again.
+            if state.page_asks.contains_key(key) {
+                state.behind.remove(key);
+                state.catch_up_failed.remove(key);
+                // **The mark the page's answer must not wear.** A catch-up
+                // read left pending by a refusal would otherwise stamp the
+                // page's own answer as `reconciled`, a landing the page did
+                // not ask the shell for.
+                if let Some(watch) = state.held.get_mut(key) {
+                    watch.catch_up = false;
+                }
+                return;
+            }
             if let Some(watch) = state.held.get_mut(key) {
                 watch.catch_up = true;
             }
@@ -1602,7 +1678,9 @@ impl Bridge {
             // before that seal - so the mark goes and the frame defers: one
             // extra read, no row loss.
             state.replace_for.remove(key);
-            records::refresh(socket, &what, answering, review);
+            if let Some(socket) = &state.socket {
+                records::refresh(socket, &what, answering, review);
+            }
             return;
         }
         // The hand-off is the catch-up; a flag left by a read that never
@@ -1676,6 +1754,7 @@ impl Bridge {
                 // answered nothing, so the next frame naming that occupant
                 // asks again.
                 state.refreshing.remove(&key);
+                state.page_answered(&key);
                 state.replace_for.remove(&key);
                 state.deferred_replace.remove(&key);
                 if released {
@@ -1768,6 +1847,16 @@ impl Bridge {
                 // replacement mark from before it is spent.
                 state.replace_for.clear();
                 state.deferred_replace.clear();
+            } else {
+                // **The wire's asks died with it.** A seat counted here was
+                // written to the connection that just went, and the socket
+                // task's `dropped` takes seats out of its re-ask list, so no
+                // answer is coming: a mark left standing would suppress the
+                // catch-up that owes the seat a read. **An ask made while the
+                // link is down survives** - the socket task holds it and
+                // re-asks it on the dial that opens, so its count is made
+                // after this clear and is answered by that same open.
+                state.page_asks.clear();
             }
             // A drop keeps the records: the reconnect's snapshots replace
             // them whole, and nothing else on this side has to move (a take
@@ -1867,6 +1956,7 @@ impl Bridge {
                     .get_mut(&key)
                     .is_some_and(|watch| std::mem::take(&mut watch.catch_up));
                 state.refreshing.remove(&key);
+                state.page_answered(&key);
                 // **Any answer ends the retry**: the seat has spoken, whether
                 // this snapshot is the catch-up's or a live read's.
                 state.catch_up_failed.remove(&key);
@@ -3559,6 +3649,291 @@ mod tests {
         bridge.heartbeat(Some(true));
         let again = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&again, &seat()), 1, "the beat re-asked the seat: {again:?}");
+    }
+
+    /// **One switch is one whole read.** A seat the page has to open itself -
+    /// its want went with the socket that carried it - is asked for by the
+    /// page first; the `showing` that follows owes the park's catch-up, and
+    /// that catch-up found a read already on its way. It must join it rather
+    /// than buy a second encode of the same seat (measured as two whole reads
+    /// 30-150 ms apart on every third or fourth switch).
+    #[tokio::test]
+    async fn a_switch_to_a_behind_seat_the_page_opens_reads_it_once() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+
+        // The seat is held and the shell's copy of it is over the catch-up
+        // bound, so a park owes it a read rather than a hand-off.
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        // The page parks with nothing shown: the mark stays for the switch.
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+        assert!(bridge.lock().behind.contains(&key), "precondition: the park marked the seat");
+
+        // The switch: the page asks for the seat (its want died with the old
+        // socket), then names it as the shown seat - which owes the catch-up.
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        // **The join fired**, so the read count below is the joined ask's
+        // answer and not a catch-up that never ran: the park's mark is spent,
+        // and no catch-up flag is left to stamp that answer as the shell's.
+        {
+            let state = bridge.lock();
+            assert!(!state.behind.contains(&key), "the join spends the park's mark");
+            assert!(
+                !state.held.get(&key).is_some_and(|watch| watch.catch_up),
+                "and raises no catch-up flag on the page's answer"
+            );
+        }
+        let frames = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&frames, &seat()), 1, "one switch is one whole read: {frames:?}");
+    }
+
+    /// **A second page ask keeps the catch-up joined.** A switch's ask and the
+    /// read bound's re-ask of the same seat can be out at once; the first
+    /// answer serves one of them, and a flag would disarm the other - the
+    /// showing's catch-up would then buy a third whole read of the seat.
+    #[tokio::test]
+    async fn a_second_page_ask_keeps_the_catch_up_joined() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+
+        // Two asks out for the seat, and the first answer lands.
+        bridge.subscribe(seat(), true, false);
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 2048)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        // The showing still finds an ask outstanding, so it joins it.
+        bridge.showing(Some(slot()));
+        let frames = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&frames, &seat()),
+            0,
+            "the catch-up joined the ask still out: {frames:?}"
+        );
+    }
+
+    /// **An ask made between dials keeps the catch-up joined.** The socket
+    /// task holds an ask made while the link is down and re-asks it on the
+    /// dial that opens; a mark cleared at the open would die exactly as its
+    /// ask goes on the wire, and the showing would then read the seat a
+    /// second time beside that re-ask.
+    #[tokio::test]
+    async fn a_page_ask_made_between_dials_keeps_the_catch_up_joined() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+
+        // The page asks while the link is between dials, and the dial that
+        // opens re-asks what the socket task held.
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(id, SocketEvent::Status(Status::Connecting));
+        bridge.subscribe(seat(), true, false);
+        bridge.socket_event(id, SocketEvent::Status(Status::Open));
+        bridge.showing(Some(slot()));
+        let frames = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&frames, &seat()),
+            1,
+            "only the page's own ask went, with the catch-up joined to it: {frames:?}"
+        );
+    }
+
+    /// **A refused page ask does not silence the seat.** The refusal is the
+    /// ask's answer and takes its mark off; the showing that follows owes the
+    /// catch-up again and reads the seat, rather than joining an ask that is
+    /// over.
+    #[tokio::test]
+    async fn a_refused_page_ask_leaves_the_catch_up_to_the_showing() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+
+        // The page asks, and the server turns it down.
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key: key.clone(), why: "the seat is not running".to_owned() },
+        );
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        // **The refusal is the ask's answer**, so no mark is left to join.
+        assert!(
+            !bridge.lock().page_asks.contains_key(&key),
+            "the refusal did not spend the page's ask"
+        );
+
+        // The seat answers again, and the showing owes it the catch-up.
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 2048)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        bridge.showing(Some(slot()));
+        let frames = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&frames, &seat()),
+            1,
+            "the refused ask does not disarm the catch-up: {frames:?}"
+        );
+    }
+
+    /// **A switch after the page's own relist reads the seat once.** The
+    /// re-attach after a socket change is a relist; its whole read is the
+    /// seat's, and the showing's catch-up joins it rather than asking again.
+    #[tokio::test]
+    async fn a_switch_after_the_pages_own_relist_reads_the_seat_once() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+
+        bridge.relist(seat(), true, false);
+        bridge.showing(Some(slot()));
+        let frames = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&frames, &seat()), 1, "one switch, one whole read: {frames:?}");
+    }
+
+    /// **A switch after the page's own refresh reads the seat once.** A read
+    /// the page re-asked for itself (a notice's, a bound's retry) is the
+    /// seat's whole read, and the showing's catch-up joins it.
+    #[tokio::test]
+    async fn a_switch_after_the_pages_own_refresh_reads_the_seat_once() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+
+        bridge.refresh(&seat(), None);
+        bridge.showing(Some(slot()));
+        let frames = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&frames, &seat()), 1, "one switch, one whole read: {frames:?}");
+    }
+
+    /// **A joined page answer is not stamped as the shell's catch-up.** A
+    /// catch-up flag left pending by a refused read is cleared by the join, so
+    /// the page's own answer lands as an ordinary snapshot rather than as a
+    /// `reconciled` hand-off the page never asked the shell for.
+    #[tokio::test]
+    async fn a_joined_page_answer_is_not_stamped_as_the_catch_up() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+        // A refused catch-up read left its flag pending on the seat.
+        let key = records::subject_key(&seat());
+        bridge.lock().held.get_mut(&key).expect("the seat is held").catch_up = true;
+
+        // The page asks, and the showing joins it; the answer lands.
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        drain(&mut rx);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 2048)));
+        let ClientEvent::Inbound(message) = event(&mut rx, is_inbound_kind("snapshot")).await
+        else {
+            unreachable!("filtered to inbound")
+        };
+        assert!(
+            message.get("reconciled").is_none(),
+            "the page's own answer is not the shell's catch-up: {message}"
+        );
+    }
+
+    /// **A socket swap between the ask and the showing does not silence the
+    /// seat.** The ask was written to the connection that died, so no answer
+    /// is coming; its mark dies with the wire, and the showing reads the seat
+    /// rather than joining an ask nobody will answer.
+    #[tokio::test]
+    async fn a_socket_swap_between_the_ask_and_the_showing_still_reads_the_seat() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+
+        // The page asks on a live wire, and that wire dies before its answer.
+        bridge.subscribe(seat(), true, false);
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(id, SocketEvent::Status(Status::Connecting));
+        let _ = heard_quiet(&mut server).await;
+        // A new wire opens; the showing owes the seat its catch-up.
+        bridge.socket_event(id, SocketEvent::Status(Status::Open));
+        bridge.showing(Some(slot()));
+        let frames = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&frames, &seat()),
+            1,
+            "the dead ask does not disarm the catch-up: {frames:?}"
+        );
     }
 
     /// **The catch-up bound is 1 MiB.** The number is a contract with the

@@ -218,6 +218,7 @@ fn edit_spec(path: &str) -> EditSpec {
         | "vault.email"
         | "server.bind" => required(TEXT),
         "slack[].workspace" | "slack[].token" => named(required(TEXT), "slack"),
+        "slack[].app_token" => named(TEXT, "slack"),
         "slack[].poll_seconds"
         | "slack[].dm_poll_seconds"
         | "slack[].thread_idle_days"
@@ -845,6 +846,18 @@ const CONNECTOR_KEYS: &[ConfigKey] = &[
                 .slack
                 .iter()
                 .map(|s| text(format!("slack.{}.token", s.workspace), &s.token))
+                .collect()
+        },
+    },
+    ConfigKey {
+        path: "slack[].app_token",
+        area: "connectors",
+        class: EffectClass::Restart,
+        rows: |config| {
+            config
+                .slack
+                .iter()
+                .map(|s| text_set(format!("slack.{}.app_token", s.workspace), s.app_token.clone()))
                 .collect()
         },
     },
@@ -2222,6 +2235,7 @@ idle_minutes = 30
 [[slack]]
 workspace = "Test Slack"
 token = "x"
+app_token = "xapp-x"
 poll_seconds = 10
 dm_poll_seconds = 60
 thread_idle_days = 3

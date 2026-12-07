@@ -2568,6 +2568,7 @@ fn cfg(label: &str) -> SlackConfig {
     SlackConfig {
         workspace: label.to_owned(),
         token: "xoxp-test".to_owned(),
+        app_token: None,
         poll_seconds: 30,
         dm_poll_seconds: 150,
         thread_idle_days: 14,
