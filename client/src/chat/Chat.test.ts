@@ -65,6 +65,9 @@ vi.mock('../perf', () => ({
   noteConversationOpened: openedMark,
   notePainted: paintedMark,
   noteScrollMove: scrollMark,
+  // The conversation's own window machinery writes through this; a factory
+  // without it throws the first time a case reaches it.
+  noteChatMove: vi.fn(),
 }));
 
 const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };

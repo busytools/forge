@@ -475,6 +475,11 @@ impl Workspace {
             reload_gate: std::sync::Mutex::new(()),
             reload_serial: Mutex::new(()),
             reload_pause: Mutex::new(None),
+            chase_interleave: Mutex::new(None),
+            sweep_clock: Mutex::new(std::collections::VecDeque::new()),
+            #[cfg(test)]
+            task_row_clones: std::sync::atomic::AtomicUsize::new(0),
+            wall_clock: Mutex::new(None),
             systemone: parking_lot::RwLock::new(systemone),
             voice: std::sync::OnceLock::new(),
             voice_preview_error: std::sync::Mutex::new(None),

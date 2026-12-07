@@ -81,6 +81,9 @@ export interface DeadlineWire {
   at: WireTime;
   default: DefaultIfIgnored;
   ran_at?: WireTime | null;
+  /** The period it was set for, where it came from a duration; absent on
+   * a record stored before the field existed. */
+  period_secs?: number | null;
 }
 
 /** How long the person's own deferral lasts. */

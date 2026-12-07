@@ -846,6 +846,7 @@ impl TasksFacade for ProdTasksFacade {
                     at: SystemTime::now() + std::time::Duration::from_secs(period.secs),
                     default,
                     ran_at: None,
+                    period_secs: Some(period.secs),
                 })
             }
             (Some(_), None) => {
@@ -1141,6 +1142,7 @@ impl TasksFacade for ProdTasksFacade {
                         at: SystemTime::now() + std::time::Duration::from_secs(period.secs),
                         default,
                         ran_at: None,
+                        period_secs: Some(period.secs),
                     })
                 }
                 (Some(_), None) => {

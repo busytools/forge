@@ -354,10 +354,16 @@ impl Workspace {
                         );
                         if deliver.to_seat(&lead, &text) == Delivery::Delivered {
                             delivered += 1;
-                            let period = wait
-                                .since
-                                .and_then(|since| due.at.duration_since(since).ok())
-                                .map_or(REASK_PERIOD_SECS, |period| period.as_secs())
+                            // The re-arm period is the deadline's own; only
+                            // a record stored before periods were carried
+                            // falls back to the wait's age.
+                            let period = due
+                                .period_secs
+                                .unwrap_or_else(|| {
+                                    wait.since
+                                        .and_then(|since| due.at.duration_since(since).ok())
+                                        .map_or(REASK_PERIOD_SECS, |period| period.as_secs())
+                                })
                                 .max(60);
                             self.rearm_ask(&view.name, &task.id, now + Duration::from_secs(period));
                         }
@@ -1358,7 +1364,12 @@ mod tests {
     }
 
     fn deadline(at: u64, default: DefaultIfIgnored) -> forge_primitives::tasks::Deadline {
-        forge_primitives::tasks::Deadline { at: epoch(at), default, ran_at: None }
+        forge_primitives::tasks::Deadline {
+            at: epoch(at),
+            default,
+            ran_at: None,
+            period_secs: None,
+        }
     }
 
     /// **The expire default ends the row and keeps its record** - the
@@ -1437,6 +1448,41 @@ mod tests {
         let due = rows[0].waiting_on.as_ref().and_then(|wait| wait.due).expect("a deadline");
         assert!(due.at > epoch(1_000), "re-armed ahead of now");
         assert_eq!(due.ran_at, None, "and armed again");
+    }
+
+    /// **A reask re-arms by the deadline's own period**, not by the wait's
+    /// age: a deadline added to an old wait must not buy the next period
+    /// with the wait's whole life.
+    #[test]
+    fn a_reask_rearms_by_the_deadlines_period_not_the_waits_age() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_lead(&ws);
+        ws.seed_test_task(ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Clarification,
+            Some(forge_primitives::tasks::Deadline {
+                at: epoch(500),
+                default: DefaultIfIgnored::Reask,
+                ran_at: None,
+                period_secs: Some(600),
+            }),
+            None,
+            None,
+        ));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the lead is told to ask again");
+        let due = ws.tasks_for_project(PROJECT)[0]
+            .waiting_on
+            .as_ref()
+            .and_then(|wait| wait.due)
+            .expect("a deadline");
+        assert_eq!(
+            due.at,
+            epoch(1_000) + Duration::from_secs(600),
+            "the stated period re-arms it, not the 500s the wait had already run",
+        );
     }
 
     /// **A snoozed ask stays quiet, and its deadline still runs**: a

@@ -268,6 +268,22 @@ function stub() {
     page(turns: unknown[], seat: SessionSlot = LEAD, cursor: string | null = null): void {
       send({ kind: 'page', conversation: seat, turns, cursor });
     },
+    /**
+     * The desktop's catch-up record, which carries its own newest page
+     * (#3199): the landing a return's held tail has to be reached from, and
+     * the one whose page may start the history walk.
+     */
+    catchUp(turns: unknown[], cursor: string | null = null): void {
+      send({
+        kind: 'snapshot',
+        subject: { session: LEAD },
+        reconciled: true,
+        data: {
+          header: {},
+          conversation: { turns, cursor, compaction_count: 0 },
+        },
+      });
+    },
     /** The seat changes occupant under the column, the way `/new` lands. */
     replaced(to = 'new-occupant'): void {
       send({
@@ -684,6 +700,58 @@ describe('whether the column follows the newest end', () => {
     // height: a second look finding the same foot is a write and an event per
     // frame, which is the cost issue #1710 measured.
     expect(pinned(), 'the page landing pins the foot by itself').toEqual([PIN]);
+  });
+
+  it('lands a catch-up page over a forge-minted tail without walking it', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: LEAD, connection: server.connection },
+    });
+    flushSync();
+    // The seat's held page ends in the machinery's own row: a nudge queued
+    // into a running turn, which the transcript carries on an attachment row
+    // whose attachment.source_uuid names the prompt id - not a user row under
+    // that id (2026-12-06's lead seat). The page has no cursor, so no fill
+    // follows it.
+    server.page([
+      {
+        key: 'nudge',
+        messages: [
+          {
+            type: 'user',
+            uuid: 'forge_nudge_12_ab12cd34',
+            message: { role: 'user', content: [{ type: 'text', text: 'task board: feed it' }] },
+          },
+        ],
+      },
+    ]);
+    await settle();
+    await drained();
+
+    // The return's catch-up page shares no frame with the held nudge. Before
+    // the target rule the walk chased that turn down the whole history, one
+    // page per landing, and every landing moved the foot.
+    clear();
+    server.catchUp([turn('t2'), turn('t3')], 'c1');
+    await settle();
+    await drained();
+
+    expect(
+      server.asks.filter((before) => before !== null),
+      'a forge-minted tail is no walk target, so no cursor page is asked',
+    ).toEqual([]);
+    // **The landing's own pin is what makes the quiet below mean something**:
+    // a column that never pinned would pass a 0 === 0 compare while a real
+    // regression wrote the scroll on every pass.
+    expect(pinned().length, 'the catch-up landing pins the foot').toBeGreaterThan(0);
+    clear();
+    await settle();
+    await settle();
+    expect(pinned(), 'and no later pass writes the scroll again').toEqual([]);
   });
 
   it('pins the foot again when a frame lands below the reader', async () => {
