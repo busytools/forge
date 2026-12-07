@@ -945,6 +945,11 @@ pub struct Workspace {
     /// `pub(crate)` so crate-internal spawn and delivery paths can
     /// reach a session's `DomainSession` directly.
     pub(crate) domain_handles: Mutex<HashMap<SessionSlot, Arc<Mutex<DomainSession>>>>,
+    /// A test probe run inside [`Self::release_session_if_current`] at the
+    /// point the seat's domain is retired, so a test can prove the whole
+    /// retirement happens under the pool lock.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) release_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The runtime's progress stamp, which the boot's watchdog samples from
     /// an OS thread outside the runtime. Created with the workspace so the
     /// clock a reported elapsed is measured on starts at construction.
@@ -2799,6 +2804,8 @@ impl Workspace {
             healing: std::sync::OnceLock::new(),
             held_work_seats: crate::work::HeldSeats::default(),
             domain_handles: Mutex::new(HashMap::new()),
+            #[cfg(any(test, feature = "testing"))]
+            release_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),
@@ -9581,26 +9588,35 @@ impl Workspace {
             return;
         }
         let removed = pool.remove(session_key);
-        drop(pool);
         drop(removed);
+        // **The seat's domain retires under the same pool lock.** A successor
+        // spawn hoists the seat's domain first and only then takes the pool
+        // to insert its entry (and connects well after that). Holding the
+        // pool across the domain forecast's removal and the id clear means no
+        // successor can insert, let alone connect, in the gap - so a live
+        // successor's id can never be wiped by the dying task (#3225,
+        // delta 2). The pool-then-domain nesting already holds at the
+        // spawn's own adoption write.
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(probe) = self.release_probe.lock().clone() {
+            probe();
+        }
+        // **A released seat is dead to any reader holding its domain.** The
+        // domain handle leaves the map here, but a task or a deadline may
+        // still hold the `Arc`; clearing its `session_id` is what makes those
+        // readers see the occupant gone rather than a stale live id (#3225,
+        // D).
+        let retired = self.domain_handles.lock().remove(session_key);
+        if let Some(domain) = retired {
+            domain.lock().session_id = None;
+        }
+        drop(pool);
         // **The child's death ends the asks it was holding.** Its tool
         // handlers are detached control tasks, so nothing else answers them;
         // the identity check above is what keeps a superseded task from
         // sweeping its successor's.
         self.abandon_asks_for(session_key);
         let _ = self.command_senders.lock().remove(session_key);
-        // **A released seat is dead to any reader holding its domain.** The
-        // domain handle leaves the map here, but a task or a deadline may
-        // still hold the `Arc`; clearing its `session_id` is what makes those
-        // readers see the occupant gone rather than a stale live id (#3225,
-        // D).
-        // The handle leaves the map first, under no other lock, then its
-        // domain is locked on its own - never both at once, so no reader that
-        // takes them in the other order can deadlock against this.
-        let retired = self.domain_handles.lock().remove(session_key);
-        if let Some(domain) = retired {
-            domain.lock().session_id = None;
-        }
         // The teardown entry stays, as on the release path: this task's
         // drop answers it, and a shutdown may still be waiting. A
         // superseded predecessor stopped above, so the successor's entry
@@ -13178,6 +13194,74 @@ mod tests {
         assert!(!ws.command_senders.lock().contains_key(&key), "command sender removed");
         assert!(!ws.domain_handles.lock().contains_key(&key), "domain handle removed");
         assert!(ws.pending_asks(&key).is_empty(), "and the asks it held end with it");
+    }
+
+    /// **The release retires the seat's domain under the pool lock.** A
+    /// successor spawn hoists the seat's domain first and only then takes the
+    /// pool to insert its entry; if the dying task dropped the pool before
+    /// clearing the domain, a successor could insert and connect in the gap
+    /// and have its live session id wiped. The probe runs at the retirement
+    /// point and must find the pool still locked (#3225, delta 2).
+    #[test]
+    fn a_release_retires_the_domain_under_the_pool_lock() {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("retire-under-lock");
+        let (dying_handle, _rx) = Workspace::testing_stub_handle();
+        let dying_handle = Arc::new(dying_handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&dying_handle),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "dying-id".to_owned(),
+            },
+        );
+        let domain = ws.register_domain_session(key.clone(), Some(Arc::clone(&dying_handle)));
+        domain.lock().session_id = Some(forge_primitives::SessionId::new("dying-id"));
+
+        let probe_ws = Arc::clone(&ws);
+        *ws.release_probe.lock() = Some(Arc::new(move || {
+            assert!(
+                probe_ws.pool.try_lock().is_none(),
+                "the pool lock is still held while the seat's domain retires",
+            );
+        }));
+        ws.release_session_if_current(&key, &dying_handle);
+        *ws.release_probe.lock() = None;
+
+        assert!(domain.lock().session_id.is_none(), "the dying seat's id is cleared");
+        assert!(!ws.pool.lock().contains_key(&key), "its pool entry is gone");
+
+        // A release whose seat a successor already took is a no-op, so the
+        // live successor's id and registrations survive the dying task.
+        let (successor_handle, _rx) = Workspace::testing_stub_handle();
+        let successor_handle = Arc::new(successor_handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&successor_handle),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "successor-id".to_owned(),
+            },
+        );
+        let live = ws.register_domain_session(key.clone(), Some(Arc::clone(&successor_handle)));
+        live.lock().session_id = Some(forge_primitives::SessionId::new("successor-id"));
+
+        ws.release_session_if_current(&key, &dying_handle);
+
+        assert!(
+            ws.pool.lock().contains_key(&key),
+            "the successor's pool entry survives the dying task's release",
+        );
+        assert_eq!(
+            live.lock().session_id.as_ref().map(forge_primitives::SessionId::as_str),
+            Some("successor-id"),
+            "and its live session id is not wiped",
+        );
     }
 
     /// The board's reserve toggle reaches the store through the command bus
