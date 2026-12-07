@@ -203,8 +203,8 @@ mod tests {
         }
     }
 
-    /// An external server still rides `--mcp-config`, and an in-process
-    /// server beside it must not.
+    /// External servers still ride `--mcp-config`, and an in-process
+    /// server beside them must not.
     #[test]
     fn mcp_config_carries_only_external_servers() {
         let server = McpServerBuilder::new("forge", "0.1.0").build();
@@ -217,13 +217,21 @@ mod tests {
                 env: std::collections::HashMap::default(),
             },
         );
+        options.external_mcp_servers.insert(
+            "external-two".to_owned(),
+            McpServerConfig::Http {
+                url: "https://example.test/mcp".to_owned(),
+                headers: std::collections::HashMap::default(),
+            },
+        );
         let args = args_for(&options);
         let at = args
             .iter()
             .position(|arg| arg == "--mcp-config")
-            .expect("the external server needs the flag");
+            .expect("the external servers need the flag");
         let config = args.get(at + 1).expect("the flag carries its JSON");
-        assert!(config.contains("external-probe"), "external server present: {config}");
+        assert!(config.contains("external-probe"), "first external server present: {config}");
+        assert!(config.contains("external-two"), "second external server present: {config}");
         assert!(!config.contains("forge"), "in-process server absent: {config}");
     }
 }
