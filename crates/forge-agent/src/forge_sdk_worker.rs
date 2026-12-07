@@ -2712,6 +2712,27 @@ mod tests {
         );
     }
 
+    /// Every wire status has its own word: a status the record cannot
+    /// spell would read as a generic failure and lose which one it was.
+    #[test]
+    fn every_connection_status_word_is_spelled() {
+        use forge_primitives::McpServerConnectionStatus as Status;
+        let cases = [
+            (Status::Connected, "connected"),
+            (Status::Failed, "failed"),
+            (Status::NeedsAuth, "needs-auth"),
+            (Status::Pending, "pending"),
+            (Status::Disabled, "disabled"),
+        ];
+        for (status, word) in cases {
+            assert_eq!(
+                super::connection_status_word(status),
+                word,
+                "the status row spells {status:?} as {word}"
+            );
+        }
+    }
+
     fn status_row(
         name: &str,
         status: forge_primitives::McpServerConnectionStatus,
