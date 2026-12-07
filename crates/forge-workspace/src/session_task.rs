@@ -9240,6 +9240,28 @@ mod tests {
         assert_eq!(turns, vec![None], "the machine turn ends with the handoff");
     }
 
+    /// **The build's begin opens its window owned.** `begin_handoff` acts
+    /// for the running task, so the window it installs is the owned one
+    /// production creates; an opener reverted to an unowned one leaves the
+    /// window takeable by a settler once the successor is named (#3225, T2).
+    #[tokio::test]
+    async fn begin_handoff_opens_its_window_owned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let (mut task, _agent_rx) = trigger_task(&workspace, 0);
+
+        task.begin_handoff();
+
+        assert!(workspace.window_in_progress(&task.key), "premise: the build's window opened");
+        assert_eq!(
+            workspace.window_owned_for_test(&task.key),
+            Some(true),
+            "the opener owns the window for the running task",
+        );
+    }
+
     /// One handoff at a time: a swap already building takes the seat, so a
     /// handoff asked for then is dropped rather than racing it.
     #[tokio::test]
@@ -10611,7 +10633,7 @@ mod tests {
             agent_rx.try_recv().is_err(),
             "and nothing was handed to the agent: the swap is holding it",
         );
-        let held = workspace.close_window(&slot, handoff, "test").expect("the window").held;
+        let held = workspace.close_owned_window(&slot, handoff, "test").expect("the window").held;
         assert_eq!(held.len(), 1, "the prompt waits for the successor");
         assert_eq!(held[0].uuid, "held-frame-uuid", "under the id its row will carry");
     }
@@ -12677,12 +12699,17 @@ mod tests {
 
     /// A handoff window opened on `slot`, for a test that stands in for the
     /// build's begin.
+    ///
+    /// **Owned, as production opens it** (#3225, T2): the opener acts for the
+    /// running task, so a test that stands in for `begin_handoff` exercises
+    /// the state production creates, not an unowned window no production
+    /// opener produces.
     fn open_handoff(
         workspace: &Arc<crate::Workspace>,
         slot: &SessionSlot,
     ) -> crate::handoff::Attempt {
         workspace
-            .open_replacement(slot, crate::handoff::WindowKind::Handoff)
+            .open_replacement_for_task(slot, crate::handoff::WindowKind::Handoff)
             .expect("the seat is free")
     }
 

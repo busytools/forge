@@ -1702,6 +1702,13 @@ impl crate::Workspace {
         self.windows.lock().get(slot).is_some_and(|window| window.attempt == attempt)
     }
 
+    /// Whether the seat's open window is owned, for a test that pins the
+    /// state an opener creates without reading the window itself.
+    #[cfg(test)]
+    pub(crate) fn window_owned_for_test(&self, slot: &SessionSlot) -> Option<bool> {
+        self.windows.lock().get(slot).map(|window| window.owned)
+    }
+
     /// Whether `attempt`'s window is open and waits for `successor`.
     ///
     /// **The handoff build dispatches its successor through the same
