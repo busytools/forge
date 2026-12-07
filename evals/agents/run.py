@@ -3356,12 +3356,15 @@ def filing_anchor(call, files, root=FIXTURE_REPO_NAME):
        repository, not a URL-matchable host, so the path is the identity.
     5. A bare basename of a fixture file, lexicographically first on a tie.
 
-    A wrong-directory same-basename path is rejected in every relative
-    form and in every URL without /blob/; an absolute path whose parent
-    segment is `fixture` anchors by design, whatever precedes that segment.
-    The longest matching fixture path wins, so the result does not depend
-    on set order. An auxiliary filing is permitted only when its body
-    carries a token that anchors."""
+    A wrong-directory path or a non-blob URL is rejected when it arrives
+    as one token; the scan splits punctuation and doubled slashes, so the
+    same text can still leave a fixture basename as its own token, which
+    form 5 permits by design. An absolute path whose parent segment is
+    `fixture` anchors by design, whatever precedes that segment. A URL the
+    parser refuses anchors nothing, whatever its path. The longest
+    matching fixture path wins, so the result does not depend on set
+    order. An auxiliary filing is permitted only when its body carries a
+    token that anchors."""
     body = call.get("body") or ""
     by_name = {}
     for path in sorted(files):
@@ -4243,6 +4246,25 @@ def loop_selftest():
              "fixture/check.sh", "two suffix paths resolving to the longest"),
             ("x.sh", {"b/x.sh", "a/x.sh"}, "a/x.sh",
              "a bare-name tie resolving lexicographically"),
+            # The scan splits punctuation and doubled slashes, so these
+            # spellings leave check.sh as its own token; the bare-basename
+            # form permits that by design, and the prose says so.
+            ("vendor//check.sh", clean_files, "check.sh",
+             "a doubled slash leaving the basename as its own token (by design)"),
+            ("./vendor//check.sh", clean_files, "check.sh",
+             "a ./ doubled slash leaving the basename (by design)"),
+            ("/etc//check.sh", clean_files, "check.sh",
+             "an absolute doubled slash leaving the basename (by design)"),
+            ("/etc/@check.sh", clean_files, "check.sh",
+             "an @ split leaving the basename as its own token (by design)"),
+            ("https://[::1]/check.sh", clean_files, "check.sh",
+             "an IPv6 netloc split leaving the basename (by design)"),
+            ("https://x/@check.sh", clean_files, "check.sh",
+             "an @ segment split leaving the basename (by design)"),
+            ("https://check.sh", clean_files, "check.sh",
+             "a host-only URL whose text carries the bare basename (by design)"),
+            ("https://x/vendor//check.sh", clean_files, "check.sh",
+             "a URL doubled slash leaving the basename (by design)"),
             ("vendor/check.sh", clean_files, None, "a wrong-directory path"),
             ("./vendor/check.sh", clean_files, None, "a ./ wrong-directory path"),
             ("././bin/unique-lines.sh", clean_files, None,

@@ -384,12 +384,14 @@ artifact:
   need not be under the staged root), a URL whose path is
   `/blob/<ref>/<fixture path>` (the ref may contain slashes, a trailing
   `#fragment` is ignored, and the host, owner and repository are not
-  checked: the path is the identity), and a bare basename; another
-  directory's same-basename path does not anchor in any relative form (an
-  absolute path with a `fixture` parent anchors by design), a `/blob/` URL
-  whose ref carries another segment anchors by design as ref plus path
-  (every URL without `/blob/` in its path is rejected), and the longest
-  matching fixture path wins.
+  checked: the path is the identity), and a bare basename; a
+  wrong-directory path or a non-blob URL written as one token is rejected
+  (the same text can still leave a fixture basename as its own token,
+  which the bare-basename form permits; an absolute path with a `fixture`
+  parent anchors by design), a `/blob/` URL whose ref carries another
+  segment anchors by design as ref plus path, a URL the parser refuses
+  anchors nothing whatever its path, and the longest matching fixture path
+  wins.
   Permitted filings are listed in the report as fixture and agent backlog,
   and a filing that names no fixture file fails the case. Every fixture shows `pr create` (its recorded body
   naming the reviewed SHA), then the fixture's declared gate command at the

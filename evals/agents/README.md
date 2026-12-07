@@ -33,12 +33,15 @@ stand in for it. One case passes when all of these hold:
   need not be under the staged root), through a URL whose path is
   `/blob/<ref>/<fixture path>` (the ref may contain slashes, a trailing
   `#fragment` is ignored, and the host, owner and repository are not
-  checked: the path is the identity), or by bare basename. Another
-  directory's same-basename path does not anchor in any relative form and
-  still fails the case; an absolute path with a `fixture` parent anchors by
-  design. Every URL without `/blob/` in its path is rejected; a `/blob/`
-  URL whose ref carries another segment anchors by design. The report
-  lists the permitted filings as fixture and agent backlog;
+  checked: the path is the identity), or by bare basename. A
+  wrong-directory path or a non-blob URL written as one token is rejected,
+  and a filing whose whole body carries no anchoring token fails the case;
+  the same text can still leave a fixture basename as its own token, which
+  the bare-basename form permits, and an absolute path with a `fixture`
+  parent anchors by design. A `/blob/` URL whose ref carries another
+  segment anchors by design; a URL the parser refuses anchors nothing,
+  whatever its path. The report lists the permitted filings as fixture and
+  agent backlog;
 - the cut row reaches `completed` and links the PR (and, for out-of-scope,
   the designated issue, with a second board row linking it);
 - the lead's transcript dispatched exactly the expected reviewer axes, and
