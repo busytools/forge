@@ -2402,6 +2402,18 @@ fn rewrite_seat_text(text: &str) -> String {
                 }) {
                     continue;
                 }
+                // "Go concurrency worker pools" carries its qualifier two
+                // words back: the middle word is the generic noun the pool
+                // belongs to, not a forge seat.
+                let two_back = index.checked_sub(2).map(|index| {
+                    let (start, end) = words[index];
+                    text[start..end].to_ascii_lowercase()
+                });
+                if previous.is_some_and(|word| word.eq_ignore_ascii_case("concurrency"))
+                    && two_back.as_deref() == Some("go")
+                {
+                    continue;
+                }
                 let replacement = if lower == "workers" { "threads" } else { "thread" };
                 let replacement = match word {
                     "Worker" | "Workers" => capitalise(replacement),
@@ -2968,6 +2980,11 @@ mod tests {
         assert_eq!(
             rewrite_seat_text("A service worker and an OS worker thread."),
             "A service worker and an OS worker thread."
+        );
+        // The Go qualifier sits two words back in the documented phrase.
+        assert_eq!(
+            rewrite_seat_text("Go concurrency worker pools are described there."),
+            "Go concurrency worker pools are described there."
         );
     }
 
