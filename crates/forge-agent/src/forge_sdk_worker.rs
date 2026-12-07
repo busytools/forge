@@ -6280,9 +6280,7 @@ mod tests_reader_terminal {
             "the per-server record names the server and the engine's sentence: {detail:?}"
         );
         assert!(
-            record
-                .field("message")
-                .is_some_and(|message| !message.contains("restart the session")),
+            record.field("message").is_some_and(|message| !message.contains("restart the session")),
             "the per-server record stays factual; the unverified arm owns the restart \
              instruction: {record:?}"
         );
