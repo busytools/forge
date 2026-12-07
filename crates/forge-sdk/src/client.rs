@@ -49,9 +49,12 @@ pub type ClientEvents = mpsc::UnboundedReceiver<Result<Message, Error>>;
 
 /// Removes a `pending_controls` entry when the awaiting future is
 /// dropped without a response having been routed - the drop guard
-/// `send_control` parks in its future.
+/// `send_control` parks in its future - and records the id as abandoned,
+/// so an answer that arrives later is read as the abandoned read it is
+/// rather than as an unexpected response.
 struct PendingGuard {
     pending: PendingControls,
+    abandoned: crate::client::runtime::AbandonedControls,
     request_id: String,
     defused: bool,
 }
@@ -60,19 +63,21 @@ impl Drop for PendingGuard {
         if self.defused {
             return;
         }
-        match self.pending.try_lock() {
-            Ok(mut pending) => {
-                pending.remove(&self.request_id);
-            }
+        let removed = match self.pending.try_lock() {
+            Ok(mut pending) => pending.remove(&self.request_id).is_some(),
             // The mutex is momentarily held (the reader routing a
             // response); the removal must still land, so finish it on a
             // task once the holder releases.
             Err(_) if tokio::runtime::Handle::try_current().is_ok() => {
                 let pending = Arc::clone(&self.pending);
+                let abandoned = Arc::clone(&self.abandoned);
                 let request_id = self.request_id.clone();
                 tokio::spawn(async move {
-                    pending.lock().await.remove(&request_id);
+                    if pending.lock().await.remove(&request_id).is_some() {
+                        crate::client::runtime::record_abandoned(&abandoned, &request_id);
+                    }
                 });
+                return;
             }
             Err(_) => {
                 tracing::debug!(
@@ -80,7 +85,11 @@ impl Drop for PendingGuard {
                     request_id = %self.request_id,
                     "pending_controls mutex contended outside a runtime; entry removal skipped",
                 );
+                return;
             }
+        };
+        if removed {
+            crate::client::runtime::record_abandoned(&self.abandoned, &self.request_id);
         }
     }
 }
@@ -140,6 +149,9 @@ struct ClientInner {
     /// In-flight outbound `control_request`s waiting on responses.
     /// The reader task routes incoming `control_response`s here.
     pending_controls: PendingControls,
+    /// Ids whose waiter was dropped before an answer arrived; the reader
+    /// reads a late answer for one at debug instead of warning.
+    abandoned_controls: crate::client::runtime::AbandonedControls,
     /// Reader task handle. Awaited on [`Client::disconnect`].
     reader_task: Mutex<Option<JoinHandle<()>>>,
     /// Shutdown signal for the reader task. `take()`'d on the first
@@ -381,6 +393,7 @@ impl Client {
         debug!("client init handshake complete");
 
         let pending_controls: PendingControls = Arc::new(Mutex::new(HashMap::new()));
+        let abandoned_controls: crate::client::runtime::AbandonedControls = Arc::default();
         let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
@@ -388,6 +401,7 @@ impl Client {
             sub,
             dispatch,
             pending_controls.clone(),
+            Arc::clone(&abandoned_controls),
             events_tx,
             pre_init_messages.into_iter().collect(),
             shutdown_rx,
@@ -400,6 +414,7 @@ impl Client {
             cached_init_data,
             session_id,
             pending_controls,
+            abandoned_controls,
             reader_task: Mutex::new(Some(reader_task)),
             shutdown_tx: Mutex::new(Some(shutdown_tx)),
             disconnect_requested: AtomicBool::new(false),
@@ -654,6 +669,7 @@ impl Client {
         }
         let mut guard = PendingGuard {
             pending: Arc::clone(&self.inner.pending_controls),
+            abandoned: Arc::clone(&self.inner.abandoned_controls),
             request_id: request_id.clone(),
             defused: false,
         };
@@ -747,6 +763,10 @@ mod tests {
             client.inner.pending_controls.lock().await.is_empty(),
             "the dropped request's pending entry must be removed"
         );
+        assert!(
+            !client.inner.abandoned_controls.lock().is_empty(),
+            "the dropped waiter is remembered, so a late answer reads as abandoned"
+        );
         client.disconnect().await.expect("disconnect");
     }
 
@@ -759,8 +779,10 @@ mod tests {
         let (tx, _rx) = tokio::sync::oneshot::channel::<crate::client::runtime::ControlOutcome>();
         pending.lock().await.insert("req-1".to_owned(), tx);
 
+        let abandoned: crate::client::runtime::AbandonedControls = Arc::default();
         let guard = PendingGuard {
             pending: Arc::clone(&pending),
+            abandoned: Arc::clone(&abandoned),
             request_id: "req-1".to_owned(),
             defused: false,
         };
@@ -777,6 +799,33 @@ mod tests {
         })
         .await
         .expect("removal retried after the lost race");
+
+        assert!(
+            abandoned.lock().iter().any(|id| id == "req-1"),
+            "the dropped waiter is remembered so a late answer reads as abandoned"
+        );
+    }
+
+    /// A dropped waiter is recorded whether or not the pending map was
+    /// contended at drop time; a request answered normally is not.
+    #[tokio::test]
+    async fn an_answered_request_is_not_recorded_as_abandoned() {
+        let abandoned: crate::client::runtime::AbandonedControls = Arc::default();
+        let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, _rx) = tokio::sync::oneshot::channel::<crate::client::runtime::ControlOutcome>();
+        pending.lock().await.insert("req-answered".to_owned(), tx);
+        let mut guard = PendingGuard {
+            pending: Arc::clone(&pending),
+            abandoned: Arc::clone(&abandoned),
+            request_id: "req-answered".to_owned(),
+            defused: false,
+        };
+        // The reader routed the answer: the guard is defused and the entry
+        // is gone, so the drop must not record an abandonment.
+        pending.lock().await.remove("req-answered");
+        guard.defused = true;
+        drop(guard);
+        assert!(abandoned.lock().is_empty(), "an answered request is not abandoned");
     }
 
     /// A spawn refuses a name declared both in-process and external before
