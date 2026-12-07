@@ -63,8 +63,16 @@ impl Drop for PendingGuard {
         if self.defused {
             return;
         }
-        let removed = match self.pending.try_lock() {
-            Ok(mut pending) => pending.remove(&self.request_id).is_some(),
+        // The abandoned record is written while the pending lock is still
+        // held on both paths: the reader takes the same lock first, so it
+        // can never observe the removal before the record and misread a
+        // late answer as unexpected.
+        match self.pending.try_lock() {
+            Ok(mut pending) => {
+                if pending.remove(&self.request_id).is_some() {
+                    crate::client::runtime::record_abandoned(&self.abandoned, &self.request_id);
+                }
+            }
             // The mutex is momentarily held (the reader routing a
             // response); the removal must still land, so finish it on a
             // task once the holder releases.
@@ -73,11 +81,11 @@ impl Drop for PendingGuard {
                 let abandoned = Arc::clone(&self.abandoned);
                 let request_id = self.request_id.clone();
                 tokio::spawn(async move {
-                    if pending.lock().await.remove(&request_id).is_some() {
+                    let mut pending = pending.lock().await;
+                    if pending.remove(&request_id).is_some() {
                         crate::client::runtime::record_abandoned(&abandoned, &request_id);
                     }
                 });
-                return;
             }
             Err(_) => {
                 tracing::debug!(
@@ -85,11 +93,7 @@ impl Drop for PendingGuard {
                     request_id = %self.request_id,
                     "pending_controls mutex contended outside a runtime; entry removal skipped",
                 );
-                return;
             }
-        };
-        if removed {
-            crate::client::runtime::record_abandoned(&self.abandoned, &self.request_id);
         }
     }
 }
@@ -793,17 +797,19 @@ mod tests {
         drop(held);
 
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while !pending.lock().await.is_empty() {
+            loop {
+                // The removal and its abandoned record share one critical
+                // section, so both must be visible before the retry is done.
+                let drained = pending.lock().await.is_empty()
+                    && abandoned.lock().iter().any(|id| id == "req-1");
+                if drained {
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
         })
         .await
         .expect("removal retried after the lost race");
-
-        assert!(
-            abandoned.lock().iter().any(|id| id == "req-1"),
-            "the dropped waiter is remembered so a late answer reads as abandoned"
-        );
     }
 
     /// A dropped waiter is recorded whether or not the pending map was

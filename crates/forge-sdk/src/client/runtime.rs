@@ -316,9 +316,13 @@ async fn handle_line_with_abandoned(
                 Err(Error::message_parse(format!("control failed: {err}")))
             };
             let sender = pending_controls.lock().await.remove(&request_id);
+            // Any answer clears a matching abandoned id, whether or not a
+            // live waiter was still registered, so the registry cannot
+            // outlive the answer it describes.
+            let abandoned_read = take_abandoned(abandoned_controls, &request_id);
             if let Some(tx) = sender {
                 let _ = tx.send(outcome);
-            } else if take_abandoned(abandoned_controls, &request_id) {
+            } else if abandoned_read {
                 tracing::debug!(
                     target: crate::logging::targets::SDK_READER,
                     %request_id,
@@ -541,6 +545,49 @@ mod tests {
             !events.iter().any(|event| event.level == tracing::Level::WARN),
             "an abandoned read must not warn: {events:?}"
         );
+    }
+
+    /// An answer clears any matching abandoned id even when a live waiter
+    /// was still registered, so the registry cannot outlive its answer.
+    #[tokio::test]
+    async fn an_abandoned_id_with_a_live_sender_is_cleared_by_its_answer() {
+        let (writer, _lines) = SharedWriter::test_stub();
+        let dispatch = ControlDispatchHandle::new(
+            Arc::new(writer),
+            None,
+            None,
+            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            HashMap::new(),
+            new_shared_session_id(),
+        );
+        let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, mut rx) = oneshot::channel();
+        pending.lock().await.insert("req-both".to_owned(), tx);
+        let abandoned: AbandonedControls = Arc::default();
+        record_abandoned(&abandoned, "req-both");
+        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let mut counters = SkipCounters::default();
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-both","response":{}}}"#;
+        let outcome = handle_line_with_abandoned(
+            &dispatch,
+            &pending,
+            &abandoned,
+            &inflight,
+            &events_tx,
+            1,
+            line,
+            &mut counters,
+        )
+        .await;
+        assert_eq!(outcome, LineOutcome::Continue);
+        assert!(pending.lock().await.is_empty(), "the live waiter's entry is consumed");
+        assert!(
+            abandoned.lock().is_empty(),
+            "the abandoned record is cleared by the answer it described"
+        );
+        let answered = rx.await.expect("the live waiter receives the answer");
+        assert!(answered.is_ok(), "the answer is delivered to the live waiter: {answered:?}");
     }
 
     /// An answer for no live waiter and no abandoned record is still the
