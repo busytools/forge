@@ -471,17 +471,16 @@ work: a landed row with no children and no epic above it is deleted in the same 
 pass, never left completed; a landed \
 child of an epic - open or already terminal - is completed and left terminal so \
 the epic can read `to close` (a verify=user child parks in waiting on the user \
-first). Read it \
-with tasks__list. Claim an unassigned row; \
+first). Claim an unassigned row; \
 one in progress per thread. \
 Keep your row true: tasks__update on every \
 change - the update is your alive signal, and every write names its \
-version - and attach the PR at once. When blocked, tasks__wait: `kind` is \
+version - and attach the PR. When blocked, tasks__wait: `kind` is \
 user (a question for the user, minted only by the orchestrator - a hold they \
 asked for, something ambiguous after the decision model, peers and your \
 own review, or a review they should give when they return), dependency \
-(another task - put its id \
-in `on`), resource (an account, CI or a machine), or orchestrator (a thread's \
+(another task - its id \
+in `on`), resource (an account, CI, a machine), or orchestrator (a thread's \
 block on its orchestrator); a user ask's `ask` \
 is decision, clarification, exception or teaching. Acknowledge and snooze \
 are the person's acts: no tool writes \
@@ -489,7 +488,7 @@ either. An orchestrator who can continue but wants \
 the person's review raises the same wait - prose is not a surface. **Urgency**: \
 an ask needed now goes to the person; anything else is a wait - a row waiting \
 on the person is blocked on them. File what \
-you find at once with tasks__create, under your epic, except a \
+you find with tasks__create under your epic, except a \
 defect in the cut's own scope, which the authoring thread or spawned fix \
 thread fixes rather than filing; pre-existing/out-of-scope defects file as \
 issues; nothing else \

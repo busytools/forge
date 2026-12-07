@@ -3722,7 +3722,7 @@ mod prod_facade_tests {
                 &lead,
                 TaskDraft {
                     verify: Some(Verify::User),
-                    ..draft("the gated ask", Some("lead"), None)
+                    ..draft("the gated ask", Some("orchestrator"), None)
                 },
             )
             .expect("lead creates");
@@ -3883,7 +3883,7 @@ mod prod_facade_tests {
                 &lead,
                 &TaskId::from("broken"),
                 TaskPatch {
-                    owner: Some("lead".to_owned()),
+                    owner: Some("orchestrator".to_owned()),
                     version: Some(edited.version),
                     ..TaskPatch::default()
                 },
