@@ -367,6 +367,31 @@ describe('what the shell is told', () => {
   });
 
   /**
+   * **After the flush the live id is the one that counts.** A subscribe made
+   * before the dial crosses with the id the flush brought; the reader
+   * leaving afterwards crosses its unsubscribe with the same id, so the
+   * shell decrements the reader it just raised.
+   */
+  it('an unsubscribe after the flush carries the live instance', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    answer(SOCKET);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'home',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    connection.unsubscribe('home');
+    expect(invoke).toHaveBeenCalledWith('client_unsubscribe', { what: 'home', instance: SOCKET });
+  });
+
+  /**
    * **A dial that never answered carries nothing it held.** The shell has no
    * connection, so every queued ask is a store whose read is never coming:
    * each is told the way a rejected invoke tells its subject, and the
