@@ -559,7 +559,7 @@ mod tests {
             new_shared_session_id(),
         );
         let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
-        let (tx, mut rx) = oneshot::channel();
+        let (tx, rx) = oneshot::channel();
         pending.lock().await.insert("req-both".to_owned(), tx);
         let abandoned: AbandonedControls = Arc::default();
         record_abandoned(&abandoned, "req-both");
