@@ -843,7 +843,7 @@ mod tests {
                 env: std::collections::HashMap::default(),
             },
         );
-        let error = Client::spawn(opts).await.err().expect("the conflict is refused");
+        let error = Client::spawn(opts).await.expect_err("the conflict is refused");
         assert!(
             matches!(error, crate::Error::McpServerNameConflict { ref name } if name == "dup"),
             "the spawn names the conflicting server: {error:?}"

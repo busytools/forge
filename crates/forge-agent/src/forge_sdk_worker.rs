@@ -1230,8 +1230,8 @@ fn surface_problems(
             continue;
         }
         if rows.len() > 1 {
-            let states: Vec<String> = rows.iter().map(|row| status_fragment(row)).collect();
-            problems.push(format!("{name}: {} duplicate rows ({})", rows.len(), states.join("; ")));
+            let copies: Vec<String> = rows.iter().map(|row| status_fragment(row)).collect();
+            problems.push(format!("{name}: {} duplicate rows ({})", rows.len(), copies.join("; ")));
             continue;
         }
         match rows[0].status {
@@ -1241,11 +1241,13 @@ fn surface_problems(
                 }
             }
             other => {
-                let mut sentence = format!("{name}: {}", connection_status_word(other));
-                if let Some(error) = rows[0].error.as_deref().filter(|error| !error.is_empty()) {
-                    sentence.push_str(&format!(" ({})", error_excerpt(error)));
+                let word = connection_status_word(other);
+                match rows[0].error.as_deref().filter(|error| !error.is_empty()) {
+                    Some(error) => {
+                        problems.push(format!("{name}: {word} ({})", error_excerpt(error)));
+                    }
+                    None => problems.push(format!("{name}: {word}")),
                 }
-                problems.push(sentence);
             }
         }
     }
@@ -6037,6 +6039,8 @@ mod tests_reader_terminal {
     /// `mcp_status` payload and answer the re-add with `added: ["forge"]`,
     /// returning the events the heal logged.
     async fn heal_events(status_json: &str) -> Vec<CaughtEvent> {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
         let dir = tempfile::tempdir().expect("tempdir");
         let status = dir.path().join("mcp-status.json");
         std::fs::write(&status, status_json).expect("write the status payload");
@@ -6048,7 +6052,6 @@ mod tests_reader_terminal {
             .env("FORGED_MOCK_MCP_STATUS_FILE", status.to_string_lossy().into_owned())
             .env("FORGED_MOCK_MCP_SET_SERVERS_FILE", added.to_string_lossy().into_owned())
             .build();
-        use tracing_subscriber::layer::SubscriberExt as _;
 
         let (client, _events) = Client::spawn(opts).await.expect("mock client spawns");
         let capture = Capture::default();
