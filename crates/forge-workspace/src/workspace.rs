@@ -15271,6 +15271,44 @@ provider = "anthropic"
         );
     }
 
+    /// **A handoff build's window is owned from the moment it opens, before
+    /// its successor is minted.** The opener acts for the running task, so a
+    /// concurrent spawn naming the successor between the open and the
+    /// connect cannot settle the live handoff's window or strand its holds
+    /// (#3225, delta 1).
+    #[test]
+    fn a_handoff_opened_for_a_running_task_is_not_takeable_by_a_settler() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::lead("TestOrg", "forge");
+        let attempt = workspace
+            .open_replacement_for_task(&slot, crate::handoff::WindowKind::Handoff)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, attempt, "the-successor"));
+        workspace
+            .dispatch_workspace_prompt_under(
+                &slot,
+                "held for the successor".to_owned(),
+                PromptSource::You,
+                "held-1",
+            )
+            .expect("the window holds it");
+
+        workspace.settle_window_named_for(&slot, "the-successor");
+
+        assert!(
+            workspace.window_in_progress(&slot),
+            "the live handoff's window survives a settler",
+        );
+        let closed = workspace
+            .close_owned_window(&slot, attempt, "successor_connect")
+            .expect("the handoff's own close still has it");
+        assert_eq!(
+            closed.held.iter().map(|p| p.uuid.as_str()).collect::<Vec<_>>(),
+            vec!["held-1"],
+            "its hold was never settled out from under the successor",
+        );
+    }
+
     /// **A spawn naming a different successor does not take the window.**
     /// `take_unadopted_window_named` is keyed by the intended id as well as
     /// the unadopted marker, so a spawn whose own successor differs cannot

@@ -1201,16 +1201,19 @@ pub(crate) struct Window {
     /// worker spawn that mints its own id) is named by that spawn when it
     /// adopts the window, or closes on the next connect as it always has.
     pub successor: Option<String>,
-    /// **The owner of this window, once it has one.** The window's
-    /// lifecycle is a state machine under this one lock: Open ->
-    /// Adopted(owner) -> Closed, or Open -> Settled(reason).
-    /// [`crate::Workspace::adopt_window`] sets it in the same lock
-    /// acquisition as the successor match for a spawn-opened window, and
-    /// [`crate::Workspace::open_replacement_owned`] sets it at open for a
-    /// running task's respawn. A settler refuses a window that carries it -
-    /// so an adoption and a settle can never both win, and a live task's
+    /// **True once a running task or an adopting spawn owns this window.**
+    /// The window's lifecycle is a state machine under this one lock:
+    /// Open -> Owned -> Closed, or Open -> Settled(reason). Every opener
+    /// acting for a running task sets it in the same lock acquisition that
+    /// installs the window ([`crate::Workspace::open_replacement_owned`] for
+    /// a respawn that names its successor, and
+    /// [`crate::Workspace::open_replacement_for_task`] for a handoff whose
+    /// successor is not minted yet), and [`crate::Workspace::adopt_window`]
+    /// sets it in the same lock acquisition as the successor match for a
+    /// spawn-opened window. A settler refuses a window that carries it - so
+    /// an adoption and a settle can never both win, and a running task's
     /// window is never takeable (#3225, W1, A).
-    pub adopted_by: Option<String>,
+    pub owned: bool,
     pub held: Vec<HeldPrompt>,
 }
 
@@ -1342,7 +1345,7 @@ impl crate::Workspace {
         slot: &SessionSlot,
         kind: WindowKind,
     ) -> Result<Attempt, ReplacementInFlight> {
-        self.open_replacement_inner(slot, kind, None)
+        self.open_replacement_inner(slot, kind, None, false)
     }
 
     /// Open a replacement on behalf of the running task that will close it,
@@ -1352,16 +1355,31 @@ impl crate::Workspace {
     /// **Owned from the moment it exists.** A live task's respawn is the
     /// spawn's, not a settler's: if the window reached any visible state
     /// unowned, a heal or a losing spawn could take it and settle the held
-    /// deliveries out from under the successor on its way (#3225, A). The
-    /// successored id is recorded as the owner here, so no settler - which
-    /// checks the same marker under the same lock - can win the window.
+    /// deliveries out from under the successor on its way (#3225, A).
     pub(crate) fn open_replacement_owned(
         &self,
         slot: &SessionSlot,
         kind: WindowKind,
         successor: &str,
     ) -> Result<Attempt, ReplacementInFlight> {
-        self.open_replacement_inner(slot, kind, Some(successor))
+        self.open_replacement_inner(slot, kind, Some(successor), true)
+    }
+
+    /// Open the window a handoff build runs under, owned at open even though
+    /// its successor is not minted yet.
+    ///
+    /// **Any opener acting for a running task owns its window.** The handoff
+    /// build opens this window before its judgment turn and names the
+    /// successor only once the CLI's new id exists; in that gap a concurrent
+    /// spawn naming the same successor could otherwise settle a live
+    /// handoff's window and strand its deliveries, because the settler keys
+    /// on the window's own marker rather than the domain's (#3225, delta 1).
+    pub(crate) fn open_replacement_for_task(
+        &self,
+        slot: &SessionSlot,
+        kind: WindowKind,
+    ) -> Result<Attempt, ReplacementInFlight> {
+        self.open_replacement_inner(slot, kind, None, true)
     }
 
     fn open_replacement_inner(
@@ -1369,6 +1387,7 @@ impl crate::Workspace {
         slot: &SessionSlot,
         kind: WindowKind,
         successor: Option<&str>,
+        owned: bool,
     ) -> Result<Attempt, ReplacementInFlight> {
         let mut windows = self.windows.lock();
         if windows.contains_key(slot) {
@@ -1382,10 +1401,9 @@ impl crate::Workspace {
                 kind,
                 attempt,
                 successor: successor.map(str::to_owned),
-                // A successor named at open is the running task's, so the
-                // window is owned (Adopted) from the first instant it is
-                // visible.
-                adopted_by: successor.map(str::to_owned),
+                // An opener acting for a running task owns from the first
+                // instant the window is visible, so no settler can win it.
+                owned,
                 held: Vec::new(),
             },
         );
@@ -1481,16 +1499,16 @@ impl crate::Workspace {
         let window = windows.get_mut(slot)?;
         match window.successor.as_deref() {
             Some(expected) if expected == intended => {
-                // **Open -> Adopted, in this one lock.** A settler's take
+                // **Open -> Owned, in this one lock.** A settler's take
                 // checks the same marker under the same lock, so the two
                 // transitions cannot both win (#3225, W1).
-                window.adopted_by.get_or_insert_with(|| intended.to_owned());
+                window.owned = true;
                 Some(window.attempt)
             }
             Some(_) => None,
             None => {
                 window.successor = Some(intended.to_owned());
-                window.adopted_by.get_or_insert_with(|| intended.to_owned());
+                window.owned = true;
                 let attempt = window.attempt;
                 tracing::info!(
                     target: "forge_workspace::handoff",
@@ -1543,13 +1561,10 @@ impl crate::Workspace {
         via: &'static str,
     ) -> Option<ClosedWindow> {
         let mut windows = self.windows.lock();
-        // **A settler closes only an Open window.** An adopted window
-        // belongs to the spawn inside it and is closed by that spawn's own
-        // connect or death (#3225, W1).
-        if windows
-            .get(slot)
-            .is_none_or(|window| window.attempt != attempt || window.adopted_by.is_some())
-        {
+        // **A settler closes only an Open window.** An owned window belongs
+        // to the task or spawn inside it and is closed by that owner's own
+        // closer (#3225, W1).
+        if windows.get(slot).is_none_or(|window| window.attempt != attempt || window.owned) {
             return None;
         }
         let window = windows.remove(slot)?;
@@ -1604,7 +1619,7 @@ impl crate::Workspace {
     ) -> Option<ClosedWindow> {
         let mut windows = self.windows.lock();
         let window = windows.get(slot)?;
-        if window.successor.as_deref() != Some(intended) || window.adopted_by.is_some() {
+        if window.successor.as_deref() != Some(intended) || window.owned {
             return None;
         }
         let window = windows.remove(slot)?;
@@ -1948,7 +1963,7 @@ impl crate::Workspace {
             // again while it dispatched has another handoff's holds.
             let held = match request.token {
                 Some(token) => self
-                    .close_window(&request.slot, token, "handoff_build_failed")
+                    .close_owned_window(&request.slot, token, "handoff_build_failed")
                     .map_or_else(Vec::new, |closed| closed.held),
                 None => Vec::new(),
             };

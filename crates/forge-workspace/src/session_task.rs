@@ -2711,7 +2711,7 @@ impl SessionTask {
         // refused rather than taking a seat another window owns in between,
         // which is the answer that must not spawn a second successor.
         let Ok(attempt) =
-            workspace.open_replacement(&self.key, crate::handoff::WindowKind::Handoff)
+            workspace.open_replacement_for_task(&self.key, crate::handoff::WindowKind::Handoff)
         else {
             tracing::debug!(
                 target: "forge_workspace::session_task",
@@ -2756,7 +2756,7 @@ impl SessionTask {
             // Nothing is coming to hand over to, so the gate must not keep
             // holding prompts for it.
             let held = workspace
-                .close_window(&self.key, attempt, "handoff_dispatch_failed")
+                .close_owned_window(&self.key, attempt, "handoff_dispatch_failed")
                 .map_or_else(Vec::new, |c| c.held);
             if !held.is_empty() {
                 tracing::warn!(
@@ -3204,7 +3204,7 @@ impl SessionTask {
         // abort's to settle: the close names the attempt, so another window
         // is untouched. A handoff that opened none has nothing to close.
         let held = swap_token
-            .and_then(|attempt| workspace.close_window(key, attempt, "handoff_abort"))
+            .and_then(|attempt| workspace.close_owned_window(key, attempt, "handoff_abort"))
             .map_or_else(Vec::new, |closed| closed.held);
         // **The marker clears after the close**, so the window is settled
         // exactly once: a failure landing after this point finds the close
@@ -3513,7 +3513,7 @@ impl SessionTask {
             self.emit(SessionUpdate::MachineTurn { key: self.key.clone(), machine: None });
             let held = token
                 .and_then(|attempt| {
-                    workspace.close_window(&self.key, attempt, "handoff_no_occupant")
+                    workspace.close_owned_window(&self.key, attempt, "handoff_no_occupant")
                 })
                 .map_or_else(Vec::new, |closed| closed.held);
             if self.domain.lock().adopted_attempt == token {
