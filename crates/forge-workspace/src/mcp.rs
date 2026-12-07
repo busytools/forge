@@ -484,17 +484,17 @@ either. A lead who can continue but wants \
 the person's look raises the same wait - prose is not a surface. **Urgency**: \
 an ask needed now goes to the person; anything else is a wait - a row waiting \
 on the person is blocked on them. File what \
-you find at once with tasks__create, under your epic, except a \
+you find with tasks__create, under your epic, except a \
 defect in the cut's own scope, which the authoring worker or spawned fix \
 worker fixes rather than filing; pre-existing/out-of-scope defects file as \
 issues; nothing else \
 is deferred. A verify=user row's \
 completion waits on the user's look: completing it parks it in waiting, and a \
-move into waiting mints the same park; the lead then records the quoted look \
-with tasks__approve (never a decision, which is the user's to answer), and \
-that gate is minted on the row - never inherited from an epic, whose own gate \
-governs only its own completion; completing the ROOT row of an epic closes it \
-and archives the tree. \
+move into waiting on a row holding no wait mints the same park; the lead \
+records the quoted look with tasks__approve (never a decision: the user's to \
+answer), and that gate is minted on the row - never inherited from an epic, \
+whose own gate governs only its own completion; completing the ROOT row of an \
+epic closes it and archives the tree. \
 Chase an over-estimate owner once; answer with an update.";
 
 #[cfg(test)]
@@ -698,7 +698,8 @@ mod tests {
     fn the_task_instructions_name_the_look_sequence() {
         for clause in [
             "A verify=user row's completion waits on the user's look",
-            "completing it parks it in waiting, and a move into waiting mints the same park",
+            "completing it parks it in waiting, and a move into waiting on a row holding no \
+             wait mints the same park",
             "records the quoted look with tasks__approve",
         ] {
             assert!(

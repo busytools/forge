@@ -569,12 +569,12 @@ impl Tool for Update {
          and `default` ride a wait the row keeps: a move that takes the row off `waiting` \
          refuses the pair rather than write a deadline the same move drops. A \
          `verify: \"user\"` row reaches the look two ways: completing it, which parks the \
-         completion on the look, or a move into `waiting`, which mints the same park; \
-         `tasks__approve` records the user's look, quoted, and completes the row. A \
-         status-only move into `waiting` on a row holding no wait and without the gate is \
-         refused: a waiting row holds a wait, and the wait is stated by `tasks__wait`, never \
-         by the status alone; a row that still holds its wait is revived by the move, not \
-         refused. Any \
+         completion on the look, or a move into `waiting` on a row holding no wait, which \
+         mints the same park; a row that still holds its wait is revived with that wait, \
+         not returned to the look; `tasks__approve` records the user's look, quoted, and \
+         completes the row. A status-only move into `waiting` on a row holding no wait and \
+         without the gate is refused: a waiting row holds a wait, and the wait is stated by \
+         `tasks__wait`, never by the status alone. Any \
          other move off `waiting` drops the wait the row held - except a completion on a row \
          whose completion waits on the user: while it is waiting on something else the gate \
          would trade that wait for a look park, so the completion is refused by name; move it \
@@ -638,12 +638,12 @@ impl Tool for Update {
                                     on the row. \
                                     Being committed is not the claim; the `evidence` this move \
                                     states is. Moving a row minted `verify: \"user\"` to \
-                                    `waiting` mints the look park `tasks__approve` records; a \
+                                    `waiting` on a row holding no wait mints the look park \
+                                    `tasks__approve` records; a row that still holds its wait \
+                                    is revived with that wait, not returned to the look. A \
                                     status-only move into `waiting` on a row holding no wait \
                                     and without the gate is refused, because the wait is \
-                                    stated by `tasks__wait`, never by the status alone; a row \
-                                    that still holds its wait is revived by the move, not \
-                                    refused.",
+                                    stated by `tasks__wait`, never by the status alone.",
                 },
                 "owner": {
                     "type": "string",
@@ -1410,7 +1410,8 @@ impl Tool for Wait {
          approve default, and every other wait refuses the pair. Acknowledge and snooze are the \
          person's own acts on the board, never tools. A look is not this door's: it is the \
          verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
-         row into `waiting`, and `tasks__approve` records the look and completes the row. \
+         row into `waiting` while it holds no wait, and `tasks__approve` records the look \
+         and completes the row. \
          A user wait is the at-convenience channel: a lead who can continue but wants the \
          person's answer puts the ask on a board row rather than in prose, because prose is not \
          a surface. **Urgency picks the channel**: an ask needed now goes to the person \
@@ -1650,8 +1651,10 @@ impl Tool for Approve {
          draws as lead-attested. This door is for a look only - never a decision or a \
          question, which are the user's to answer - and only the project lead may call it. \
          A `verify: \"user\"` row reaches the look by completing - the gate parks the \
-         completion on it - or by a move into `waiting`, which mints the same park; either \
-         way `tasks__approve` records the look and completes the row. A verification wait \
+         completion on it - or by a move into `waiting` on a row holding no wait, which \
+         mints the same park; a row that still holds its wait is revived with that wait, \
+         not returned to the look; either way `tasks__approve` records the look and \
+         completes the row. A verification wait \
          on a row with no `verify: \"user\"` gate of its own is a stale \
          park, not a look: never attest it, and clear it with a move off waiting, or a \
          withdraw only when the ask is moot. \
@@ -2117,13 +2120,13 @@ mod tests {
                 update.description().to_owned(),
                 vec![
                     "A `verify: \"user\"` row reaches the look two ways: completing it, which \
-                     parks the completion on the look, or a move into `waiting`, which mints \
-                     the same park; `tasks__approve` records the user's look, quoted, and \
-                     completes the row",
+                     parks the completion on the look, or a move into `waiting` on a row \
+                     holding no wait, which mints the same park; a row that still holds its \
+                     wait is revived with that wait, not returned to the look; \
+                     `tasks__approve` records the user's look, quoted, and completes the row",
                     "A status-only move into `waiting` on a row holding no wait and without \
                      the gate is refused: a waiting row holds a wait, and the wait is stated \
-                     by `tasks__wait`, never by the status alone; a row that still holds its \
-                     wait is revived by the move, not refused",
+                     by `tasks__wait`, never by the status alone",
                 ],
             ),
             (
@@ -2131,8 +2134,9 @@ mod tests {
                 wait.description().to_owned(),
                 vec![
                     "A look is not this door's: it is the verify gate's, minted by a \
-                     `verify: \"user\"` row's completion or by moving that row into `waiting`, \
-                     and `tasks__approve` records the look and completes the row",
+                     `verify: \"user\"` row's completion or by moving that row into `waiting` \
+                     while it holds no wait, and `tasks__approve` records the look and \
+                     completes the row",
                 ],
             ),
             (
@@ -2140,8 +2144,10 @@ mod tests {
                 approve.description().to_owned(),
                 vec![
                     "A `verify: \"user\"` row reaches the look by completing - the gate parks \
-                     the completion on it - or by a move into `waiting`, which mints the same \
-                     park; either way `tasks__approve` records the look and completes the row",
+                     the completion on it - or by a move into `waiting` on a row holding no \
+                     wait, which mints the same park; a row that still holds its wait is \
+                     revived with that wait, not returned to the look; either way \
+                     `tasks__approve` records the look and completes the row",
                 ],
             ),
         ] {
@@ -2158,12 +2164,15 @@ mod tests {
             .to_owned();
         assert!(
             update_status.contains(
-                "Moving a row minted `verify: \"user\"` to `waiting` mints the look park \
-                 `tasks__approve` records"
+                "Moving a row minted `verify: \"user\"` to `waiting` on a row holding no wait \
+                 mints the look park `tasks__approve` records"
             ) && update_status.contains(
-                "a status-only move into `waiting` on a row holding no wait and without the \
+                "a row that still holds its wait is revived with that wait, not returned to \
+                 the look"
+            ) && update_status.contains(
+                "A status-only move into `waiting` on a row holding no wait and without the \
                  gate is refused"
-            ) && update_status.contains("a row that still holds its wait is revived by the move"),
+            ),
             "the update status property names the mint, its limit and the revive: \
              {update_status}",
         );
