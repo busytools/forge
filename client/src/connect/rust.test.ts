@@ -305,6 +305,44 @@ describe('what the shell is told', () => {
   });
 
   /**
+   * **A queued relist goes with the last departing subscribe.** The relist
+   * adds no reader, and flushing it alone would leave the shell a watch with
+   * no page-side holder and its record kept for the connection's life.
+   */
+  it('drops a queued relist with the last departing subscribe before the dial', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    connection.relist('home');
+    connection.unsubscribe('home');
+    answer(SOCKET);
+    // The connection's own subscribe is the marker that the flush has run.
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'dictate',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    expect(
+      invoke.mock.calls.filter(([command, args]) => {
+        const what = (args as { what?: unknown } | undefined)?.what;
+        return (
+          what === 'home' &&
+          (command === 'client_subscribe' ||
+            command === 'client_relist' ||
+            command === 'client_unsubscribe')
+        );
+      }),
+      'an ask for the departed reader crossed',
+    ).toEqual([]);
+    expect(connection.holds('home'), 'the relist kept the subject held').toBe(false);
+  });
+
+  /**
    * **A dial that never answered carries nothing it held.** The shell has no
    * connection, so every queued ask is a store whose read is never coming:
    * each is told the way a rejected invoke tells its subject, and the

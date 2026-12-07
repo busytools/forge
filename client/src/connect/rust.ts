@@ -875,14 +875,16 @@ class RustConnection implements Connection {
       );
       if (asked !== -1) {
         this.beforeDial.splice(asked, 1);
+        // **A queued relist goes with the last departing subscribe.** It
+        // adds no reader, and flushing alone would leave the shell a watch
+        // with no page-side holder and its record kept for the connection.
+        const remaining = this.beforeDial.some(
+          (entry) => entry.key === key && entry.command === 'client_subscribe',
+        );
+        if (!remaining) this.dropQueuedRelists(key);
         return;
       }
-      for (let at = this.beforeDial.length - 1; at >= 0; at--) {
-        const entry = this.beforeDial[at];
-        if (entry !== undefined && entry.key === key && entry.command === 'client_relist') {
-          this.beforeDial.splice(at, 1);
-        }
-      }
+      this.dropQueuedRelists(key);
     }
     if (command === 'client_release') {
       for (let at = this.beforeDial.length - 1; at >= 0; at--) {
@@ -890,6 +892,16 @@ class RustConnection implements Connection {
       }
     }
     this.beforeDial.push({ key, command, what, send });
+  }
+
+  /** Drop every queued relist for one subject: it adds no reader. */
+  private dropQueuedRelists(key: string): void {
+    for (let at = this.beforeDial.length - 1; at >= 0; at--) {
+      const entry = this.beforeDial[at];
+      if (entry !== undefined && entry.key === key && entry.command === 'client_relist') {
+        this.beforeDial.splice(at, 1);
+      }
+    }
   }
 
   /** Send the asks held before the dial, in the order they were made. */
