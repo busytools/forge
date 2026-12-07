@@ -1142,7 +1142,10 @@ pub(crate) fn deliver_slack_block(
                         "slack deliver to running team worker failed",
                     );
                     send_dispatch_turn_error(workspace, worker_key, &err);
-                    workspace.slack.slack_delivery_release(project, team_role, &pending);
+                    // **The claim is the dispatcher's to settle.** It
+                    // recorded the claim before routing and gives it back on
+                    // its own Err; a release here would remove a claim taken
+                    // by a concurrent sweep in between (#3225, M1).
                     return SlackDelivery::Failed;
                 }
             }
@@ -1206,7 +1209,10 @@ pub(crate) fn deliver_slack_block(
                     "slack deliver to running project failed",
                 );
                 send_dispatch_turn_error(workspace, target_key, &err);
-                workspace.slack.slack_delivery_release(project, team_role, &pending);
+                // **The claim is the dispatcher's to settle.** It recorded
+                // the claim before routing and gives it back on its own Err;
+                // a release here could remove a new claim taken by a
+                // concurrent sweep in between (#3225, M1).
                 SlackDelivery::Failed
             }
         }
