@@ -14982,6 +14982,10 @@ provider = "anthropic"
             "the successor close: {events:?}",
         );
         assert!(
+            has("replacement_window_closed", &["via=\"start_failed\"", "held=1"]),
+            "a close with held prompts names the count: {events:?}",
+        );
+        assert!(
             has(
                 "replacement_start_failed_holds_released",
                 &[
