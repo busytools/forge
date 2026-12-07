@@ -765,10 +765,7 @@ impl DomainSession {
 
     /// Put back entries the init drain left alone, in order, so their own
     /// dispatch settles them.
-    pub(crate) fn restore_queued_prompts(
-        &mut self,
-        prompts: Vec<crate::protocol::QueuedPrompt>,
-    ) {
+    pub(crate) fn restore_queued_prompts(&mut self, prompts: Vec<crate::protocol::QueuedPrompt>) {
         self.prompt_queue.extend(prompts);
     }
 

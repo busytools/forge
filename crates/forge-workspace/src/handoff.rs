@@ -3027,11 +3027,8 @@ fix the parser, then the client row.";
         let (workspace, _rx) = crate::Workspace::testing_stub();
         let slot = SessionSlot::worker("TestOrg", "forge", "r5-domain");
         let message = slack_message_at("100.000001");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("r5-domain"),
-            vec![message.clone()],
-        );
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("r5-domain"), vec![message.clone()]);
         workspace
             .domain_session_for(&slot)
             .unwrap_or_else(|| workspace.register_domain_session(slot.clone(), None))
@@ -3067,11 +3064,8 @@ fix the parser, then the client row.";
         let (workspace, _rx) = crate::Workspace::testing_stub();
         let slot = SessionSlot::worker("TestOrg", "forge", "r5-hold");
         let message = slack_message_at("100.000001");
-        let (claimed, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("r5-hold"),
-            vec![message.clone()],
-        );
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("r5-hold"), vec![message.clone()]);
         let held = HeldPrompt {
             text: "a slack delivery".to_owned(),
             attachments: Vec::new(),

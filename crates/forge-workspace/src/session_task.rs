@@ -7941,10 +7941,7 @@ mod tests {
             }
         }
         assert_eq!(sent, 1, "and settles sent once, after the send returns");
-        assert!(
-            task.domain.lock().queued_prompt("carry-1").is_none(),
-            "the entry leaves then",
-        );
+        assert!(task.domain.lock().queued_prompt("carry-1").is_none(), "the entry leaves then",);
     }
 
     /// **A carry sent before the capability is known settles at the init
