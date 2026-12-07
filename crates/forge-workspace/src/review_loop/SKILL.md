@@ -48,6 +48,7 @@ Choose the base set from the diff's paths.
 | Go (`*.go`, `go.mod`) | `forge-go-errors-reviewer`, `forge-go-concurrency-reviewer`, `forge-go-api-reviewer` | `forge-review-judge` |
 | TypeScript / Svelte | `forge-ts-logic-reviewer`, `forge-ts-ui-reviewer` | `forge-review-judge` |
 | Shell / Nix (`*.sh`, `*.zsh`, `*.bash`, `*.nix`) | `forge-shell-reviewer` | No judge |
+| Makefile or justfile (`Makefile`, `makefile`, `GNUmakefile`, `justfile`) | `forge-makefile-reviewer` | No judge |
 | Docs, config, other | `forge-code-reviewer` | No judge; add `forge-claims-auditor` when the issue, a commit message or the draft PR body file asserts a verifiable claim, and `forge-comprehension-reviewer` when the diff includes a doc page or one of those asserts a verifiable claim |
 | A plan, spec or brief | `forge-readiness-reviewer`, `forge-comprehension-reviewer` | No judge |
 | A code change where a doc page is in the diff or the issue, a commit message or the draft PR body file asserts a verifiable claim | the code set above | add `forge-comprehension-reviewer` |
@@ -67,6 +68,9 @@ Read the diff for these risks and add the agent that owns each one, or take the 
 | `.github/workflows/` changes | `forge-ci-reviewer` |
 | Acceptance criteria exist | `forge-test-reviewer` (it refuses without them) |
 | A rendered UI change | `forge-design-reviewer`; the thread drives the page, failing that asks the authoring thread for screenshots (for an orchestrator-authored cut, the orchestrator supplies them), failing both the axis is not run and the close records it |
+| Performance-sensitive change | `forge-performance-reviewer` |
+| A numeric or algorithmic change | `forge-math-reviewer` |
+| Financial, medical or high-reliability code | `forge-safety-critical-reviewer` |
 | An issue, spec, commit message, draft PR body file, report or doc with verifiable claims | `forge-claims-auditor` |
 | Filesystem layout, cross-process state, or where artifacts actually live | no agent; the thread verifies on disk, in the reviewed tree, that the paths the code resolves match where the artifacts really live, and that a cross-process handoff opens the same real path on both sides (the lock, store or socket) - not the layout a mock sets up; mocked tests cannot catch a layout assumption |
 
