@@ -3774,6 +3774,19 @@ mod prod_facade_tests {
                         && said.contains("the lead's answer carries its `question`"),
                     "the refusal's per-kind recipe matches the wait door: {said}",
                 );
+                // The recipe's remaining clauses and the mint's corrected
+                // wording are as load-bearing as the ones above: the
+                // dependency's `on`, the ask's two fields, and the look
+                // the gate owes only on a row holding no wait.
+                for clause in [
+                    "a dependency names its row in `on`",
+                    "an ask on the user carries `ask` and `question`",
+                    "A row minted `verify: \"user\"` and holding no wait needs no wait \
+                     stated: a move into `waiting` parks it on the user's look, and \
+                     `tasks__approve` records it",
+                ] {
+                    assert!(said.contains(clause), "the refusal owes {clause:?}: {said}");
+                }
             }
             other => panic!("the move is refused by name, got {other:?}"),
         }
