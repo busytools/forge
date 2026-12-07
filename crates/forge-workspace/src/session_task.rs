@@ -6795,6 +6795,54 @@ mod tests {
         assert!(held.is_empty(), "and nothing is left in flight");
     }
 
+    /// **The drain's teardown release uses the park's stored role, not the
+    /// lead slot's.** A fall-through park on the lead slot carries a
+    /// subscription's team role; when the drained prompt dies before it
+    /// starts, the release must key under that role. A slot-derived release
+    /// (the lead, so no role) is a silent no-op and the message would be
+    /// lost. The test also asserts the drain dispatched, so it cannot pass by
+    /// never running the prompt (#3225, T4).
+    #[tokio::test]
+    async fn a_drained_fall_through_parks_release_uses_its_stored_role() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::lead("TestOrg", "forge");
+        let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
+        let token = workspace.slack.slack_delivery_commit("forge", Some("lead-role"), &claimed);
+
+        task.deliver_parked_slack(
+            &workspace,
+            vec![crate::parked::ParkedSlack {
+                project: "forge".to_owned(),
+                team_role: Some("lead-role".to_owned()),
+                messages: claimed,
+                token,
+            }],
+        );
+
+        // Premise: the drain dispatched and the park's claim is held.
+        assert!(
+            !captured_prompt_commands(&workspace).is_empty(),
+            "premise: the drain dispatched the prompt",
+        );
+        let (pending, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
+        assert!(pending.is_empty(), "premise: the drained prompt holds the park's claim");
+
+        // The prompt dies before it starts.
+        drop(task);
+
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message]);
+        assert_eq!(pending.len(), 1, "the teardown release keyed from the park's stored role");
+        assert!(held.is_empty(), "and nothing is left in flight");
+    }
+
     /// **A held prompt's failed route ends it once and gives its claim
     /// back.** The routed-then-reheld shape: the queue entry and the domain
     /// claim are the routed copy's, the window's hold carries none. When the
