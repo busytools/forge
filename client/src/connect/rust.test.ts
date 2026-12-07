@@ -326,6 +326,12 @@ describe('what the shell is told', () => {
     // what remembers which kind of read that store was.
     connection.refresh(subject);
     expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET });
+    connection.declare(subject, { review: true });
+    expect(invoke).toHaveBeenCalledWith('client_declare', {
+      what: subject,
+      review: true,
+      instance: SOCKET,
+    });
   });
 
   /**

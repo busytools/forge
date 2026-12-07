@@ -1256,16 +1256,33 @@ impl Bridge {
         }
     }
 
+    /// Change a subject's held declaration for a stamped page ask, or drop
+    /// it. The gate and the mutation are one lock, as on
+    /// [`Bridge::subscribe_if`].
+    ///
+    /// **`None` is the ask a page makes before its dial answers.** It names
+    /// no instance and is taken as stated: the shell has no page to protect
+    /// from.
+    pub fn declare_if(&self, instance: Option<u64>, what: Value, review: bool) -> bool {
+        let mut state = self.lock();
+        if let Some(instance) = instance
+            && !Self::live(&state, instance)
+        {
+            return false;
+        }
+        Self::declare_in(&mut state, what, review);
+        true
+    }
+
     /// Change a subject's held declaration without asking the server for
     /// anything: the scope a page holds, said so a later reconnect does not
     /// re-ask it as a review read nobody wanted.
-    ///
-    /// **Deliberately not stamped with the page instance.** A declaration
-    /// moves no reader and no record lifetime - the two things a replaced
-    /// page's late ask could leak - and the live page restates its own scope
-    /// on its next ask of the subject.
     pub fn declare(&self, what: Value, review: bool) {
         let mut state = self.lock();
+        Self::declare_in(&mut state, what, review);
+    }
+
+    fn declare_in(state: &mut State, what: Value, review: bool) {
         let key = records::subject_key(&what);
         if let Some(watch) = state.held.get_mut(&key) {
             watch.review = review;

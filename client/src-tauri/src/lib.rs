@@ -203,12 +203,22 @@ mod commands {
     /// Change a subject's held declaration without asking the server for
     /// anything: the page's own scope, said before a reconnect re-asks it.
     ///
-    /// **Unstamped on purpose**, as [`Bridge::declare`] records: no reader
-    /// and no record lifetime moves, so a replaced page's late declaration
-    /// has nothing to leak.
+    /// **Stamped like the other asks**: a declaration flips the held scope
+    /// a reconnect reads back, so a replaced review page's late clear must
+    /// not downgrade the live page's review read. `null` is a page before
+    /// its dial answered, taken as stated.
     #[tauri::command]
-    pub fn client_declare(bridge: tauri::State<'_, Arc<Bridge>>, what: Value, review: bool) {
-        bridge.declare(what, review);
+    pub fn client_declare(
+        bridge: tauri::State<'_, Arc<Bridge>>,
+        what: Value,
+        review: bool,
+        instance: Option<u64>,
+    ) {
+        if !bridge.declare_if(instance, what, review) {
+            tauri_plugin_log::log::debug!(
+                "client_declare_stale (event_name client_declare_stale, instance {instance:?})"
+            );
+        }
     }
 
     /// Give a subject back entirely: every reader and every server entry,

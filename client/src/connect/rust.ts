@@ -999,9 +999,16 @@ class RustConnection implements Connection {
 
   /** The held declaration only: nothing on the wire, no store, no reader. */
   declare(what: Subject, options: { review: boolean }): void {
-    void invoke('client_declare', { what, review: options.review }).catch((why: unknown) => {
-      report('a declaration could not reach the shell', why);
-    });
+    // **The declaration names the page instance too.** It flips the shell's
+    // held scope, which a reconnect reads back, so a replaced page's late
+    // clear must not downgrade the live page's review read into an ordinary
+    // one. No id yet is the ask a page makes before its dial answers, which
+    // the shell takes as stated.
+    void invoke('client_declare', { what, review: options.review, instance: this.socket }).catch(
+      (why: unknown) => {
+        report('a declaration could not reach the shell', why);
+      },
+    );
   }
 
   /**
