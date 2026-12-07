@@ -2338,13 +2338,11 @@ fn rewrite_seat_text(text: &str) -> String {
                 // phase").
                 let plural_verb = lower == "leads";
                 let article_before =
-                    previous.map(str::to_ascii_lowercase).is_some_and(|word| {
-                        match word.as_str() {
-                            "the" | "a" | "an" | "these" | "those" | "his" | "her" | "its"
-                            | "their" | "our" | "my" | "your" => true,
-                            "this" | "that" => !plural_verb,
-                            _ => false,
-                        }
+                    previous.map(str::to_ascii_lowercase).is_some_and(|word| match word.as_str() {
+                        "the" | "a" | "an" | "these" | "those" | "his" | "her" | "its"
+                        | "their" | "our" | "my" | "your" => true,
+                        "this" | "that" => !plural_verb,
+                        _ => false,
                     });
                 // The prepositional verb senses: "leads to", "lead with",
                 // "leads into the next phase", through, toward, by. An
@@ -3023,10 +3021,7 @@ mod tests {
             rewrite_seat_text("the path leads through the mountains"),
             "the path leads through the mountains"
         );
-        assert_eq!(
-            rewrite_seat_text("Lead through the change."),
-            "Lead through the change."
-        );
+        assert_eq!(rewrite_seat_text("Lead through the change."), "Lead through the change.");
         // Transitive and prepositional verbs keep their word.
         assert_eq!(
             rewrite_seat_text("Lead the port batch to completion."),
