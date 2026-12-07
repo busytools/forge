@@ -5384,6 +5384,63 @@ mod tests {
         );
     }
 
+    /// The in-process server wiring is the only path a session's forge
+    /// tools take into the engine: with this loop gone every transcript
+    /// test stays green while the spawned session boots with zero tools.
+    #[test]
+    fn in_process_servers_reach_the_spawn_options() {
+        use crate::client::SessionLaunchSettings;
+        use forge_sdk::mcp::{McpServerBuilder, Tool, ToolInput, ToolOutput};
+        use std::path::Path;
+        use tokio::sync::mpsc;
+
+        struct NamedTool(&'static str);
+
+        #[async_trait::async_trait]
+        impl Tool for NamedTool {
+            fn name(&self) -> &'static str {
+                self.0
+            }
+            fn description(&self) -> &'static str {
+                "probe tool"
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false})
+            }
+            async fn call(&self, _input: ToolInput) -> ToolOutput {
+                ToolOutput::text("ok")
+            }
+        }
+
+        let server = McpServerBuilder::new("forge", "0.0.0")
+            .tool(NamedTool("tasks__list"))
+            .tool(NamedTool("agents__whoami"))
+            .build();
+        let expected_tools: Vec<String> =
+            server.tool_names().into_iter().map(str::to_owned).collect();
+        let (event_tx, _rx) = mpsc::unbounded_channel();
+        let launch = SessionLaunchSettings::default();
+        let options = super::build_options_with_callback(
+            "",
+            SessionId::Unassigned,
+            &launch,
+            event_tx,
+            fresh_pending(),
+            fresh_pending_questions(),
+            Arc::new(Mutex::new(String::new())),
+            vec![("forge".to_owned(), server)],
+            &super::AccountBinding { config_dir: Path::new("/cfg/x"), env: &HashMap::new() },
+        );
+        assert_eq!(options.mcp_servers.len(), 1, "one in-process server reaches the engine");
+        let (name, wired) = &options.mcp_servers[0];
+        assert_eq!(name, "forge", "the registered name reaches the engine");
+        assert_eq!(
+            wired.tool_names(),
+            expected_tools.iter().map(String::as_str).collect::<Vec<_>>(),
+            "the server's own tool list rides with it"
+        );
+    }
+
     /// The gate reads the registered server's own tool surface, not a
     /// parallel flag: a `forge` server carrying no agent tools must
     /// yield an append that never claims them.
