@@ -6985,6 +6985,42 @@ heal_stable = "30s"
         assert!(held.is_empty(), "and is not left in flight");
     }
 
+    /// **A fall-through park stores the subscription's team role through the
+    /// production hand-off.** A team-role delivery whose worker is gone is
+    /// parked on the project's lead slot by `deliver_slack_block`; a failed
+    /// lead spawn releases it under the stored role, so the next sweep
+    /// re-offers the message. A park that stored the parking slot's role
+    /// (`None` for the lead) would leave the mark delivered and the message
+    /// lost (#3225, F1).
+    #[test]
+    fn a_fall_through_delivery_park_releases_under_its_subscriptions_role() {
+        let (ws, _rx) = Workspace::testing_stub();
+        // A project the overlay knows by name but whose spawn fails, the same
+        // shape as a lead whose tree or account is gone.
+        ws.seed_test_project("overlayonly", "/tmp/slack-overlay-role");
+        let message = slack_msg("parked for a gone worker");
+        assert!(
+            deliver_slack_message(&ws, "overlayonly", Some("reviewer"), vec![message.clone()]),
+            "the batch is parked for the project's lead, not failed",
+        );
+
+        // The lead's spawn fails.
+        let _ = crate::spawn::handle_spawn_project(
+            &ws,
+            "overlayonly",
+            forge_agent::client::SessionLaunchSettings::default(),
+        );
+
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("overlayonly", Some("reviewer"), vec![message]);
+        assert_eq!(
+            pending.len(),
+            1,
+            "the park stored the subscription's role, so the expiry released its mark",
+        );
+        assert!(held.is_empty(), "and it is not left in flight");
+    }
+
     /// A delivery whose dispatch fails must not echo: `false` tells the sweep
     /// to re-run the message, and an echo pushed first would paint the block a
     /// second time on that re-run, for a turn the LLM never received.
