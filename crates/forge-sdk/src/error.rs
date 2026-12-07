@@ -121,6 +121,20 @@ pub enum Error {
         source: serde_json::Error,
     },
 
+    /// One MCP server name is declared as both an in-process server and an
+    /// external one. Each name is registered exactly once: in-process
+    /// servers ride the initialize declaration (`sdkMcpServers`), external
+    /// ones ride `--mcp-config`, and a name in both would be announced
+    /// twice.
+    #[error(
+        "MCP server `{name}` is declared both in-process and external; \
+         one name must choose one kind"
+    )]
+    McpServerNameConflict {
+        /// The name declared on both sides.
+        name: String,
+    },
+
     /// Wrapping `std::io::Error` for convenience.
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),

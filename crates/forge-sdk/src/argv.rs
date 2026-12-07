@@ -11,6 +11,9 @@ use crate::options::{Options, PermissionMode, SdkPluginConfig, SystemPromptKind}
 /// `_build_command` byte-for-byte where possible. Exposed `pub` so
 /// advanced callers can inspect the argv without spawning.
 pub fn build_args(options: &Options) -> Result<Vec<String>, Error> {
+    if let Some(name) = options.conflicting_mcp_server_name() {
+        return Err(Error::McpServerNameConflict { name: name.to_owned() });
+    }
     let mut args: Vec<String> = Vec::new();
 
     // the CLI leads every invocation with these three flags
@@ -149,6 +152,28 @@ mod tests {
             !args.iter().any(|arg| arg == "--mcp-config"),
             "no --mcp-config flag when every server is in-process: {args:?}"
         );
+    }
+
+    /// One name is one registration: a name declared on both sides is
+    /// refused before any argv is composed.
+    #[test]
+    fn a_name_declared_on_both_sides_is_refused() {
+        let server = McpServerBuilder::new("dup", "0.1.0").build();
+        let mut options = OptionsBuilder::new().mcp_server("dup", server).build();
+        options.external_mcp_servers.insert(
+            "dup".to_owned(),
+            McpServerConfig::Stdio {
+                command: "probe".to_owned(),
+                args: Vec::new(),
+                env: std::collections::HashMap::default(),
+            },
+        );
+        match build_args(&options) {
+            Err(crate::Error::McpServerNameConflict { name }) => {
+                assert_eq!(name, "dup", "the refusal names the conflicting server");
+            }
+            other => panic!("a shared name must be refused, got {other:?}"),
+        }
     }
 
     /// An external server still rides `--mcp-config`, and an in-process

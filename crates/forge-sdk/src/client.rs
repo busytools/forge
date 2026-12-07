@@ -175,6 +175,9 @@ impl Client {
     ///
     /// Any [`Error`] variant; see field docs.
     pub async fn spawn(options: Options) -> Result<(Self, ClientEvents), Error> {
+        if let Some(name) = options.conflicting_mcp_server_name() {
+            return Err(Error::McpServerNameConflict { name: name.to_owned() });
+        }
         let mut sub = Subprocess::spawn(&options).await?;
         let writer = sub.clone_writer();
         // Capture the PID before the reader task consumes `sub`. It
@@ -774,6 +777,30 @@ mod tests {
         })
         .await
         .expect("removal retried after the lost race");
+    }
+
+    /// A spawn refuses a name declared both in-process and external before
+    /// touching the engine: one name is one registration.
+    #[tokio::test]
+    async fn a_name_declared_on_both_sides_refuses_the_spawn() {
+        let server = crate::mcp::McpServerBuilder::new("dup", "0.1.0").build();
+        let mut opts = OptionsBuilder::new()
+            .binary(control_mock_binary())
+            .mcp_server("dup", server)
+            .build();
+        opts.external_mcp_servers.insert(
+            "dup".to_owned(),
+            forge_primitives::McpServerConfig::Stdio {
+                command: "probe".to_owned(),
+                args: Vec::new(),
+                env: std::collections::HashMap::default(),
+            },
+        );
+        let error = Client::spawn(opts).await.err().expect("the conflict is refused");
+        assert!(
+            matches!(error, crate::Error::McpServerNameConflict { ref name } if name == "dup"),
+            "the spawn names the conflicting server: {error:?}"
+        );
     }
 
     /// The reference SDK declares in-process servers in the initialize

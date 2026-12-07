@@ -56,12 +56,15 @@ pub struct Options {
     pub auto_approve_tool: Option<AutoApproveToolPredicate>,
     /// In-process MCP servers. Each entry maps a server name (used in the
     /// `mcp__<server>__<tool>` prefix the model sees) to a built
-    /// [`McpServer`].
+    /// [`McpServer`]. Declared to the engine in the initialize
+    /// control_request's `sdkMcpServers`/`sdkMcpServerConfigs`, never in
+    /// `--mcp-config`. A name must not also appear in
+    /// [`Options::external_mcp_servers`].
     pub mcp_servers: Vec<(String, McpServer)>,
     /// External MCP servers - stdio / SSE / HTTP. Mirrors the non-SDK
-    /// variants of the CLI's `ClaudeAgentOptions.mcp_servers`
-    ///. Registered alongside in-process servers in
-    /// the `--mcp-config` JSON.
+    /// variants of the CLI's `ClaudeAgentOptions.mcp_servers`. These, and
+    /// only these, ride the `--mcp-config` JSON; a name must not also
+    /// appear in [`Options::mcp_servers`].
     pub external_mcp_servers: std::collections::HashMap<String, forge_primitives::McpServerConfig>,
     /// Registered hooks. Empty by default.
     pub hooks: Hooks,
@@ -111,6 +114,20 @@ pub struct Options {
     /// lines without a trailing newline (the SDK strips it before
     /// invoking).
     pub tee_outbound: Option<WireTee>,
+}
+
+impl Options {
+    /// The first MCP server name declared on both sides, if any. Each name
+    /// is one registration in one place - in-process servers in the
+    /// initialize declaration, external ones in `--mcp-config` - so the
+    /// two sets must be disjoint. Shared by the argv and spawn doors so
+    /// the rule is enforced and documented once.
+    pub(crate) fn conflicting_mcp_server_name(&self) -> Option<&str> {
+        self.mcp_servers
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .find(|name| self.external_mcp_servers.contains_key(*name))
+    }
 }
 
 impl Default for Options {
