@@ -186,8 +186,9 @@ pub(crate) enum MoveError {
     /// A status-only move into `waiting` states no wait: the approve and
     /// the answer both refuse a waiting row until one is stated, while an
     /// edit or owner write lands and the owner states the wait with
-    /// `tasks__wait`. On a row bound `verify: user` the move mints the
-    /// look park instead, so this refusal is the rows without the gate
+    /// `tasks__wait`. On a row bound `verify: user` and holding no wait
+    /// the move mints the look park instead, and one that still holds its
+    /// wait is revived with it; this refusal is the rows without the gate
     /// moving into waiting.
     DoorlessWait,
     /// A teaching's policy note could not be stored, so the answer was not
@@ -736,8 +737,10 @@ impl std::fmt::Display for MoveError {
                  lands, and its owner states the wait with `tasks__wait` - a dependency names \
                  its row in `on`; a resource carries its kind and `detail`; the lead's answer \
                  carries its `question`; an ask on the user carries `ask` and `question`. A \
-                 row minted `verify: \"user\"` needs no wait stated: a move into `waiting` \
-                 parks it on the user's look, and `tasks__approve` records it"
+                 row minted `verify: \"user\"` and holding no wait needs no wait stated: a \
+                 move into `waiting` parks it on the user's look, and `tasks__approve` \
+                 records it; a row that still holds its wait is revived with it, not \
+                 returned to the look"
             ),
             Self::PolicyWriteFailed(class) => write!(
                 f,

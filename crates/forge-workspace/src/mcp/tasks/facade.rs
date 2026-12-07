@@ -3596,10 +3596,11 @@ mod prod_facade_tests {
     }
 
     /// The look's door, end to end (#3260): a status-only move into
-    /// `waiting` on a verify=user row mints the look park, and the look
-    /// the lead then attests is the park that move stated. Before the
-    /// fix the move landed a waiting row holding no wait at all, which
-    /// the approve answered with "not waiting on your look".
+    /// `waiting` on a verify=user row holding no wait mints the look
+    /// park, and the look the lead then attests is the park that move
+    /// stated. Before the fix the move landed a waiting row holding no
+    /// wait at all, which the approve answered with "not waiting on your
+    /// look".
     #[test]
     fn a_move_to_waiting_on_a_verify_user_row_mints_the_look_the_approve_records() {
         let (_ws, facade, lead, _worker) = fixture();

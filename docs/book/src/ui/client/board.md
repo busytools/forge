@@ -331,9 +331,11 @@ position inside its own lane is a re-rank by drop position (`task_rank`), and
 a seat chip is an assignment (`task_assign`). A lane's whole column takes the
 drop, an empty one included, and the place the drop chose is the priority the
 row keeps on either path. A drop into the Waiting lane states no wait by
-itself: a row minted `verify: user` lands parked on the user's look, and any
-other row is refused, because a waiting row holds a wait and the wait is
-stated with `tasks__wait`. A press that never passes six pixels is a click,
+itself: a row minted `verify: user` holding no wait lands parked on the user's
+look, any other row is refused, because a waiting row holds a wait and the
+wait is stated with `tasks__wait`, and a row that still holds its wait keeps
+it - the drop revives that wait, never the look. A press that never passes six
+pixels is a click,
 which opens the row's own page. A dropped card lands where it was put at once
 and the wire's own snapshot reconciles it a moment later; it animates into
 place unless the reader has asked for reduced motion.
