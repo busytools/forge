@@ -1407,9 +1407,10 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
 }
 
 /// Record one heal failure. A client already told to disconnect belongs to
-/// a session that was replaced or torn down mid-heal: its failure asks
-/// nobody to restart anything, so it is a debug breadcrumb naming the
-/// replacement, never a warning that outlives the session it describes.
+/// a session that was replaced or torn down mid-heal - `disconnect_requested`
+/// is set by both the seat swap and a plain teardown/despawn - so its
+/// failure asks nobody to restart anything: it is a debug breadcrumb naming
+/// the disconnect, never a warning that outlives the session it describes.
 fn log_heal_failure(
     client: &Client,
     session_id: &str,
@@ -1421,11 +1422,14 @@ fn log_heal_failure(
     // sibling status record does, so a long sentence cannot bloat the record.
     let detail = error_excerpt(detail);
     if client.disconnect_requested() {
-        let wording = format!("{message}; the session was replaced during the heal");
+        let wording = format!(
+            "{message}; the client was disconnected during the heal; \
+             the session was replaced or torn down"
+        );
         tracing::debug!(
             target: crate::logging::targets::BRIDGE_LIFECYCLE,
             event_name = event_name,
-            outcome = "session_replaced",
+            outcome = "disconnected",
             session_id = %session_id,
             detail = %detail,
             message = %wording,
@@ -6284,11 +6288,12 @@ mod tests_reader_terminal {
         );
     }
 
-    /// A heal that fails after the session was replaced leaves a debug
+    /// A heal that fails after the client was disconnected leaves a debug
     /// breadcrumb, not a warning asking for a restart of a session that no
-    /// longer exists.
+    /// longer exists. The cause may be a seat swap or a plain teardown, so
+    /// the record words both.
     #[tokio::test]
-    async fn a_heal_failing_after_replacement_logs_at_debug() {
+    async fn a_heal_failing_after_a_disconnect_logs_at_debug() {
         use tracing_subscriber::layer::SubscriberExt as _;
 
         let opts = OptionsBuilder::new().binary(control_mock_binary()).build();
@@ -6314,14 +6319,15 @@ mod tests_reader_terminal {
         );
         let breadcrumb = events
             .iter()
-            .find(|event| event.field("outcome") == Some("session_replaced"))
+            .find(|event| event.field("outcome") == Some("disconnected"))
             .unwrap_or_else(|| panic!("the failure is still recorded: {events:?}"));
         assert_eq!(breadcrumb.level, tracing::Level::DEBUG);
         assert!(
-            breadcrumb
-                .field("message")
-                .is_some_and(|message| message.contains("replaced during the heal")),
-            "the breadcrumb names the replacement: {breadcrumb:?}"
+            breadcrumb.field("message").is_some_and(|message| {
+                message.contains("disconnected during the heal")
+                    && message.contains("replaced or torn down")
+            }),
+            "the breadcrumb words both causes: {breadcrumb:?}"
         );
     }
 
