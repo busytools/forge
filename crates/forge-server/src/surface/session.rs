@@ -82,6 +82,9 @@ impl SessionState {
                         source: prompt.source,
                         text: prompt.text.clone(),
                         attachments: Vec::new(),
+                        // A wire copy, not a core carry entry: the marker is
+                        // core-side only and never read from this shape.
+                        pending_send: false,
                     })
                     .collect();
                 (queue, guard.queue_ending.clone())
@@ -144,6 +147,7 @@ mod tests {
                     data: "iVBORw0KGgo=".to_owned(),
                     mime_type: "image/png".to_owned(),
                 }],
+                pending_send: false,
             },
         );
 

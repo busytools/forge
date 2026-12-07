@@ -15,6 +15,7 @@ use forge_primitives::{ContentBlock, Message, StopReason, ToolCallStatus};
 use forge_workspace::conversation_turns::{
     claims_skill_call, forge_minted, is_completion_notice, is_continuation, is_dispatched,
     is_image_note, is_interrupt_marker, is_task_notice, queued_command_text, task_notice_call,
+    user_row_text,
 };
 
 use crate::envelope::detect_inbound;
@@ -704,18 +705,6 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// The words a user row carries, in either carrier the CLI persists it in.
-fn user_row_text(envelope: &forge_primitives::messages::UserEnvelope) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    for block in &envelope.content {
-        match block {
-            ContentBlock::Text { text, .. } => parts.push(text.clone()),
-            ContentBlock::QueuedCommand { prompt, .. } => parts.push(queued_command_text(prompt)),
-            _ => {}
-        }
-    }
-    if parts.is_empty() { None } else { Some(parts.join("\n")) }
-}
-
 /// The ending a persisted notice carries, or `None` when the text is not one
 /// or names no call to end.
 fn task_ending(text: &str) -> Option<TaskEnding> {

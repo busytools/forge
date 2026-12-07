@@ -468,14 +468,16 @@ mod tests {
     fn a_held_prompt_records_its_op() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
         let key = SessionSlot::new("Busytools", "forge", "orchestrator");
-        workspace.begin_swap(&key);
+        let _handoff = workspace
+            .open_replacement(&key, crate::handoff::WindowKind::Handoff)
+            .expect("the seat is free");
 
         workspace
             .dispatch_workspace_prompt_under(
                 &key,
                 "a held delivery".to_owned(),
                 crate::PromptSource::Forge,
-                "uuid-2".to_owned(),
+                "uuid-2",
             )
             .expect("the prompt is held for the successor, not refused");
 
@@ -566,7 +568,7 @@ mod tests {
                 &key,
                 "a cron fire".to_owned(),
                 crate::PromptSource::Forge,
-                "uuid-1".to_owned(),
+                "uuid-1",
             )
             .expect_err("the stub has no session task for the seat");
 

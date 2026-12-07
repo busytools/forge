@@ -145,7 +145,8 @@ pub use views::{
 pub use workspace::testing::set_seat_ring_cap;
 pub use workspace::{
     BootWaveTarget, ORCHESTRATOR_RESTART_NOTE, PendingInteractionKind, PricingFetch,
-    PricingFetcher, SessionChipInfo, SessionChipState, SettingsSaveError, Workspace,
+    PricingFetcher, PromptDisposition, SessionChipInfo, SessionChipState, SettingsSaveError,
+    Workspace,
 };
 
 // MCP (agents / peers / threads) public surface. The `mcp` module

@@ -21,6 +21,17 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::Instrument;
 
+/// What a machinery prompt's dispatch did with it: ran it in the seat's live
+/// session, or held it in the occupant-replacement window for the successor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptDisposition {
+    /// Handed to the live session's task.
+    Routed,
+    /// Held for the successor of a handoff's swap or a `/new`/`/resume`
+    /// respawn; the successor's connect drains it.
+    Held,
+}
+
 /// `path` with its longest existing prefix resolved through symlinks and the
 /// rest kept as spelled: `canonicalize` fails wholesale once the last
 /// component is gone, and the two sides of a comparison then use different
@@ -924,6 +935,11 @@ pub struct Workspace {
     /// `pub(crate)` so crate-internal spawn and delivery paths can
     /// reach a session's `DomainSession` directly.
     pub(crate) domain_handles: Mutex<HashMap<SessionSlot, Arc<Mutex<DomainSession>>>>,
+    /// A test probe run inside [`Self::release_session_if_current`] after the
+    /// seat's domain is retired and before the pool lock is released, so a
+    /// test can prove the whole retirement happens under the pool lock.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) release_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The runtime's progress stamp, which the boot's watchdog samples from
     /// an OS thread outside the runtime. Created with the workspace so the
     /// clock a reported elapsed is measured on starts at construction.
@@ -1028,16 +1044,14 @@ pub struct Workspace {
     /// the impl block in [`crate::handoff`] can reach it.
     pub(crate) pending_handoffs:
         Mutex<std::collections::HashMap<SessionSlot, crate::handoff::PendingBrief>>,
-    /// Seats whose occupant is being swapped by a handoff: from the moment
-    /// the brief is built until the successor connects, a prompt aimed at one
-    /// is held rather than run by the session leaving.
-    pub(crate) swapping: Mutex<std::collections::HashMap<SessionSlot, u64>>,
+    /// Seats whose occupant is being replaced - by a handoff's swap or by a
+    /// plain `/new`/`/resume` respawn - from the decision or command until
+    /// the successor connects. A prompt aimed at one is held in the window
+    /// rather than run by the session leaving, and the window's kind says
+    /// what its close means.
+    pub(crate) windows: Mutex<std::collections::HashMap<SessionSlot, crate::handoff::Window>>,
     /// Mints a swap's token, so a build that lost the seat cannot spawn.
     pub(crate) swap_epochs: std::sync::atomic::AtomicU64,
-    /// Prompts held for a swapping seat, delivered to its successor after the
-    /// brief, in arrival order.
-    pub(crate) held_prompts:
-        Mutex<std::collections::HashMap<SessionSlot, Vec<crate::handoff::HeldPrompt>>>,
     /// Active Gotify subscriptions (`mcp__forge__gotify`). The set the
     /// stream matches each inbound message against. Durable ones (orchestrator /
     /// team-thread) are also persisted to `db` and reloaded here
@@ -2813,6 +2827,8 @@ impl Workspace {
             healing: std::sync::OnceLock::new(),
             held_work_seats: crate::work::HeldSeats::default(),
             domain_handles: Mutex::new(HashMap::new()),
+            #[cfg(any(test, feature = "testing"))]
+            release_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),
@@ -2829,9 +2845,8 @@ impl Workspace {
             tasks_load_failed: std::sync::atomic::AtomicBool::new(tasks_load_failed),
             parked_by_slot: Mutex::new(HashMap::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
-            swapping: Mutex::new(HashMap::new()),
+            windows: Mutex::new(HashMap::new()),
             swap_epochs: std::sync::atomic::AtomicU64::new(0),
-            held_prompts: Mutex::new(HashMap::new()),
             gotify_subs: Mutex::new(gotify_subs),
             db,
             catalog_loaded,
@@ -3797,6 +3812,13 @@ impl Workspace {
         };
         if let Some((existing, session_id)) = pooled {
             if self.pooled_handle_has_task(&session_slot) {
+                // **A spawn that loses the seat still ends the window it
+                // named** (rule B's corollary): nothing will adopt this
+                // attempt now, and an unowned window would hold its prompts
+                // for ever.
+                if let Some(intended) = stored.as_deref() {
+                    self.settle_window_named_for(&session_slot, intended);
+                }
                 return Ok(existing);
             }
             tracing::info!(
@@ -4258,7 +4280,15 @@ impl Workspace {
                 // entry another spawn inserted while this one built a handle.
                 if self.pooled_handle_has_task(&session_slot) {
                     rollback.armed = false;
-                    return Ok(Arc::clone(&existing.handle));
+                    let winner = Arc::clone(&existing.handle);
+                    drop(pool);
+                    // **The named spawn that loses still ends its window**
+                    // (rule B's corollary): settlement is outside the seat
+                    // lock so the close cannot run under it.
+                    if let Some(intended) = stored.as_deref() {
+                        self.settle_window_named_for(&session_slot, intended);
+                    }
+                    return Ok(winner);
                 }
             }
             // **Registered before the entry is visible, so a pooled handle
@@ -4280,6 +4310,22 @@ impl Workspace {
             let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Command>();
             let replaced_sender =
                 self.command_senders.lock().insert(session_slot.clone(), cmd_tx).is_some();
+            // **The task becomes the closer of the window its spawn was
+            // started under, recorded before the pool entry is visible.**
+            // The entry is the signal a losing spawn's fast path reads, so
+            // the adoption must already be in the windows state when any
+            // loser can see it - the state machine's Open -> Adopted
+            // transition happens ahead of the race it guards (#3225, W1).
+            //
+            // **This ordering is stated, not pinned by a test** (#3225, E).
+            // No deterministic seam exists: the pool guard is held across
+            // both lines, so a settler that reads the entry blocks on the
+            // same lock until the adoption beside it has landed, and no
+            // single-threaded test can observe the reverse order. Reverting
+            // the two lines keeps every test green, which is why the
+            // invariant lives here as a claim a reader can check rather than
+            // as a test that would fail.
+            self.record_adoption(&session_slot, &session_id, &domain_arc);
             pool.insert(
                 session_slot.clone(),
                 PooledAgent {
@@ -6405,47 +6451,68 @@ impl Workspace {
         text: String,
         source: PromptSource,
     ) -> Result<(), DispatchError> {
-        self.dispatch_workspace_prompt_under(
-            key,
-            text,
-            source,
-            match source {
-                PromptSource::Forge => forge_sdk::request_id::next_forged_prompt_id(),
-                _ => forge_sdk::request_id::next_prompt_id(),
-            },
-        )
+        let uuid = match source {
+            PromptSource::Forge => forge_sdk::request_id::next_forged_prompt_id(),
+            _ => forge_sdk::request_id::next_prompt_id(),
+        };
+        self.dispatch_workspace_prompt_under(key, text, source, &uuid).map(|_| ())
     }
 
     /// [`Self::dispatch_workspace_prompt_from`] with the id supplied by the
     /// caller, for a site that already minted one: the typed update a delivery
     /// also sends carries the same id, so the row drawn at the CLI's `started`
     /// and the prompt's lifecycle frames are one thing by id.
+    ///
+    /// The answer says whether the prompt was run here or held for the
+    /// successor of a swap or respawn, so a delivery whose hand-off it commits
+    /// on an accepted prompt can tell "delivered" from "carried" (#3190).
     pub fn dispatch_workspace_prompt_under(
         self: &Arc<Self>,
         key: &SessionSlot,
         text: String,
         source: PromptSource,
-        uuid: String,
-    ) -> Result<(), DispatchError> {
+        uuid: &str,
+    ) -> Result<PromptDisposition, DispatchError> {
+        self.dispatch_workspace_prompt_claiming(key, text, source, uuid, None)
+    }
+
+    /// [`Self::dispatch_workspace_prompt_under`] carrying the Slack claim a
+    /// held delivery must settle: the drain that hands the prompt to a
+    /// successor commits it, and a window that ends without one releases it.
+    pub(crate) fn dispatch_workspace_prompt_claiming(
+        self: &Arc<Self>,
+        key: &SessionSlot,
+        text: String,
+        source: PromptSource,
+        uuid: &str,
+        slack_delivery: Option<crate::handoff::SlackHeldDelivery>,
+    ) -> Result<PromptDisposition, DispatchError> {
         // A prompt arriving while the seat swaps its occupant waits for the
         // successor: the session on its way out must not start a turn the new
         // one would never carry. Every machinery delivery - peer, cron,
         // Gotify, Slack - comes through here, so one gate holds them all.
+        // **The claim outlives this door.** A held prompt keeps it on the
+        // hold; a routed one records it on the domain before the command is
+        // routed, so the task's lifecycle settles it - a re-hold after the
+        // route, or a session that dies before starting the prompt, has a
+        // record to release (#3237, #3225 R1).
+        let routed_claim = slack_delivery.clone();
         if self.hold_prompt(
             key,
             crate::handoff::HeldPrompt {
                 text: text.clone(),
                 attachments: Vec::new(),
                 source,
-                uuid: uuid.clone(),
+                uuid: uuid.to_owned(),
                 sender: None,
+                slack_delivery,
             },
         ) {
             // A held prompt never reaches `route`, so it records its own op:
             // the runtime took the delivery and parked it, and that is the
             // last thing it was asked to do here.
             self.progress.record_op(crate::progress::seat_op(key, "PromptUnder"));
-            return Ok(());
+            return Ok(PromptDisposition::Held);
         }
         // The row a refusal draws, built before the command takes the prompt's
         // words. The typed update a delivery also sends no longer forges a row,
@@ -6458,7 +6525,28 @@ impl Workspace {
         // paint the failed attempt as well as the delivered one.
         let fallback =
             matches!(source, PromptSource::Peer | PromptSource::Gotify | PromptSource::Board)
-                .then(|| Message::display_only_user(text.clone(), uuid.clone()));
+                .then(|| Message::display_only_user(text.clone(), uuid.to_owned()));
+        // **Recorded before the command is visible.** The task may settle or
+        // die the moment `route` hands the prompt over, so a claim recorded
+        // after that return can land in a domain nothing settles - or be
+        // dropped with the domain gone. The record goes in first, the way
+        // the carry path records its own, and every way this door can fail
+        // takes it back (#3225, R1).
+        let routed_domain = self.domain_session_for(key);
+        let recorded = match (routed_claim, routed_domain.as_ref()) {
+            (Some(claim), Some(domain)) => {
+                domain.lock().record_slack_claim(uuid, claim);
+                true
+            }
+            (Some(claim), None) => {
+                // No task owns this seat, so nothing here can settle the
+                // claim: give it back rather than leave it in flight for the
+                // process's life.
+                claim.release(self);
+                false
+            }
+            (None, _) => false,
+        };
         // `route` rather than `dispatch`: the prompt has no frame of its own
         // to forge. Every source draws at the CLI's `started`; a row forged
         // here would draw it at dispatch instead.
@@ -6466,7 +6554,7 @@ impl Workspace {
             key: key.clone(),
             text,
             attachments: Vec::new(),
-            uuid,
+            uuid: uuid.to_owned(),
             source,
             dispatch_id: None,
         });
@@ -6475,7 +6563,16 @@ impl Workspace {
         {
             self.send_never_routed_row(key, frame, source);
         }
-        result
+        if result.is_err()
+            && recorded
+            && let Some(domain) = routed_domain.as_ref()
+            && let Some(claim) = domain.lock().take_slack_claim(uuid)
+        {
+            // The command never reached a task, so the claim goes back to
+            // its sweep for a retry rather than reading as in flight.
+            claim.release(self);
+        }
+        result.map(|()| PromptDisposition::Routed)
     }
 
     /// Send the row a prompt never got: `route` refused it before the session
@@ -6620,7 +6717,7 @@ impl Workspace {
         // alike only while they are one fact (#2198).
         let source = crate::protocol::PromptSource::Forge;
         let result = if holdable {
-            self.dispatch_workspace_prompt_under(key, text, source, uuid)
+            self.dispatch_workspace_prompt_under(key, text, source, &uuid).map(|_| ())
         } else {
             self.route(Command::PromptUnder {
                 key: key.clone(),
@@ -6821,7 +6918,13 @@ impl Workspace {
                 // **A replacement is not a sweep**: the slot stays and the
                 // previous occupant's tabs close before the new one starts.
                 self.replace_browser_seat(key);
-                Command::NewSession { key: key.clone(), cwd, launch_settings, session_id: None }
+                Command::NewSession {
+                    key: key.clone(),
+                    cwd,
+                    launch_settings,
+                    session_id: None,
+                    handoff_build: false,
+                }
             }
             // The brief is asked of the session: the same process the
             // automatic trigger runs, with the trigger being the person.
@@ -6932,26 +7035,48 @@ impl Workspace {
         (cwd, launch_settings)
     }
 
-    /// Start a seat on an id when no task is running for it: the `/resume
-    /// <old-id>` recovery a failed handoff names.
+    /// Start a seat when no task is running for it: the `/resume <old-id>`
+    /// recovery a failed handoff names, and a `/new` that mints a fresh id.
     ///
-    /// An orchestrator goes through the project wake, so a failed start surfaces the
-    /// same `ConnectionFailed` and the same fallback a wake has. The id named
-    /// is recorded first because that path resumes the slot's stored id; it
-    /// names a transcript that already exists, so a failed start leaves a real
-    /// id rather than an unrun one. A thread goes through the spawn its boot
-    /// re-spawn uses, with the row's own charter, tree and family selection.
-    fn resume_without_task(
+    /// An orchestrator goes through the project wake, so a failed start
+    /// surfaces the same `ConnectionFailed` and the same fallback a wake has.
+    /// The id is recorded first because that path resumes the slot's stored
+    /// id; a resume names a transcript that already exists, so a failed start
+    /// leaves a real id rather than an unrun one, and a `/new` mints the
+    /// fresh one the wake then starts under. A thread goes through the spawn
+    /// its boot re-spawn uses, with the row's own charter, tree and family
+    /// selection; a fresh thread spawn mints its own id, so its window waits
+    /// for the first connect.
+    ///
+    /// **The replacement window opens here, workspace-side.** A seat with no
+    /// live task has no `SessionTask` to open one, and the first connect this
+    /// starts is the successor's: a delivery arriving before then is held and
+    /// drained by that connect, instead of being routed into a task that is
+    /// not there after its caller committed it as delivered (#3190).
+    /// **One replacement at a time**: a second command while this window is
+    /// in flight is refused rather than starting a second successor for the
+    /// one seat (#3225, C1).
+    fn start_without_task(
         self: &Arc<Self>,
         key: &SessionSlot,
-        session_id: &str,
+        session_id: Option<String>,
         launch_settings: SessionLaunchSettings,
+        failure_reason: &str,
     ) -> Result<(), DispatchError> {
+        let attempt = self
+            .open_replacement(key, crate::handoff::WindowKind::Respawn)
+            .map_err(|_| DispatchError::ReplacementInFlight(key.clone()))?;
         if key.is_orchestrator() {
-            self.note_running_session_id(key, session_id);
+            let successor = session_id.unwrap_or_else(|| self.fresh_session_id_for(key));
+            self.note_running_session_id(key, &successor);
+            self.set_successor(key, attempt, &successor);
             // The failure is surfaced by the frame the handler emits; this
             // recovery path has no caller to answer with it.
-            let _ = crate::spawn::handle_spawn_project(self, key.project(), launch_settings);
+            if crate::spawn::handle_spawn_project(self, key.project(), launch_settings).is_err() {
+                // Nothing started, so nothing will connect: give back what
+                // the window took.
+                self.settle_unstarted_window(key, attempt, failure_reason);
+            }
             return Ok(());
         }
         let Some(view) = self
@@ -6959,23 +7084,34 @@ impl Workspace {
             .into_iter()
             .find(|view| view.org == key.org() && view.name == key.project())
         else {
+            self.settle_unstarted_window(key, attempt, failure_reason);
             return Err(DispatchError::UnknownSession(key.clone()));
         };
         let row = match self.stored_thread_row(&view.key, key.label()) {
             Ok(Some(row)) => row,
-            Ok(None) => return Err(DispatchError::UnknownSession(key.clone())),
+            Ok(None) => {
+                self.settle_unstarted_window(key, attempt, failure_reason);
+                return Err(DispatchError::UnknownSession(key.clone()));
+            }
             Err(error) => {
                 tracing::warn!(
                     target: "forge_workspace::workspace",
                     event_name = "resume_thread_row_unreadable",
                     slot = %key.display(),
                     %error,
-                    "the thread's row could not be read; a task-less resume needs it for the charter and tree",
+                    "the thread's row could not be read; a task-less start needs it for the charter and tree",
                 );
+                self.settle_unstarted_window(key, attempt, failure_reason);
                 return Err(DispatchError::UnknownSession(key.clone()));
             }
         };
-        // **The failure this resume replaces goes first.** A failed spawn
+        // A resumed thread's window names the id it is resuming; a fresh one
+        // waits for whichever occupant the spawn starts.
+        let resuming = session_id.is_some();
+        if let Some(session_id) = session_id.as_deref() {
+            self.set_successor(key, attempt, session_id);
+        }
+        // **The failure this spawn replaces goes first.** A failed spawn
         // leaves its entry for a thread with no worktree; it is not live, so
         // the insert below would append a second entry for the slot and the
         // by-slot reads would move the tombstone instead of the new entry.
@@ -6986,9 +7122,9 @@ impl Workspace {
             label: key.label().to_owned(),
             charter: row.charter.unwrap_or_default(),
             spawned_by: SessionSlot::orchestrator(key.org(), key.project()),
-            resume_existing: Some(session_id.to_owned()),
-            // **An explicit `/resume` is the reader's own act**, so it
-            // delivers the re-orient kick whatever the row says: unlike a
+            resume_existing: session_id,
+            // **An explicit `/resume` or `/new` is the reader's own act**, so
+            // it delivers the re-orient kick whatever the row says: unlike a
             // boot re-spawn or a heal, the person is asking this seat to
             // carry on.
             kick: row.resume_kick.or_else(|| Some(DYNAMIC_THREAD_RESTART_NOTE.to_owned())),
@@ -7009,10 +7145,140 @@ impl Workspace {
         });
         // The handler answers before it returns, so a restore that was
         // refused says why instead of echoing as accepted.
-        if let Ok(Err(reason)) = reply.try_recv() {
-            self.notice(key, NoticeSeverity::Error, &format!("the resume was refused: {reason}"));
+        let refused = match reply.try_recv() {
+            Ok(Err(reason)) => {
+                self.notice(
+                    key,
+                    NoticeSeverity::Error,
+                    &format!(
+                        "the {} was refused: {reason}",
+                        if resuming { "resume" } else { "new" }
+                    ),
+                );
+                true
+            }
+            _ => false,
+        };
+        if outcome.is_err() || refused {
+            // Nothing started, so nothing will connect: give back what the
+            // window took.
+            self.settle_unstarted_window(key, attempt, failure_reason);
         }
         outcome
+    }
+
+    /// The `/resume <old-id>` recovery a failed handoff names.
+    fn resume_without_task(
+        self: &Arc<Self>,
+        key: &SessionSlot,
+        session_id: &str,
+        launch_settings: SessionLaunchSettings,
+    ) -> Result<(), DispatchError> {
+        self.start_without_task(
+            key,
+            Some(session_id.to_owned()),
+            launch_settings,
+            "the resume failed before this prompt could run",
+        )
+    }
+
+    /// Record the attempt this spawn adopted on the seat's domain, if it
+    /// adopted one.
+    ///
+    /// **A spawn that did not adopt leaves the marker alone.** Writing the
+    /// result unconditionally erased a running task's closing key when a
+    /// spawn whose intended id did not match reached the seat: the task's
+    /// window stayed owned and became unclosable, holding every later
+    /// replacement off and its deliveries unsettled (#3225, delta 3).
+    fn record_adoption(
+        &self,
+        slot: &SessionSlot,
+        intended: &str,
+        domain: &Arc<Mutex<DomainSession>>,
+    ) {
+        if let Some(attempt) = self.adopt_window(slot, intended) {
+            domain.lock().adopted_attempt = Some(attempt);
+        }
+    }
+
+    /// **A spawn that loses the seat still ends the window it named.** Rule
+    /// B's corollary: a window ends by its spawn's first connect or by a
+    /// settlement when that spawn cannot become the seat. A named spawn can
+    /// lose a cold-spawn race and hand back the winner's handle without
+    /// adopting - with no closer, the window would hold its prompts and
+    /// their claims for ever. **The check and the take are one lock
+    /// acquisition** (rule B's state machine): a window a spawn adopts in
+    /// between is Adopted, and the settler refuses it (#3225, W1).
+    fn settle_window_named_for(self: &Arc<Self>, slot: &SessionSlot, intended: &str) {
+        let Some(closed) = self.take_unadopted_window_named(slot, intended) else { return };
+        self.settle_closed_window(slot, closed, "the replacement lost the seat to another spawn");
+    }
+
+    /// Settle what a window held when nothing will connect for it: a Slack
+    /// claim goes back to its sweep and each press ends unsent under
+    /// `reason`. **Only the attempt the caller opened is closed**: a later
+    /// window on the seat is another replacement's and its holds are not this
+    /// failure's to settle. A settler's close refuses a window a spawn has
+    /// adopted; that window's own connect or death closes it (#3225, W1).
+    fn settle_unstarted_window(
+        self: &Arc<Self>,
+        key: &SessionSlot,
+        attempt: crate::handoff::Attempt,
+        reason: &str,
+    ) {
+        let Some(closed) = self.close_window(key, attempt, "start_failed") else { return };
+        self.settle_closed_window(key, closed, reason);
+    }
+
+    /// The ending for a window that has already been closed under the
+    /// windows lock: one ending per held prompt, exactly once (#3225, P2).
+    fn settle_closed_window(
+        self: &Arc<Self>,
+        key: &SessionSlot,
+        closed: crate::handoff::ClosedWindow,
+        reason: &str,
+    ) {
+        if !closed.held.is_empty() {
+            // A start that never came up is the reader's cue for why a
+            // delivery did not land: which seat, and how many presses it is
+            // giving back to their sweeps.
+            tracing::warn!(
+                target: "forge_workspace::workspace",
+                event_name = "replacement_start_failed_holds_released",
+                slot = %key.display(),
+                released = closed.held.len(),
+                reason = %reason,
+                "the replacement never started; its held deliveries go back to their sweeps",
+            );
+        }
+        for prompt in closed.held {
+            // Nothing held here will run: take the queue copy out and give
+            // the claim back, wherever it is held - the ending below is this
+            // prompt's only one.
+            self.settle_held_prompt(key, &prompt.uuid, prompt.slack_delivery.as_ref());
+            let (state, source) =
+                crate::session_task::forge_not_sent(reason, "the session never started");
+            if let Some(domain) = self.domain_session_for(key) {
+                domain.lock().record_queue_ending(
+                    prompt.text.clone(),
+                    reason.to_owned(),
+                    prompt.source,
+                );
+            }
+            let _ = self.update_sender().send(SessionUpdate::PromptLifecycle {
+                key: key.clone(),
+                uuid: prompt.uuid.clone(),
+                state,
+                source,
+            });
+            if let Some(sender) = &prompt.sender {
+                self.notice_undelivered_message(
+                    sender,
+                    key,
+                    crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                );
+            }
+        }
     }
 
     /// Fill in the launch settings a caller did not build.
@@ -7493,21 +7759,30 @@ impl Workspace {
                 return Ok(());
             }
             drop(senders);
-            // **`/resume` on a seat whose task has exited is the recovery
-            // the handoff promises.** The task leaves with its child, so the
-            // command lands here with no sender; start the seat on the id it
-            // names rather than answering `UnknownSession`. A failed start
-            // still surfaces as `ConnectionFailed`, and the project wake
-            // remains the fallback beside it.
+            // **`/resume` or `/new` on a seat whose task has exited is the
+            // recovery the handoff promises.** The task leaves with its
+            // child, so the command lands here with no sender; start the seat
+            // rather than answering `UnknownSession` - on the id a `/resume`
+            // names, or on a fresh id a `/new` mints. A failed start still
+            // surfaces as `ConnectionFailed`, and the project wake remains the
+            // fallback beside it.
             // A test that wired a stub handle expects the synchronous fallback
             // below to take the command; only a genuinely ownerless seat goes
             // through the wake.
             let stub_fallback_can_take_it =
                 cfg!(any(test, feature = "testing")) && self.agent_handle_for(&key).is_some();
-            if !stub_fallback_can_take_it
-                && let Command::ResumeSession { key, session_id, launch_settings, .. } = &cmd
-            {
-                return self.resume_without_task(key, session_id, launch_settings.clone());
+            if !stub_fallback_can_take_it {
+                if let Command::ResumeSession { key, session_id, launch_settings, .. } = &cmd {
+                    return self.resume_without_task(key, session_id, launch_settings.clone());
+                }
+                if let Command::NewSession { key, session_id, launch_settings, .. } = &cmd {
+                    return self.start_without_task(
+                        key,
+                        session_id.clone(),
+                        launch_settings.clone(),
+                        "the new session failed before this prompt could run",
+                    );
+                }
             }
             // In production this branch returns `UnknownSession`: a
             // per-session `Command` arrives before a `SessionTask`
@@ -9322,6 +9597,24 @@ impl Workspace {
         Some(tx.subscribe())
     }
 
+    /// Whether `senders`' teardown signal is the one the slot's map carries:
+    /// the task that minted it is the task the seat currently runs behind.
+    ///
+    /// **A superseded task's drop is not the seat's end.** A predecessor can
+    /// drop after a successor's spawn replaced the teardown entry - and after
+    /// the successor's connect closed the seat's window - so neither the slot
+    /// nor the window keeps it from expiring a parked bucket a live successor
+    /// is about to drain. A task with no signal of its own is not the seat's
+    /// current one.
+    pub(crate) fn is_current_task(
+        &self,
+        key: &SessionSlot,
+        teardown: Option<&tokio::sync::watch::Sender<bool>>,
+    ) -> bool {
+        let Some(mine) = teardown else { return false };
+        self.session_teardowns.lock().get(key).is_some_and(|current| current.same_channel(mine))
+    }
+
     /// Supersession-safe release: drop `session_key`'s pool entry,
     /// command sender, and domain handle ONLY when the pooled agent is
     /// still `handle` (by `Arc` identity). A SessionTask whose session
@@ -9341,15 +9634,38 @@ impl Workspace {
             return;
         }
         let removed = pool.remove(session_key);
-        drop(pool);
         drop(removed);
+        // **The seat's domain retires under the same pool lock.** A successor
+        // spawn hoists the seat's domain first and only then takes the pool
+        // to insert its entry (and connects well after that). Holding the
+        // pool across the domain forecast's removal and the id clear means no
+        // successor can insert, let alone connect, in the gap - so a live
+        // successor's id can never be wiped by the dying task (#3225,
+        // delta 2). The pool-then-domain nesting already holds at the
+        // spawn's own adoption write.
+        // **A released seat is dead to any reader holding its domain.** The
+        // domain handle leaves the map here, but a task or a deadline may
+        // still hold the `Arc`; clearing its `session_id` is what makes those
+        // readers see the occupant gone rather than a stale live id (#3225,
+        // D).
+        let retired = self.domain_handles.lock().remove(session_key);
+        if let Some(domain) = retired {
+            domain.lock().session_id = None;
+        }
+        // The probe runs after the retirement, so it proves the pool is held
+        // through it - not only at its entry, where a drop moved a line
+        // lower would still pass (#3225, T3).
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(probe) = self.release_probe.lock().clone() {
+            probe();
+        }
+        drop(pool);
         // **The child's death ends the asks it was holding.** Its tool
         // handlers are detached control tasks, so nothing else answers them;
         // the identity check above is what keeps a superseded task from
         // sweeping its successor's.
         self.abandon_asks_for(session_key);
         let _ = self.command_senders.lock().remove(session_key);
-        let _ = self.domain_handles.lock().remove(session_key);
         // The teardown entry stays, as on the release path: this task's
         // drop answers it, and a shutdown may still be waiting. A
         // superseded predecessor stopped above, so the successor's entry
@@ -11483,7 +11799,7 @@ impl Workspace {
                     &orchestrator_slot,
                     wrapped.to_prose(),
                     PromptSource::Peer,
-                    uuid.clone(),
+                    &uuid,
                 ) {
                     tracing::warn!(
                         target: "forge_workspace::thread_async_failure",
@@ -12251,7 +12567,7 @@ impl Workspace {
             sender,
             notice.to_prose(),
             PromptSource::Forge,
-            uuid,
+            &uuid,
         ) {
             tracing::warn!(
                 target: "forge_workspace::workspace",
@@ -12935,6 +13251,75 @@ mod tests {
         assert!(!ws.command_senders.lock().contains_key(&key), "command sender removed");
         assert!(!ws.domain_handles.lock().contains_key(&key), "domain handle removed");
         assert!(ws.pending_asks(&key).is_empty(), "and the asks it held end with it");
+    }
+
+    /// **The release retires the seat's domain under the pool lock.** A
+    /// successor spawn hoists the seat's domain first and only then takes the
+    /// pool to insert its entry; if the dying task dropped the pool before
+    /// clearing the domain, a successor could insert and connect in the gap
+    /// and have its live session id wiped. The probe runs after the
+    /// retirement and must find the pool still locked, so a lock released
+    /// anywhere before the clear is caught (#3225, delta 2, T3).
+    #[test]
+    fn a_release_retires_the_domain_under_the_pool_lock() {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("retire-under-lock");
+        let (dying_handle, _rx) = Workspace::testing_stub_handle();
+        let dying_handle = Arc::new(dying_handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&dying_handle),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "dying-id".to_owned(),
+            },
+        );
+        let domain = ws.register_domain_session(key.clone(), Some(Arc::clone(&dying_handle)));
+        domain.lock().session_id = Some(forge_primitives::SessionId::new("dying-id"));
+
+        let probe_ws = Arc::clone(&ws);
+        *ws.release_probe.lock() = Some(Arc::new(move || {
+            assert!(
+                probe_ws.pool.try_lock().is_none(),
+                "the pool lock is still held while the seat's domain retires",
+            );
+        }));
+        ws.release_session_if_current(&key, &dying_handle);
+        *ws.release_probe.lock() = None;
+
+        assert!(domain.lock().session_id.is_none(), "the dying seat's id is cleared");
+        assert!(!ws.pool.lock().contains_key(&key), "its pool entry is gone");
+
+        // A release whose seat a successor already took is a no-op, so the
+        // live successor's id and registrations survive the dying task.
+        let (successor_handle, _rx) = Workspace::testing_stub_handle();
+        let successor_handle = Arc::new(successor_handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&successor_handle),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "successor-id".to_owned(),
+            },
+        );
+        let live = ws.register_domain_session(key.clone(), Some(Arc::clone(&successor_handle)));
+        live.lock().session_id = Some(forge_primitives::SessionId::new("successor-id"));
+
+        ws.release_session_if_current(&key, &dying_handle);
+
+        assert!(
+            ws.pool.lock().contains_key(&key),
+            "the successor's pool entry survives the dying task's release",
+        );
+        assert_eq!(
+            live.lock().session_id.as_ref().map(forge_primitives::SessionId::as_str),
+            Some("successor-id"),
+            "and its live session id is not wiped",
+        );
     }
 
     /// The board's reserve toggle reaches the store through the command bus
@@ -14471,8 +14856,71 @@ if [ -z "$id" ]; then id="mock-session-001"; fi
         path.to_string_lossy().into_owned()
     }
 
-    /// A workspace whose orchestrator slot has no task, a ready account and a mock
-    /// CLI that reports the resumed id.
+    /// A mock `claude` that refuses the id written in `marker` (both
+    /// `--resume` and `--session-id`) and starts normally under any other:
+    /// the bridge's fallback to a fresh id, which connects under an id the
+    /// window never named. The test writes the id the spawn was told into
+    /// the marker after the window opens, before the bridge attempts the
+    /// resume. Like the real CLI, it re-fires `system/init` after every turn,
+    /// which is the frame that tells the seat its lifecycle capability.
+    fn refuses_one_id_mock(dir: &std::path::Path) -> (String, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../forge-sdk/tests/fixtures/mock_claude.sh");
+        let marker = dir.join("refused-session-id");
+        let reinit = dir.join("reinit.py");
+        fs::write(
+            &reinit,
+            r#"import json, sys
+sid = sys.argv[1]
+for line in sys.stdin:
+    sys.stdout.write(line.replace("mock-session-001", sid))
+    sys.stdout.flush()
+    if '"type":"result"' in line:
+        sys.stdout.write(json.dumps({
+            "type": "system", "subtype": "init", "session_id": sid, "cwd": "/tmp",
+            "tools": [], "mcp_servers": [], "model": "claude-opus-4-5",
+            "permissionMode": "default", "apiKeySource": "ANTHROPIC_API_KEY",
+        }) + "\n")
+        sys.stdout.flush()
+"#,
+        )
+        .expect("write the re-init filter");
+        let path = dir.join("mock_claude_refuses.sh");
+        fs::write(
+            &path,
+            format!(
+                r#"#!/bin/sh
+refuse=$(cat "{marker}" 2>/dev/null || true)
+want=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--resume" ] || [ "$prev" = "--session-id" ]; then
+    want="$arg"
+  fi
+  prev="$arg"
+done
+if [ -n "$refuse" ] && [ "$want" = "$refuse" ]; then
+  exit 1
+fi
+if [ -z "$want" ]; then
+  want="mock-session-001"
+fi
+"{fixture}" "$@" | python3 "{reinit}" "$want"
+"#,
+                marker = marker.display(),
+                reinit = reinit.display(),
+            ),
+        )
+        .expect("write the refuses-one-id mock");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+            .expect("chmod the refuses-one-id mock");
+        (path.to_string_lossy().into_owned(), marker)
+    }
+
+    /// A workspace whose orchestrator slot has no task, a ready account and a
+    /// mock CLI that reports the resumed id.
     fn resume_workspace(dir: &std::path::Path, project: &std::path::Path) -> Arc<Workspace> {
         let forge_dir = crate::config::ensure_forge_data_dir(dir).expect("forge dir");
         fs::write(
@@ -14526,6 +14974,10 @@ provider = "anthropic"
             attachments: Vec::new(),
         });
         assert!(sent.is_ok(), "the resume is taken rather than refused: {sent:?}");
+        // **The lead's resume opens the window too.** The wake starts the
+        // seat asynchronously, so at this point the successor has not
+        // connected and a delivery must already be held for it (#3190).
+        assert!(workspace.window_in_progress(&key), "the lead's resume opens the window");
 
         let connected = tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(seat) = updates.recv().await {
@@ -14560,6 +15012,637 @@ provider = "anthropic"
         };
         assert_eq!(stored.as_deref(), Some(known), "and the row names it for the next boot");
         forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// A capture of every tracing record emitted while `emit` runs, as
+    /// `name=value` field strings: a log site's event name and fields are
+    /// what an operator reads, so they are pinned like any other output.
+    mod log_capture {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Caught(Arc<Mutex<Vec<String>>>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Caught {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _ctx: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                struct Fields(String);
+                impl tracing::field::Visit for Fields {
+                    fn record_debug(
+                        &mut self,
+                        field: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        if !self.0.is_empty() {
+                            self.0.push(' ');
+                        }
+                        let _ = std::fmt::write(
+                            &mut self.0,
+                            format_args!("{}={value:?}", field.name()),
+                        );
+                    }
+                }
+                let mut fields = Fields(String::new());
+                event.record(&mut fields);
+                self.0.lock().expect("capture").push(fields.0);
+            }
+        }
+
+        pub(super) fn logged(emit: impl FnOnce()) -> Vec<String> {
+            use tracing_subscriber::layer::SubscriberExt;
+
+            let caught = Caught::default();
+            let subscriber = tracing_subscriber::Registry::default().with(caught.clone());
+            let _guard = tracing::subscriber::set_default(subscriber);
+            emit();
+            caught.0.lock().expect("capture").clone()
+        }
+    }
+
+    /// **The replacement window's log sites name their event and fields.**
+    /// The log is how a stuck window is diagnosed, so the event names and the
+    /// seat, attempt, kind, held and via fields are pinned (#3225, RT2).
+    #[test]
+    fn the_replacement_window_sites_name_their_event_and_fields() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
+
+        let events = log_capture::logged(|| {
+            let opened = workspace
+                .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+                .expect("the seat is free");
+            assert!(workspace.set_successor(&slot, opened, "the-successor"));
+            let _ = workspace.close_window(&slot, opened, "start_failed");
+            let attempt = workspace.begin_respawn(&slot, "next-id").expect("the seat is free");
+            assert_eq!(
+                workspace.adopt_window(&slot, "next-id"),
+                Some(attempt),
+                "premise: the spawn adopts its own window",
+            );
+            let _ = workspace.close_successor(&slot, attempt, "next-id");
+            // A window that fails while holding a prompt draws the released
+            // holds warning.
+            // A task-less start's window, unadopted so the start-failed
+            // settle below is the one that closes it.
+            let failed = workspace
+                .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+                .expect("the seat is free");
+            assert!(workspace.set_successor(&slot, failed, "a-successor"));
+            workspace
+                .dispatch_workspace_prompt_claiming(
+                    &slot,
+                    "a slack delivery".to_owned(),
+                    PromptSource::Slack,
+                    "slack-1",
+                    None,
+                )
+                .expect("the window holds it");
+            workspace.settle_unstarted_window(
+                &slot,
+                failed,
+                "the resume failed before this prompt could run",
+            );
+        });
+
+        let has = |name: &str, fields: &[&str]| {
+            events.iter().any(|event| {
+                event.contains(&format!("event_name={name:?}"))
+                    && fields.iter().all(|field| event.contains(field))
+            })
+        };
+        assert!(
+            has(
+                "replacement_window_opened",
+                &["slot=Busytools/forge/orchestrator", "attempt=", "kind=Respawn"],
+            ),
+            "the open site: {events:?}",
+        );
+        assert!(
+            has("replacement_window_successor", &["successor=the-successor", "attempt="]),
+            "the successor site: {events:?}",
+        );
+        assert!(
+            has(
+                "replacement_window_closed",
+                &["via=\"start_failed\"", "held=0", "kind=Respawn", "attempt="],
+            ),
+            "the close site: {events:?}",
+        );
+        assert!(
+            has(
+                "replacement_window_closed",
+                &["via=\"successor_connect\"", "successor=next-id", "held=0"],
+            ),
+            "the successor close: {events:?}",
+        );
+        assert!(
+            has("replacement_window_closed", &["via=\"start_failed\"", "held=1"]),
+            "a close with held prompts names the count: {events:?}",
+        );
+        assert!(
+            has(
+                "replacement_start_failed_holds_released",
+                &[
+                    "slot=Busytools/forge/orchestrator",
+                    "released=1",
+                    "reason=the resume failed before this prompt could run",
+                ],
+            ),
+            "the failed start warn: {events:?}",
+        );
+    }
+
+    /// **The whole task-less replacement, driven for real.** A `/new` on a
+    /// seat with no task opens the window, its spawn adopts it under the id
+    /// the spawn was told, a CLI that falls back to a different id still
+    /// closes it on the first connect, and what the window held drains into
+    /// the successor and settles (#3225, RT1). The production adoption at
+    /// `get_agent_handle_at_key` is exercised here, not hand-installed.
+    #[tokio::test]
+    async fn a_taskless_replacement_adopts_its_window_through_a_fallback_connect() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        let workspace = resume_workspace(dir.path(), project.path());
+        let (mock, marker) = refuses_one_id_mock(dir.path());
+        forge_agent::set_test_sdk_binary(Some(mock));
+        let mut updates = workspace.subscribe_mirror();
+        let key = SessionSlot::orchestrator("Default", "forge");
+
+        // The task-less `/new` names no id, so the workspace mints its
+        // successor and opens the window before the spawn starts.
+        let started = workspace.dispatch_from_view(Command::Prompt {
+            key: key.clone(),
+            text: "/new".to_owned(),
+            attachments: Vec::new(),
+        });
+        assert!(started.is_ok(), "the /new is taken: {started:?}");
+        assert!(workspace.window_in_progress(&key), "the /new opens the window");
+
+        // The spawn's intended id, recorded on the row before it starts; the
+        // mock refuses it, so the bridge falls back to a fresh one.
+        let intended = {
+            let guard = workspace.db.lock();
+            let db = guard.as_ref().expect("db");
+            crate::store::sessions::get(db, "Default", "forge", "orchestrator")
+                .expect("read")
+                .and_then(|row| row.session_id)
+                .expect("the /new recorded the successor it starts under")
+        };
+        fs::write(&marker, &intended).expect("arm the refused id");
+
+        // A delivery lands while the window is open: the window holds it.
+        let message = slack_message_for("hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", None, vec![message.clone()]);
+        let disposition = workspace
+            .dispatch_workspace_prompt_claiming(
+                &key,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1",
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: None,
+                    messages: claimed,
+                    token: None,
+                }),
+            )
+            .expect("a held prompt is an accepted prompt");
+        assert_eq!(
+            disposition,
+            crate::workspace::PromptDisposition::Held,
+            "the window holds the delivery",
+        );
+
+        // The resume and the same-id create are both refused; the bridge
+        // comes up under a fresh id the window never named.
+        let connected = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(seat) = updates.recv().await {
+                if let SessionUpdate::Connected { key: seen, session_id, .. } = &*seat.update
+                    && *seen == key
+                {
+                    return session_id.to_string();
+                }
+                if let SessionUpdate::ConnectionFailed { key: seen, message, .. } = &*seat.update
+                    && *seen == key
+                {
+                    panic!("the replacement's start failed: {message}");
+                }
+            }
+            panic!("the update stream closed before the seat connected");
+        })
+        .await
+        .expect("the task-less replacement reaches Connected");
+        assert_ne!(connected, intended, "the bridge fell back to a fresh id");
+        assert!(
+            !workspace.window_in_progress(&key),
+            "the spawn's intended id adopted the window, and its first connect closed it",
+        );
+
+        // The hold drains into the successor: its carry is recorded, sent,
+        // and settles sent.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(seat) = updates.recv().await {
+                if let SessionUpdate::PromptLifecycle { uuid, state, .. } = &*seat.update
+                    && uuid == "slack-1"
+                    && matches!(state, crate::protocol::PromptState::Sent)
+                {
+                    return;
+                }
+            }
+            panic!("the update stream closed before the delivery settled");
+        })
+        .await
+        .expect("the delivery the window held ran on the successor");
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A second `/resume` while a task-less window is open is answered,
+    /// not started**: the caller hears `ReplacementInFlight` rather than a
+    /// second successor for the one seat (#3225, RT1).
+    #[tokio::test]
+    async fn a_second_resume_on_a_taskless_window_answers_replacement_in_flight() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        let workspace = resume_workspace(dir.path(), project.path());
+        let key = SessionSlot::orchestrator("Default", "forge");
+        // The task-less replacement's window, open on a seat with no task.
+        workspace.begin_respawn(&key, "the-first-successor").expect("the seat is free");
+
+        let second = workspace.dispatch_from_view(Command::Prompt {
+            key: key.clone(),
+            text: "/resume 22222222-3333-4444-5555-666666666666".to_owned(),
+            attachments: Vec::new(),
+        });
+        assert!(
+            matches!(second, Err(crate::DispatchError::ReplacementInFlight(_))),
+            "the caller hears the replacement is in flight: {second:?}",
+        );
+    }
+
+    /// **A named task-less replacement whose spawn loses the cold-spawn race
+    /// still ends its window.** The window is opened by `start_without_task`
+    /// ([`super`]'s `open_replacement` and `set_successor`), so it is
+    /// unadopted until a spawn adopts it; the loser fast-paths to the
+    /// winner's task-bound handle without adopting, and a settler ends the
+    /// unadopted window so its held prompts and claims are not stranded for
+    /// ever (rule B's settlement corollary, #3225 P1). A *running* task's
+    /// window is owned at open and a loser's settler leaves it alone, which
+    /// `a_live_tasks_respawn_window_is_not_takeable_by_a_settler` pins. The
+    /// concurrent-winner branch in `get_agent_handle_at_key` stays
+    /// race-only - no single-threaded test reaches it - so this drives the
+    /// fast path; the interleaving where the winner adopts first is driven
+    /// by `a_losers_settle_leaves_an_adopted_window_to_its_winner`.
+    #[tokio::test]
+    async fn a_named_replacement_that_loses_the_spawn_race_settles_its_window() {
+        let dir = tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        workspace.seed_test_project("forge", "/tmp/lost-race");
+        let view =
+            workspace.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded");
+        let slot = SessionSlot::orchestrator(&view.org, &view.name);
+        // A live task already consumes the seat: the winner of the race.
+        let (handle, _agent_rx) = crate::Workspace::testing_stub_handle();
+        workspace.pool.lock().insert(
+            slot.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::new(handle),
+                account: forge_gateway::AccountKey("acct-a".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "winner-id".to_owned(),
+            },
+        );
+        let _teardown = workspace.mint_session_teardown(&slot).expect("a task consumes the seat");
+
+        // The named replacement a task-less start opens: its id recorded, its
+        // window open (and unadopted until a spawn adopts it), a delivery
+        // held behind it.
+        let named = "the-named-successor";
+        workspace.note_running_session_id(&slot, named);
+        let attempt = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, attempt, named), "the window names its successor");
+        let message = slack_message_for("hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", None, vec![message.clone()]);
+        let disposition = workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1",
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: None,
+                    messages: claimed,
+                    token: None,
+                }),
+            )
+            .expect("the window holds it");
+        assert_eq!(
+            disposition,
+            crate::workspace::PromptDisposition::Held,
+            "the window holds the delivery",
+        );
+
+        // The named spawn runs and loses: the fast path hands back the
+        // winner's handle.
+        let outcome = workspace.get_agent_handle_at_key(
+            SessionTarget::Session(slot.clone()),
+            forge_agent::client::SessionLaunchSettings::default(),
+            None,
+            &crate::protocol::SpawnRole::Orchestrator,
+            true,
+        );
+        assert!(outcome.is_ok(), "the losing spawn answers the winner's handle");
+        assert!(!workspace.window_in_progress(&slot), "the window settles with the loss");
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", None, vec![message.clone()]);
+        assert_eq!(pending.len(), 1, "the held claim goes back to its sweep");
+        assert!(held.is_empty(), "and is not left in flight");
+        // The seat is free again: a later replacement is admitted rather
+        // than refused by a stranded window.
+        let later = workspace.begin_respawn(&slot, "a-later-successor").expect("not refused");
+        let _ = workspace.close_owned_window(&slot, later, "test");
+    }
+
+    /// **A running task's respawn window is owned from the moment it opens,
+    /// so a settler cannot take it.** `begin_respawn` is the live task's
+    /// path, and the window it installs names its successor and carries the
+    /// owner marker in one lock acquisition. A heal or a losing spawn that
+    /// reaches `settle_window_named_for` therefore finds an adopted window
+    /// and leaves it - with its held deliveries - for the task that opened
+    /// it. Before the owner was marked at open, the settler took the window
+    /// and settled its holds out from under the successor on its way
+    /// (#3225, A).
+    #[test]
+    fn a_live_tasks_respawn_window_is_not_takeable_by_a_settler() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
+        let attempt = workspace.begin_respawn(&slot, "the-successor").expect("the seat is free");
+        workspace
+            .dispatch_workspace_prompt_under(
+                &slot,
+                "held for the successor".to_owned(),
+                PromptSource::You,
+                "held-1",
+            )
+            .expect("the window holds it");
+
+        // The heal/spawn path's settler reaches a window the running task
+        // owns.
+        workspace.settle_window_named_for(&slot, "the-successor");
+
+        assert!(workspace.window_in_progress(&slot), "the live task's window survives a settler");
+        let closed = workspace
+            .close_owned_window(&slot, attempt, "successor_connect")
+            .expect("the owner's own close still has the window");
+        assert_eq!(
+            closed.held.iter().map(|prompt| prompt.uuid.as_str()).collect::<Vec<_>>(),
+            vec!["held-1"],
+            "and its hold was never settled out from under the successor",
+        );
+    }
+
+    /// **A handoff build's window is owned from the moment it opens, before
+    /// its successor is minted.** The opener acts for the running task, so a
+    /// concurrent spawn naming the successor between the open and the
+    /// connect cannot settle the live handoff's window or strand its holds
+    /// (#3225, delta 1).
+    #[test]
+    fn a_handoff_opened_for_a_running_task_is_not_takeable_by_a_settler() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
+        let attempt = workspace
+            .open_replacement_for_task(&slot, crate::handoff::WindowKind::Handoff)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, attempt, "the-successor"));
+        workspace
+            .dispatch_workspace_prompt_under(
+                &slot,
+                "held for the successor".to_owned(),
+                PromptSource::You,
+                "held-1",
+            )
+            .expect("the window holds it");
+
+        workspace.settle_window_named_for(&slot, "the-successor");
+
+        assert!(
+            workspace.window_in_progress(&slot),
+            "the live handoff's window survives a settler",
+        );
+        let closed = workspace
+            .close_owned_window(&slot, attempt, "successor_connect")
+            .expect("the handoff's own close still has it");
+        assert_eq!(
+            closed.held.iter().map(|p| p.uuid.as_str()).collect::<Vec<_>>(),
+            vec!["held-1"],
+            "its hold was never settled out from under the successor",
+        );
+    }
+
+    /// **A spawn that does not adopt leaves the task's window marker.** An
+    /// unconditional write of the adoption result erased the closing key of
+    /// a running task's window whenever a spawn naming a different successor
+    /// reached the seat, leaving that window unclosable: every later
+    /// replacement refused with one in flight and its holds never settled
+    /// (#3225, delta 3).
+    #[test]
+    fn a_spawn_that_does_not_adopt_leaves_the_tasks_window_marker() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
+        let window = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, window, "the-intended"));
+        // The closing key the running task already holds.
+        let other_slot = SessionSlot::thread("TestOrg", "forge", "another");
+        let other = workspace
+            .open_replacement(&other_slot, crate::handoff::WindowKind::Respawn)
+            .expect("the other seat is free");
+        let domain = workspace.register_domain_session(slot.clone(), None);
+        domain.lock().adopted_attempt = Some(other);
+
+        // A spawn whose intended id differs does not adopt this window.
+        workspace.record_adoption(&slot, "another-spawns-id", &domain);
+        assert_eq!(
+            domain.lock().adopted_attempt,
+            Some(other),
+            "the running task keeps its closing key",
+        );
+
+        // The spawn the window names adopts and takes the key.
+        workspace.record_adoption(&slot, "the-intended", &domain);
+        assert_eq!(
+            domain.lock().adopted_attempt,
+            Some(window),
+            "and the window's own spawn owns it"
+        );
+    }
+
+    /// **A real spawn that does not adopt leaves the running task's marker.**
+    /// This drives the production adoption site in `get_agent_handle_at_key`
+    /// with a store id that differs from the window's, so a reversion to the
+    /// unconditional write fails here even though the helper test still
+    /// passes (#3225, T1).
+    #[tokio::test]
+    async fn a_real_spawn_that_does_not_adopt_leaves_the_tasks_window_marker() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        let workspace = resume_workspace(dir.path(), project.path());
+        forge_agent::set_test_sdk_binary(Some(id_preserving_mock(dir.path())));
+        let key = SessionSlot::orchestrator("Default", "forge");
+        // The running task's window names one successor; the store names
+        // another, so the spawn that starts for the seat is a different
+        // replacement and does not adopt it.
+        let window = workspace
+            .open_replacement(&key, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&key, window, "the-intended"));
+        workspace.note_running_session_id(&key, "another-spawns-id");
+        // The closing key the running task already holds.
+        let other_slot = SessionSlot::thread("Default", "forge", "another");
+        let marker = workspace
+            .open_replacement(&other_slot, crate::handoff::WindowKind::Respawn)
+            .expect("the other seat is free");
+        let domain = workspace.register_domain_session(key.clone(), None);
+        domain.lock().adopted_attempt = Some(marker);
+
+        let outcome = workspace.get_agent_handle_at_key(
+            SessionTarget::Session(key.clone()),
+            forge_agent::client::SessionLaunchSettings::default(),
+            None,
+            &crate::protocol::SpawnRole::Orchestrator,
+            true,
+        );
+
+        assert!(outcome.is_ok(), "the spawn starts");
+        assert_eq!(
+            domain.lock().adopted_attempt,
+            Some(marker),
+            "a spawn that did not adopt the window leaves the task's closing key",
+        );
+        forge_agent::set_test_sdk_binary(None);
+    }
+
+    /// **A spawn naming a different successor does not take the window.**
+    /// `take_unadopted_window_named` is keyed by the intended id as well as
+    /// the unadopted marker, so a spawn whose own successor differs cannot
+    /// settle a window another replacement opened (#3225, M2).
+    #[test]
+    fn take_unadopted_refuses_a_successor_mismatch() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
+        let attempt = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, attempt, "the-intended"));
+
+        assert!(
+            workspace.take_unadopted_window_named(&slot, "another-spawns-id").is_none(),
+            "a different intended id takes nothing",
+        );
+        assert!(workspace.window_in_progress(&slot), "and the window is left alone");
+
+        let closed = workspace
+            .take_unadopted_window_named(&slot, "the-intended")
+            .expect("the window's own successor takes it");
+        assert!(!workspace.window_in_progress(&slot), "and the take closes it");
+        assert!(closed.held.is_empty(), "with nothing held");
+    }
+
+    /// **A successor's close is scoped to the attempt that opened the
+    /// window.** A later replacement's window is untouched by a stale
+    /// attempt's connect, and a connect naming another occupant closes
+    /// nothing (#3225, M2).
+    #[test]
+    fn a_stale_attempt_cannot_close_a_successor_window() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
+        let first = workspace.begin_respawn(&slot, "first-id").expect("the seat is free");
+        let _ = workspace.close_owned_window(&slot, first, "test");
+        let second = workspace.begin_respawn(&slot, "second-id").expect("the seat is free");
+
+        assert!(
+            workspace.close_successor(&slot, first, "second-id").is_none(),
+            "an earlier attempt's connect closes no later window",
+        );
+        assert!(workspace.attempt_is_current(&slot, second), "the later window survives");
+
+        assert!(
+            workspace.close_successor(&slot, second, "another-id").is_none(),
+            "a connect naming another occupant closes nothing",
+        );
+        assert!(workspace.attempt_is_current(&slot, second));
+
+        let closed =
+            workspace.close_successor(&slot, second, "second-id").expect("its own successor");
+        assert_eq!(closed.kind, crate::handoff::WindowKind::Respawn);
+        assert!(!workspace.window_in_progress(&slot));
+    }
+
+    /// **A `/resume` on a seat with no live task opens the replacement window
+    /// before it starts.** There is no `SessionTask` to open one, and the
+    /// first connect the resume starts is the successor's: a delivery landing
+    /// in between is held for that connect instead of being routed into a
+    /// task that is not there after its caller committed it as delivered
+    /// (#3190).
+    #[test]
+    fn a_taskless_resume_opens_the_window_before_it_starts() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        let workspace = resume_workspace(dir.path(), project.path());
+        let project_key = workspace.project_key_for_name("forge").expect("project");
+        let named = "22222222-3333-4444-5555-666666666666";
+        workspace
+            .record_thread_row(
+                &project_key,
+                "labourer",
+                named,
+                "the stored charter",
+                None,
+                None,
+                true,
+                crate::mcp::threads::types::ThreadTree {
+                    is_git_repo: false,
+                    cwd: Some(project.path().to_string_lossy().into_owned()),
+                },
+                None,
+                None,
+            )
+            .expect("seed the thread row");
+        workspace.enable_test_dispatch_intercept();
+        let key = SessionSlot::thread("Default", "forge", "labourer");
+
+        workspace
+            .resume_without_task(&key, named, SessionLaunchSettings::default())
+            .expect("the resume is accepted");
+
+        assert!(workspace.window_in_progress(&key), "the window opens with the resume");
+        assert!(!workspace.swap_in_progress(&key), "as a respawn, not a handoff");
+        let disposition = workspace
+            .dispatch_workspace_prompt_under(
+                &key,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1",
+            )
+            .expect("a held prompt is an accepted prompt");
+        assert_eq!(
+            disposition,
+            PromptDisposition::Held,
+            "a delivery in the pre-connect window waits for the successor",
+        );
     }
 
     /// A workspace whose orchestrator can actually spawn, over a mock CLI that
@@ -15319,6 +16402,126 @@ provider = "anthropic"
         assert_eq!(said.0, NoticeSeverity::Error, "as a failure the reader can act on");
         assert!(said.1.contains("the resume was refused"), "and it says what happened: {}", said.1);
         assert!(said.1.contains("already live"), "with the handler's own reason: {}", said.1);
+
+        // **The refused start closes the window it opened.** The settle path
+        // that gives its holds back is pinned by
+        // `a_settled_window_is_closed_by_its_own_attempt`.
+        assert!(!workspace.window_in_progress(&slot), "the refusal closes the window");
+    }
+
+    /// **A failure settles only the window its own attempt opened.** The
+    /// first attempt's settle closes its window, gives its claim back and
+    /// ends its press under the resume's own reason; running again after a
+    /// later replacement opened the seat's next window leaves that window and
+    /// its holds alone (#3225).
+    #[tokio::test]
+    async fn a_settled_window_is_closed_by_its_own_attempt() {
+        let dir = tempdir().expect("tempdir");
+        let (workspace, mut updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.seed_test_project("forge", "/tmp/settle-attempt");
+        let slot = SessionSlot::thread("TestOrg", "forge", "labourer");
+        let message = slack_message_for("hello");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("labourer"), vec![message.clone()]);
+        // A task-less start's window: opened here and unadopted until a spawn
+        // adopts it, so the start-failed settle is the one that closes it.
+        let first = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, first, "first-id"));
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a slack delivery".to_owned(),
+                crate::protocol::PromptSource::Slack,
+                "slack-1",
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("labourer".to_owned()),
+                    messages: claimed,
+                    token: None,
+                }),
+            )
+            .expect("the window holds it");
+
+        // Nothing started for the first attempt: its settle closes its own
+        // window, gives the claim back, and ends the press unsent.
+        workspace.settle_unstarted_window(
+            &slot,
+            first,
+            "the resume failed before this prompt could run",
+        );
+        assert!(!workspace.attempt_is_current(&slot, first), "the failed attempt's window closed");
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("labourer"), vec![message]);
+        assert_eq!(pending.len(), 1, "the delivery's claim is free for the next sweep");
+        assert!(held.is_empty(), "and it is not left in flight");
+        let mut settled_reason = None;
+        while let Ok(seat) = updates.try_recv() {
+            if let SessionUpdate::PromptLifecycle {
+                state: crate::protocol::PromptState::NotSent { reason },
+                ..
+            } = &*seat.update
+            {
+                settled_reason = Some(reason.clone());
+            }
+        }
+        assert_eq!(
+            settled_reason.as_deref(),
+            Some("the resume failed before this prompt could run"),
+            "and the press ends with the resume's reason",
+        );
+
+        // A later replacement opens the seat's next window and a delivery
+        // lands in it; the first attempt's settle running late leaves the
+        // window AND its hold untouched.
+        let second = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, second, "second-id"));
+        let second_message = slack_message_for("a second delivery");
+        let (second_claim, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("labourer"),
+            vec![second_message.clone()],
+        );
+        workspace
+            .dispatch_workspace_prompt_claiming(
+                &slot,
+                "a second slack delivery".to_owned(),
+                crate::protocol::PromptSource::Slack,
+                "slack-2",
+                Some(crate::handoff::SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("labourer".to_owned()),
+                    messages: second_claim,
+                    token: None,
+                }),
+            )
+            .expect("the second window holds it");
+        workspace.settle_unstarted_window(
+            &slot,
+            first,
+            "the resume failed before this prompt could run",
+        );
+        assert!(
+            workspace.attempt_is_current(&slot, second),
+            "the later window survives the stale settle",
+        );
+        let closed = workspace.close_window(&slot, second, "test").expect("the window");
+        assert!(
+            closed.held.iter().any(|prompt| prompt.uuid == "slack-2"),
+            "and its delivery is still held: {:?}",
+            closed.held.iter().map(|prompt| prompt.uuid.as_str()).collect::<Vec<_>>(),
+        );
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("labourer"), vec![second_message]);
+        assert!(pending.is_empty(), "the stale settle did not release the second window's claim");
+        assert_eq!(held.len(), 1, "and it is still in flight for its successor");
+        // The connect half - one dispatch and the claim committed at the
+        // CLI's started - is `session_task`'s
+        // a_held_deliverys_claim_is_committed_when_the_successor_starts_it.
     }
 
     /// The thread door refuses, by name, what it cannot restore: a project
@@ -16453,14 +17656,13 @@ already completed."
         // the same message is delivered rather than read as a duplicate.
         ws.command_senders.lock().remove(&orchestrator_key);
         ws.enable_test_dispatch_intercept();
-        assert!(
-            crate::spawn::deliver_slack_message(
-                &ws,
-                "orcproj",
-                None,
-                vec![slack_message_for("ping")],
-            ),
-            "the retry after a failed dispatch is delivered, not deduped",
+        // A routed delivery answers Held by design; the dispatch buffer below
+        // proves the retry was not deduped.
+        let _ = crate::spawn::deliver_slack_message(
+            &ws,
+            "orcproj",
+            None,
+            vec![slack_message_for("ping")],
         );
         let dispatched = ws.drain_test_dispatch_buffer();
         assert!(
@@ -19678,6 +20880,7 @@ provider = "anthropic"
                 cwd: "/tmp".to_owned(),
                 launch_settings: auto_settings(),
                 session_id: None,
+                handoff_build: false,
             })
             .expect("dispatch new");
         workspace
@@ -19806,6 +21009,7 @@ provider = "anthropic"
                 cwd: "/tmp".to_owned(),
                 launch_settings: caller_settings(),
                 session_id: None,
+                handoff_build: false,
             })
             .expect("dispatch new");
         workspace
@@ -19875,6 +21079,7 @@ provider = "anthropic"
                     ..SessionLaunchSettings::default()
                 },
                 session_id: None,
+                handoff_build: false,
             })
             .expect("dispatch new");
 
@@ -20554,7 +21759,7 @@ provider = "anthropic"
             &gone,
             "a gotify push".to_owned(),
             PromptSource::Gotify,
-            "gone-gotify".to_owned(),
+            "gone-gotify",
         );
         assert!(gotify.is_err(), "no session task takes it: {gotify:?}");
         let peer = ws.dispatch_peer_prompt_under(
@@ -20569,12 +21774,8 @@ provider = "anthropic"
         for (uuid, source) in
             [("gone-cron", PromptSource::Cron), ("gone-slack", PromptSource::Slack)]
         {
-            let retried = ws.dispatch_workspace_prompt_under(
-                &gone,
-                "retried".to_owned(),
-                source,
-                uuid.to_owned(),
-            );
+            let retried =
+                ws.dispatch_workspace_prompt_under(&gone, "retried".to_owned(), source, uuid);
             assert!(retried.is_err(), "no session task takes it: {retried:?}");
         }
 

@@ -32,33 +32,35 @@ mod tools;
 // the connections it starts.
 pub use socket::{RateLimitWindow, SlackSocketClient, SocketApi, run_socket_pump};
 
-/// What one hand-off attempt did with a block. **A claim by another
-/// in-flight hand-off is not a completed delivery**: its outcome is not
-/// known yet, so the shared cursor must hold rather than advance over it.
+/// What one hand-off attempt did with a block. **An accepted message whose
+/// outcome is not known is not a completed delivery**: another hand-off's
+/// claim, or this call's own routed delivery waiting for its prompt to
+/// start, holds the shared cursor rather than advancing over it.
 pub enum SlackDelivery {
     /// This call handed the block over - dispatched to a running session,
     /// or buffered for a destination that will read it (a spawning thread,
     /// a sleeping orchestrator) - or every message in it had already been
     /// delivered by an earlier hand-off. The caller may advance.
     Committed {
-        /// The `ts` values this call itself handed over, dispatched or
-        /// buffered for a destination that will read them; empty when the
-        /// whole block was already delivered.
+        /// The `ts` values this call itself handed over to a destination
+        /// that will read them; empty when the whole block was already
+        /// delivered.
         dispatched: Vec<String>,
     },
-    /// Part of the block was already claimed by another hand-off in flight.
-    /// `dispatched` is what this call itself handed over; the caller must
-    /// hold its shared cursor over the rest.
+    /// The caller must hold its shared cursor over part of the block: a
+    /// message either is claimed by another hand-off in flight, or was
+    /// routed by this call and awaits its prompt's start.
     Held {
-        /// The `ts` values this call itself handed over, dispatched or
-        /// buffered for a destination that will read them, never the ones it
-        /// only found claimed.
+        /// The `ts` values this call handed over to a destination that will
+        /// read them - buffered, never a routed prompt waiting to start and
+        /// never one it only found claimed.
         dispatched: Vec<String>,
-        /// The `ts` values another in-flight hand-off held. A caller that
-        /// records per-destination delivery may only record through the
-        /// newest reply below the lowest of these: a high-water above one
-        /// would filter that reply out of every later pass if the holding
-        /// hand-off failed.
+        /// The `ts` values whose outcome is still in flight - another
+        /// hand-off's claim, or this call's own routed delivery waiting to
+        /// start. A caller that records per-destination delivery may only
+        /// record through the newest reply below the lowest of these: a
+        /// high-water above one would filter that reply out of every later
+        /// pass if the holding hand-off failed.
         held: Vec<String>,
     },
     /// The destination refused the block; the claims were released.
@@ -68,8 +70,8 @@ pub enum SlackDelivery {
 pub use tools::SlackTools;
 
 pub use subsystem::{
-    DraftResolution, PumpHttp, Slack, SlackEmit, SlackSeams, SlackStore, SlackSubsystemHost,
-    SlackUpdate, SlackWorkspaces, validate_configs,
+    DeliveryToken, DraftResolution, PumpHttp, Slack, SlackEmit, SlackSeams, SlackStore,
+    SlackSubsystemHost, SlackUpdate, SlackWorkspaces, validate_configs,
 };
 
 /// What a pump needs from the subsystem that owns its state. The clients,
