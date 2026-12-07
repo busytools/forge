@@ -8,7 +8,7 @@
 //!
 //! Two classes are held here rather than folded per view. The turn
 //! signal [`DomainSession::runtime_state`] is the one the workspace needs
-//! authoritatively for its worker-liveness and prompt-interception
+//! authoritatively for its thread-liveness and prompt-interception
 //! guards, and [`DomainSession::background_work`],
 //! [`DomainSession::available_commands`] and
 //! [`DomainSession::available_agents`] are held so a view arriving late
@@ -222,26 +222,26 @@ pub struct DomainSession {
     /// on `Respond*` commands; bridge inserts on every `*Request` event.
     pub pending_interactions: PendingInteractions,
     /// `--new` boot-wave flag, stamped at spawn time from
-    /// `SessionLaunchSettings.force_new`. For a project lead it makes
+    /// `SessionLaunchSettings.force_new`. For a project orchestrator it makes
     /// the Connected-time respawn skip the store lookup
-    /// (`resume_existing = None` for every worker), so they come
-    /// up fresh alongside their fresh lead. `false` for every non-boot
+    /// (`resume_existing = None` for every thread), so they come
+    /// up fresh alongside their fresh orchestrator. `false` for every non-boot
     /// spawn.
     pub spawned_force_new: bool,
-    /// A boot spawn's lead restart note, waiting for the Connected hook
-    /// to deliver it as the lead's first turn. `None` for every other
+    /// A boot spawn's orchestrator restart note, waiting for the Connected hook
+    /// to deliver it as the orchestrator's first turn. `None` for every other
     /// spawn, and cleared by the hook so a reconnect repeats nothing.
-    pub pending_lead_resume_note: Option<String>,
-    /// Whether the spawn that opened this session wrote the worker's
+    pub pending_orchestrator_resume_note: Option<String>,
+    /// Whether the spawn that opened this session wrote the thread's
     /// durable row rather than adopting one that was already there.
     /// Stamped at spawn time from the spawn's role, and read by the
     /// tag-write rollback to decide whether the row goes with the spawn
-    /// it is discarding. `false` for every lead and every non-worker.
+    /// it is discarding. `false` for every orchestrator and every non-thread.
     pub spawn_wrote_row: bool,
     /// Latest runtime liveness mirrored from the session's
     /// `session_state_changed` wire messages. Operational turn state
     /// otherwise lives on the view's own session record; this one signal is
-    /// duplicated here so the workspace's worker-liveness and
+    /// duplicated here so the workspace's thread-liveness and
     /// prompt-interception guards can tell an in-flight turn from an
     /// idle one (a view's own gate alone can race a just-delivered
     /// peer / cron / gotify / slack prompt). `None` until the first
@@ -269,7 +269,7 @@ pub struct DomainSession {
     /// turn whose opening is thinking and prose reads NOT in flight on the
     /// wire until its first tool call, and a client drawing from the header
     /// shows no running row for that stretch - measured at 41 seconds on a
-    /// resumed worker (2026-10-09), where the terminal showed it running and
+    /// resumed thread (2026-10-09), where the terminal showed it running and
     /// the client did not.
     pub turn_open: bool,
     /// Whether the reader asked to stop the in-flight turn. Stamped
@@ -937,7 +937,7 @@ impl DomainSession {
             occupant_since_ms: now_ms(),
             lifecycle_frames: None,
             spawned_force_new: false,
-            pending_lead_resume_note: None,
+            pending_orchestrator_resume_note: None,
             spawn_wrote_row: false,
             runtime_state: None,
             turn_pending: false,
@@ -987,7 +987,7 @@ impl DomainSession {
     /// and in none of the captured session JSONL, so it may never
     /// arrive.
     ///
-    /// Shared by the prompt-interception guards and the worker
+    /// Shared by the prompt-interception guards and the thread
     /// activity derivation so the two cannot drift apart.
     pub fn turn_in_flight(&self) -> bool {
         self.turn_pending
@@ -1131,7 +1131,7 @@ mod tests {
     /// One prompt is one record, and the order is the order it started in.
     #[test]
     fn a_delivered_prompt_is_recorded_once_in_start_order() {
-        let slot = forge_primitives::SessionSlot::new("Org", "proj", "lead");
+        let slot = forge_primitives::SessionSlot::new("Org", "proj", "orchestrator");
         let mut domain = DomainSession::new(slot, None);
         domain.record_delivered_prompt("forge_prompt_1", "first");
         domain.record_delivered_prompt("forge_prompt_2", "second");
@@ -1164,7 +1164,7 @@ mod tests {
     /// and the newest time, and only the id can tell them apart.
     #[test]
     fn a_full_delivery_ring_is_told_apart_by_its_newest_id() {
-        let slot = forge_primitives::SessionSlot::new("Org", "proj", "lead");
+        let slot = forge_primitives::SessionSlot::new("Org", "proj", "orchestrator");
         let mut domain = DomainSession::new(slot, None);
         for at in 0..DELIVERED_PROMPTS_KEPT {
             domain.record_delivered_prompt(&format!("forge_prompt_{at}"), "words");
@@ -1271,7 +1271,7 @@ mod tests {
     /// life of the seat.
     #[test]
     fn a_prompt_queued_into_a_running_turn_joins_its_single_result() {
-        let mut domain = DomainSession::new(SessionSlot::lead("Org", "proj"), None);
+        let mut domain = DomainSession::new(SessionSlot::orchestrator("Org", "proj"), None);
         domain.commit_turn();
         domain.commit_turn();
 

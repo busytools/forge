@@ -17,9 +17,9 @@
    * things a keyboard reaches - the fleet, forge's commands and the doings.
    *
    * **One flat cursor over grouped rows.** The sections are headings; the
-   * walk is by row, and it starts on the current project's lead so Cmd+K
-   * then Enter lands on it. Type to filter across every group, Enter opens
-   * or runs, and Cmd+K again or Escape closes.
+   * walk is by row, and it starts on the current project's orchestrator so
+   * Cmd+K then Enter lands on it. Type to filter across every group, Enter
+   * opens or runs, and Cmd+K again or Escape closes.
    */
   let {
     open,
@@ -61,14 +61,14 @@
   });
   const flat = $derived(shown.flatMap((section) => section.rows));
 
-  // Opening resets the walk and starts it on the lead. The body is untracked
-  // whole: it reads `flat` and writes state, and a registered read would make
-  // every arriving home frame reset the cursor under the reader.
+  // Opening resets the walk and starts it on the orchestrator. The body is
+  // untracked whole: it reads `flat` and writes state, and a registered read
+  // would make every arriving home frame reset the cursor under the reader.
   $effect(() => {
     if (!open) return;
     untrack(() => {
       needle = '';
-      const at = flat.findIndex((row) => row.lead === true);
+      const at = flat.findIndex((row) => row.orchestrator === true);
       cursor = at === -1 ? 0 : at;
       field?.focus();
     });
@@ -225,7 +225,7 @@
                   <span class="gl">{'\u{203a}'}</span>
                 {/if}
                 <span class="nm"
-                  >{row.label}{#if row.lead}<span class="kbd">current</span>{/if}</span
+                  >{row.label}{#if row.orchestrator}<span class="kbd">current</span>{/if}</span
                 >
                 <span class="what">{row.detail}</span>
               </button>

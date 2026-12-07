@@ -1,5 +1,5 @@
-//! Auto-heal for dead seats: the supervisor that brings a durable lead or
-//! worker back when its subprocess closes while it should be up.
+//! Auto-heal for dead seats: the supervisor that brings a durable orchestrator or
+//! thread back when its subprocess closes while it should be up.
 
 pub(crate) mod policy;
 
@@ -13,7 +13,7 @@ use crate::Workspace;
 use crate::crons::IST_OFFSET_MINUTES;
 use crate::mcp::peers::types::{MessageId, WrappedKind, WrappedPrompt, seat_name};
 use crate::protocol::Command;
-use crate::workspace::DYNAMIC_WORKER_RESTART_NOTE;
+use crate::workspace::DYNAMIC_THREAD_RESTART_NOTE;
 use policy::{HealPolicy, SeatFacts};
 
 /// How the supervisor brings a seat back. Production dispatches through
@@ -21,12 +21,12 @@ use policy::{HealPolicy, SeatFacts};
 #[async_trait::async_trait]
 pub(crate) trait SeatRestart: Send + Sync {
     /// Bring `slot` back. `Ok` carries the session it came back on when
-    /// one is known; `Err` is the refusal's reason, which the lead's
+    /// one is known; `Err` is the refusal's reason, which the orchestrator's
     /// notice says instead of a restart.
     async fn restart(&self, slot: &SessionSlot) -> Result<Option<String>, String>;
 }
 
-/// How the supervisor tells a project's lead about a worker. Production
+/// How the supervisor tells a project's orchestrator about a thread. Production
 /// dispatches a peer message; a test records the prose.
 pub(crate) type Notify = Arc<dyn Fn(&SessionSlot, &str) + Send + Sync>;
 
@@ -63,20 +63,20 @@ impl Healing {
     }
 
     /// Production wiring: the restart dispatches through the workspace,
-    /// and a worker's notice is a peer message to its project's lead.
+    /// and a thread's notice is a peer message to its project's orchestrator.
     pub(crate) fn for_workspace(workspace: &Arc<Workspace>) -> Arc<Self> {
         let weak = Arc::downgrade(workspace);
         let restart = Arc::new(WorkspaceRestart { workspace: Arc::downgrade(workspace) });
         let notify_weak = Arc::downgrade(workspace);
         let notify: Notify = Arc::new(move |slot: &SessionSlot, body: &str| {
             let Some(workspace) = notify_weak.upgrade() else { return };
-            if let Err(error) = workspace.dispatch(lead_notice(slot, body.to_owned())) {
+            if let Err(error) = workspace.dispatch(orchestrator_notice(slot, body.to_owned())) {
                 tracing::warn!(
                     target: "forge_workspace::healing",
                     event_name = "seat_heal_notice_failed",
                     slot = %slot.display(),
                     %error,
-                    "the heal's notice to the lead could not be dispatched",
+                    "the heal's notice to the orchestrator could not be dispatched",
                 );
             }
         });
@@ -110,12 +110,12 @@ impl Healing {
             // when no attempt is coming.
             self.forget(slot);
             workspace.clear_heal_progress(slot);
-            if !slot.is_lead() {
+            if !slot.is_orchestrator() {
                 // The entry a heal had marked Restarting would otherwise
                 // keep that word with nothing behind it. The progress is
                 // cleared above, so the transition is not skipped as an
                 // in-flight heal.
-                crate::workspace::transition_worker_to_failed(
+                crate::workspace::transition_thread_to_failed(
                     &workspace,
                     &project_key,
                     slot,
@@ -164,12 +164,12 @@ impl Healing {
             // The budget is spent: the seat stays failed with the last
             // diagnostic, and this line is the record of the giving-up.
             workspace.clear_heal_progress(slot);
-            if !slot.is_lead() {
+            if !slot.is_orchestrator() {
                 // The row must stop saying Restarting even when no further
                 // death arrives to repaint it - a refused final attempt has
                 // none. The progress is already cleared, so the transition
                 // is not skipped as an in-flight heal.
-                crate::workspace::transition_worker_to_failed(
+                crate::workspace::transition_thread_to_failed(
                     workspace,
                     project_key,
                     slot,
@@ -184,15 +184,15 @@ impl Healing {
                 reason = %diagnostic,
                 "the seat died again after its restart budget; it is left failed",
             );
-            if !slot.is_lead() {
+            if !slot.is_orchestrator() {
                 (self.notify)(slot, &escalation_notice(slot, died_at, diagnostic, policy.attempts));
             }
             return;
         };
         let next_at = SystemTime::now() + wait;
         workspace.set_heal_progress(slot, deaths, next_at);
-        if !slot.is_lead() {
-            workspace.mark_worker_restarting(project_key, slot);
+        if !slot.is_orchestrator() {
+            workspace.mark_thread_restarting(project_key, slot);
         }
         tracing::info!(
             target: "forge_workspace::healing",
@@ -252,7 +252,7 @@ impl Healing {
 
     /// A scheduled attempt fired. Re-check that the seat is still the one
     /// that was scheduled, and still dead, then restart it and tell the
-    /// lead what happened.
+    /// orchestrator what happened.
     async fn fire(
         self: Arc<Self>,
         slot: &SessionSlot,
@@ -277,7 +277,7 @@ impl Healing {
             workspace.clear_heal_progress(slot);
             return;
         }
-        // A reader opened the seat, a peer woke it, or a new worker took
+        // A reader opened the seat, a peer woke it, or a new thread took
         // the label: the race the re-check exists for.
         if workspace.session_is_live(slot) {
             self.forget(slot);
@@ -288,7 +288,7 @@ impl Healing {
         // `note_stopped` bumps the generation, so an attempt firing after it
         // returns above; this is the window where the attempt was already
         // past that check when the close landed.
-        if slot.is_lead()
+        if slot.is_orchestrator()
             && matches!(
                 workspace.stored_seat_state(slot),
                 Some(crate::store::sessions::SeatState::Closed)
@@ -298,14 +298,14 @@ impl Healing {
             workspace.clear_heal_progress(slot);
             return;
         }
-        if !slot.is_lead() {
+        if !slot.is_orchestrator() {
             let Some(project_key) = workspace.project_key_for_name(slot.project()) else {
                 self.forget(slot);
                 workspace.clear_heal_progress(slot);
                 return;
             };
-            let workers = workspace.list_live_workers(&project_key);
-            if crate::mcp::workers::types::live_worker_with_label(&workers, slot.label()).is_some()
+            let threads = workspace.list_live_threads(&project_key);
+            if crate::mcp::threads::types::live_thread_with_label(&threads, slot.label()).is_some()
             {
                 self.forget(slot);
                 workspace.clear_heal_progress(slot);
@@ -313,17 +313,17 @@ impl Healing {
             }
             // The row is the seat's durable handle: a close or despawn
             // deleted it, so there is nothing to bring back.
-            if !matches!(workspace.stored_worker_row(&project_key, slot.label()), Ok(Some(_))) {
+            if !matches!(workspace.stored_thread_row(&project_key, slot.label()), Ok(Some(_))) {
                 self.forget(slot);
                 workspace.clear_heal_progress(slot);
                 return;
             }
             // The failed tombstone goes before the resume appends its own
             // entry, or the by-slot reads would move the tombstone instead.
-            workspace.clear_failed_worker(&project_key, slot.label());
+            workspace.clear_failed_thread(&project_key, slot.label());
         }
         let outcome = self.restart.restart(slot).await;
-        if !slot.is_lead() {
+        if !slot.is_orchestrator() {
             (self.notify)(
                 slot,
                 &attempt_notice(slot, died_at, diagnostic, attempt, attempts, &outcome),
@@ -347,10 +347,10 @@ fn seat_facts(
     slot: &SessionSlot,
     project_key: &crate::ProjectKey,
 ) -> SeatFacts {
-    let durable = if slot.is_lead() {
+    let durable = if slot.is_orchestrator() {
         true
     } else {
-        matches!(workspace.stored_worker_row(project_key, slot.label()), Ok(Some(_)))
+        matches!(workspace.stored_thread_row(project_key, slot.label()), Ok(Some(_)))
     };
     SeatFacts {
         durable,
@@ -377,7 +377,7 @@ impl SeatRestart for WorkspaceRestart {
         let Some(workspace) = self.workspace.upgrade() else {
             return Err("the workspace is gone".to_owned());
         };
-        if slot.is_lead() {
+        if slot.is_orchestrator() {
             let state = workspace.stored_seat_state(slot);
             // **The close owns the seat**: this is the stop, not a failed
             // attempt, so nothing is scheduled behind it.
@@ -389,14 +389,14 @@ impl SeatRestart for WorkspaceRestart {
             // reads, and the spawn is told it may not open a closed seat.
             let resume_kick = match state {
                 Some(crate::store::sessions::SeatState::InTurn) => {
-                    Some(crate::workspace::LEAD_RESTART_NOTE.to_owned())
+                    Some(crate::workspace::ORCHESTRATOR_RESTART_NOTE.to_owned())
                 }
                 _ => None,
             };
             // The same handler `Command::SpawnProject` runs (the cron wake's
             // own), called directly because the command bus drops the
-            // refusal and a failed attempt must count. It resumes the lead
-            // under its stored session and re-spawns its workers on
+            // refusal and a failed attempt must count. It resumes the orchestrator
+            // under its stored session and re-spawns its threads on
             // connect.
             crate::spawn::handle_heal_project_spawn(
                 &workspace,
@@ -405,32 +405,32 @@ impl SeatRestart for WorkspaceRestart {
             )
             .map(|()| None)
         } else {
-            restart_worker(&workspace, slot).await
+            restart_thread(&workspace, slot).await
         }
     }
 }
 
-/// Resume one worker through the spawn its boot re-spawn uses: that path
+/// Resume one thread through the spawn its boot re-spawn uses: that path
 /// ensures the worktree it needs, so a missing one is re-created rather
 /// than refused.
-async fn restart_worker(
+async fn restart_thread(
     workspace: &Arc<Workspace>,
     slot: &SessionSlot,
 ) -> Result<Option<String>, String> {
     let project_key = workspace
         .project_key_for_name(slot.project())
         .ok_or_else(|| format!("no configured project named '{}'", slot.project()))?;
-    let row = match workspace.stored_worker_row(&project_key, slot.label()) {
+    let row = match workspace.stored_thread_row(&project_key, slot.label()) {
         Ok(Some(row)) => row,
         Ok(None) => return Err("its stored row is gone".to_owned()),
         Err(error) => return Err(format!("its stored row could not be read: {error}")),
     };
-    let lead = SessionSlot::lead(slot.org(), slot.project());
-    let facade = crate::mcp::workers::facade::ProdWorkerFacade::from_arc(workspace);
+    let orchestrator = SessionSlot::orchestrator(slot.org(), slot.project());
+    let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(workspace);
     let kick = heal_resume_kick(&row);
     facade
-        .spawn_worker(
-            &lead,
+        .spawn_thread(
+            &orchestrator,
             slot.label().to_owned(),
             row.charter.unwrap_or_default(),
             kick,
@@ -441,7 +441,7 @@ async fn restart_worker(
             true,
             row.mcp_families,
             row.cwd,
-            // The engine the worker's record holds, so a heal brings it
+            // The engine the thread's record holds, so a heal brings it
             // back on the binary it was spawned with.
             row.engine,
         )
@@ -450,31 +450,31 @@ async fn restart_worker(
         .map_err(|error| error.message())
 }
 
-/// The kick a heal's worker resume carries.
+/// The kick a heal's thread resume carries.
 ///
-/// **Only a worker whose turn was cut off gets one.** A worker that was
+/// **Only a thread whose turn was cut off gets one.** A thread that was
 /// idle when its subprocess died is resumed parked, the same as at a boot
 /// re-spawn; a crash must not put a seat back to work that was not working.
 fn heal_resume_kick(row: &crate::store::sessions::SessionRecord) -> Option<String> {
     if matches!(row.seat_state, Some(crate::store::sessions::SeatState::InTurn)) {
-        row.resume_kick.clone().or_else(|| Some(DYNAMIC_WORKER_RESTART_NOTE.to_owned()))
+        row.resume_kick.clone().or_else(|| Some(DYNAMIC_THREAD_RESTART_NOTE.to_owned()))
     } else {
         None
     }
 }
 
-/// The notice one worker death earns: the instant, the diagnostic, the
+/// The notice one thread death earns: the instant, the diagnostic, the
 /// attempt and what it did. The seat is named the way an envelope names
-/// it, so the lead can address it back.
+/// it, so the orchestrator can address it back.
 fn attempt_notice(
-    worker: &SessionSlot,
+    thread: &SessionSlot,
     died_at: SystemTime,
     diagnostic: &str,
     attempt: u32,
     attempts: usize,
     outcome: &Result<Option<String>, String>,
 ) -> String {
-    let seat = seat_name(worker);
+    let seat = seat_name(thread);
     let time = clock_text(died_at).unwrap_or_else(|| "an unrecorded time".to_owned());
     let outcome = match outcome {
         Ok(Some(session)) => {
@@ -489,12 +489,12 @@ fn attempt_notice(
 /// The notice a spent budget earns: the restarts are over and the seat
 /// stays down with the diagnostic that ended it.
 fn escalation_notice(
-    worker: &SessionSlot,
+    thread: &SessionSlot,
     died_at: SystemTime,
     diagnostic: &str,
     attempts: usize,
 ) -> String {
-    let seat = seat_name(worker);
+    let seat = seat_name(thread);
     let time = clock_text(died_at).unwrap_or_else(|| "an unrecorded time".to_owned());
     format!(
         "{seat} died again at {time}: {diagnostic}. Left Failed after {attempts} restarts; it \
@@ -514,18 +514,18 @@ fn clock_text(at: SystemTime) -> Option<String> {
     Some(format!("{} IST ({}Z)", ist.format("%H:%M:%S"), utc.format("%H:%M:%S")))
 }
 
-/// The command that carries a worker's notice to its project's lead: the
+/// The command that carries a thread's notice to its project's orchestrator: the
 /// same envelope path `agents__send_message` uses, so a delivery to a
-/// sleeping lead parks and lands on wake.
-fn lead_notice(worker: &SessionSlot, body: String) -> Command {
+/// sleeping orchestrator parks and lands on wake.
+fn orchestrator_notice(thread: &SessionSlot, body: String) -> Command {
     Command::DeliverPeerPrompt {
-        caller: worker.clone(),
-        target_project: worker.project().to_owned(),
+        caller: thread.clone(),
+        target_project: thread.project().to_owned(),
         wrapped: WrappedPrompt {
             id: MessageId::mint(),
             kind: WrappedKind::Message,
-            sender_name: seat_name(worker),
-            sender_org: worker.org().to_owned(),
+            sender_name: seat_name(thread),
+            sender_org: thread.org().to_owned(),
             body,
         },
         respond: None,
@@ -544,11 +544,11 @@ mod tests {
     type Calls = Arc<Mutex<Vec<SessionSlot>>>;
     type Notices = Arc<Mutex<Vec<(SessionSlot, String)>>>;
 
-    /// **A heal kicks only the worker whose turn it interrupted.** A
-    /// worker that was parked when it died comes back parked; its own
+    /// **A heal kicks only the thread whose turn it interrupted.** A
+    /// thread that was parked when it died comes back parked; its own
     /// `resume_kick` rides the kick only for a cut-off turn.
     #[test]
-    fn a_heal_kicks_only_a_worker_left_mid_turn() {
+    fn a_heal_kicks_only_a_thread_left_mid_turn() {
         use crate::store::sessions::{SeatState, SessionRecord};
 
         let row = |state: Option<SeatState>| SessionRecord {
@@ -570,19 +570,19 @@ mod tests {
         assert_eq!(
             heal_resume_kick(&row(Some(SeatState::InTurn))).as_deref(),
             Some("re-read the notes"),
-            "an interrupted worker resumes with its own kick",
+            "an interrupted thread resumes with its own kick",
         );
         let mut bare = row(Some(SeatState::InTurn));
         bare.resume_kick = None;
         assert_eq!(
             heal_resume_kick(&bare).as_deref(),
-            Some(DYNAMIC_WORKER_RESTART_NOTE),
+            Some(DYNAMIC_THREAD_RESTART_NOTE),
             "and falls back to the generic note",
         );
         assert_eq!(
             heal_resume_kick(&row(Some(SeatState::Idle))),
             None,
-            "a worker that was parked is resumed with nothing",
+            "a thread that was parked is resumed with nothing",
         );
         assert_eq!(
             heal_resume_kick(&row(None)),
@@ -612,7 +612,7 @@ mod tests {
         (restart, calls)
     }
 
-    /// Records the notice the supervisor would send a project's lead.
+    /// Records the notice the supervisor would send a project's orchestrator.
     fn notifier() -> (Notify, Notices) {
         let notices: Notices = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&notices);
@@ -623,9 +623,9 @@ mod tests {
     }
 
     /// A workspace with one configured project and a stored row for its
-    /// worker `probe-heal`: the durable worker the supervisor may bring
+    /// thread `probe-heal`: the durable thread the supervisor may bring
     /// back.
-    fn seeded_worker() -> (Arc<Workspace>, SessionSlot) {
+    fn seeded_thread() -> (Arc<Workspace>, SessionSlot) {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) = Workspace::testing_stub();
         let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("the store");
@@ -637,10 +637,10 @@ mod tests {
             .find(|view| view.name == "forge")
             .expect("the seeded project")
             .key;
-        workspace.seed_test_worker_row(&key, "probe-heal");
+        workspace.seed_test_thread_row(&key, "probe-heal");
         // The tempdir must outlive the store read below; the store holds
         // its own file handle, so dropping the guard here is safe.
-        let slot = SessionSlot::worker("TestOrg", "forge", "probe-heal");
+        let slot = SessionSlot::thread("TestOrg", "forge", "probe-heal");
         (workspace, slot)
     }
 
@@ -648,8 +648,8 @@ mod tests {
     /// the attempt while it waits. Catches a supervisor that restarts
     /// immediately, or one that never records the state the row reads.
     #[tokio::test(start_paused = true)]
-    async fn a_worker_death_schedules_one_resume() {
-        let (workspace, slot) = seeded_worker();
+    async fn a_thread_death_schedules_one_resume() {
+        let (workspace, slot) = seeded_thread();
         let (restart, calls) = recorder(Ok(None));
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
@@ -677,7 +677,7 @@ mod tests {
     /// first.
     #[tokio::test(start_paused = true)]
     async fn a_connected_seat_cancels_the_scheduled_attempt() {
-        let (workspace, slot) = seeded_worker();
+        let (workspace, slot) = seeded_thread();
         let (restart, calls) = recorder(Ok(None));
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
@@ -699,7 +699,7 @@ mod tests {
     /// first interval forever.
     #[tokio::test(start_paused = true)]
     async fn the_attempt_and_its_wait_move_with_each_death() {
-        let (workspace, slot) = seeded_worker();
+        let (workspace, slot) = seeded_thread();
         let (restart, calls) = recorder(Ok(None));
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
@@ -722,14 +722,14 @@ mod tests {
         assert_eq!(calls.lock().expect("recorder").len(), 2, "the second attempt fires at 30 s");
     }
 
-    /// Every worker death reaches the project's lead once, with the time
+    /// Every thread death reaches the project's orchestrator once, with the time
     /// in IST and UTC, the diagnostic, the attempt and what the attempt
     /// did - and it goes out even when attempt 1 heals the seat. Catches a
-    /// supervisor silent on success, or one that tells the lead before the
+    /// supervisor silent on success, or one that tells the orchestrator before the
     /// attempt has an outcome.
     #[tokio::test(start_paused = true)]
-    async fn a_worker_death_tells_the_lead_what_happened() {
-        let (workspace, slot) = seeded_worker();
+    async fn a_thread_death_tells_the_orchestrator_what_happened() {
+        let (workspace, slot) = seeded_thread();
         let (restart, _calls) = recorder(Ok(Some("session-healed".to_owned())));
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
@@ -743,8 +743,8 @@ mod tests {
         tokio::task::yield_now().await;
 
         let notices = notices.lock().expect("notices");
-        let (from, body) = notices.first().expect("the lead hears about the death");
-        assert_eq!(from, &slot, "the dying worker is the sender the envelope names");
+        let (from, body) = notices.first().expect("the orchestrator hears about the death");
+        assert_eq!(from, &slot, "the dying thread is the sender the envelope names");
         assert!(body.contains("died at"), "the time the seat died: {body}");
         assert!(body.contains(" IST ("), "IST first, UTC in parentheses: {body}");
         assert!(body.contains('Z'), "the UTC half is spelled: {body}");
@@ -762,7 +762,7 @@ mod tests {
     /// one more attempt, or a notice per refused attempt instead.
     #[tokio::test(start_paused = true)]
     async fn a_spent_budget_escalates_once() {
-        let (workspace, slot) = seeded_worker();
+        let (workspace, slot) = seeded_thread();
         // Each restart works and the child dies again straight after it:
         // the crash loop, where the deaths - not the attempts - spend the
         // budget.
@@ -786,7 +786,7 @@ mod tests {
 
         healing.note_death(&slot, "the subprocess closed again");
         let notices = notices.lock().expect("notices");
-        let (_, body) = notices.last().expect("the escalation reaches the lead");
+        let (_, body) = notices.last().expect("the escalation reaches the orchestrator");
         assert!(
             body.contains("Left Failed after 3 restarts"),
             "the seat is done for this run: {body}",
@@ -800,7 +800,7 @@ mod tests {
     /// not schedule anything - the stop already owns the seat.
     #[tokio::test(start_paused = true)]
     async fn a_stopped_seat_is_not_healed() {
-        let (workspace, slot) = seeded_worker();
+        let (workspace, slot) = seeded_thread();
         let (restart, calls) = recorder(Ok(None));
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
@@ -821,7 +821,7 @@ mod tests {
     /// is what brings a durable seat back after a restart.
     #[tokio::test(start_paused = true)]
     async fn a_scheduled_heal_does_not_fire_after_a_shutdown_begins() {
-        let (workspace, slot) = seeded_worker();
+        let (workspace, slot) = seeded_thread();
         let (restart, calls) = recorder(Ok(None));
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
@@ -847,13 +847,13 @@ mod tests {
     /// restarting with no attempt coming.
     #[tokio::test(start_paused = true)]
     async fn an_ineligible_death_clears_the_heal_progress() {
-        let (workspace, slot) = seeded_worker();
+        let (workspace, slot) = seeded_thread();
         let key = workspace.project_key_for_name("forge").expect("the fixture project");
         // The registry entry a death leaves, marked the way the heal marks
         // it between attempts.
-        let mut entry = worker_entry(&slot);
-        entry.status = forge_primitives::WorkerLiveness::Restarting;
-        workspace.insert_live_worker(&key, entry);
+        let mut entry = thread_entry(&slot);
+        entry.status = forge_primitives::ThreadLiveness::Restarting;
+        workspace.insert_live_thread(&key, entry);
         let (restart, _calls) = recorder(Ok(None));
         let (notify, _notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
@@ -864,18 +864,18 @@ mod tests {
         // The row goes while the seat is healing, and the occupant the
         // attempt brings up dies before connecting: the seat is no longer
         // durable, so the death is refused.
-        assert!(workspace.delete_worker_row(&key, "probe-heal").expect("the row is deleted"));
+        assert!(workspace.delete_thread_row(&key, "probe-heal").expect("the row is deleted"));
         healing.note_death(&slot, "the subprocess closed again");
 
         assert!(workspace.heal_progress(&slot).is_none(), "the row stops saying restarting");
         let entry = workspace
-            .list_live_workers(&key)
+            .list_live_threads(&key)
             .into_iter()
             .find(|entry| entry.slot == slot)
             .expect("the row entry is kept");
         assert_eq!(
             entry.status,
-            forge_primitives::WorkerLiveness::Failed,
+            forge_primitives::ThreadLiveness::Failed,
             "and the entry is repainted failed rather than left restarting",
         );
         assert_eq!(
@@ -886,15 +886,15 @@ mod tests {
     }
 
     /// The row entry a death leaves: not live, so a heal may take the label.
-    fn worker_entry(slot: &SessionSlot) -> crate::WorkerEntry {
-        crate::WorkerEntry {
+    fn thread_entry(slot: &SessionSlot) -> crate::ThreadEntry {
+        crate::ThreadEntry {
             label: slot.label().to_owned(),
             charter: "charter".to_owned(),
             slot: slot.clone(),
             session_id: None,
-            status: forge_primitives::WorkerLiveness::Failed,
+            status: forge_primitives::ThreadLiveness::Failed,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead(slot.org(), slot.project()),
+            spawned_by: SessionSlot::orchestrator(slot.org(), slot.project()),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -907,11 +907,11 @@ mod tests {
     /// schedules nothing at all, before any timer could re-check.
     #[tokio::test(start_paused = true)]
     async fn an_ad_hoc_death_schedules_nothing() {
-        let (workspace, _slot) = seeded_worker();
+        let (workspace, _slot) = seeded_thread();
         let (restart, calls) = recorder(Ok(None));
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
-        let ad_hoc = SessionSlot::worker("TestOrg", "forge", "no-row");
+        let ad_hoc = SessionSlot::thread("TestOrg", "forge", "no-row");
 
         healing.note_death(&ad_hoc, "the subprocess closed");
 
@@ -929,7 +929,7 @@ mod tests {
     /// repository-that-is-gone case.
     #[tokio::test(start_paused = true)]
     async fn a_refused_resume_burns_an_attempt_and_keeps_going() {
-        let (workspace, slot) = seeded_worker();
+        let (workspace, slot) = seeded_thread();
         let (restart, calls) = recorder(Err("the worktree could not be re-created".to_owned()));
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
@@ -964,65 +964,75 @@ mod tests {
         );
     }
 
-    /// A lead has no lead above it: its death is drawn on the project row
+    /// An orchestrator has no orchestrator above it: its death is drawn on the project row
     /// and is nobody's peer message.
     #[tokio::test(start_paused = true)]
-    async fn a_lead_death_tells_no_one() {
-        let (workspace, _worker) = seeded_worker();
+    async fn a_orchestrator_death_tells_no_one() {
+        let (workspace, _thread) = seeded_thread();
         let (restart, calls) = recorder(Ok(None));
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
 
-        healing.note_death(&lead, "the subprocess closed");
+        healing.note_death(&orchestrator, "the subprocess closed");
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(5)).await;
         tokio::task::yield_now().await;
 
-        assert_eq!(calls.lock().expect("recorder").len(), 1, "the lead still restarts");
-        assert!(notices.lock().expect("notices").is_empty(), "no peer message for a lead");
+        assert_eq!(calls.lock().expect("recorder").len(), 1, "the orchestrator still restarts");
+        assert!(notices.lock().expect("notices").is_empty(), "no peer message for an orchestrator");
     }
 
     /// **A close that lands after the attempt was scheduled still stops
     /// it.** The close bumps the generation, but an attempt already past
-    /// that check reads the row: a closed lead is the reader's stop, not a
+    /// that check reads the row: a closed orchestrator is the reader's stop, not a
     /// crash, and the heal must not bring the project back.
     #[tokio::test(start_paused = true)]
-    async fn a_closed_lead_is_not_healed() {
-        let (workspace, _worker) = seeded_worker();
+    async fn a_closed_orchestrator_is_not_healed() {
+        let (workspace, _thread) = seeded_thread();
         let (restart, calls) = recorder(Ok(None));
         let (notify, notices) = notifier();
         let healing = Healing::new(Arc::downgrade(&workspace), restart, notify);
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.record_session_id(lead.org(), lead.project(), lead.label(), "lead-id");
-        workspace.record_seat_state(&lead, crate::store::sessions::SeatState::Idle);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.record_session_id(
+            orchestrator.org(),
+            orchestrator.project(),
+            orchestrator.label(),
+            "orchestrator-id",
+        );
+        workspace.record_seat_state(&orchestrator, crate::store::sessions::SeatState::Idle);
 
-        healing.note_death(&lead, "the subprocess closed");
+        healing.note_death(&orchestrator, "the subprocess closed");
         tokio::task::yield_now().await;
         // The close lands after the attempt was armed and past its own
         // checks, which is the window the generation check cannot cover.
-        workspace.record_seat_state(&lead, crate::store::sessions::SeatState::Closed);
+        workspace.record_seat_state(&orchestrator, crate::store::sessions::SeatState::Closed);
         tokio::time::advance(Duration::from_secs(60)).await;
         tokio::task::yield_now().await;
 
         assert!(calls.lock().expect("recorder").is_empty(), "the close owns the seat");
-        assert!(workspace.heal_progress(&lead).is_none(), "and the mark goes with it");
+        assert!(workspace.heal_progress(&orchestrator).is_none(), "and the mark goes with it");
         assert!(notices.lock().expect("notices").is_empty(), "a close is not news");
     }
 
     /// **A close is the stop, not a failed attempt.** The restart reads the
     /// row again because the close can land after the attempt was armed, so
-    /// a closed lead ends the attempt instead of burning the budget on a
+    /// a closed orchestrator ends the attempt instead of burning the budget on a
     /// seat the reader took down.
     #[tokio::test]
     async fn the_heal_restart_of_a_closed_seat_reports_the_stop() {
-        let (workspace, _worker) = seeded_worker();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.record_session_id(lead.org(), lead.project(), lead.label(), "lead-id");
-        workspace.record_seat_state(&lead, crate::store::sessions::SeatState::Closed);
+        let (workspace, _thread) = seeded_thread();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.record_session_id(
+            orchestrator.org(),
+            orchestrator.project(),
+            orchestrator.label(),
+            "orchestrator-id",
+        );
+        workspace.record_seat_state(&orchestrator, crate::store::sessions::SeatState::Closed);
         let restart = WorkspaceRestart { workspace: Arc::downgrade(&workspace) };
 
-        let outcome = restart.restart(&lead).await;
+        let outcome = restart.restart(&orchestrator).await;
 
         assert!(
             matches!(outcome, Ok(None)),
@@ -1030,16 +1040,16 @@ mod tests {
         );
     }
 
-    /// The notice is a peer message to the project, sent as the worker, so
-    /// the lead reads it in its own chat and can answer it back.
+    /// The notice is a peer message to the project, sent as the thread, so
+    /// the orchestrator reads it in its own chat and can answer it back.
     #[test]
-    fn the_notice_is_a_peer_message_to_the_projects_lead() {
-        let worker = SessionSlot::worker("TestOrg", "forge", "probe-heal");
-        let command = lead_notice(&worker, "the body".to_owned());
+    fn the_notice_is_a_peer_message_to_the_projects_orchestrator() {
+        let thread = SessionSlot::thread("TestOrg", "forge", "probe-heal");
+        let command = orchestrator_notice(&thread, "the body".to_owned());
         let Command::DeliverPeerPrompt { caller, target_project, wrapped, .. } = command else {
-            panic!("a worker notice must travel the peer path");
+            panic!("a thread notice must travel the peer path");
         };
-        assert_eq!(caller, worker, "the dying worker is the sender");
+        assert_eq!(caller, thread, "the dying thread is the sender");
         assert_eq!(target_project, "forge", "the project's own agent is the target");
         assert_eq!(wrapped.kind, WrappedKind::Message);
         assert_eq!(wrapped.sender_name, "forge/probe-heal");

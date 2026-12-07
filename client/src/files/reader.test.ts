@@ -5,7 +5,7 @@
  * path reaches, the line a press targets and the door beside it, a thread
  * block mounted into a row, and the states the component owes around them.
  *
- * The lead's gate, 2026-10-17: the plan named this file and it was never
+ * The orchestrator's gate, 2026-10-17: the plan named this file and it was never
  * written, so nothing pinned the reader's own behaviour.
  */
 import { flushSync, mount, unmount } from 'svelte';
@@ -51,7 +51,7 @@ import type { SessionSlot } from '../wire/types';
 import Reader from './Reader.svelte';
 import { buildReader } from './reader';
 
-const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 function answer(overrides: Partial<DocRead>): DocRead {
   return {

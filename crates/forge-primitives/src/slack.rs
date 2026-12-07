@@ -205,7 +205,7 @@ pub struct SlackSubscription {
     pub workspace: String,
     /// Owning project. Named `project` and `team_role` to match
     /// `GotifySubscription`; a rename would decode to `None` and silently
-    /// reroute every worker's subscription to the lead.
+    /// reroute every thread's subscription to the orchestrator.
     pub project: String,
     pub team_role: Option<String>,
     pub target: SlackSubscriptionTarget,

@@ -3469,8 +3469,9 @@
   <div class="conv">
     <!-- **Every narrative hold is the composer band's**, one draw with only
          the text changing: a seat coming up says so there, on either side of
-         the roster noticing (a spawn the core is running, or the lead's own
-         this page dispatched), and a worker's seat with no spawn coming says
+         the roster noticing (a spawn the core is running, or the
+         orchestrator's own this page dispatched), and a thread's seat with
+         no spawn coming says
          `not running` there too. This column draws nothing for either state.
          **A wake with history in hand draws the history instead** (the maintainer,
          2026-10-12): the server answers a sleeping seat's own transcript, so

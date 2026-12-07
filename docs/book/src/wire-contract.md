@@ -2,7 +2,7 @@
 
 The `claude` CLI is the source of truth. forge spawns an engine binary -
 the certified `claude-headless` port by default, or the `claude` CLI when
-something names it (an org or project `engine` key, a worker's recorded
+something names it (an org or project `engine` key, a thread's recorded
 engine, or a spawn argument) - and speaks stream-json to it over stdio.
 The port replicates the reference CLI's behaviour, so the CLI stays the
 thing the wire is defined against. forge never re-implements the agent

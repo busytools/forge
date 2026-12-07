@@ -178,8 +178,8 @@ pub fn attach_recording(builder: OptionsBuilder) -> (OptionsBuilder, Arc<Mutex<T
 /// `baselines/sdk/<version>/`. Replay is expected to fail in between.
 ///
 /// `just conformance-capture-sdk <test>` takes a NEXTEST TEST NAME, not
-/// a baseline name; the two namespaces diverge (`worker_spawn.jsonl`
-/// comes from `worker_spawn_scenario`). It substring-matches, so a
+/// a baseline name; the two namespaces diverge (`thread_spawn.jsonl`
+/// comes from `thread_spawn_scenario`). It substring-matches, so a
 /// loose argument fires several live captures and bills for all of
 /// them. The `real_session_*` baselines are not capture-produced; their
 /// recipe is in `.claude/skills/claude-cli-upgrade/`, which also holds

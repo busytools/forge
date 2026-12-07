@@ -1065,7 +1065,7 @@ mod tests {
     use super::*;
 
     fn seat() -> Value {
-        json!({ "session": { "org": "Busytools", "project": "forge", "label": "lead" } })
+        json!({ "session": { "org": "Busytools", "project": "forge", "label": "orchestrator" } })
     }
 
     fn record() -> Value {
@@ -1085,7 +1085,7 @@ mod tests {
     }
 
     fn key() -> &'static str {
-        "session:Busytools\u{0}forge\u{0}lead"
+        "session:Busytools\u{0}forge\u{0}orchestrator"
     }
 
     fn held(records: &Records) -> Value {

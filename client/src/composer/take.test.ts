@@ -92,10 +92,10 @@ function wiring(connection: ReturnType<typeof fakeConnection>) {
   return {
     lines,
     ended: () => ended,
-    seat: { org: 'TestOrg', project: 'proj', label: 'lead' },
+    seat: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
     wiring: {
       connection,
-      seat: { org: 'TestOrg', project: 'proj', label: 'lead' },
+      seat: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
       surface: 'composer',
       options: DEFAULT_AXES,
       onLine: (line: string) => lines.push(line),
@@ -106,7 +106,7 @@ function wiring(connection: ReturnType<typeof fakeConnection>) {
   };
 }
 
-const SEAT = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const SEAT = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 describe('a take on a socket that is up', () => {
   it('starts with the take command, streams, and submits with its stop', () => {
@@ -561,7 +561,7 @@ describe('a take on a socket that is up', () => {
       kind: 'update',
       update: {
         dictate_ended: {
-          key: { org: 'TestOrg', project: 'proj', label: 'worker' },
+          key: { org: 'TestOrg', project: 'proj', label: 'thread' },
           outcome: 'cancelled',
           generation: 1,
         },

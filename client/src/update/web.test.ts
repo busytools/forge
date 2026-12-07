@@ -23,7 +23,8 @@ describe('latestPublished', () => {
     // 200 with the page - a silent null rather than an answer.
     const called: unknown = mockFetch.mock.calls[0]?.[0];
     expect(
-      new URL(String(called), 'https://forge.example.com/session/Org/Project/lead').pathname,
+      new URL(String(called), 'https://forge.example.com/session/Org/Project/orchestrator')
+        .pathname,
     ).toBe('/latest.json');
   });
 

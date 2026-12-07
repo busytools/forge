@@ -5,12 +5,12 @@
 //! re-plan on overrun; standing work is checked on its cadence), MOVEMENT
 //! (no touch past the band with a live owner is stuck), NEW INPUT (a
 //! connector saw something after the last touch) and the WAIT's kind (an
-//! ask on the user is never chased, a resource wait is checked, a lead
-//! wait goes to the lead, and a dependency chase goes to the blocker's
+//! ask on the user is never chased, a resource wait is checked, an orchestrator
+//! wait goes to the orchestrator, and a dependency chase goes to the blocker's
 //! owner).
 //!
 //! **One cadence, not three.** An in-progress finite overrun asks once -
-//! parking the row - and the lead hears the escalation once per estimate,
+//! parking the row - and the orchestrator hears the escalation once per estimate,
 //! following the ask to the row still being worked and to the one still
 //! sitting in the park the ask wrote. The nudge arms only while the row is
 //! being worked; the escalation, while it is being worked or still in that
@@ -25,7 +25,7 @@
 //! reads - so a recurrence is named at once, whatever happened in between.
 //!
 //! Delivery degrades, never wakes: a live owner is asked; with a dead
-//! owner the lead is; with every seat asleep the mark alone stands. A
+//! owner the orchestrator is; with every seat asleep the mark alone stands. A
 //! chase NEVER spawns a session - the board already shows the state, and
 //! waking a project is a cost the chase does not get to spend.
 
@@ -93,11 +93,11 @@ pub struct Crossing {
     pub rung: ChaseRung,
     pub task_id: Option<TaskId>,
     /// The rung's own subject where a row id does not identify it: the
-    /// worker a seat-level rung names, or the estimate a nudge fired
+    /// thread a seat-level rung names, or the estimate a nudge fired
     /// against.
     pub subject: Option<String>,
     /// The seat the message prefers: the row's owner for a nudge, the
-    /// lead for everything else. The ladder falls back to the lead.
+    /// orchestrator for everything else. The ladder falls back to the orchestrator.
     pub seat: Option<SessionSlot>,
     pub text: String,
 }
@@ -221,17 +221,17 @@ fn escalation_armed(task: &Task, over: bool) -> bool {
 /// stuck, NEW INPUT - a connector's look at a link after the last touch -
 /// may make the row obsolete or urgent, and the WAIT's kind decides who
 /// hears: an ask on the user is never chased, a resource wait is checked, a
-/// lead wait goes to the lead, and a dependency chase goes to the blocker's
+/// orchestrator wait goes to the orchestrator, and a dependency chase goes to the blocker's
 /// owner.
 ///
 /// An in-progress finite overrun asks once, parking the row (the sweep
-/// does the write); the lead hears the escalation once per estimate once
+/// does the write); the orchestrator hears the escalation once per estimate once
 /// the ask has had its cadence, whether the row is still being worked or
 /// still sits in the park the ask wrote, and then the chase stops for that
 /// estimate. The nudge never fires on a waiting or pending row, and no
 /// wait the chase did not write is ever escalated.
 pub(crate) fn crossings(
-    lead: &SessionSlot,
+    orchestrator: &SessionSlot,
     rows: &[BoardRow],
     history: &[TaskTransition],
     unaccounted: &[String],
@@ -273,7 +273,7 @@ pub(crate) fn crossings(
                 subject: Some(estimate.secs.to_string()),
                 seat: row.task.owner.clone(),
                 // No part of these words names an addressee: the ladder
-                // sends them to the lead when the owner is not live, so a
+                // sends them to the orchestrator when the owner is not live, so a
                 // second-person state claim or question about the owner's
                 // intent would be false there. The park itself is what the
                 // sweep wrote and checked.
@@ -305,7 +305,7 @@ pub(crate) fn crossings(
                 rung: ChaseRung::Escalate,
                 task_id: Some(id.clone()),
                 subject: Some(estimate.secs.to_string()),
-                seat: Some(lead.clone()),
+                seat: Some(orchestrator.clone()),
                 text: format!(
                     "task board: \"{}\" passed its estimate of {} - it is at {} and the \
                      re-plan ask was raised {} ago. Rescope it, reassign it, or close it with \
@@ -338,7 +338,7 @@ pub(crate) fn crossings(
             });
         }
         // Signal 2: a row that has not moved past its band with a LIVE
-        // owner is stuck, not gone - the owner is asked, not the lead.
+        // owner is stuck, not gone - the owner is asked, not the orchestrator.
         if running
             && !over
             && row.owner_live
@@ -414,7 +414,7 @@ pub(crate) fn crossings(
                 rung: ChaseRung::WaitStall,
                 task_id: Some(id.clone()),
                 subject: None,
-                seat: Some(lead.clone()),
+                seat: Some(orchestrator.clone()),
                 text: format!(
                     "task board: \"{}\" has waited {} on a resource - unblock it or change its \
                      plan.",
@@ -423,12 +423,12 @@ pub(crate) fn crossings(
                 ),
             });
         }
-        // Signal 4, lead: the row waits on the lead's answer, so the lead
-        // hears it. The drive covers a stopped lead's not-yet-overdue
+        // Signal 4, orchestrator: the row waits on the orchestrator's answer, so the orchestrator
+        // hears it. The drive covers a stopped orchestrator's not-yet-overdue
         // wait; this covers the row once it is overdue, whether or not the
-        // lead is stopped.
+        // orchestrator is stopped.
         if row.marks.overdue
-            && crate::tasks::parked_on_lead(&row.task)
+            && crate::tasks::parked_on_orchestrator(&row.task)
             && !parked
             && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
         {
@@ -436,7 +436,7 @@ pub(crate) fn crossings(
                 rung: ChaseRung::WaitStall,
                 task_id: Some(id.clone()),
                 subject: None,
-                seat: Some(lead.clone()),
+                seat: Some(orchestrator.clone()),
                 text: format!(
                     "task board: \"{}\" has waited {} on your answer (\"{}\") - answer it, or \
                      say why it has to stay open.",
@@ -444,7 +444,7 @@ pub(crate) fn crossings(
                     fmt_secs(row.task.wait_age_secs(now).unwrap_or(row.updated_secs_ago)),
                     wait.map_or_else(
                         || "no question stated".to_owned(),
-                        crate::tasks::lead_question
+                        crate::tasks::orchestrator_question
                     ),
                 ),
             });
@@ -459,13 +459,13 @@ pub(crate) fn crossings(
             && !blocker.task.status.is_terminal()
             // A chain that ends on the user is not the blocker owner's to
             // end: the blocker is a question, or waits on one, and the
-            // answer is the person's to give. A chain that ends on the lead
-            // is the same shape: only the lead can release it, and the lead
+            // answer is the person's to give. A chain that ends on the orchestrator
+            // is the same shape: only the orchestrator can release it, and the orchestrator
             // hears the blocker through the direct rung above.
             && !crate::tasks::chain_waits_on_user(&blocker.task, |id| {
                 rows.iter().find(|held| held.task.id == *id).map(|held| &held.task)
             })
-            && !crate::tasks::chain_waits_on_lead(&blocker.task, |id| {
+            && !crate::tasks::chain_waits_on_orchestrator(&blocker.task, |id| {
                 rows.iter().find(|held| held.task.id == *id).map(|held| &held.task)
             })
             && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
@@ -475,7 +475,7 @@ pub(crate) fn crossings(
                 task_id: Some(id.clone()),
                 subject: None,
                 seat: blocker.task.owner.clone(),
-                // No addressee: the ladder hands these words to the lead
+                // No addressee: the ladder hands these words to the orchestrator
                 // when the blocker has no live owner, and "your row" would
                 // be false there. The blocker is named in the third person,
                 // as the nudge names its row.
@@ -497,7 +497,7 @@ pub(crate) fn crossings(
                 rung: ChaseRung::QueueStall,
                 task_id: Some(id.clone()),
                 subject: None,
-                seat: Some(lead.clone()),
+                seat: Some(orchestrator.clone()),
                 text: format!(
                     "task board: \"{}\" has been ready and unowned for {} - the queue is \
                      stalling; dispatch it or rank it.",
@@ -517,7 +517,7 @@ pub(crate) fn crossings(
                 rung: ChaseRung::Death,
                 task_id: Some(id.clone()),
                 subject: None,
-                seat: Some(lead.clone()),
+                seat: Some(orchestrator.clone()),
                 text: format!(
                     "task board: \"{}\" {} - re-dispatch it or cancel it.",
                     row.task.subject,
@@ -547,7 +547,7 @@ pub(crate) fn crossings(
                 rung: ChaseRung::EpicClose,
                 task_id: Some(id.clone()),
                 subject: None,
-                seat: Some(lead.clone()),
+                seat: Some(orchestrator.clone()),
                 text: format!(
                     "task board: \"{}\" has every child terminal and its retro run - close it \
                      when you agree: completing the root row archives the tree.",
@@ -574,7 +574,7 @@ pub(crate) fn crossings(
                 rung: ChaseRung::Retro,
                 task_id: Some(row.task.id.clone()),
                 subject: None,
-                seat: Some(lead.clone()),
+                seat: Some(orchestrator.clone()),
                 text: retro_prompt(row, rows, history),
             });
         }
@@ -586,8 +586,8 @@ pub(crate) fn crossings(
 
     for label in unaccounted {
         // **The log is the whole slate**, this rung's included: the newest
-        // naming for the worker, and the cadence is what a repeat waits. A
-        // worker whose state cleared had its naming forgotten - the sweep
+        // naming for the thread, and the cadence is what a repeat waits. A
+        // thread whose state cleared had its naming forgotten - the sweep
         // does that, durably - so its next drift is named at once, across a
         // restart too.
         if durable_last_named(fired, label)
@@ -597,8 +597,8 @@ pub(crate) fn crossings(
                 rung: ChaseRung::Unaccounted,
                 task_id: None,
                 subject: Some(label.clone()),
-                seat: Some(lead.clone()),
-                text: format!("task board: worker {label} holds no row - feed it or despawn it."),
+                seat: Some(orchestrator.clone()),
+                text: format!("task board: thread {label} holds no row - feed it or despawn it."),
             });
         }
     }
@@ -667,11 +667,11 @@ fn retro_prompt(epic: &BoardRow, rows: &[BoardRow], history: &[TaskTransition]) 
 }
 
 /// The delivery ladder: the seat the crossing prefers when it is live,
-/// else the lead when it is, else nobody - and nobody means the mark
+/// else the orchestrator when it is, else nobody - and nobody means the mark
 /// alone stands.
 fn ladder(
     crossing: &Crossing,
-    lead: &SessionSlot,
+    orchestrator: &SessionSlot,
     live: impl Fn(&SessionSlot) -> bool,
 ) -> Option<SessionSlot> {
     if let Some(seat) = &crossing.seat
@@ -679,7 +679,7 @@ fn ladder(
     {
         return Some(seat.clone());
     }
-    live(lead).then(|| lead.clone())
+    live(orchestrator).then(|| orchestrator.clone())
 }
 
 impl Workspace {
@@ -894,7 +894,7 @@ impl Workspace {
     fn deliver_crossing(
         &self,
         deliver: &dyn Deliver,
-        lead: &SessionSlot,
+        orchestrator: &SessionSlot,
         project: &str,
         crossing: &Crossing,
         now: SystemTime,
@@ -942,7 +942,7 @@ impl Workspace {
         {
             return false;
         }
-        let target = ladder(crossing, lead, |seat| self.seat_is_live(seat));
+        let target = ladder(crossing, orchestrator, |seat| self.seat_is_live(seat));
         // A held prompt is accepted for the seat's successor: the seat was
         // reached, and the words run there.
         target.as_ref().is_some_and(|target| deliver.to_seat(target, &crossing.text).accepted())
@@ -961,7 +961,7 @@ impl Workspace {
             })
     }
 
-    /// Forget one worker's naming: its slate cleared, so the record goes
+    /// Forget one thread's naming: its slate cleared, so the record goes
     /// with the state and the next drift is named at once.
     fn forget_drift(&self, project: &str, label: &str) {
         let guard = self.db.lock();
@@ -979,7 +979,7 @@ impl Workspace {
                 %project,
                 %label,
                 %error,
-                "forgetting a cleared worker's naming failed; its next drift may wait out \
+                "forgetting a cleared thread's naming failed; its next drift may wait out \
                  the cadence",
             );
         }
@@ -992,12 +992,12 @@ impl Workspace {
         let mut delivered = 0;
         for view in self.list_projects() {
             let project = view.name.clone();
-            let lead = SessionSlot::lead(&view.org, &project);
+            let orchestrator = SessionSlot::orchestrator(&view.org, &project);
             let rows = self.board_rows(&project, now, crate::board::DEFAULT_STALE_SECS);
             let history = self.history_for_project(&project);
             let unaccounted = self.unaccounted(&project);
             let fired = self.chases_for_project(&project);
-            // A worker that accounted clears its slate here and not in some
+            // A thread that accounted clears its slate here and not in some
             // process's memory: the naming goes durably, so a recurrence
             // after a restart is named at once rather than waiting out the
             // cadence.
@@ -1009,9 +1009,9 @@ impl Workspace {
                     self.forget_drift(&project, label);
                 }
             }
-            let crossings = crossings(&lead, &rows, &history, &unaccounted, &fired, now);
+            let crossings = crossings(&orchestrator, &rows, &history, &unaccounted, &fired, now);
             for crossing in crossings {
-                if self.deliver_crossing(deliver, &lead, &project, &crossing, now) {
+                if self.deliver_crossing(deliver, &orchestrator, &project, &crossing, now) {
                     delivered += 1;
                 }
             }
@@ -1206,7 +1206,7 @@ mod tests {
     fn running_over_estimate(ws: &Workspace, id: &str, owner: Option<&str>) {
         let mut row = task(id, TaskStatus::InProgress);
         row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
-        row.owner = owner.map(|label| SessionSlot::worker("TestOrg", PROJECT, label));
+        row.owner = owner.map(|label| SessionSlot::thread("TestOrg", PROJECT, label));
         row.updated_at = epoch(100);
         ws.seed_test_task(row);
         let guard = ws.db.lock();
@@ -1243,29 +1243,29 @@ mod tests {
         ws.chase_sweep(deliver, epoch(now))
     }
 
-    /// A lead seat behind a live session, so lead-addressed rungs have
+    /// An orchestrator seat behind a live session, so orchestrator-addressed rungs have
     /// somewhere to land. The returned receiver must be held for the
     /// stub to stay.
-    fn live_lead(
+    fn live_orchestrator(
         ws: &Workspace,
     ) -> tokio::sync::mpsc::UnboundedReceiver<forge_primitives::AgentCommand> {
-        ws.install_testing_stub(&SessionSlot::lead("TestOrg", PROJECT))
+        ws.install_testing_stub(&SessionSlot::orchestrator("TestOrg", PROJECT))
     }
 
-    /// A live worker in `project` holding no row: the shape the
+    /// A live thread in `project` holding no row: the shape the
     /// unaccounted rung names.
-    fn worker_holding_no_row(ws: &Workspace, project: &str, label: &str) {
+    fn thread_holding_no_row(ws: &Workspace, project: &str, label: &str) {
         let key = project_key(ws, project);
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: label.to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", project, label),
+                slot: SessionSlot::thread("TestOrg", project, label),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: epoch(0),
-                spawned_by: SessionSlot::lead("TestOrg", project),
+                spawned_by: SessionSlot::orchestrator("TestOrg", project),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -1361,27 +1361,27 @@ mod tests {
 
     /// The unaccounted rung is per project: one project's pass never
     /// makes another's namings fresh again. Regression for the sweep
-    /// that re-fired every worker of every project on every pass.
+    /// that re-fired every thread of every project on every pass.
     #[test]
     fn two_projects_through_one_sweep_are_named_once_each() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         ws.seed_test_project("other", "/tmp/tp-chase-other");
-        let _lead_rx = live_lead(&ws);
-        let _other_rx = ws.install_testing_stub(&SessionSlot::lead("TestOrg", "other"));
-        worker_holding_no_row(&ws, PROJECT, "w-1");
-        worker_holding_no_row(&ws, "other", "w-2");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let _other_rx = ws.install_testing_stub(&SessionSlot::orchestrator("TestOrg", "other"));
+        thread_holding_no_row(&ws, PROJECT, "w-1");
+        thread_holding_no_row(&ws, "other", "w-2");
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, 100), 2, "one nudge per project");
         let seen = deliver.seen.lock();
         assert!(
-            seen.iter().any(|(_, text)| text.contains("worker w-1 holds no row")),
-            "proj's worker is named: {seen:?}",
+            seen.iter().any(|(_, text)| text.contains("thread w-1 holds no row")),
+            "proj's thread is named: {seen:?}",
         );
         assert!(
-            seen.iter().any(|(_, text)| text.contains("worker w-2 holds no row")),
-            "other's worker is named: {seen:?}",
+            seen.iter().any(|(_, text)| text.contains("thread w-2 holds no row")),
+            "other's thread is named: {seen:?}",
         );
         drop(seen);
 
@@ -1389,7 +1389,7 @@ mod tests {
         assert_eq!(deliver.seen.lock().len(), 2, "still exactly the two namings");
     }
 
-    /// An empty project - one holding no unaccounted worker - leaves
+    /// An empty project - one holding no unaccounted thread - leaves
     /// the other projects' namings standing. Regression for the pass
     /// that wiped the whole memory whenever any project was empty.
     #[test]
@@ -1397,23 +1397,23 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         ws.seed_test_project("empty", "/tmp/tp-chase-empty");
-        let _lead_rx = live_lead(&ws);
-        worker_holding_no_row(&ws, PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        thread_holding_no_row(&ws, PROJECT, "w-1");
         let deliver = Recording::default();
 
-        assert_eq!(sweep(&ws, &deliver, 100), 1, "the worker is named");
+        assert_eq!(sweep(&ws, &deliver, 100), 1, "the thread is named");
         assert_eq!(sweep(&ws, &deliver, 140), 0, "the empty pass says nothing");
         assert_eq!(deliver.seen.lock().len(), 1, "and the naming stands");
     }
 
-    /// The drifted worker's naming repeats at the 30-minute cadence while
+    /// The drifted thread's naming repeats at the 30-minute cadence while
     /// it stays drifted.
     #[test]
     fn the_unaccounted_naming_repeats_at_its_cadence() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        worker_holding_no_row(&ws, PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        thread_holding_no_row(&ws, PROJECT, "w-1");
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, 100), 1, "named on appearance");
@@ -1423,31 +1423,31 @@ mod tests {
         assert_eq!(sweep(&ws, &deliver, 100 + 2 * CHASE_CADENCE_SECS), 1, "and at the next one");
     }
 
-    /// A worker that accounts resets its slate, durably: the naming goes
+    /// A thread that accounts resets its slate, durably: the naming goes
     /// off the log with the state, so a recurrence inside the old cadence
     /// is named at once - after a restart included, since the log is the
     /// only slate there is.
     #[test]
-    fn a_cleared_unaccounted_worker_is_named_at_once_on_its_next_drift() {
+    fn a_cleared_unaccounted_thread_is_named_at_once_on_its_next_drift() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        worker_holding_no_row(&ws, PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        thread_holding_no_row(&ws, PROJECT, "w-1");
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, 100), 1, "named on appearance");
-        // The worker despawns: the state cleared, and the clearing pass
+        // The thread despawns: the state cleared, and the clearing pass
         // takes its naming off the log rather than off a process's memory.
-        ws.remove_latest_worker(&project_key(&ws, PROJECT), "w-1");
+        ws.remove_latest_thread(&project_key(&ws, PROJECT), "w-1");
         assert_eq!(sweep(&ws, &deliver, 150), 0, "nothing drifted");
         assert!(
             !ws.chases_for_project(PROJECT)
                 .iter()
                 .any(|chase| chase.rung == ChaseRung::Unaccounted),
-            "the cleared worker's naming is gone from the log",
+            "the cleared thread's naming is gone from the log",
         );
         // It drifts again, inside the old cadence.
-        worker_holding_no_row(&ws, PROJECT, "w-1");
+        thread_holding_no_row(&ws, PROJECT, "w-1");
         assert_eq!(sweep(&ws, &deliver, 200), 1, "the clear reset the slate");
     }
 
@@ -1455,11 +1455,11 @@ mod tests {
     /// fresh process's first included - reads it rather than re-firing
     /// inside the cadence.
     #[test]
-    fn a_restart_inside_the_cadence_does_not_rename_the_worker() {
+    fn a_restart_inside_the_cadence_does_not_rename_the_thread() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        worker_holding_no_row(&ws, PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        thread_holding_no_row(&ws, PROJECT, "w-1");
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, 100), 1, "named");
@@ -1482,7 +1482,7 @@ mod tests {
     fn the_queue_stall_repeats_every_thirty_minutes() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Pending);
         row.updated_at = epoch(0);
         ws.seed_test_task(row);
@@ -1500,7 +1500,7 @@ mod tests {
     fn a_failed_row_is_named_at_its_cadence_and_a_refail_is_a_new_occurrence() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Failed);
         row.updated_at = epoch(0);
         ws.seed_test_task(row);
@@ -1522,7 +1522,7 @@ mod tests {
     fn a_restated_estimate_arms_the_overrun_nudge_again() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         running_over_estimate(&ws, "t-1", None);
         let deliver = Recording::default();
 
@@ -1555,8 +1555,8 @@ mod tests {
     fn the_escalation_fires_once_after_the_ask_waits_out_the_cadence() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -1596,7 +1596,7 @@ mod tests {
         assert_eq!(
             says(&deliver, "the re-plan ask was raised"),
             1,
-            "the lead hears once the ask waited: {:?}",
+            "the orchestrator hears once the ask waited: {:?}",
             deliver.seen.lock(),
         );
         // The owner has answered by moving it back in progress, so the
@@ -1636,7 +1636,7 @@ mod tests {
     fn the_escalation_words_clamp_a_future_ask_to_zero() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         running_over_estimate(&ws, "t-1", None);
         ws.record_chase(&chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 1_000));
         let deliver = Recording::default();
@@ -1660,15 +1660,15 @@ mod tests {
     }
 
     /// The chase's own park is not an answer: the nudge parks an overrun row
-    /// waiting on its owner, and if nobody picks it up the lead hears the
+    /// waiting on its owner, and if nobody picks it up the orchestrator hears the
     /// escalation at the cadence, once per estimate. The park is not chased
     /// as a resource stall - the chase does not chase its own park.
     #[test]
-    fn an_unanswered_auto_park_escalates_to_the_lead_once() {
+    fn an_unanswered_auto_park_escalates_to_the_orchestrator_once() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -1705,13 +1705,13 @@ mod tests {
         assert_eq!(
             sweep(&ws, &deliver, 200 + CHASE_CADENCE_SECS),
             1,
-            "the ask went unanswered: the lead hears once",
+            "the ask went unanswered: the orchestrator hears once",
         );
         let seen = deliver.seen.lock();
         assert!(
-            seen.iter().any(|(seat, text)| seat == &SessionSlot::lead("TestOrg", PROJECT)
+            seen.iter().any(|(seat, text)| seat == &SessionSlot::orchestrator("TestOrg", PROJECT)
                 && text.contains("the re-plan ask was raised")),
-            "the escalation reaches the lead: {seen:?}",
+            "the escalation reaches the orchestrator: {seen:?}",
         );
         assert!(
             !seen.iter().any(|(_, text)| text.contains("unanswered")),
@@ -1735,8 +1735,8 @@ mod tests {
     fn a_restated_chase_park_still_over_surfaces_on_the_resource_rung() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -1771,9 +1771,9 @@ mod tests {
         );
         let seen = deliver.seen.lock();
         assert!(
-            seen.iter().any(|(seat, text)| seat == &SessionSlot::lead("TestOrg", PROJECT)
+            seen.iter().any(|(seat, text)| seat == &SessionSlot::orchestrator("TestOrg", PROJECT)
                 && text.contains("on a resource")),
-            "the resource rung reaches the lead: {seen:?}",
+            "the resource rung reaches the orchestrator: {seen:?}",
         );
         drop(seen);
         assert_eq!(
@@ -1796,7 +1796,7 @@ mod tests {
     fn a_chase_park_that_is_no_longer_over_draws_no_stall() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Waiting);
         row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
         row.waiting_on = Some(Waiting {
@@ -1851,8 +1851,8 @@ mod tests {
     fn a_restate_that_covers_the_work_clears_the_parks_overrun_detail() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -1897,8 +1897,8 @@ mod tests {
     fn a_user_parked_wait_never_escalates() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -1950,8 +1950,8 @@ mod tests {
     fn a_dependency_wait_never_escalates() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-waiter", Some("w-1"));
         let deliver = Recording::default();
@@ -1961,7 +1961,7 @@ mod tests {
         assert_eq!(says(&deliver, "It is parked:"), 1, "{:?}", deliver.seen.lock());
         // The owner converts the wait to a dependency on another row, kept
         // fresh so the blocker's own stuck rung stays out of the count.
-        let blocker_slot = SessionSlot::worker("TestOrg", PROJECT, "w-blocker");
+        let blocker_slot = SessionSlot::thread("TestOrg", PROJECT, "w-blocker");
         let _blocker_rx = ws.install_testing_stub(&blocker_slot);
         let mut blocker = task("t-blocker", TaskStatus::InProgress);
         blocker.owner = Some(blocker_slot.clone());
@@ -2015,18 +2015,18 @@ mod tests {
         );
     }
 
-    /// **A lead wait is the lead's to answer.** Past its window the lead
+    /// **An orchestrator wait is the orchestrator's to answer.** Past its window the orchestrator
     /// hears the wait's own rung at the cadence, with the question, so the
     /// ask is answered rather than hunted for in prose.
     #[test]
-    fn a_lead_wait_is_chased_to_the_lead_at_the_cadence() {
+    fn an_orchestrator_wait_is_chased_to_the_orchestrator_at_the_cadence() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Waiting);
         row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
         row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
             on: None,
@@ -2051,7 +2051,11 @@ mod tests {
         assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 1, "{:?}", deliver.seen.lock());
         let seen = deliver.seen.lock();
         let (seat, text) = seen.last().expect("the message");
-        assert_eq!(seat, &SessionSlot::lead("TestOrg", PROJECT), "the lead hears it");
+        assert_eq!(
+            seat,
+            &SessionSlot::orchestrator("TestOrg", PROJECT),
+            "the orchestrator hears it"
+        );
         assert!(text.contains("on your answer"), "the rung names whose ask it is: {text}");
         assert!(text.contains("ship the additive shape?"), "and carries the question: {text}");
         assert!(text.contains("or say why it has to stay open"), "and the reason door: {text}");
@@ -2068,18 +2072,18 @@ mod tests {
         );
     }
 
-    /// **A lead wait inside its window is not chased.** The chase owns the
-    /// overdue row; a stopped lead's fresh wait is the drive's, and a lead
+    /// **An orchestrator wait inside its window is not chased.** The chase owns the
+    /// overdue row; a stopped orchestrator's fresh wait is the drive's, and an orchestrator
     /// mid-turn's fresh wait is nobody's until one of those gates opens.
     #[test]
-    fn a_fresh_lead_wait_is_not_stall_chased() {
+    fn a_fresh_orchestrator_wait_is_not_stall_chased() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Waiting);
         row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
         row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
             on: None,
@@ -2099,20 +2103,23 @@ mod tests {
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 0, "{:?}", deliver.seen.lock());
-        assert!(deliver.seen.lock().is_empty(), "a fresh lead wait is not the chase's to nag");
+        assert!(
+            deliver.seen.lock().is_empty(),
+            "a fresh orchestrator wait is not the chase's to nag"
+        );
     }
 
-    /// A lead wait the lead parked by design is the lead's own deferral:
+    /// An orchestrator wait the orchestrator parked by design is the orchestrator's own deferral:
     /// the chase leaves it alone.
     #[test]
-    fn a_parked_lead_wait_is_not_stall_chased() {
+    fn a_parked_orchestrator_wait_is_not_stall_chased() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Waiting);
         row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
         row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
             on: None,
@@ -2148,8 +2155,8 @@ mod tests {
     fn an_owner_parked_chase_park_never_escalates() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -2197,7 +2204,7 @@ mod tests {
         for status in [TaskStatus::Completed, TaskStatus::Canceled, TaskStatus::Failed] {
             let dir = tempdir().expect("tempdir");
             let ws = fixture(dir.path());
-            let _lead_rx = live_lead(&ws);
+            let _orchestrator_rx = live_orchestrator(&ws);
             let mut row = task("t-1", status);
             row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
             row.updated_at = epoch(100);
@@ -2496,7 +2503,7 @@ mod tests {
     fn the_escalation_gate_walks_no_whole_project_history() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         running_over_estimate(&ws, "t-1", None);
         // A second row's history, so a whole-project read has rows to walk.
         append_transition(&ws, "t-2", TaskStatus::Pending, TaskStatus::InProgress, 10);
@@ -2510,14 +2517,14 @@ mod tests {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
             subject: Some("10".to_owned()),
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"subject t-1\" passed its estimate of 10s.".to_owned(),
         };
 
         assert!(
             ws.deliver_crossing(
                 &Recording::default(),
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(2_000),
@@ -2539,7 +2546,7 @@ mod tests {
     fn the_escalation_gate_clones_no_project_rows() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         running_over_estimate(&ws, "t-1", None);
         let mut other = task("t-2", TaskStatus::Pending);
         other.updated_at = epoch(10);
@@ -2550,14 +2557,14 @@ mod tests {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
             subject: Some("10".to_owned()),
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"subject t-1\" passed its estimate of 10s.".to_owned(),
         };
 
         assert!(
             ws.deliver_crossing(
                 &Recording::default(),
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(2_000),
@@ -2649,8 +2656,8 @@ mod tests {
     fn a_move_between_the_park_and_the_send_drops_the_nudge() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let mover = Arc::clone(&ws);
@@ -2700,7 +2707,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project(PROJECT, "/tmp/tp-chase");
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::InProgress);
         row.owner = Some(owner.clone());
@@ -2720,7 +2727,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -2759,8 +2766,8 @@ mod tests {
     fn a_failed_park_write_leaves_the_row_and_the_log_untouched() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -2818,8 +2825,8 @@ mod tests {
     fn a_failure_after_the_row_upsert_rolls_the_whole_park_back() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -2879,12 +2886,12 @@ mod tests {
         // No store: the chase log cannot be written.
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project(PROJECT, "/tmp/tp-chase");
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let crossing = Crossing {
             rung: ChaseRung::QueueStall,
             task_id: None,
             subject: None,
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"a queued row\" has been ready and unowned - dispatch it."
                 .to_owned(),
         };
@@ -2893,7 +2900,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -2942,7 +2949,7 @@ mod tests {
 
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::InProgress);
         row.owner = Some(owner.clone());
@@ -2965,7 +2972,7 @@ mod tests {
 
         assert!(ws.deliver_crossing(
             &deliver,
-            &SessionSlot::lead("TestOrg", PROJECT),
+            &SessionSlot::orchestrator("TestOrg", PROJECT),
             PROJECT,
             &crossing,
             epoch(200),
@@ -3003,8 +3010,8 @@ mod tests {
     fn a_nudge_crossing_is_dropped_when_the_row_is_no_longer_in_progress() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::Waiting);
         row.owner = Some(owner.clone());
@@ -3037,7 +3044,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -3059,8 +3066,8 @@ mod tests {
     fn a_nudge_crossing_with_a_stale_estimate_subject_is_dropped() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let crossing = Crossing {
@@ -3076,7 +3083,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -3104,7 +3111,7 @@ mod tests {
     fn an_escalation_crossing_is_dropped_when_the_row_no_longer_holds_it() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Canceled);
         row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
         row.updated_at = epoch(100);
@@ -3115,7 +3122,7 @@ mod tests {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
             subject: Some("10".to_owned()),
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"subject t-1\" passed its estimate of 10s - it is at 2m and \
                    the re-plan ask was raised 30m ago."
                 .to_owned(),
@@ -3125,7 +3132,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(1_000),
@@ -3148,8 +3155,8 @@ mod tests {
     fn the_escalation_gate_reads_the_rows_own_worked_time() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::InProgress);
         // 55s: over the SUM of the row's two intervals (10 + 50), but over
@@ -3172,7 +3179,7 @@ mod tests {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
             subject: Some(subject.to_owned()),
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"subject t-1\" passed its estimate of 55s.".to_owned(),
         };
         let deliver = Recording::default();
@@ -3184,7 +3191,7 @@ mod tests {
         assert!(
             ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing("55"),
                 epoch(200),
@@ -3195,7 +3202,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing("30"),
                 epoch(201),
@@ -3214,7 +3221,7 @@ mod tests {
     fn the_escalation_gate_counts_no_open_tail_on_a_waiting_park() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Waiting);
         row.estimate = Some(Estimate { words: "50s".to_owned(), secs: 50 });
         row.waiting_on = Some(Waiting {
@@ -3244,7 +3251,7 @@ mod tests {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
             subject: Some("50".to_owned()),
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"subject t-1\" passed its estimate of 50s.".to_owned(),
         };
         let deliver = Recording::default();
@@ -3253,7 +3260,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -3275,7 +3282,7 @@ mod tests {
         assert!(
             ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -3310,13 +3317,13 @@ mod tests {
         ws.seed_test_task(row);
     }
 
-    /// A wait the lead parked by design - the user's own deferral - is left
+    /// A wait the orchestrator parked by design - the user's own deferral - is left
     /// alone: no nudge, no repeat (#2423/D).
     #[test]
     fn a_parked_wait_is_left_alone() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Waiting);
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
@@ -3352,7 +3359,7 @@ mod tests {
     fn a_parked_wait_is_not_stall_chased() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Waiting);
         // The wait's own start, so un-parking restores an age the assertion
         // can name: the row's last edit is no longer what the age counts.
@@ -3425,13 +3432,13 @@ mod tests {
 
     /// **A wait on the user is never chased by an agent.** A decision and a
     /// look are the user's to give when they come back: however old, however
-    /// many, no nudge names them, no rung is logged for them, and a live lead
+    /// many, no nudge names them, no rung is logged for them, and a live orchestrator
     /// is not asked to confirm them.
     #[test]
     fn a_wait_on_the_user_is_never_chased() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         waiting_on_user(&ws, "t-1", 0, false);
         waiting_on_user(&ws, "t-2", 0, true);
         let deliver = Recording::default();
@@ -3446,11 +3453,11 @@ mod tests {
         );
     }
 
-    /// A row waiting on the user, held by the lead: `parked` is the lead's
+    /// A row waiting on the user, held by the orchestrator: `parked` is the orchestrator's
     /// own deferral of the ask.
-    fn user_wait_for_lead(ws: &Workspace, id: &str, parked: bool) {
+    fn user_wait_for_orchestrator(ws: &Workspace, id: &str, parked: bool) {
         let mut row = task(id, TaskStatus::Waiting);
-        row.owner = Some(SessionSlot::lead("TestOrg", PROJECT));
+        row.owner = Some(SessionSlot::orchestrator("TestOrg", PROJECT));
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("which shape".to_owned()),
@@ -3500,8 +3507,8 @@ mod tests {
         for parked in [false, true] {
             let dir = tempdir().expect("tempdir");
             let ws = fixture(dir.path());
-            let _lead_rx = live_lead(&ws);
-            user_wait_for_lead(&ws, "t-user", parked);
+            let _orchestrator_rx = live_orchestrator(&ws);
+            user_wait_for_orchestrator(&ws, "t-user", parked);
             dependency_wait_on(&ws, "t-dep", None, "t-user");
             let deliver = Recording::default();
 
@@ -3525,9 +3532,14 @@ mod tests {
     fn a_two_deep_dependency_chain_onto_a_user_wait_is_never_chased() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        user_wait_for_lead(&ws, "t-user", false);
-        dependency_wait_on(&ws, "t-mid", Some(SessionSlot::lead("TestOrg", PROJECT)), "t-user");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        user_wait_for_orchestrator(&ws, "t-user", false);
+        dependency_wait_on(
+            &ws,
+            "t-mid",
+            Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
+            "t-user",
+        );
         dependency_wait_on(&ws, "t-dep", None, "t-mid");
         let deliver = Recording::default();
 
@@ -3535,19 +3547,19 @@ mod tests {
         assert!(deliver.seen.lock().is_empty(), "the chain ends on the user");
     }
 
-    /// **A dependency chain that ends on a lead wait is not the worker's to
-    /// end either.** The lead hears the blocker through the direct rung; the
+    /// **A dependency chain that ends on an orchestrator wait is not the thread's to
+    /// end either.** The orchestrator hears the blocker through the direct rung; the
     /// dependency rung must not send the blocker's owner after a row only
-    /// the lead can release.
+    /// the orchestrator can release.
     #[test]
-    fn a_dependency_wait_on_a_lead_wait_is_never_chased() {
+    fn a_dependency_wait_on_an_orchestrator_wait_is_never_chased() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let mut blocker = task("t-lead", TaskStatus::Waiting);
-        blocker.owner = Some(SessionSlot::lead("TestOrg", PROJECT));
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let mut blocker = task("t-orchestrator", TaskStatus::Waiting);
+        blocker.owner = Some(SessionSlot::orchestrator("TestOrg", PROJECT));
         blocker.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
             on: None,
@@ -3564,11 +3576,11 @@ mod tests {
         });
         blocker.updated_at = epoch(WINDOW);
         ws.seed_test_task(blocker);
-        dependency_wait_on(&ws, "t-dep", None, "t-lead");
+        dependency_wait_on(&ws, "t-dep", None, "t-orchestrator");
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 0, "{:?}", deliver.seen.lock());
-        assert!(deliver.seen.lock().is_empty(), "only the lead can end its own wait");
+        assert!(deliver.seen.lock().is_empty(), "only the orchestrator can end its own wait");
     }
 
     /// The estimate crossing asks the owner once, ever - a later sweep
@@ -3580,16 +3592,16 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-chase"); // already seeded; harmless
         let key =
             ws.list_projects().into_iter().find(|v| v.name == PROJECT).expect("view").key.clone();
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: "w-1".to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", PROJECT, "w-1"),
+                slot: SessionSlot::thread("TestOrg", PROJECT, "w-1"),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: epoch(0),
-                spawned_by: SessionSlot::lead("TestOrg", PROJECT),
+                spawned_by: SessionSlot::orchestrator("TestOrg", PROJECT),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -3608,7 +3620,7 @@ mod tests {
         );
         let seen = deliver.seen.lock();
         assert_eq!(seen.len(), 1, "exactly one message: {seen:?}");
-        assert_eq!(seen[0].0, SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        assert_eq!(seen[0].0, SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         assert!(seen[0].1.contains("subject t-1"), "the message names the row: {}", seen[0].1);
         assert!(
             seen[0].1.contains("It is parked: rescope it, split it, or close it"),
@@ -3630,12 +3642,12 @@ mod tests {
         assert_eq!(deliver.seen.lock().len(), 1, "and nothing more was said");
     }
 
-    /// A dead owner does not swallow the nudge: it lands with the lead.
+    /// A dead owner does not swallow the nudge: it lands with the orchestrator.
     #[test]
-    fn a_dead_owners_nudge_goes_to_the_lead() {
+    fn a_dead_owners_nudge_goes_to_the_orchestrator() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         running_over_estimate(&ws, "t-1", Some("gone"));
         let deliver = AtSend::for_workspace(&ws);
 
@@ -3643,18 +3655,18 @@ mod tests {
         let parked_at_send = deliver.parked_at_send.lock();
         assert!(
             !parked_at_send.is_empty() && parked_at_send.iter().all(|parked| *parked),
-            "the park the words name stands when the lead hears them: {parked_at_send:?}",
+            "the park the words name stands when the orchestrator hears them: {parked_at_send:?}",
         );
         drop(parked_at_send);
         let seen = deliver.seen.lock();
         let (_, words) = seen
             .iter()
-            .find(|(seat, _)| seat == &SessionSlot::lead("TestOrg", PROJECT))
-            .expect("the lead hears it");
+            .find(|(seat, _)| seat == &SessionSlot::orchestrator("TestOrg", PROJECT))
+            .expect("the orchestrator hears it");
         assert!(words.contains("It is parked:"), "the park is named: {words}");
         assert!(
             !words.contains("you"),
-            "no part of the words addresses the lead as the owner: {words}",
+            "no part of the words addresses the orchestrator as the owner: {words}",
         );
         drop(seen);
         let held = ws
@@ -3693,8 +3705,8 @@ mod tests {
     fn a_standing_row_is_checked_when_its_cadence_comes_due() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::InProgress);
         row.kind = forge_primitives::tasks::TaskKind::Standing;
@@ -3727,8 +3739,8 @@ mod tests {
     fn a_stuck_row_is_asked_about() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::InProgress);
         row.owner = Some(owner.clone());
@@ -3752,8 +3764,8 @@ mod tests {
     fn a_check_after_the_last_touch_is_new_input() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let check_at = epoch(2_000);
         let mut row = task("t-1", TaskStatus::Pending);
@@ -3798,13 +3810,13 @@ mod tests {
     }
 
     /// A dependency wait's chase goes to the BLOCKER's owner, never to the
-    /// lead by default: the blocker is the one who can end it.
+    /// orchestrator by default: the blocker is the one who can end it.
     #[test]
     fn a_dependency_chase_goes_to_the_blocker() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let blocker_slot = SessionSlot::worker("TestOrg", PROJECT, "w-blocker");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let blocker_slot = SessionSlot::thread("TestOrg", PROJECT, "w-blocker");
         let _blocker_rx = ws.install_testing_stub(&blocker_slot);
         let mut blocker = task("t-blocker", TaskStatus::InProgress);
         blocker.owner = Some(blocker_slot.clone());
@@ -3852,7 +3864,7 @@ mod tests {
     fn a_waiting_row_is_never_estimate_chased() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Waiting);
         row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
         row.waiting_on = Some(Waiting {
@@ -3882,8 +3894,8 @@ mod tests {
         // The gate is the state: with `running` deleted at the nudge, the
         // park would refuse this row at delivery and the sweep would still
         // be silent. Read the crossings the state itself yields.
-        let lead = SessionSlot::lead("TestOrg", PROJECT);
-        let reached = crossings(&lead, &rows, &[], &[], &[], epoch(WINDOW + 1));
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        let reached = crossings(&orchestrator, &rows, &[], &[], &[], epoch(WINDOW + 1));
         assert!(
             reached.iter().all(|crossing| crossing.rung != ChaseRung::EstimateNudge
                 && crossing.rung != ChaseRung::Escalate),
@@ -3904,9 +3916,9 @@ mod tests {
         );
         let seen = deliver.seen.lock();
         assert!(
-            seen.iter().any(|(seat, text)| seat == &SessionSlot::lead("TestOrg", PROJECT)
+            seen.iter().any(|(seat, text)| seat == &SessionSlot::orchestrator("TestOrg", PROJECT)
                 && text.contains("on a resource")),
-            "the genuine resource wait is checked with the lead: {seen:?}",
+            "the genuine resource wait is checked with the orchestrator: {seen:?}",
         );
         assert_eq!(
             seen.iter().filter(|(_, text)| text.contains("has worked")).count(),
@@ -3936,7 +3948,7 @@ mod tests {
     fn a_parked_waiting_row_is_never_estimate_chased() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Waiting);
         row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
         row.waiting_on = Some(Waiting {
@@ -3965,8 +3977,8 @@ mod tests {
         );
         // No ask is ever logged for this row, so an assertion on the log
         // could pass with the escalation armed. The crossing is the fact.
-        let lead = SessionSlot::lead("TestOrg", PROJECT);
-        let reached = crossings(&lead, &rows, &[], &[], &[], epoch(WINDOW + 1));
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
+        let reached = crossings(&orchestrator, &rows, &[], &[], &[], epoch(WINDOW + 1));
         assert!(
             reached.iter().all(|crossing| crossing.rung != ChaseRung::EstimateNudge
                 && crossing.rung != ChaseRung::Escalate),
@@ -3996,16 +4008,16 @@ mod tests {
         let ws = fixture(dir.path());
         let key =
             ws.list_projects().into_iter().find(|v| v.name == PROJECT).expect("view").key.clone();
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: "w-1".to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", PROJECT, "w-1"),
+                slot: SessionSlot::thread("TestOrg", PROJECT, "w-1"),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: epoch(0),
-                spawned_by: SessionSlot::lead("TestOrg", PROJECT),
+                spawned_by: SessionSlot::orchestrator("TestOrg", PROJECT),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -4014,7 +4026,7 @@ mod tests {
             },
         );
         let mut row = task("t-1", TaskStatus::Pending);
-        row.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        row.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         row.updated_at = epoch(100);
         ws.seed_test_task(row);
         {
@@ -4037,7 +4049,7 @@ mod tests {
         sweep(&ws, &deliver, 100);
         let seen = deliver.seen.lock();
         assert!(
-            seen.iter().any(|(seat, text)| seat == &SessionSlot::worker("TestOrg", PROJECT, "w-1")
+            seen.iter().any(|(seat, text)| seat == &SessionSlot::thread("TestOrg", PROJECT, "w-1")
                 && text.contains("was waiting")),
             "the waiter's owner hears the release: {seen:?}",
         );
@@ -4047,12 +4059,12 @@ mod tests {
         assert_eq!(deliver.seen.lock().len(), before, "and it never repeats");
     }
 
-    /// A stalled queue is the lead's failure and is named once.
+    /// A stalled queue is the orchestrator's failure and is named once.
     #[test]
-    fn a_stalled_queue_row_messages_the_lead_once() {
+    fn a_stalled_queue_row_messages_the_orchestrator_once() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Pending);
         row.updated_at = epoch(0);
         ws.seed_test_task(row);
@@ -4073,7 +4085,7 @@ mod tests {
     fn the_retro_fires_once_and_then_the_close_nudge_fires_once() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         ws.seed_test_task(task("epic", TaskStatus::InProgress));
         let mut child = task("sub-a", TaskStatus::Completed);
         child.parent = Some(TaskId::from("epic"));
@@ -4095,7 +4107,7 @@ mod tests {
         ws.update_task(
             PROJECT,
             &TaskId::from("epic"),
-            By::Seat(SessionSlot::lead("TestOrg", PROJECT)),
+            By::Seat(SessionSlot::orchestrator("TestOrg", PROJECT)),
             |task| {
                 task.links.push(TaskLink {
                     kind: LinkKind::Path,
@@ -4133,11 +4145,11 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project(PROJECT, "/tmp/tp-chase");
-        let key = SessionSlot::lead("TestOrg", PROJECT);
+        let key = SessionSlot::orchestrator("TestOrg", PROJECT);
         ws.enable_test_dispatch_intercept();
         let deliver = PromptDeliver { workspace: Arc::clone(&ws) };
 
-        let text = "task board: worker w-1 holds no row - feed it or despawn it.";
+        let text = "task board: thread w-1 holds no row - feed it or despawn it.";
         assert_eq!(deliver.to_seat(&key, text), Delivery::Delivered);
 
         match ws.drain_test_dispatch_buffer().as_slice() {
@@ -4172,7 +4184,7 @@ mod tests {
     fn a_restated_identical_wait_keeps_both_markers() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         running_over_estimate(&ws, "t-1", Some("w-1"));
         assert!(
             ws.park_overrun(
@@ -4274,8 +4286,8 @@ mod tests {
     fn a_reopened_row_asks_again_for_the_same_estimate() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -4334,10 +4346,10 @@ mod tests {
     fn a_pending_row_over_its_estimate_is_never_chased() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
+        let _orchestrator_rx = live_orchestrator(&ws);
         let mut row = task("t-1", TaskStatus::Pending);
         row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
-        row.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        row.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         row.updated_at = epoch(30);
         ws.seed_test_task(row);
         append_transition(&ws, "t-1", TaskStatus::Pending, TaskStatus::InProgress, 10);
@@ -4345,9 +4357,9 @@ mod tests {
         assert_over_at(&ws, "t-1", WINDOW + 1);
         // The gate is the state, not the park's refusal: the sweep below
         // would also be silent if a nudge crossing were dropped at delivery.
-        let lead = SessionSlot::lead("TestOrg", PROJECT);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", PROJECT);
         let rows = ws.board_rows(PROJECT, epoch(WINDOW + 1), WINDOW);
-        let reached = crossings(&lead, &rows, &[], &[], &[], epoch(WINDOW + 1));
+        let reached = crossings(&orchestrator, &rows, &[], &[], &[], epoch(WINDOW + 1));
         assert!(reached.is_empty(), "a pending row yields no crossing at all: {reached:?}");
         let deliver = Recording::default();
 
@@ -4372,8 +4384,8 @@ mod tests {
     fn an_upward_restated_estimate_ends_the_escalation() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -4422,8 +4434,8 @@ mod tests {
     fn an_expired_ask_forgets_its_estimate_rungs() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -4462,7 +4474,7 @@ mod tests {
         ws.seed_test_project(PROJECT, "/tmp/tp-chase");
         let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
         ws.install_db_for_test(db);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         ws.sweep_clock.lock().extend([epoch(100), epoch(200)]);

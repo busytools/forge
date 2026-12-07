@@ -482,7 +482,7 @@ mod tests {
             number: 2,
             title: "portal".to_owned(),
             url: "https://x/".to_owned(),
-            owner: SessionSlot::worker("O", "p", "w"),
+            owner: SessionSlot::thread("O", "p", "w"),
             opener: Some(1),
             state: BrowserTabState::Held,
             dialog: Some(BrowserTabDialog {

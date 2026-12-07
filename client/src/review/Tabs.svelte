@@ -1,8 +1,9 @@
 <script lang="ts">
   /**
    * The tab strip: one row of buttons, the half that is up underlined in the
-   * accent - **one draw for the review page and the files page** (the lead's
-   * gate, 2026-10-17: the two hand-written strips had drifted into copies).
+   * accent - **one draw for the review page and the files page** (the
+   * orchestrator's gate, 2026-10-17: the two hand-written strips had drifted
+   * into copies).
    * A page's own controls ride beside the tabs through `extra`.
    */
   import type { Snippet } from 'svelte';

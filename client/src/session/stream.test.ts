@@ -4,7 +4,7 @@ import type { ServerMessage } from '../protocol';
 import type { SessionSlot } from '../wire/types';
 import { StreamGate } from './stream';
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 function update(seq: number | null, span = 1, text = 'x'): ServerMessage {
   return {
@@ -13,7 +13,7 @@ function update(seq: number | null, span = 1, text = 'x'): ServerMessage {
     span,
     update: {
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: { type: 'user', uuid: `u${seq}-${text}`, message: { role: 'user', content: text } },
       },
     },
@@ -27,7 +27,7 @@ function seal(occupant: string, seq: number): ServerMessage {
     span: 1,
     update: {
       session_replaced: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         session_id: occupant,
         cwd: '/tmp',
         current_model: null,
@@ -44,16 +44,16 @@ function seal(occupant: string, seq: number): ServerMessage {
 function repaired(...seqs: number[]): ServerMessage {
   return {
     kind: 'seat_frames',
-    slot: LEAD,
+    slot: ORCHESTRATOR,
     epoch: null,
-    frames: seqs.map((seq) => ({ seq, update: { chat_appended: { key: LEAD, msg: {} } } })),
+    frames: seqs.map((seq) => ({ seq, update: { chat_appended: { key: ORCHESTRATOR, msg: {} } } })),
   } as unknown as ServerMessage;
 }
 
 function snap(occupant: string, seq: number): ServerMessage {
   return {
     kind: 'snapshot',
-    subject: { session: LEAD },
+    subject: { session: ORCHESTRATOR },
     data: { header: { session_id: occupant, seq } },
   } as unknown as ServerMessage;
 }
@@ -203,7 +203,7 @@ describe('the stream gate', () => {
     gate.inbound(update(2));
     const restarted = {
       kind: 'snapshot',
-      subject: { session: LEAD },
+      subject: { session: ORCHESTRATOR },
       data: { header: { session_id: 'occupant', seq: 1 } },
     } as unknown as ServerMessage;
     gate.inbound(restarted);
@@ -221,7 +221,7 @@ describe('the stream gate', () => {
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
     gate.inbound(update(2));
-    gate.askSent(LEAD);
+    gate.askSent(ORCHESTRATOR);
     // The answer's travel is the outrun: live frames land while it is out.
     gate.inbound(update(3));
     gate.inbound(snap('occ', 2));
@@ -237,9 +237,9 @@ describe('the stream gate', () => {
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
     gate.inbound(update(2));
-    gate.askSent(LEAD);
+    gate.askSent(ORCHESTRATOR);
     gate.inbound(update(3));
-    gate.askSent(LEAD);
+    gate.askSent(ORCHESTRATOR);
     // The first answer was encoded before frame 3, the second after it, so
     // each must be judged by the ask it answers - oldest first.
     gate.inbound(snap('occ', 2));
@@ -253,7 +253,7 @@ describe('the stream gate', () => {
     // the answer names a number far above 1. Refusing it would ask for the
     // whole history - the cost the gate exists to close.
     const { gate, asked } = aGate();
-    gate.askSent(LEAD);
+    gate.askSent(ORCHESTRATOR);
     gate.inbound(snap('occ', 4000));
     expect(gate.inbound(update(4000)), 'the first live frame is a successor').toHaveLength(1);
     expect(asked, 'and nothing is asked for').toEqual([]);
@@ -263,8 +263,8 @@ describe('the stream gate', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
-    gate.releaseSeat(LEAD);
-    gate.askSent(LEAD);
+    gate.releaseSeat(ORCHESTRATOR);
+    gate.askSent(ORCHESTRATOR);
     gate.inbound(snap('occ', 900));
     expect(gate.inbound(update(900)), 'the seat continues from its answer').toHaveLength(1);
     expect(asked, 'and nothing is asked for').toEqual([]);
@@ -277,7 +277,7 @@ describe('the stream gate', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
-    gate.askSent(LEAD);
+    gate.askSent(ORCHESTRATOR);
     gate.inbound(seal('occ', 2));
     gate.inbound(update(1));
     gate.inbound(update(2));
@@ -293,7 +293,7 @@ describe('the stream gate', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
-    gate.askSent(LEAD);
+    gate.askSent(ORCHESTRATOR);
     gate.inbound(seal('occ', 2));
     gate.inbound(snap('occ', 50));
     expect(gate.inbound(update(9)), 'the restarted run owes its numbers from one').toHaveLength(0);
@@ -304,8 +304,8 @@ describe('the stream gate', () => {
     // Two readers can ask before the seat's first frame lands; both marks
     // have to survive, or the second answer is taken for a fresh anchor.
     const { gate, asked } = aGate();
-    gate.askSent(LEAD);
-    gate.askSent(LEAD);
+    gate.askSent(ORCHESTRATOR);
+    gate.askSent(ORCHESTRATOR);
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
     gate.inbound(update(2));
@@ -319,7 +319,7 @@ describe('the stream gate', () => {
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
     gate.inbound(update(2));
-    gate.askSent(LEAD);
+    gate.askSent(ORCHESTRATOR);
     // Nothing arrived after the ask, so the answer is the authority.
     gate.inbound(snap('occ', 1));
     expect(gate.inbound(update(1)), 'a frame at 1 passes').toHaveLength(1);
@@ -361,7 +361,7 @@ describe('the stream gate', () => {
       kind: 'error',
       what: 'seat_range',
       why: "the seat's occupant has changed",
-      seat: LEAD,
+      seat: ORCHESTRATOR,
     } as unknown as ServerMessage;
     expect(gate.inbound(refusal)).toHaveLength(1);
     expect(emitted, 'a refused hold is dropped, not released').toHaveLength(0);
@@ -405,7 +405,7 @@ describe('the stream gate', () => {
     const { gate } = aGate();
     const snapshot = {
       kind: 'snapshot',
-      subject: { session: LEAD },
+      subject: { session: ORCHESTRATOR },
       data: { header: { session_id: 'occupant', seq: 5 } },
     } as unknown as ServerMessage;
     gate.inbound(snapshot);
@@ -435,7 +435,7 @@ describe('the stream gate', () => {
     gate.inbound(update(1));
     expect(gate.inbound(update(3)), 'held above the hole').toHaveLength(0);
     const askedBefore = asked.length;
-    gate.releaseSeat(LEAD);
+    gate.releaseSeat(ORCHESTRATOR);
     const handed = emitted.flat().map((m) => (m as { seq?: number }).seq);
     expect(handed, 'the held frame is handed over, not dropped').toContain(3);
     // Fleet news for a seat nobody follows passes through and asks nothing
@@ -473,13 +473,13 @@ describe('the stream gate', () => {
     const { gate, epochs, asked } = aGate();
     gate.inbound(snap('occA', 1));
     gate.inbound(update(1));
-    gate.releaseSeat(LEAD);
+    gate.releaseSeat(ORCHESTRATOR);
     // A later subscribe whose answer names no occupant (a seat between
     // occupants): the released epoch must not survive into asks - a stale one
     // is refused and re-opens the hole on every next news frame.
     gate.inbound({
       kind: 'snapshot',
-      subject: { session: LEAD },
+      subject: { session: ORCHESTRATOR },
       data: { header: { seq: 9 } },
     } as unknown as ServerMessage);
     expect(gate.inbound(update(20)), 'a hole in the re-anchored seat is held').toHaveLength(0);

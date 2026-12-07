@@ -67,7 +67,7 @@ pub enum CronKind {
 pub struct CronEntry {
     pub id: CronId,
     /// forge.toml project NAME this cron belongs to and fires into.
-    /// Delivery resolves it against the running project leads (the
+    /// Delivery resolves it against the running project orchestrators (the
     /// live path) or `Command::SpawnProject { project_name }` (the
     /// spawn-to-fire path), so it is the human-facing name, not the
     /// directory-derived `ProjectKey` hash.
@@ -87,13 +87,13 @@ pub struct CronEntry {
     /// Absolute instant of the next scheduled fire. For `Once` this
     /// equals the kind's instant.
     pub next_fire: SystemTime,
-    /// The label half of the slot that owns this cron: `None` for a
-    /// lead's (also every seeded / legacy entry), `Some(label)` for a
-    /// worker's. The project name carries the other half, so this routes
+    /// The label half of the slot that owns this cron: `None` for an
+    /// orchestrator's (also every seeded / legacy entry), `Some(label)` for a
+    /// thread's. The project name carries the other half, so this routes
     /// the fire to its slot and scopes `cron__list` / `cron__delete` to
     /// it. The name is the store's, kept because the field is serialized
-    /// and a rename would silently re-key every persisted worker cron to
-    /// its lead.
+    /// and a rename would silently re-key every persisted thread cron to
+    /// its orchestrator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_role: Option<String>,
     /// Whether a fire may wake a sleeping owner. False is for a job that

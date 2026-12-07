@@ -37,10 +37,10 @@ pub use socket::{RateLimitWindow, SlackSocketClient, SocketApi, run_socket_pump}
 /// claim, or this call's own routed delivery waiting for its prompt to
 /// start, holds the shared cursor rather than advancing over it.
 pub enum SlackDelivery {
-    /// This call handed the block over to something that will read it - a
-    /// buffer for a destination still coming up (a spawning worker, a
-    /// sleeping lead) - or every message in it had already been delivered
-    /// by an earlier hand-off. The caller may advance.
+    /// This call handed the block over - dispatched to a running session,
+    /// or buffered for a destination that will read it (a spawning thread,
+    /// a sleeping orchestrator) - or every message in it had already been
+    /// delivered by an earlier hand-off. The caller may advance.
     Committed {
         /// The `ts` values this call itself handed over to a destination
         /// that will read them; empty when the whole block was already
@@ -412,7 +412,7 @@ pub trait SlackHost: Send + Sync {
 
     /// Hand one conversation's matched messages to its destination's
     /// session, as the one block they will be read as. The destination is
-    /// the owner - project and worker label - because a thread's delivery
+    /// the owner - project and thread label - because a thread's delivery
     /// set is owners ∪ participants and a participant need hold no
     /// subscription.
     fn deliver(
@@ -2697,7 +2697,7 @@ async fn sweep_pass(
         };
         // **A conversation only thread rows hold keeps no conversation
         // cursor.** Unsubscribe clears it on purpose so a later subscriber
-        // seeds `now`; a cursor left standing - an ephemeral worker's
+        // seeds `now`; a cursor left standing - an ephemeral thread's
         // subscription gone at a restart, a raced clear - would make every
         // tick page the whole gap from it, and past the history cap wedge
         // the sweep for good. Clearing it here also means this tick
@@ -3296,7 +3296,7 @@ async fn sweep_pass(
             host.own_post_by(workspace, &conversation.id, ts, owner)
         };
         // One block per subscription that wants this conversation's news:
-        // a lead and a worker watching one channel are two destinations,
+        // an orchestrator and a thread watching one channel are two destinations,
         // and one shared block would starve whichever sorted second. No
         // subscription wants anything here means nothing is delivered at
         // all - never an empty block.
@@ -4733,7 +4733,7 @@ async fn sweep_mentions_pass(
     calls: &mut SweepCalls,
 ) -> Result<SweepOutcome, SlackError> {
     let subscriptions = host.subscriptions(workspace);
-    // Every Mentions target gets the hit: a lead and a worker each asking
+    // Every Mentions target gets the hit: an orchestrator and a thread each asking
     // to be told are two owners, and find-first would starve whichever
     // sorted second. Same-owner re-delivery is absorbed by the
     // destination dedupe.
@@ -6723,17 +6723,17 @@ mod tests {
             "the session that posted it must not answer its own echo",
         );
 
-        let lead_sub = vec![sub_conversation_owned_by("acme", "forge", None, "C1")];
+        let orchestrator_sub = vec![sub_conversation_owned_by("acme", "forge", None, "C1")];
         assert!(
             wants(
-                &lead_sub,
+                &orchestrator_sub,
                 &channel,
                 "the agent's own words",
                 "1700000000.000100",
                 "U1",
                 &own_post,
             ),
-            "the lead watching the same conversation still receives it",
+            "the orchestrator watching the same conversation still receives it",
         );
     }
 
@@ -10994,7 +10994,7 @@ mod tests {
             "C1",
         )]);
         let seat = thread_owner("forge", Some("tester"));
-        let participant = thread_owner("worker", None);
+        let participant = thread_owner("thread", None);
         host.set_watermark("acme", "C1", "050.0");
         let parent = parent_with_latest_reply("100.0", 3, "250.0");
         host.seed_history("C1", vec![parent.clone()]);
@@ -15090,7 +15090,7 @@ mod tests {
     async fn a_follow_landing_mid_walk_holds_the_cursor_for_the_next_pass() {
         let host = FakeHost::with_subscriptions(vec![
             sub_conversation_owned_by("acme", "forge", Some("tester"), "C1"),
-            sub_conversation_owned_by("acme", "forge", Some("worker"), "C1"),
+            sub_conversation_owned_by("acme", "forge", Some("thread"), "C1"),
         ]);
         host.set_watermark("acme", "C1", "300.0");
         host.seed_history("C1", vec![]);
@@ -15107,7 +15107,7 @@ mod tests {
             "1700000050.0",
         );
         host.mark_thread_participating("acme", "C1", "1700000200.0");
-        let late = thread_owner("forge", Some("worker"));
+        let late = thread_owner("forge", Some("thread"));
         *host.follow_on_deliver.lock().expect("lock") =
             Some(("acme/C1/1700000200.0".to_owned(), late.clone()));
 
@@ -15513,7 +15513,7 @@ mod tests {
     async fn a_partial_read_with_a_mid_walk_follow_clears_its_page_cursor() {
         let host = FakeHost::with_subscriptions(vec![
             sub_conversation_owned_by("acme", "forge", Some("tester"), "C1"),
-            sub_conversation_owned_by("acme", "forge", Some("worker"), "C1"),
+            sub_conversation_owned_by("acme", "forge", Some("thread"), "C1"),
         ]);
         host.set_watermark("acme", "C1", "300.0");
         host.seed_history("C1", vec![]);
@@ -15532,7 +15532,7 @@ mod tests {
         );
         host.mark_thread_participating("acme", "C1", "1700000200.0");
         *host.follow_on_deliver.lock().expect("lock") =
-            Some(("acme/C1/1700000200.0".to_owned(), thread_owner("forge", Some("worker"))));
+            Some(("acme/C1/1700000200.0".to_owned(), thread_owner("forge", Some("thread"))));
 
         sweep(&host, &host, "acme").await.expect("the partial pass");
 
@@ -16468,7 +16468,7 @@ mod tests {
 
     /// A subscription-less conversation that still carries a cursor gets it
     /// CLEARED. Unsubscribe clears it so a later subscriber seeds fresh, and
-    /// one left standing - an ephemeral worker's subscription gone at a
+    /// one left standing - an ephemeral thread's subscription gone at a
     /// restart, a raced clear - would make every tick page the whole gap
     /// from it until the history cap wedged the sweep. The participant's
     /// thread still walks on its own cursor.

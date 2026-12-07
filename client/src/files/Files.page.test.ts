@@ -50,7 +50,7 @@ import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import Files from './Files.svelte';
 
-const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** Hand the page the record it would have folded out of a frame. */
 function push(read: unknown): void {

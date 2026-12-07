@@ -62,14 +62,14 @@ function project(): ProjectWire {
   return first;
 }
 
-/** The fixture's lead, which every rail test starts from. */
-function lead(): AgentRow {
+/** The fixture's orchestrator, which every rail test starts from. */
+function orchestratorRow(): AgentRow {
   const first = homeWire.agents[0];
   if (first === undefined) throw new Error('the fixture holds no agent');
   return first;
 }
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 const withHome = (change: Partial<HomeWire>): HomeWire => ({ ...homeWire, ...change });
 const withProject = (change: Partial<ProjectWire>): HomeWire =>
@@ -252,36 +252,39 @@ describe('the copy control', () => {
 });
 
 describe('the rail', () => {
-  it('groups a project by its strongest row, not by its lead alone', () => {
-    const worker: AgentRow = {
-      ...lead(),
-      slot: { ...lead().slot, label: 'held-worker' },
-      label: 'held-worker',
+  it('groups a project by its strongest row, not by its orchestrator alone', () => {
+    const thread: AgentRow = {
+      ...orchestratorRow(),
+      slot: { ...orchestratorRow().slot, label: 'held-thread' },
+      label: 'held-thread',
       lifecycle: 'Idle',
       pending: null,
       reason: null,
     };
-    const held: AgentRow = { ...worker, pending: 'question' };
-    const groups = railGroups(withHome({ agents: [{ ...lead(), pending: null }, held] }), LEAD);
+    const held: AgentRow = { ...thread, pending: 'question' };
+    const groups = railGroups(
+      withHome({ agents: [{ ...orchestratorRow(), pending: null }, held] }),
+      ORCHESTRATOR,
+    );
     const needs = groups.find((group) => group.heading === 'needs you');
     expect(
       needs?.projects[0]?.why?.line,
-      'a held worker did not lift its project out of working',
+      'a held thread did not lift its project out of working',
     ).toBe('asked you a question');
   });
 
   /// **A wait whose seat has no row stays a mark, not a lift.** A sleeping
-  /// project's worker leaves no row of its own, so the project's waits are the
+  /// project's thread leaves no row of its own, so the project's waits are the
   /// only place the ask can be seen - and they are all they are: the project
   /// keeps the group its own state puts it in, with the mark and its list on
   /// the row (the maintainer, 2026-11-03).
   it('keeps a wait with no seat row marked, without lifting the project', () => {
     const home = withHome({
-      agents: [{ ...lead(), lifecycle: 'Sleeping', pending: null }],
+      agents: [{ ...orchestratorRow(), lifecycle: 'Sleeping', pending: null }],
       fleet: [
         {
           project: 'proj',
-          live_workers: 1,
+          live_threads: 1,
           slots: 2,
           queue: 0,
           waiting_on_user: 1,
@@ -299,7 +302,7 @@ describe('the rail', () => {
         },
       ],
     });
-    const groups = railGroups(home, LEAD);
+    const groups = railGroups(home, ORCHESTRATOR);
     expect(
       groups.find((group) => group.heading === 'needs you'),
       'the wait lifted the project out of its own group',
@@ -317,20 +320,20 @@ describe('the rail', () => {
   /// for the seat the page is showing: a mark inside a closed fold is a
   /// signal the reader cannot see.
   it('opens the asleep fold when it hides a decision wait', () => {
-    const elsewhere: SessionSlot = { org: 'Other', project: 'other', label: 'lead' };
+    const elsewhere: SessionSlot = { org: 'Other', project: 'other', label: 'orchestrator' };
     const home = withHome({
-      agents: [{ ...lead(), lifecycle: 'Sleeping', pending: null }],
+      agents: [{ ...orchestratorRow(), lifecycle: 'Sleeping', pending: null }],
       fleet: [
         {
           project: 'proj',
-          live_workers: 1,
+          live_threads: 1,
           slots: 2,
           queue: 0,
           waiting_on_user: 1,
           attention: [
             {
               task: 't1',
-              owner: 'lead',
+              owner: 'orchestrator',
               subject: 'the parser',
               words: 'sign this off',
               at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
@@ -360,8 +363,8 @@ describe('the rail', () => {
       ['vault', 'a vault call is waiting'],
     ];
     for (const [kind, words] of cases) {
-      const held: AgentRow = { ...lead(), pending: kind, reason: null };
-      const groups = railGroups(withHome({ agents: [held] }), LEAD);
+      const held: AgentRow = { ...orchestratorRow(), pending: kind, reason: null };
+      const groups = railGroups(withHome({ agents: [held] }), ORCHESTRATOR);
       const needs = groups.find((group) => group.heading === 'needs you');
       expect(needs?.projects[0]?.why?.line).toBe(words);
     }
@@ -374,33 +377,47 @@ describe('the rail', () => {
    * the caller brings the predicate in.
    */
   it('counts a closing seat as asleep the moment it is closed', () => {
-    const leadRow: AgentRow = { ...lead(), lifecycle: 'Running', pending: null, reason: null };
-    const worker: AgentRow = { ...leadRow, slot: { ...leadRow.slot, label: 'w1' }, label: 'w1' };
-    const home = withHome({ agents: [leadRow, worker] });
+    const orchestrator: AgentRow = {
+      ...orchestratorRow(),
+      lifecycle: 'Running',
+      pending: null,
+      reason: null,
+    };
+    const thread: AgentRow = {
+      ...orchestrator,
+      slot: { ...orchestrator.slot, label: 'w1' },
+      label: 'w1',
+    };
+    const home = withHome({ agents: [orchestrator, thread] });
 
     const block = (groups: RailGroup[]): RailProject | undefined =>
       groups.flatMap((group) => group.projects).find((entry) => entry.name === 'proj');
-    const working = block(railGroups(home, LEAD, (slot) => slot.label === 'w1'));
+    const working = block(railGroups(home, ORCHESTRATOR, (slot) => slot.label === 'w1'));
     expect(
-      working?.workers.map((row) => row.slot.label),
-      'the closed worker stayed in the working rows',
+      working?.threads.map((row) => row.slot.label),
+      'the closed thread stayed in the working rows',
     ).toEqual([]);
     expect(
       working?.sleeping.map((row) => row.slot.label),
-      'the closed worker did not fold away',
+      'the closed thread did not fold away',
     ).toEqual(['w1']);
 
-    // A lead's close cascades, so both of its rows carry the mark; the
+    // A orchestrator's close cascades, so both of its rows carry the mark; the
     // project's rank is its strongest row either way.
-    const asleep = railGroups(home, LEAD, () => true).find((group) => group.heading === 'asleep')
-      ?.projects[0];
-    expect(asleep?.name, "a closed lead's project stayed out of asleep").toBe('proj');
+    const asleep = railGroups(home, ORCHESTRATOR, () => true).find(
+      (group) => group.heading === 'asleep',
+    )?.projects[0];
+    expect(asleep?.name, "a closed orchestrator's project stayed out of asleep").toBe('proj');
 
-    // A closing seat writes on no line: a worker closed while its ask was up
+    // A closing seat writes on no line: a thread closed while its ask was up
     // does not keep the project's line alive under the asleep block.
-    const held: AgentRow = { ...worker, pending: 'question' };
+    const held: AgentRow = { ...thread, pending: 'question' };
     const closed = block(
-      railGroups(withHome({ agents: [leadRow, held] }), LEAD, (slot) => slot.label === 'w1'),
+      railGroups(
+        withHome({ agents: [orchestrator, held] }),
+        ORCHESTRATOR,
+        (slot) => slot.label === 'w1',
+      ),
     );
     expect(closed?.why, 'a closed seat still wrote on the project line').toBeNull();
   });
@@ -415,17 +432,19 @@ describe('the rail', () => {
    */
   it('carries the signal a folded heading hides, and nothing when it is quiet', () => {
     const sleeping: AgentRow = {
-      ...lead(),
+      ...orchestratorRow(),
       lifecycle: 'Sleeping',
       pending: null,
       reason: null,
     };
     const home = withHome({ agents: [sleeping] });
 
-    const quiet = railGroups(home, LEAD).find((group) => group.heading === 'asleep');
+    const quiet = railGroups(home, ORCHESTRATOR).find((group) => group.heading === 'asleep');
     expect(quiet?.mark, 'a quietly asleep fold drew a mark').toBeNull();
 
-    const settling = railGroups(home, LEAD, () => true).find((group) => group.heading === 'asleep');
+    const settling = railGroups(home, ORCHESTRATOR, () => true).find(
+      (group) => group.heading === 'asleep',
+    );
     expect(settling?.mark, 'a settling seat inside the fold drew no mark').toBe('off settling');
   });
 
@@ -434,12 +453,12 @@ describe('the rail', () => {
    * client replaced drew its triangle from the prompt queue itself rather than
    * from a lifecycle it had to trust, and the rail read its mark from the
    * lifecycle alone - so a seat whose question was up while the CLI still
-   * called it idle drew no glyph, and the reader could not tell which worker
+   * called it idle drew no glyph, and the reader could not tell which thread
    * was asking (#1885).
    */
   it('wears the ask mark on the seat that holds the question', () => {
     const mark = (asking: AgentRow): string | null => {
-      const row = railGroups(withHome({ agents: [asking] }), LEAD).flatMap(
+      const row = railGroups(withHome({ agents: [asking] }), ORCHESTRATOR).flatMap(
         (group) => group.projects,
       )[0]?.row;
       return row === undefined ? null : railMark(row.state);
@@ -455,7 +474,7 @@ describe('the rail', () => {
       for (const pending of ['question', 'permission'] as const) {
         for (const has_background_work of [false, true]) {
           expect(
-            mark({ ...lead(), lifecycle, pending, has_background_work }),
+            mark({ ...orchestratorRow(), lifecycle, pending, has_background_work }),
             `holding a ${pending} on a ${lifecycle} seat (background ${String(has_background_work)}) drew no glyph`,
           ).toBe('needs');
         }
@@ -467,7 +486,7 @@ describe('the rail', () => {
     // included.
     expect(
       mark({
-        ...lead(),
+        ...orchestratorRow(),
         lifecycle: 'Running',
         pending: 'question',
         failed_turn: { secs_since_epoch: 1_800_000_000, nanos_since_epoch: 0 },
@@ -484,17 +503,17 @@ describe('the rail', () => {
    */
   it('names a failed turn on the row and marks it for the header', () => {
     const at = { secs_since_epoch: 1_800_000_000, nanos_since_epoch: 0 };
-    const failed: AgentRow = { ...lead(), pending: null, failed_turn: at };
+    const failed: AgentRow = { ...orchestratorRow(), pending: null, failed_turn: at };
     const home = withHome({ agents: [failed] });
 
-    const block = railGroups(home, LEAD)[0]?.projects[0];
+    const block = railGroups(home, ORCHESTRATOR)[0]?.projects[0];
     if (block === undefined) throw new Error('the rail drew no block for the failed seat');
     expect(failedLine(block.row), 'the row names the failure').toBe('a turn failed');
     expect(block.why, 'and the line draws under the row').toEqual({
       line: 'a turn failed',
       bad: true,
     });
-    expect(seatState(home, LEAD).mark, 'the header draws the failure mark').toBe('failed');
+    expect(seatState(home, ORCHESTRATOR).mark, 'the header draws the failure mark').toBe('failed');
   });
 
   /**
@@ -504,7 +523,7 @@ describe('the rail', () => {
    */
   it('names a restarting seat and its attempt on the row', () => {
     const restarting: AgentRow = {
-      ...lead(),
+      ...orchestratorRow(),
       lifecycle: 'Restarting',
       heal_attempt: 1,
       heal_attempts: 3,
@@ -512,7 +531,7 @@ describe('the rail', () => {
     };
     const home = withHome({ agents: [restarting] });
 
-    const groups = railGroups(home, LEAD);
+    const groups = railGroups(home, ORCHESTRATOR);
     const working = groups.find((group) => group.heading === 'working');
     const block = working?.projects[0];
     if (block === undefined) throw new Error('the rail drew no working block for the seat');
@@ -531,7 +550,7 @@ describe('the rail', () => {
    */
   it('names the restart over the standing death on the row', () => {
     const restarting: AgentRow = {
-      ...lead(),
+      ...orchestratorRow(),
       lifecycle: 'Restarting',
       died: true,
       heal_attempt: 2,
@@ -540,7 +559,7 @@ describe('the rail', () => {
     };
     const home = withHome({ agents: [restarting] });
 
-    const groups = railGroups(home, LEAD);
+    const groups = railGroups(home, ORCHESTRATOR);
     const block = groups.find((group) => group.heading === 'working')?.projects[0];
     if (block === undefined) throw new Error('the rail drew no working block for the seat');
     expect(block.row.state, 'the heal outranks the death').toEqual({
@@ -565,44 +584,52 @@ describe('the rail', () => {
   });
 
   /**
-   * **A failure line is the failing seat's own.** A worker's spawn diagnostic
-   * searched onto the project's line put it under the lead's row, reading as
-   * the lead having failed while the worker's own row said nothing.
+   * **A failure line is the failing seat's own.** A thread's spawn diagnostic
+   * searched onto the project's line put it under the orchestrator's row, reading as
+   * the orchestrator having failed while the thread's own row said nothing.
    */
-  it("keeps a worker's failure off the project's line", () => {
-    const leadRow: AgentRow = { ...lead(), lifecycle: 'Running', pending: null, reason: null };
+  it("keeps a thread's failure off the project's line", () => {
+    const orchestrator: AgentRow = {
+      ...orchestratorRow(),
+      lifecycle: 'Running',
+      pending: null,
+      reason: null,
+    };
     const failed: AgentRow = {
-      ...leadRow,
-      slot: { ...leadRow.slot, label: 'client-dev' },
+      ...orchestrator,
+      slot: { ...orchestrator.slot, label: 'client-dev' },
       label: 'client-dev',
       lifecycle: 'Failed',
       reason: 'transport closed before initialize',
     };
-    const needs = railGroups(withHome({ agents: [leadRow, failed] }), LEAD).find(
+    const needs = railGroups(withHome({ agents: [orchestrator, failed] }), ORCHESTRATOR).find(
       (group) => group.heading === 'needs you',
     );
 
-    expect(needs?.projects[0]?.why, "a worker's failure rode the project's line").toBeNull();
+    expect(needs?.projects[0]?.why, "a thread's failure rode the project's line").toBeNull();
   });
 
   /**
-   * The lead's own failure IS the project's: a dead lead is what the project's
+   * The orchestrator's own failure IS the project's: a dead orchestrator is what the project's
    * line is for, and a failure the core left no text for still says something.
    */
-  it("draws the lead's own failure on the project's line", () => {
+  it("draws the orchestrator's own failure on the project's line", () => {
     const failed: AgentRow = {
-      ...lead(),
+      ...orchestratorRow(),
       lifecycle: 'Failed',
       pending: null,
       reason: 'the subprocess exited',
     };
     const why = (home: HomeWire): RailProject['why'] | undefined =>
-      railGroups(home, LEAD).find((group) => group.heading === 'needs you')?.projects[0]?.why;
+      railGroups(home, ORCHESTRATOR).find((group) => group.heading === 'needs you')?.projects[0]
+        ?.why;
 
-    expect(why(withHome({ agents: [failed] })), "the lead's failure lost its text").toEqual({
-      line: 'the subprocess exited',
-      bad: true,
-    });
+    expect(why(withHome({ agents: [failed] })), "the orchestrator's failure lost its text").toEqual(
+      {
+        line: 'the subprocess exited',
+        bad: true,
+      },
+    );
     expect(
       why(withHome({ agents: [{ ...failed, reason: null }] })),
       'a failure with no recorded text claimed nothing',
@@ -620,18 +647,25 @@ describe('the rail', () => {
    * sign of where they are.
    */
   it('says whether the seat the page is showing is one of the rows behind it', () => {
-    const sleeping: AgentRow = { ...lead(), lifecycle: 'Sleeping', pending: null, reason: null };
+    const sleeping: AgentRow = {
+      ...orchestratorRow(),
+      lifecycle: 'Sleeping',
+      pending: null,
+      reason: null,
+    };
     const home = withHome({ agents: [sleeping] });
     const asleep = (home: HomeWire, slot: SessionSlot): RailGroup | undefined =>
       railGroups(home, slot).find((group) => group.heading === 'asleep');
 
-    expect(asleep(home, LEAD)?.holds, 'the fold closed over the seat being shown').toBe(true);
+    expect(asleep(home, ORCHESTRATOR)?.holds, 'the fold closed over the seat being shown').toBe(
+      true,
+    );
     expect(
-      asleep(home, { ...LEAD, project: 'elsewhere' })?.holds,
+      asleep(home, { ...ORCHESTRATOR, project: 'elsewhere' })?.holds,
       'a group claimed to hold a seat it does not carry',
     ).toBe(false);
     expect(
-      railGroups(homeWire, LEAD).find((group) => group.heading === 'needs you')?.holds,
+      railGroups(homeWire, ORCHESTRATOR).find((group) => group.heading === 'needs you')?.holds,
       'a group the page is showing claimed nothing',
     ).toBe(true);
   });
@@ -641,76 +675,98 @@ describe('the rail', () => {
    * section with no count reads as an empty one.
    */
   it('counts the rows the asleep heading hides', () => {
-    const sleeping: AgentRow = { ...lead(), lifecycle: 'Sleeping', pending: null, reason: null };
-    const worker: AgentRow = { ...sleeping, slot: { ...sleeping.slot, label: 'w1' }, label: 'w1' };
+    const sleeping: AgentRow = {
+      ...orchestratorRow(),
+      lifecycle: 'Sleeping',
+      pending: null,
+      reason: null,
+    };
+    const thread: AgentRow = { ...sleeping, slot: { ...sleeping.slot, label: 'w1' }, label: 'w1' };
     const home = withHome({
-      agents: [{ ...sleeping, slot: { ...sleeping.slot, label: 'lead' } }, worker],
+      agents: [{ ...sleeping, slot: { ...sleeping.slot, label: 'orchestrator' } }, thread],
     });
-    const asleep = railGroups(home, LEAD).find((group) => group.heading === 'asleep');
+    const asleep = railGroups(home, ORCHESTRATOR).find((group) => group.heading === 'asleep');
 
     expect(asleep?.hidden, 'the asleep heading hides nothing it does not count').toBe(2);
     expect(
-      railGroups(homeWire, LEAD).find((group) => group.heading === 'needs you')?.hidden,
+      railGroups(homeWire, ORCHESTRATOR).find((group) => group.heading === 'needs you')?.hidden,
       'a group that does not fold claimed a count',
     ).toBeNull();
   });
 
   /**
-   * A project's sleeping workers fold behind one row of their own: a reader
+   * A project's sleeping threads fold behind one row of their own: a reader
    * working in a live project is not working in them.
    */
-  it("folds a project's sleeping workers behind one row, keeping the awake ones", () => {
-    const leadRow: AgentRow = { ...lead(), lifecycle: 'Running', pending: null, reason: null };
-    const worker = (label: string, lifecycle: AgentRow['lifecycle']): AgentRow => ({
-      ...leadRow,
-      slot: { ...leadRow.slot, label },
+  it("folds a project's sleeping threads behind one row, keeping the awake ones", () => {
+    const orchestrator: AgentRow = {
+      ...orchestratorRow(),
+      lifecycle: 'Running',
+      pending: null,
+      reason: null,
+    };
+    const thread = (label: string, lifecycle: AgentRow['lifecycle']): AgentRow => ({
+      ...orchestrator,
+      slot: { ...orchestrator.slot, label },
       label,
       lifecycle,
     });
     const home = withHome({
       agents: [
-        leadRow,
-        worker('w1', 'Running'),
-        worker('w2', 'Sleeping'),
-        worker('w3', 'LoggedOut'),
+        orchestrator,
+        thread('w1', 'Running'),
+        thread('w2', 'Sleeping'),
+        thread('w3', 'LoggedOut'),
       ],
     });
-    const project = railGroups(home, LEAD).find((group) => group.heading === 'working')
+    const project = railGroups(home, ORCHESTRATOR).find((group) => group.heading === 'working')
       ?.projects[0];
 
     expect(
-      project?.workers.map((row) => row.slot.label),
-      'an awake worker was folded away',
+      project?.threads.map((row) => row.slot.label),
+      'an awake thread was folded away',
     ).toEqual(['w1']);
     expect(
       project?.sleeping.map((row) => row.slot.label),
-      'the sleeping workers were not folded, in the order the roster lists them',
+      'the sleeping threads were not folded, in the order the roster lists them',
     ).toEqual(['w2', 'w3']);
-    expect(project?.shown, 'folding its workers moved the project out of working').toBe('lead');
+    expect(project?.shown, 'folding its threads moved the project out of working').toBe(
+      'orchestrator',
+    );
   });
 
   /**
    * The mark is on the ROW the page is showing, not on the project around it:
-   * a project box lit its workers with it, so four rows looked selected and
+   * a project box lit its threads with it, so four rows looked selected and
    * none of them said which one was open.
    */
   it('marks the row of the seat being shown, not the project around it', () => {
-    const leadRow: AgentRow = { ...lead(), lifecycle: 'Running', pending: null, reason: null };
-    const worker: AgentRow = {
-      ...leadRow,
-      slot: { ...leadRow.slot, label: 'w1' },
+    const orchestrator: AgentRow = {
+      ...orchestratorRow(),
+      lifecycle: 'Running',
+      pending: null,
+      reason: null,
+    };
+    const thread: AgentRow = {
+      ...orchestrator,
+      slot: { ...orchestrator.slot, label: 'w1' },
       label: 'w1',
     };
-    const home = withHome({ agents: [leadRow, worker] });
+    const home = withHome({ agents: [orchestrator, thread] });
     const project = (slot: SessionSlot): RailProject | undefined =>
       railGroups(home, slot)
         .flatMap((group) => group.projects)
         .find((entry) => entry.name === 'proj');
 
-    expect(project(LEAD)?.shown, 'the lead seat was not the row marked').toBe('lead');
-    expect(project({ ...LEAD, label: 'w1' })?.shown, 'the shown worker was not marked').toBe('w1');
+    expect(project(ORCHESTRATOR)?.shown, 'the orchestrator seat was not the row marked').toBe(
+      'orchestrator',
+    );
     expect(
-      project({ org: 'TestOrg', project: 'elsewhere', label: 'lead' })?.shown,
+      project({ ...ORCHESTRATOR, label: 'w1' })?.shown,
+      'the shown thread was not marked',
+    ).toBe('w1');
+    expect(
+      project({ org: 'TestOrg', project: 'elsewhere', label: 'orchestrator' })?.shown,
       'a project the page is not showing marked a row',
     ).toBeNull();
   });
@@ -747,11 +803,13 @@ describe('the rail', () => {
   it('carries a death on a seat that counts live, with the reason as its line', () => {
     const why = 'the claude subprocess closed its output stream';
     const recovered = withHome({
-      agents: [{ ...lead(), lifecycle: 'Running', pending: null, died: true, reason: why }],
+      agents: [
+        { ...orchestratorRow(), lifecycle: 'Running', pending: null, died: true, reason: why },
+      ],
     });
 
     expect(fleetCount(recovered), 'a recovered seat was not counted live').toBe('1 live / 1');
-    const block = railGroups(recovered, LEAD)[0]?.projects[0];
+    const block = railGroups(recovered, ORCHESTRATOR)[0]?.projects[0];
     if (block === undefined) throw new Error('the rail drew no block for the recovered seat');
     expect(failedLine(block.row), 'the death did not draw its reason').toBe(why);
   });
@@ -762,12 +820,14 @@ describe('the rail', () => {
   });
 
   /**
-   * A failed lead is not up: the roster names a crashed seat's row until a
+   * A failed orchestrator is not up: the roster names a crashed seat's row until a
    * reader is shown it, so counting the name alone would call a project
    * live while its agent is down.
    */
-  it('does not count a failed lead as live', () => {
-    const crashed = withHome({ agents: [{ ...lead(), lifecycle: 'Failed', pending: null }] });
+  it('does not count a failed orchestrator as live', () => {
+    const crashed = withHome({
+      agents: [{ ...orchestratorRow(), lifecycle: 'Failed', pending: null }],
+    });
 
     expect(fleetCount(crashed), 'a project with no agent up counted as live').toBe('0 live / 1');
   });
@@ -781,15 +841,15 @@ describe('the seat', () => {
     expect(state.name).toBe('nobody');
   });
 
-  it('names a lead for its project and a worker for its label', () => {
-    expect(seatState(homeWire, LEAD).name).toBe('proj');
-    expect(seatState(homeWire, { ...LEAD, label: 'w1' }).name).toBe('w1');
+  it('names an orchestrator for its project and a thread for its label', () => {
+    expect(seatState(homeWire, ORCHESTRATOR).name).toBe('proj');
+    expect(seatState(homeWire, { ...ORCHESTRATOR, label: 'w1' }).name).toBe('w1');
   });
 });
 
 /**
  * The seat's tree is looked up on the home by its WHOLE slot, not its label:
- * two projects may carry a worker of the same name, and a label-only lookup
+ * two projects may carry a thread of the same name, and a label-only lookup
  * would hand one seat the other's tree.
  */
 describe("the seat's own tree", () => {
@@ -798,7 +858,7 @@ describe("the seat's own tree", () => {
       ...homeWire,
       agents: [
         {
-          ...lead(),
+          ...orchestratorRow(),
           slot: { org: 'TestOrg', project: 'proj', label: 'hand' },
           label: 'hand',
           tree: '~/Projects/nazar',
@@ -861,7 +921,7 @@ describe('the tree the strip draws', () => {
           work: { branch: 'web-home-layout', changed: 2, gate: 'in_repo' },
         },
       ),
-      LEAD,
+      ORCHESTRATOR,
     );
 
     expect(strip?.label, 'where the branch runs, how far, on which PR, and that it is dirty').toBe(
@@ -890,7 +950,7 @@ describe('the tree the strip draws', () => {
           closes: [{ number: 1200, url: 'https://example.test/issues/1200' }],
         },
       ),
-      LEAD,
+      ORCHESTRATOR,
     );
 
     expect(strip?.pr).toEqual({
@@ -911,7 +971,7 @@ describe('the tree the strip draws', () => {
   it('draws the reason a tree could not be read', () => {
     const strip = gitStrip(
       withGit({}, { work: { branch: null, changed: null, gate: 'gone' }, pr: null, closes: [] }),
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(strip?.label, 'the toggle says there is no branch, not why').toBe('no branch');
     expect(strip?.gate).toBe('its working directory is not there');
@@ -926,7 +986,7 @@ describe('the tree the strip draws', () => {
   it('hides itself on the default branch, and draws once the tree is dirty', () => {
     const clean = gitStrip(
       withGit({}, { work: { branch: 'main', changed: 0, gate: 'in_repo' }, pr: null, closes: [] }),
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(clean, 'a clean default branch drew a row').toBeNull();
 
@@ -937,7 +997,7 @@ describe('the tree the strip draws', () => {
         { defaultBranch: 'origin/main' },
         { work: { branch: 'main', changed: 0, gate: 'in_repo' }, pr: null, closes: [] },
       ),
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(clone, 'a clone on main with a clean tree drew a row').toBeNull();
 
@@ -952,7 +1012,7 @@ describe('the tree the strip draws', () => {
           closes: [],
         },
       ),
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(withPr, 'a default branch holding a PR drew no row').not.toBeNull();
 
@@ -968,7 +1028,7 @@ describe('the tree the strip draws', () => {
         },
         { work: { branch: 'main', changed: 1, gate: 'in_repo' }, pr: null, closes: [] },
       ),
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(dirty, 'a dirty default branch went unstated').not.toBeNull();
     expect(dirty?.uncommitted?.files).toHaveLength(1);
@@ -982,20 +1042,20 @@ describe('the tree the strip draws', () => {
         pr: null,
         closes: [],
       },
-      { ...LEAD, label: 'session-design' },
+      { ...ORCHESTRATOR, label: 'session-design' },
     );
     expect(worktree?.head).toBe('worktree \u{b7} session-design');
 
-    const worker = gitStrip(
+    const thread = gitStrip(
       withGit(
         {},
         { work: { branch: 'feat/x', changed: 0, gate: 'in_repo' }, pr: null, closes: [] },
       ),
-      { ...LEAD, label: 'builder' },
+      { ...ORCHESTRATOR, label: 'builder' },
     );
-    expect(worker?.head, "a worker's own path is still the worker's").toBe("a worker's tree");
+    expect(thread?.head, "a thread's own path is still the thread's").toBe("a thread's tree");
 
-    // A worker a lead pointed at a tree of its own carries that tree's
+    // A thread an orchestrator pointed at a tree of its own carries that tree's
     // name - the server shortens it the way a project's `display_path` is
     // spelled - so it reads as that tree beside its project's siblings.
     const moved = gitStrip(
@@ -1007,10 +1067,10 @@ describe('the tree the strip draws', () => {
           closes: [],
         },
       ),
-      { ...LEAD, label: 'nazar-hand' },
+      { ...ORCHESTRATOR, label: 'nazar-hand' },
       '~/Projects/nazar',
     );
-    expect(moved?.head, "a worker's own tree is named, not described").toBe('~/Projects/nazar');
+    expect(moved?.head, "a thread's own tree is named, not described").toBe('~/Projects/nazar');
   });
 
   it('reads a commit count of one in the singular', () => {
@@ -1019,7 +1079,7 @@ describe('the tree the strip draws', () => {
         { ahead: { count: 1, commits: [], stats: null } },
         { work: { branch: 'feat/x', changed: 1, gate: 'in_repo' }, pr: null, closes: [] },
       ),
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(strip?.label, 'one commit reads as one').toBe('feat/x \u{b7} 1 commit \u{b7} dirty');
   });
@@ -1085,18 +1145,18 @@ describe('the tasks the strip draws', () => {
       },
     ];
 
-    // A lead draws its campaign board: top-level rows only, so the child of
+    // An orchestrator draws its campaign board: top-level rows only, so the child of
     // one is not among them.
-    const board = taskRows(tasks, LEAD);
+    const board = taskRows(tasks, ORCHESTRATOR);
     expect(
       board.map((row) => row.id),
-      'the lead drew a row that is not top-level',
+      'the orchestrator drew a row that is not top-level',
     ).toEqual(['top']);
-    // A worker draws only what it owns.
+    // A thread draws only what it owns.
     const own = taskRows(tasks, { org: 'TestOrg', project: 'proj', label: 'builder' });
     expect(
       own.map((row) => row.id),
-      'a worker drew a row that is not its own',
+      'a thread drew a row that is not its own',
     ).toEqual(['mine']);
   });
 
@@ -1130,7 +1190,7 @@ describe('the tasks the strip draws', () => {
           active_form: 'Going still',
           detail: null,
           status: 'in_progress',
-          owner: LEAD,
+          owner: ORCHESTRATOR,
           parent: null,
           waiting_on: null,
           estimate: { words: '2h', secs: 7200 },
@@ -1152,7 +1212,7 @@ describe('the tasks the strip draws', () => {
           updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
         },
       ],
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(rows[0]?.subject).toBe('still going');
     expect(rows[0]?.display, 'a running row leads with its active form').toBe('Going still');
@@ -1161,7 +1221,7 @@ describe('the tasks the strip draws', () => {
       'in_progress',
     );
     expect(rows[0]?.id, 'the row is keyed by the task its own id').toBe('t2');
-    expect(rows[0]?.owner, 'the owner rides its own cell').toBe('lead');
+    expect(rows[0]?.owner, 'the owner rides its own cell').toBe('orchestrator');
     expect(rows[0]?.meta).toBe('in progress \u{b7} PR 1204 \u{b7} 2h');
     expect(rows[1]?.status).toBe('completed');
   });
@@ -1197,7 +1257,7 @@ describe('the tasks the strip draws', () => {
         { ...base, id: 'queued', subject: 'queued', status: 'pending' as const },
         { ...base, id: 'held', subject: 'held', status: 'waiting' as const },
       ],
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(
       rows.map((row) => row.status),
@@ -1305,18 +1365,18 @@ describe("the palette's rows", () => {
    * in another org must not wear the chip, or Enter lands in the wrong org's
    * seat.
    */
-  it('marks the lead by its org and project both', () => {
+  it('marks the orchestrator by its org and project both', () => {
     const wire = withHome({
       agents: [
-        agent('lead', { slot: { org: 'Other', project: 'proj', label: 'lead' } }),
-        agent('lead'),
+        agent('orchestrator', { slot: { org: 'Other', project: 'proj', label: 'orchestrator' } }),
+        agent('orchestrator'),
       ],
     });
-    const leads = paletteRows(wire, LEAD)
+    const orchestratorRows = paletteRows(wire, ORCHESTRATOR)
       .flatMap((section) => section.rows)
-      .filter((row) => row.lead === true);
-    expect(leads, 'two orgs sharing a project name both wore the chip').toHaveLength(1);
-    expect(leads[0]?.id, 'the wrong org wore it').toBe('TestOrg/proj/lead');
+      .filter((row) => row.orchestrator === true);
+    expect(orchestratorRows, 'two orgs sharing a project name both wore the chip').toHaveLength(1);
+    expect(orchestratorRows[0]?.id, 'the wrong org wore it').toBe('TestOrg/proj/orchestrator');
   });
 
   /// **A decision wait keeps its seat where its own state puts it**, as the
@@ -1333,7 +1393,7 @@ describe("the palette's rows", () => {
       fleet: [
         {
           project: 'proj',
-          live_workers: 3,
+          live_threads: 3,
           slots: 3,
           queue: 0,
           waiting_on_user: 1,
@@ -1351,7 +1411,7 @@ describe("the palette's rows", () => {
         },
       ],
     });
-    const sections = paletteRows(wire, LEAD);
+    const sections = paletteRows(wire, ORCHESTRATOR);
     expect(
       sections[0]?.rows.map((row) => row.label),
       'the pending ask is the one that needs a person',
@@ -1370,7 +1430,8 @@ describe("the palette's rows", () => {
   /**
    * **The fleet grouped its own way**: the seats that want a person, the ones
    * working, the ones asleep - then forge's commands, then the doings. The
-   * current project's lead wears `lead`, which is where the cursor starts, so
+   * current project's orchestrator wears `orchestrator`, which is where the
+   * cursor starts, so
    * Cmd+K then Enter lands on it.
    */
   it('groups needs-you, working, asleep, commands and doings, in order', () => {
@@ -1381,10 +1442,10 @@ describe("the palette's rows", () => {
         agent('waiter', { lifecycle: 'Attention', pending: 'permission' }),
         agent('runner', { lifecycle: 'Running' }),
         agent('dozer', { lifecycle: 'Sleeping' }),
-        agent('lead'),
+        agent('orchestrator'),
       ],
     });
-    const sections = paletteRows(wire, LEAD);
+    const sections = paletteRows(wire, ORCHESTRATOR);
     expect(sections.map((section) => section.title)).toEqual([
       'needs you',
       'working',
@@ -1394,11 +1455,13 @@ describe("the palette's rows", () => {
     ]);
     expect(sections[0]?.rows.map((row) => row.label)).toEqual(['waiter']);
     expect(sections[0]?.rows[0]?.mark, 'a needing seat wears the needs mark').toBe('needs');
-    expect(sections[1]?.rows.map((row) => row.label)).toEqual(['runner', 'lead']);
+    expect(sections[1]?.rows.map((row) => row.label)).toEqual(['runner', 'orchestrator']);
     expect(sections[2]?.rows.map((row) => row.label)).toEqual(['dozer']);
-    const leadRow = sections[1]?.rows.find((row) => row.label === 'lead');
-    expect(leadRow?.lead, 'the lead is the row the cursor starts on').toBe(true);
-    expect(leadRow?.href).toBe('/session/TestOrg/proj/lead');
+    const orchestratorRow = sections[1]?.rows.find((row) => row.label === 'orchestrator');
+    expect(orchestratorRow?.orchestrator, 'the orchestrator is the row the cursor starts on').toBe(
+      true,
+    );
+    expect(orchestratorRow?.href).toBe('/session/TestOrg/proj/orchestrator');
     // The command rows are the composer's own table, whole: a command the
     // box offers cannot be missing here, and nothing extra rides along.
     const commands = sections[3]?.rows ?? [];
@@ -1433,7 +1496,7 @@ describe("the palette's rows", () => {
   /** A logged-out seat reads asleep, the same way a sleeping one does. */
   it('reads a logged-out seat as asleep', () => {
     const wire = withHome({ agents: [agent('gone', { lifecycle: 'LoggedOut' })] });
-    const row = paletteRows(wire, LEAD)[0]?.rows[0];
+    const row = paletteRows(wire, ORCHESTRATOR)[0]?.rows[0];
     expect(row?.detail, 'a logged-out seat did not read asleep').toContain('asleep');
   });
 });
@@ -1594,20 +1657,20 @@ describe('the rail footer', () => {
    * `skewed` flag is that difference, stated once.
    */
   it('states the server and client protocol pair, and marks a mismatch', () => {
-    const agreed = railFooter(homeWire, LEAD, PROTOCOL_VERSION);
+    const agreed = railFooter(homeWire, ORCHESTRATOR, PROTOCOL_VERSION);
     expect(agreed.versions).toMatchObject({
       serverProtocol: PROTOCOL_VERSION,
       clientProtocol: PROTOCOL_VERSION,
       skewed: false,
     });
 
-    const oneBack = railFooter(homeWire, LEAD, PROTOCOL_VERSION - 1);
+    const oneBack = railFooter(homeWire, ORCHESTRATOR, PROTOCOL_VERSION - 1);
     expect(oneBack.versions.serverProtocol, 'the server did not state its own').toBe(
       PROTOCOL_VERSION - 1,
     );
     expect(oneBack.versions.skewed, 'a mismatch read as agreement').toBe(true);
 
-    const early = railFooter(homeWire, LEAD);
+    const early = railFooter(homeWire, ORCHESTRATOR);
     expect(early.versions.serverProtocol, 'no greeting yet claimed a protocol').toBeNull();
     expect(early.versions.skewed).toBe(false);
   });
@@ -1619,7 +1682,7 @@ describe('the rail footer', () => {
         spend: { daily: 1.5, weekly: 10, monthly: 42, limit: 50 },
         balance: 12.25,
       }),
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(footer.figures).toEqual([
       { label: 'day', value: '$1.50', dim: false },
@@ -1637,7 +1700,7 @@ describe('the rail footer', () => {
    * `$0.00` is a reading, and forge has none.
    */
   it('keeps the five rows a snapshot has not filled, rather than dropping any', () => {
-    const cold = railFooter(withPool({ source: 'OpenRouterKey' }), LEAD);
+    const cold = railFooter(withPool({ source: 'OpenRouterKey' }), ORCHESTRATOR);
     expect(cold.figures.map((figure) => figure.label)).toEqual([
       'day',
       'week',
@@ -1655,7 +1718,7 @@ describe('the rail footer', () => {
 
     const probed = railFooter(
       withPool({ source: 'OpenRouterKey', spend: { daily: 1, weekly: 2, monthly: 3 } }),
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(probed.figures.at(-1), 'an uncapped key claimed a cap').toEqual({
       label: 'cap',
@@ -1671,14 +1734,14 @@ describe('the rail footer', () => {
         five_hour: { utilization: 68, reset_description: '1h 48m' },
         seven_day: { utilization: 24, reset_description: '2d 6h' },
       }),
-      LEAD,
+      ORCHESTRATOR,
     );
     expect(footer.figures, 'a window-billed account drew money figures').toEqual([]);
     expect(footer.windows.map((window) => window.label)).toEqual(['5h', '7d']);
   });
 
   it('names the versions, and the newer CLI only when npm has one', () => {
-    const footer = railFooter(withPool(null), LEAD);
+    const footer = railFooter(withPool(null), ORCHESTRATOR);
     expect(footer.versions.serverForge).toBe(homeWire.forge_version_short);
     expect(footer.versions.clientProtocol, 'the protocol this app speaks').toBe(PROTOCOL_VERSION);
     expect(footer.versions.claude).toBe('1.0.0');
@@ -1686,7 +1749,7 @@ describe('the rail footer', () => {
 
     const level = withHome({ cli_version: { installed: '1.1.0', latest: '1.1.0' } });
     expect(
-      railFooter(level, LEAD).versions.update,
+      railFooter(level, ORCHESTRATOR).versions.update,
       'an equal version claimed an update',
     ).toBeNull();
   });
@@ -1694,7 +1757,7 @@ describe('the rail footer', () => {
   /** The account reads by its name, with the pool's own word for its health on
    * the dot beside it and nothing else: the chip's billing word is gone. */
   it('names the account and carries no billing word', () => {
-    const footer = railFooter(withPool(null), LEAD);
+    const footer = railFooter(withPool(null), ORCHESTRATOR);
     expect(footer.account).toEqual({ name: 'Acct', tone: 'ok', state: null });
   });
 
@@ -1713,7 +1776,7 @@ describe('the rail footer', () => {
         },
         true,
       ),
-      LEAD,
+      ORCHESTRATOR,
       null,
       FOOTER_NOW,
     );
@@ -1724,7 +1787,7 @@ describe('the rail footer', () => {
    *  declares, and states the usage it has no reading for rather than a
    *  window shape it has no billing kind to choose. */
   it('names the declared account and states the usage unreported without a chip', () => {
-    const footer = railFooter(homeWire, LEAD);
+    const footer = railFooter(homeWire, ORCHESTRATOR);
     expect(footer.account, 'a project chipping no account drew no account').toEqual({
       name: 'Acct',
       tone: 'wait',
@@ -1735,7 +1798,10 @@ describe('the rail footer', () => {
   });
 
   it('keeps a window the snapshot reports and places the one it does not', () => {
-    const footer = railFooter(withPool({ source: 'Oauth', five_hour: { utilization: 68 } }), LEAD);
+    const footer = railFooter(
+      withPool({ source: 'Oauth', five_hour: { utilization: 68 } }),
+      ORCHESTRATOR,
+    );
     expect(footer.windows.map((window) => [window.label, window.text, window.dim])).toEqual([
       ['5h', '68%', false],
       ['7d', '-', true],
@@ -1759,7 +1825,7 @@ describe('the rail footer', () => {
         },
         true,
       ),
-      LEAD,
+      ORCHESTRATOR,
       null,
       FOOTER_NOW,
     );
@@ -1785,7 +1851,7 @@ describe('the rail footer', () => {
         source: 'Oauth',
         five_hour: { utilization: 80, status: 'rejected' },
       }),
-      LEAD,
+      ORCHESTRATOR,
       null,
       FOOTER_NOW,
     );
@@ -1794,7 +1860,10 @@ describe('the rail footer', () => {
 
   /** A window with no reading keeps its dash and claims no mark. */
   it('marks nothing on a window nobody has reported', () => {
-    const footer = railFooter(withPool({ source: 'Oauth', five_hour: { utilization: 68 } }), LEAD);
+    const footer = railFooter(
+      withPool({ source: 'Oauth', five_hour: { utilization: 68 } }),
+      ORCHESTRATOR,
+    );
     expect(footer.windows.map((window) => window.atLimit)).toEqual([false, false]);
   });
 
@@ -1808,7 +1877,7 @@ describe('the rail footer', () => {
         source: 'Oauth',
         five_hour: { utilization: 100, resets_at: localInstant(7, 0) },
       }),
-      LEAD,
+      ORCHESTRATOR,
       null,
       FOOTER_NOW,
     );
@@ -1826,7 +1895,7 @@ describe('the rail footer', () => {
         source: 'Oauth',
         five_hour: { utilization: 80, status: 'rejected', resets_at: localInstant(7, 0) },
       }),
-      LEAD,
+      ORCHESTRATOR,
       null,
       FOOTER_NOW,
     );
@@ -1840,7 +1909,7 @@ describe('the rail footer', () => {
   it('marks no cap that states no reset', () => {
     const footer = railFooter(
       withAccount('normal', { source: 'Oauth', five_hour: { utilization: 100 } }),
-      LEAD,
+      ORCHESTRATOR,
       null,
       FOOTER_NOW,
     );
@@ -1850,13 +1919,13 @@ describe('the rail footer', () => {
 
 describe('the account chip', () => {
   it('draws nothing for a project that chips no account', () => {
-    expect(accountChip(homeWire, LEAD)).toBeNull();
-    expect(accountChip(homeWire, { ...LEAD, project: 'nowhere' })).toBeNull();
+    expect(accountChip(homeWire, ORCHESTRATOR)).toBeNull();
+    expect(accountChip(homeWire, { ...ORCHESTRATOR, project: 'nowhere' })).toBeNull();
   });
 
   it('reads the pool own words for the account the project would bind to', () => {
     const home = withProject({ chip: { account_name: 'Acct', state: 'normal' } });
-    const view = accountChip(home, LEAD);
+    const view = accountChip(home, ORCHESTRATOR);
     expect(view?.name).toBe('Acct');
     expect(view?.tone, 'a pool that has not settled does not read as ready').toBe('wait');
     expect(view?.windows, 'a pool with no snapshot behind it drew windows').toEqual([]);
@@ -1883,7 +1952,7 @@ describe('the account chip', () => {
         ],
       },
     };
-    expect(accountChip(over, LEAD)?.windows[0]).toEqual({
+    expect(accountChip(over, ORCHESTRATOR)?.windows[0]).toEqual({
       label: '5h',
       percent: 100,
       text: '101%',
@@ -1914,14 +1983,14 @@ describe('the account chip', () => {
         ],
       },
     };
-    expect(accountChip(billed, LEAD)?.spend).toEqual({
+    expect(accountChip(billed, ORCHESTRATOR)?.spend).toEqual({
       daily: '$1.50',
       weekly: '$10.00',
       monthly: '$42.00',
     });
-    expect(accountChip(billed, LEAD)?.balance).toBe('$12.25');
-    expect(accountChip(home, LEAD)?.spend, 'an absent spend drew as zeroes').toBeNull();
-    expect(accountChip(home, LEAD)?.balance).toBeNull();
+    expect(accountChip(billed, ORCHESTRATOR)?.balance).toBe('$12.25');
+    expect(accountChip(home, ORCHESTRATOR)?.spend, 'an absent spend drew as zeroes').toBeNull();
+    expect(accountChip(home, ORCHESTRATOR)?.balance).toBeNull();
   });
 });
 
@@ -2053,7 +2122,7 @@ describe('the review rows the strip draws', () => {
       expect(
         reviewRows(held) === null,
         `${what}: the review row must hide exactly when the git row does`,
-      ).toBe(gitStrip(held, LEAD) === null);
+      ).toBe(gitStrip(held, ORCHESTRATOR) === null);
     }
   });
 
@@ -2220,7 +2289,7 @@ describe('the MCP rows the strip draws', () => {
     });
     const next = applyUpdate(held, {
       mcp_operation_error: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         error: { server_name: null, operation: 'status', message: 'no response from the CLI' },
       },
     });
@@ -2240,7 +2309,7 @@ describe('the MCP rows the strip draws', () => {
   it('draws a failed refresh even when no read ever landed', () => {
     const next = applyUpdate(record, {
       mcp_operation_error: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         error: { server_name: null, operation: 'status', message: 'no response from the CLI' },
       },
     });
@@ -2252,7 +2321,7 @@ describe('the MCP rows the strip draws', () => {
 });
 
 describe("a seat's own connector rows", () => {
-  const WORKER: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'builder' };
+  const THREAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'builder' };
 
   /** A home whose connectors are up, so a row's value carries no state
    *  suffix unless a case takes the stream down. */
@@ -2285,11 +2354,11 @@ describe("a seat's own connector rows", () => {
     }),
   });
 
-  it('reads the lead the no-owner subscriptions and nothing else', () => {
+  it('reads the orchestrator the no-owner subscriptions and nothing else', () => {
     const { home: wire, board } = home();
-    const rows = seatConnectorRows(wire, board, LEAD);
+    const rows = seatConnectorRows(wire, board, ORCHESTRATOR);
 
-    expect(rows, 'the lead owns one of each').toHaveLength(2);
+    expect(rows, 'the orchestrator owns one of each').toHaveLength(2);
     expect(rows[0], 'its gotify apps and floor, keyed by the subscription own id').toEqual({
       kind: 'gotify',
       id: 'g-1',
@@ -2304,11 +2373,11 @@ describe("a seat's own connector rows", () => {
     });
   });
 
-  it("reads a worker its own label and never the lead's", () => {
+  it("reads a thread its own label and never the orchestrator's", () => {
     const { home: wire, board } = home();
-    const rows = seatConnectorRows(wire, board, WORKER);
+    const rows = seatConnectorRows(wire, board, THREAD);
 
-    expect(rows, 'the worker owns one of each').toHaveLength(2);
+    expect(rows, 'the thread owns one of each').toHaveLength(2);
     expect(rows[0], 'its own gotify row: no app filter, any priority').toEqual({
       kind: 'gotify',
       id: 'g-2',
@@ -2343,7 +2412,7 @@ describe("a seat's own connector rows", () => {
       },
     });
 
-    const rows = seatConnectorRows(wire, board, LEAD);
+    const rows = seatConnectorRows(wire, board, ORCHESTRATOR);
 
     expect(rows, 'both subscriptions draw').toHaveLength(2);
     expect(new Set(rows.map((row) => row.id)).size, 'and their ids are distinct').toBe(2);
@@ -2371,7 +2440,7 @@ describe("a seat's own connector rows", () => {
       },
     ]);
 
-    const rows = seatConnectorRows(wire, board, LEAD);
+    const rows = seatConnectorRows(wire, board, ORCHESTRATOR);
 
     expect(rows, 'one row, from the seat project').toHaveLength(1);
     expect(rows[0]?.key, "another project's channel drew on this seat").toBe('forge');
@@ -2389,7 +2458,7 @@ describe("a seat's own connector rows", () => {
     });
     const board = boardOf({ connectors: { gotify: [], slack: [] } });
 
-    const rows = seatConnectorRows(failed, board, LEAD);
+    const rows = seatConnectorRows(failed, board, ORCHESTRATOR);
 
     expect(rows, 'the failure draws as a row of its own').toHaveLength(1);
     expect(rows[0], 'naming what failed').toEqual({
@@ -2409,7 +2478,7 @@ describe("a seat's own connector rows", () => {
       },
     });
 
-    const rows = seatConnectorRows(dm, board, LEAD);
+    const rows = seatConnectorRows(dm, board, ORCHESTRATOR);
 
     expect(rows[0]?.value, 'a bare-string arm must not draw an empty key').toBe(
       'direct messages \u{b7} every message',
@@ -2430,7 +2499,7 @@ describe("a seat's own connector rows", () => {
       },
     });
 
-    const rows = seatConnectorRows(down, board, LEAD);
+    const rows = seatConnectorRows(down, board, ORCHESTRATOR);
 
     expect(rows[0]?.value, 'a disconnected gotify stream reads on its row').toBe(
       'any priority \u{b7} offline',
@@ -2458,7 +2527,7 @@ describe("the project's schedule rows", () => {
   it('names a schedule by its description and states its countdown and kind', () => {
     const board = boardOf({ crons: [cron()] });
 
-    const rows = seatScheduleRows(board, LEAD, NOW);
+    const rows = seatScheduleRows(board, ORCHESTRATOR, NOW);
 
     expect(rows, 'one schedule').toHaveLength(1);
     expect(rows[0], 'the description leads, the countdown and kind follow').toEqual({
@@ -2480,7 +2549,7 @@ describe("the project's schedule rows", () => {
     delete bare.description;
     const board = boardOf({ crons: [bare] });
 
-    const rows = seatScheduleRows(board, LEAD, NOW);
+    const rows = seatScheduleRows(board, ORCHESTRATOR, NOW);
 
     expect(rows[0]?.key, 'the first line of the prompt, not all of it').toBe('audit the plugins');
     expect(rows[0]?.value, 'a one-shot is a one-shot').toBe('in 27d \u{b7} one-shot');
@@ -2488,25 +2557,26 @@ describe("the project's schedule rows", () => {
 
   /**
    * **A cron names the seat that created it** (`team_role`, absent for the
-   * lead), so the page keeps its own label's set - the same ownership rule
+   * orchestrator), so the page keeps its own label's set - the same ownership
+   * rule
    * the connector row applies.
    */
   it("keeps another seat's crons off this page, and this seat's own on it", () => {
     const board = boardOf({
-      crons: [cron(), cron({ id: 'c-w1', description: 'the worker sweep', team_role: 'w1' })],
+      crons: [cron(), cron({ id: 'c-w1', description: 'the thread sweep', team_role: 'w1' })],
     });
 
-    const lead = seatScheduleRows(board, LEAD, NOW);
+    const orchestrator = seatScheduleRows(board, ORCHESTRATOR, NOW);
     expect(
-      lead.map((row) => row.key),
-      "a worker's cron drew on the lead's page",
+      orchestrator.map((row) => row.key),
+      "a thread's cron drew on the orchestrator's page",
     ).toEqual(['rules sweep']);
 
-    const worker = seatScheduleRows(board, { ...LEAD, label: 'w1' }, NOW);
+    const thread = seatScheduleRows(board, { ...ORCHESTRATOR, label: 'w1' }, NOW);
     expect(
-      worker.map((row) => row.key),
-      "the lead's cron drew on a worker's page",
-    ).toEqual(['the worker sweep']);
+      thread.map((row) => row.key),
+      "the orchestrator's cron drew on a thread's page",
+    ).toEqual(['the thread sweep']);
   });
 
   it('keeps two schedules reading the same words apart by their ids', () => {
@@ -2514,7 +2584,7 @@ describe("the project's schedule rows", () => {
       crons: [cron(), cron({ id: 'c-9' })],
     });
 
-    const rows = seatScheduleRows(board, LEAD, NOW);
+    const rows = seatScheduleRows(board, ORCHESTRATOR, NOW);
 
     expect(rows, 'both schedules draw').toHaveLength(2);
     expect(new Set(rows.map((row) => row.id)).size, 'with distinct ids to key by').toBe(2);
@@ -2532,7 +2602,7 @@ describe("the project's schedule rows", () => {
       { ...boardProject(), crons: [cron()] },
     ]);
 
-    const rows = seatScheduleRows(board, LEAD, NOW);
+    const rows = seatScheduleRows(board, ORCHESTRATOR, NOW);
 
     expect(rows, 'one row, from the seat project').toHaveLength(1);
     expect(rows[0]?.key, "another project's schedule drew on this seat").toBe('rules sweep');

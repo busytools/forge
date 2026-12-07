@@ -36,7 +36,8 @@
     ondelete = null,
   }: {
     rows: RailRow[];
-    /** Threads the worker has answered and nobody read yet, the header's own count. */
+    /** Review threads the seat has answered and nobody read yet, the
+     *  header's own count. */
     repliesToRead: number;
     /** The unfiled turns a round would seal: the button's own count, and
      *  whether it is live at all. */

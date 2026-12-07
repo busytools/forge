@@ -29,9 +29,9 @@ never a mere change - and exactly one, not an error, goes straight to that
 seat; several, or any failure among them, opens the home to pick from;
 none goes home too, from the quiet `projects` word. Hovering it summons
 the rail as a peek. It is a real anchor, so keyboard, middle-click and
-new-tab all behave. **A worker's row in the rail names the tree it runs
-in** when a lead pointed it at one of its own: the path alone, a little
-under a failure's sub-row, hung under the worker's own name so that name
+new-tab all behave. **A thread's row in the rail names the tree it runs
+in** when an orchestrator pointed it at one of its own: the path alone, a little
+under a failure's sub-row, hung under the thread's own name so that name
 stays whole on its line - and on hover it slides left to show whatever
 the rail was too narrow for. Its branch and files reading a tree other
 than the project's is then expected rather than a fault.
@@ -42,7 +42,7 @@ naming the engine; it is drawn only when the seat's last launch resolved the
 non-default engine, so a row on the built-in forge engine - and a seat
 nothing has launched yet - looks exactly as it did before the mark existed.
 It is the same fact the footer's engine stamp states, read per row: a
-project's own row and each worker's row carry their own seat's launch, never
+project's own row and each thread's row carry their own seat's launch, never
 the project's configured engine. The word carries the state, so the mark
 does not rest on colour alone.
 
@@ -85,7 +85,7 @@ of its own.
   draw as their own family, so a reader scanning for what the session decided
   does not find the three decision calls mixed among its cron and peer calls.
   The handoff's exit call is its own family: its family is handoff, it wears
-  the handoff mark rather than the workers one, and it carries the note it
+  the handoff mark rather than the threads one, and it carries the note it
   handed over. A terminal call is the terminal family's: it wears the
   terminal mark, titles itself by the terminal it acted on and what it did -
   `opened terminal 3`, `read terminal 3 · 40 lines` (`read terminal 3 · 40
@@ -155,7 +155,7 @@ of its own.
   (unless it is the only carrier of a file that came with it), and an
   informational frame with no words draws as the provisional notice that
   draws a frame with no face of its own, rather than as a blank line.
-- **A nudge** - a chase warning, a worker's kick - is the machinery's own
+- **A nudge** - a chase warning, a thread's kick - is the machinery's own
   words, so it draws as a work row under the board's own mark rather than as
   the reader's: nobody typed it, and it never wears `.mine`. A long one - a
   user-wait nudge - opens on the whole of what it said, the way a thought
@@ -403,7 +403,7 @@ Slack delivery, a review nudge, the task board's chase, forge's own
 continuation - is written to the CLI's queue under an id and draws its row
 when the core reports it `sent` (see [the queue](./queue.md)). The board's
 chase is queue-first like any delivery on that normal path; a route that
-never reached the CLI draws its row at dispatch. Forge's own machinery - a worker
+never reached the CLI draws its row at dispatch. Forge's own machinery - a thread
 kick, an auto-continue - keeps the arrival row it forges, because nothing
 else carries its words. A CLI that reports no lifecycle frames has no
 `sent`, and there each row draws at dispatch, or on the init frame when it
@@ -422,7 +422,7 @@ and holds the whole brief behind its open. PART 1 is what forge captured at
 the swap and what no query can reconstruct - the seat, the working directory,
 the branch and HEAD at that moment, the role, how much of the tree was
 uncommitted, and the transcript the record names - with one line saying the
-live state is queried rather than printed: the board, the workers, the
+live state is queried rather than printed: the board, the threads, the
 crons and the files each have their tool, so the successor asks rather than
 reading a list that was already going stale. PART 2 is the note the
 handing-over session wrote, or its closing text under a `source` label when
@@ -431,7 +431,7 @@ id that names it, the decisions still governing the work and why, what
 failed, and the exact next action anchored at its repo root or worktree with
 the ids that name the work and the commit it is pinned to, so the successor
 opens what the note names rather than reading a retelling of it. The note's
-live-children line carries the live workers and the session's own subagents,
+live-children line carries the live threads and the session's own subagents,
 background commands and worktrees: the swap stops the subagents and commands,
 and no query reconstructs their transcripts or output.
 
@@ -609,7 +609,7 @@ is **start**, the person's own door; a seat whose read is refused draws the
 note that says why instead.
 
 **The files slip is the one mandatory segment** (the maintainer, 2026-10-17): every
-seat has a tree - a worker's own worktree, the lead's checkout - so it
+seat has a tree - a thread's own worktree, the orchestrator's checkout - so it
 draws for every seat with a record, where the tree row beside it keeps its
 rule of staying away when nothing has moved. **That rule does not silence
 the segment**: a repository event with no tree row to ride - a commit on a
@@ -634,8 +634,8 @@ CLI's own registry stops naming it.
 seat's own set - a cron names the seat that created it - and its
 countdowns re-derive against the page's own clock, as the monitors' ages
 do; the tasks row reads the project's slice of the board; the tree row is
-the seat's own working tree, the worktree for a worker and the project's
-directory for a lead, and a worker a lead pointed at a tree of its own is
+the seat's own working tree, the worktree for a thread and the project's
+directory for an orchestrator, and a thread an orchestrator pointed at a tree of its own is
 named by that tree - `~/Projects/nazar` beside its project's siblings -
 rather than described. A tree that could not be read says so rather than
 drawing a blank. The account a row chips is on the rail's footer
@@ -672,9 +672,9 @@ the seat could not be read and were kept` line for frames this client cannot
 place, held and said rather than dropped (rule 25).
 
 - **A seat with a conversation**, which is the ordinary case.
-- **Waking**: a seat nothing has started. Opening a lead's page starts it,
-  and a worker's seat with nothing behind it draws `not running` and the
-  reason, because a worker is spawned by the lead that owns it. A seat
+- **Waking**: a seat nothing has started. Opening an orchestrator's page starts it,
+  and a thread's seat with nothing behind it draws `not running` and the
+  reason, because a thread is spawned by the orchestrator that owns it. A seat
   this client just closed is never asked: the roster landing it asleep is
   that close arriving, not a wake to start.
 - **A seat whose session died**: the row carries the death with the reason
@@ -683,7 +683,7 @@ place, held and said rather than dropped (rule 25).
   trace is spent by the seat being SHOWN, or by a prompt the reader themself
   sent; a subscription alone does not spend it, and neither does a cron's, a
   peer's or forge's own prompt. An opened
-  lead's page starts a died seat again the way a sleeping one is.
+  orchestrator's page starts a died seat again the way a sleeping one is.
   **What stays parked**: a Failed row with no death behind it, which is a
   spawn that never came up - the reason line says which - and a seat
   waiting on sign-in, whose lifecycle is its own and is never woken. The
@@ -721,7 +721,7 @@ place, held and said rather than dropped (rule 25).
 
 **The band is where every narrative state speaks.** A seat coming up, the
 first page still out, a command in flight, a compaction, a handoff and a
-worker's `not running` all draw one line in the composer's band, with the same
+thread's `not running` all draw one line in the composer's band, with the same
 sweep and only the text changing; the column draws none of them, and the
 composer's own page describes that draw. The column keeps one thing for the
 read wait: a send made before the page arrived is drawn there as the reader's

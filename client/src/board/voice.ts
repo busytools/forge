@@ -5,7 +5,7 @@
  * the review page keep: every box wears the same control, a take pressed in
  * one draws its bar in that box and nowhere else, and its words land back in
  * the box that began them. The board has no seat of its own, so the take
- * belongs to the project's lead - the seat whose board this is.
+ * belongs to the project's orchestrator - the seat whose board this is.
  */
 
 import type { Dictation, RowPhase, takeCounts } from '../composer/dictate.svelte';

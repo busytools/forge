@@ -394,8 +394,8 @@ export interface SessionRecord {
   file_index: unknown;
   /**
    * The sessions this seat can jump back to, which `/resume` offers: the
-   * project's own for a lead, the seat's own label's for a worker, newest
-   * first.
+   * project's own for an orchestrator, the seat's own label's for a thread,
+   * newest first.
    */
   resume_sessions: unknown;
   /** What this seat's composer is doing. */

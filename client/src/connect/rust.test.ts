@@ -51,7 +51,7 @@ import { ANSWERS_THROUGH_A_REPLY, type BrowserFrame, type Connection } from '../
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import { connectRust } from './rust';
 
-const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 const subject = { session: slot };
 
 /** A client_state answer, overridden per test. */
@@ -1037,13 +1037,13 @@ describe('the commands that answer through a reply', () => {
       if (command === 'client_dispatch') return Promise.resolve('the body');
       return Promise.resolve(undefined);
     });
-    const answered = connection.dispatch({ spawn_worker: { label: 'x' } });
+    const answered = connection.dispatch({ spawn_thread: { label: 'x' } });
     expect(answered, 'a command that answers through a reply promises its body').toBeInstanceOf(
       Promise,
     );
     await expect(answered).resolves.toBe('the body');
     expect(invoke).toHaveBeenCalledWith('client_dispatch', {
-      command: { spawn_worker: { label: 'x' } },
+      command: { spawn_thread: { label: 'x' } },
       reply: true,
     });
     const crossed = connection.dispatch({ cancel: { key: slot } });
@@ -1697,7 +1697,7 @@ describe("the connection's own facts", () => {
 
     fire('client://written', { key: subjectKey(subject), declared: false, waited_ms: 12.5 });
     expect(noteSubscribeWritten).toHaveBeenCalledWith(
-      'Busytools/forge/lead',
+      'Busytools/forge/orchestrator',
       subjectKey(subject),
       false,
       12.5,

@@ -304,7 +304,7 @@ pub fn fleet_news(update: &SessionUpdate) -> FleetNews<'_> {
         // and back out when it resolves.
         | SessionUpdate::VaultAskPending { .. }
         | SessionUpdate::VaultAskResolved { .. }
-        | SessionUpdate::WorkerStatusChanged { .. }
+        | SessionUpdate::ThreadStatusChanged { .. }
         // The seat's release has begun: its row says where it is going until
         // the roster lands it asleep or gone. Announced at the start of the
         // teardown rather than at the end, because the teardown is what takes
@@ -367,7 +367,7 @@ mod tests {
     /// seat marks nothing, because the reader is watching it happen.
     #[test]
     fn a_failure_marks_until_the_view_shows_the_seat() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
         let mut live = Live::new();
         let first = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
 
@@ -424,7 +424,7 @@ mod tests {
     /// 113-263 ms of server time for no change (measured 2026-10-09).
     #[test]
     fn an_attach_answers_whether_a_mark_was_spent() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
         let mut live = Live::new();
 
         let first = live.attach(&slot, None);
@@ -471,7 +471,7 @@ mod tests {
     /// the seat's page being served, is pinned through the route.
     #[test]
     fn starting_work_again_clears_the_diamond() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
         let mut live = Live::new();
         live.apply(&appended(&slot, result_message("success", false)));
         assert!(live.snapshot().unseen.is_unseen(&slot), "precondition: the turn armed it");
@@ -486,7 +486,7 @@ mod tests {
 
         // The same for a slot a new occupant took: its history is not a
         // completion this page failed to show.
-        let taken = SessionSlot::lead("Org", "other");
+        let taken = SessionSlot::orchestrator("Org", "other");
         live.apply(&appended(&taken, result_message("success", false)));
         assert!(live.snapshot().unseen.is_unseen(&taken), "precondition: armed");
 
@@ -521,7 +521,7 @@ mod tests {
         // And clearing one slot leaves the rest alone, which is the
         // property the fold has to keep: a new turn somewhere is not news
         // about somewhere else.
-        let untouched = SessionSlot::lead("Org", "untouched");
+        let untouched = SessionSlot::orchestrator("Org", "untouched");
         live.apply(&appended(&slot, result_message("success", false)));
         live.apply(&appended(&untouched, result_message("success", false)));
         live.apply(&appended(&slot, session_state("running")));
@@ -535,7 +535,7 @@ mod tests {
     /// failure mark, not the diamond.
     #[test]
     fn only_a_finished_turn_arms_the_diamond() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
         let mut live = Live::new();
 
         let failed = appended(&slot, result_message("error_during_execution", true));
@@ -551,7 +551,7 @@ mod tests {
         live.apply(&finished);
         assert!(live.snapshot().unseen.is_unseen(&slot), "and leaves the diamond");
 
-        let other = SessionSlot::lead("Org", "other");
+        let other = SessionSlot::orchestrator("Org", "other");
         let elsewhere = appended(&other, result_message("success", false));
         assert!(fleet_news(&elsewhere).any(), "a second slot's finish is the same kind of event");
         live.apply(&elsewhere);
@@ -565,7 +565,7 @@ mod tests {
     /// the turn that was running has ended.
     #[test]
     fn an_attached_seat_earns_no_diamond_and_still_settles() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
         let mut live = Live::new();
         live.attach(&slot, None);
 
@@ -581,7 +581,7 @@ mod tests {
     /// The other half: with the page gone, a completion is unlooked again.
     #[test]
     fn a_seat_arms_again_once_its_page_closes() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
         let mut live = Live::new();
         live.attach(&slot, None);
         live.detach(&slot);
@@ -600,7 +600,7 @@ mod tests {
     /// tab re-arms a mark the other tab is still displaying.
     #[test]
     fn two_pages_on_one_seat_hold_it_until_both_close() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
         let mut live = Live::new();
         live.attach(&slot, None);
         live.attach(&slot, None);
@@ -624,7 +624,7 @@ mod tests {
     /// completion landing in it would otherwise sit on a page that is open.
     #[test]
     fn attaching_clears_a_mark_that_armed_before_it() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
         let mut live = Live::new();
         live.apply(&appended(&slot, result_message("success", false)));
         assert!(live.snapshot().unseen.is_unseen(&slot), "precondition: the turn armed it");
@@ -640,7 +640,7 @@ mod tests {
     /// zero, which on a process up for a week is a seat-shaped leak.
     #[test]
     fn a_closed_page_leaves_no_entry_behind() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
         let mut live = Live::new();
         live.attach(&slot, None);
         assert_eq!(live.attached.len(), 1, "precondition: the seat is held");
@@ -662,7 +662,7 @@ mod tests {
     fn a_prompts_lifecycle_redraws_the_page() {
         use forge_workspace::{LifecycleSource, PromptState};
 
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
         let states = [
             PromptState::Queued,
             PromptState::Sent,
@@ -697,7 +697,7 @@ mod tests {
     /// inspector's set and is not the fleet's.
     #[test]
     fn the_clis_background_announcement_redraws_the_page() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
 
         // The wire's own shape: the typed decode needs the frame's `uuid`,
         // and a fixture without one falls back to the generic system variant,
@@ -723,7 +723,7 @@ mod tests {
     /// re-read here kept the row reading as working through the teardown.
     #[test]
     fn a_release_that_has_begun_redraws_the_page() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
 
         assert!(
             fleet_news(&SessionUpdate::Releasing { key: slot }).any(),
@@ -735,7 +735,7 @@ mod tests {
     /// draw; re-sending it for one would rebuild the fleet per token.
     #[test]
     fn a_chat_message_does_not_redraw_the_page() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
 
         assert!(
             !fleet_news(&SessionUpdate::ChatAppended {
@@ -759,7 +759,7 @@ mod tests {
     /// take runs.
     #[test]
     fn a_takes_readings_are_not_the_fleets_news() {
-        let slot = SessionSlot::lead("Org", "forge");
+        let slot = SessionSlot::orchestrator("Org", "forge");
 
         for update in [
             SessionUpdate::DictateStarted {

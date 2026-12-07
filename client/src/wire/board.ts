@@ -164,7 +164,7 @@ export function boardFrom(data: BoardWire): BoardWire | null {
  * The three variants that move what the board's snapshot carries - a task
  * write, a schedule set and a connector set - and the six seat events a row's
  * `stale` mark is read from (a seat starting, connecting, being replaced,
- * releasing, failing to connect, or a worker's status moving). A row's ages
+ * releasing, failing to connect, or a thread's status moving). A row's ages
  * move with the clock instead, which the page's own beat answers. The home
  * hears the task write too, because its fleet counts are derived from the
  * same tasks; it hears neither of the other sets, because its payload no
@@ -183,7 +183,7 @@ export const BOARD_VARIANTS: readonly string[] = [
   'session_replaced',
   'releasing',
   'connection_failed',
-  'worker_status_changed',
+  'thread_status_changed',
 ];
 
 export function coversBoard(update: SessionUpdate): boolean {

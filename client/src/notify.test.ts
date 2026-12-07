@@ -16,8 +16,8 @@ import {
 import type { AgentRow, HomeWire, PendingKind } from './wire/home';
 import type { SessionSlot } from './wire/types';
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
-const OTHER: SessionSlot = { org: 'Busytools', project: 'forge', label: 'worker' };
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+const OTHER: SessionSlot = { org: 'Busytools', project: 'forge', label: 'thread' };
 
 function row(slot: SessionSlot, over: Partial<AgentRow> = {}): AgentRow {
   return {
@@ -59,7 +59,7 @@ describe('which asks are news', () => {
   it('seeds the first read without announcing it', () => {
     const marks = askState();
     const parked = [
-      row(LEAD, { pending: 'question', pending_depth: 1, pending_seq: 1 }),
+      row(ORCHESTRATOR, { pending: 'question', pending_depth: 1, pending_seq: 1 }),
       row(OTHER, { pending: 'permission', pending_depth: 1, pending_seq: 1 }),
     ];
     expect(rising(marks, 'run-1', parked, null, true), 'launch is not news').toEqual([]);
@@ -72,7 +72,7 @@ describe('which asks are news', () => {
       launched(),
       'run-1',
       [row(OTHER, { pending: 'question', pending_depth: 1, pending_seq: 1 })],
-      LEAD,
+      ORCHESTRATOR,
       true,
     );
     expect(notices).toEqual([{ slot: OTHER, kind: 'question' }]);
@@ -82,12 +82,14 @@ describe('which asks are news', () => {
   /// and the same ask is announced once they look away.
   it('holds the seat on screen until it is no longer looked at', () => {
     const marks = launched();
-    const rows = [row(LEAD, { pending: 'permission', pending_depth: 1, pending_seq: 1 })];
-    expect(rising(marks, 'run-1', rows, LEAD, true), 'looked at, not announced').toEqual([]);
+    const rows = [row(ORCHESTRATOR, { pending: 'permission', pending_depth: 1, pending_seq: 1 })];
+    expect(rising(marks, 'run-1', rows, ORCHESTRATOR, true), 'looked at, not announced').toEqual(
+      [],
+    );
     expect(
-      rising(marks, 'run-1', rows, LEAD, false),
+      rising(marks, 'run-1', rows, ORCHESTRATOR, false),
       'the window lost focus, so it is news',
-    ).toEqual([{ slot: LEAD, kind: 'permission' }]);
+    ).toEqual([{ slot: ORCHESTRATOR, kind: 'permission' }]);
   });
 
   /// **A second ask of the same kind on one seat is news**, because the
@@ -109,8 +111,11 @@ describe('which asks are news', () => {
   it('does not announce the same ask twice', () => {
     const marks = launched();
     const rows = [row(OTHER, { pending: 'question', pending_depth: 1, pending_seq: 4 })];
-    expect(rising(marks, 'run-1', rows, LEAD, true)).toHaveLength(1);
-    expect(rising(marks, 'run-1', rows, LEAD, true), 'the second read is the same ask').toEqual([]);
+    expect(rising(marks, 'run-1', rows, ORCHESTRATOR, true)).toHaveLength(1);
+    expect(
+      rising(marks, 'run-1', rows, ORCHESTRATOR, true),
+      'the second read is the same ask',
+    ).toEqual([]);
   });
 
   /// **Answering one of three is not an ask.** The sequence stays where it
@@ -118,13 +123,13 @@ describe('which asks are news', () => {
   it('does not announce a batch an answer shrank', () => {
     const marks = launched();
     const three = [row(OTHER, { pending: 'permission', pending_depth: 3, pending_seq: 5 })];
-    expect(rising(marks, 'run-1', three, LEAD, true)).toHaveLength(1);
+    expect(rising(marks, 'run-1', three, ORCHESTRATOR, true)).toHaveLength(1);
     expect(
       rising(
         marks,
         'run-1',
         [row(OTHER, { pending: 'permission', pending_depth: 2, pending_seq: 5 })],
-        LEAD,
+        ORCHESTRATOR,
         true,
       ),
       'one answered, none arrived',
@@ -140,7 +145,7 @@ describe('which asks are news', () => {
         marks,
         'run-1',
         [row(OTHER, { pending: 'question', pending_depth: 1, pending_seq: 5 })],
-        LEAD,
+        ORCHESTRATOR,
         true,
       ),
     ).toHaveLength(1);
@@ -149,7 +154,7 @@ describe('which asks are news', () => {
         marks,
         'run-1',
         [row(OTHER, { pending: 'permission', pending_depth: 1, pending_seq: 6 })],
-        LEAD,
+        ORCHESTRATOR,
         true,
       ),
       'a different ask took its place',
@@ -165,7 +170,7 @@ describe('which asks are news', () => {
         marks,
         'run-1',
         [row(OTHER, { pending: 'question', pending_depth: 1, pending_seq: 1 })],
-        LEAD,
+        ORCHESTRATOR,
         true,
       ),
     ).toHaveLength(1);
@@ -174,7 +179,7 @@ describe('which asks are news', () => {
         marks,
         'run-1',
         [row(OTHER, { pending: 'question', pending_depth: 1, pending_seq: 1 })],
-        LEAD,
+        ORCHESTRATOR,
         true,
       ),
       'the same run and number is the same ask',
@@ -184,7 +189,7 @@ describe('which asks are news', () => {
         marks,
         'run-2',
         [row(OTHER, { pending: 'question', pending_depth: 1, pending_seq: 1 })],
-        LEAD,
+        ORCHESTRATOR,
         true,
       ),
       'the next run numbered 1 again is a different ask',
@@ -200,17 +205,17 @@ describe('which asks are news', () => {
         marks,
         'run-1',
         [row(OTHER, { pending: 'question', pending_depth: 1, pending_seq: 1 })],
-        LEAD,
+        ORCHESTRATOR,
         true,
       ),
     ).toHaveLength(1);
-    expect(rising(marks, 'run-1', [row(OTHER)], LEAD, true)).toEqual([]);
+    expect(rising(marks, 'run-1', [row(OTHER)], ORCHESTRATOR, true)).toEqual([]);
     expect(
       rising(
         marks,
         'run-1',
         [row(OTHER, { pending: 'question', pending_depth: 1, pending_seq: 2 })],
-        LEAD,
+        ORCHESTRATOR,
         true,
       ),
       'a new question is news',
@@ -230,7 +235,7 @@ describe('which decision waits are news', () => {
       fleet: [
         {
           project: 'proj',
-          live_workers: 1,
+          live_threads: 1,
           slots: 2,
           queue: 0,
           waiting_on_user: 1,
@@ -264,19 +269,19 @@ describe('which decision waits are news', () => {
   it('announces a decision wait once, and nothing at boot', () => {
     const state = askState();
     const first = waitsRising(state, [
-      { slot: LEAD, task: 't1', words: 'sign this off', at: at(5) },
+      { slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5) },
     ]);
     expect(first, 'the launch seeds').toEqual([]);
     const again = waitsRising(state, [
-      { slot: LEAD, task: 't1', words: 'sign this off', at: at(5) },
+      { slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5) },
     ]);
     expect(again, 'the same wait is not news').toEqual([]);
     const second = waitsRising(state, [
-      { slot: LEAD, task: 't1', words: 'sign this off', at: at(5) },
-      { slot: LEAD, task: 't2', words: 'look at this', at: at(9) },
+      { slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5) },
+      { slot: ORCHESTRATOR, task: 't2', words: 'look at this', at: at(9) },
     ]);
     expect(second, 'the raise is one notice naming the one new ask').toEqual([
-      { slot: LEAD, task: 't2', words: 'look at this', more: 0 },
+      { slot: ORCHESTRATOR, task: 't2', words: 'look at this', more: 0 },
     ]);
     expect(second.map(waitWords), 'the notification names the seat and the ask').toEqual([
       { title: 'forge \u{b7} forge', body: 'look at this' },
@@ -287,25 +292,25 @@ describe('which decision waits are news', () => {
   /// moment on one seat are two raises, and the second is news.
   it('announces a second task that began at the same moment', () => {
     const state = askState();
-    waitsRising(state, [{ slot: LEAD, task: 't1', words: 'sign this off', at: at(5) }]);
+    waitsRising(state, [{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5) }]);
     expect(
       waitsRising(state, [
-        { slot: LEAD, task: 't1', words: 'sign this off', at: at(5) },
-        { slot: LEAD, task: 't2', words: 'look at this', at: at(5) },
+        { slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5) },
+        { slot: ORCHESTRATOR, task: 't2', words: 'look at this', at: at(5) },
       ]),
       'the task, not only the moment, makes a wait distinct',
-    ).toEqual([{ slot: LEAD, task: 't2', words: 'look at this', more: 0 }]);
+    ).toEqual([{ slot: ORCHESTRATOR, task: 't2', words: 'look at this', more: 0 }]);
   });
 
   /// **The wait's moment is its identity**: the same task raised again with a
   /// later start is news, and a restart (which changes no task data) is not.
   it('announces a wait raised again at a new moment', () => {
     const state = askState();
-    waitsRising(state, [{ slot: LEAD, task: 't1', words: 'sign this off', at: at(5) }]);
+    waitsRising(state, [{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5) }]);
     expect(
-      waitsRising(state, [{ slot: LEAD, task: 't1', words: 'sign this off', at: at(9) }]),
+      waitsRising(state, [{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(9) }]),
       'the same task, raised again, is news',
-    ).toEqual([{ slot: LEAD, task: 't1', words: 'sign this off', more: 0 }]);
+    ).toEqual([{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', more: 0 }]);
   });
 
   /// **Two raises in one push are one notification**, naming the first ask
@@ -315,22 +320,22 @@ describe('which decision waits are news', () => {
     waitsRising(state, []);
     expect(
       waitsRising(state, [
-        { slot: LEAD, task: 't1', words: 'sign this off', at: at(5) },
-        { slot: LEAD, task: 't2', words: 'look at this', at: at(9) },
+        { slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5) },
+        { slot: ORCHESTRATOR, task: 't2', words: 'look at this', at: at(9) },
       ]),
       'one notice, and the first ask is the one it names',
-    ).toEqual([{ slot: LEAD, task: 't1', words: 'sign this off', more: 1 }]);
+    ).toEqual([{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', more: 1 }]);
   });
 
   /// **A wait has no focus exemption**, so the rule takes no shown seat at
   /// all: the app being frontmost does not mean its project is being looked
   /// at.
-  it("announces a raise on the project's own lead", () => {
+  it("announces a raise on the project's own orchestrator", () => {
     const state = askState();
     waitsRising(state, []);
     expect(
-      waitsRising(state, [{ slot: LEAD, task: 't1', words: 'sign this off', at: at(5) }]),
-    ).toEqual([{ slot: LEAD, task: 't1', words: 'sign this off', more: 0 }]);
+      waitsRising(state, [{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', at: at(5) }]),
+    ).toEqual([{ slot: ORCHESTRATOR, task: 't1', words: 'sign this off', more: 0 }]);
   });
 });
 
@@ -535,7 +540,7 @@ describe('delivering an ask', () => {
     vi.stubGlobal('Notification', Note);
     const fresh = await import('./notify');
     fresh.deliverAsk({ slot: OTHER, kind: 'question' });
-    fresh.deliverAsk({ slot: LEAD, kind: 'permission' });
+    fresh.deliverAsk({ slot: ORCHESTRATOR, kind: 'permission' });
 
     window.dispatchEvent(new Event('pointerdown'));
     await vi.waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(1));
@@ -548,10 +553,10 @@ describe('delivering an ask', () => {
     expect(shown, 'and the asks held at refusal are dropped').not.toHaveBeenCalled();
   });
 
-  /// **The words name the seat and every ask**, and a lead's title is the
+  /// **The words name the seat and every ask**, and an orchestrator's title is the
   /// project alone - the same seat a page title spells.
   it('names the seat and the ask in the notification', () => {
-    expect(askWords({ slot: LEAD, kind: 'question' })).toEqual({
+    expect(askWords({ slot: ORCHESTRATOR, kind: 'question' })).toEqual({
       title: 'forge \u{b7} forge',
       body: 'a question is waiting',
     });
@@ -567,7 +572,7 @@ describe('delivering an ask', () => {
     ];
     for (const [kind, body] of cases) {
       expect(askWords({ slot: OTHER, kind })).toEqual({
-        title: 'forge \u{b7} forge \u{b7} worker',
+        title: 'forge \u{b7} forge \u{b7} thread',
         body,
       });
     }
@@ -604,7 +609,7 @@ describe('delivering an ask', () => {
   });
 
   /// **A wait's click opens its board, not the seat.** A wait raised by a
-  /// since-gone worker has no seat page to land on, and the popover's card
+  /// since-gone thread has no seat page to land on, and the popover's card
   /// goes to the board too. The tag keeps an ask and a wait on one seat
   /// apart, so either can replace only its own.
   it('opens the board for a wait, under its own tag', async () => {
@@ -632,8 +637,8 @@ describe('delivering an ask', () => {
       shown.map((note) => note.options.tag),
       'an ask and a wait on one seat carry their own tags',
     ).toEqual([
-      'ask:session:Busytools\u0000forge\u0000worker',
-      'wait:session:Busytools\u0000forge\u0000worker',
+      'ask:session:Busytools\u0000forge\u0000thread',
+      'wait:session:Busytools\u0000forge\u0000thread',
     ]);
     shown[1]?.onclick?.();
     expect(get(routes.currentRoute), 'a wait opens its board').toEqual({

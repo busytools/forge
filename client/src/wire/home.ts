@@ -100,18 +100,18 @@ export interface WaitingWire {
    * `null` for a row migrated from the old `blocked` spelling, and for a
    * kind this client is older than - both draw the plain `waiting` chip.
    */
-  kind: 'user' | 'dependency' | 'resource' | 'lead' | null;
+  kind: 'user' | 'dependency' | 'resource' | 'orchestrator' | null;
   detail: string | null;
   /**
-   * A lead wait's ask in one sentence. Null for every other kind, whose
-   * words ride `detail` (and, for an ask on the person, `request`).
+   * An orchestrator wait's ask in one sentence. Null for every other kind,
+   * whose words ride `detail` (and, for an ask on the person, `request`).
    */
   question?: string | null;
   /** The task it waits on, for a dependency. */
   on: string | null;
   /** The verify gate: the board's action is approve / send back. */
   verification: boolean;
-  /** The lead parked the wait by design: the chase leaves it alone. */
+  /** The orchestrator parked the wait by design: the chase leaves it alone. */
   parked?: boolean;
   /** When the wait began; absent on a row stored before the field existed. */
   since?: WireTime | null;
@@ -187,10 +187,10 @@ export interface RequestWire {
 export interface EvidenceWire {
   commit: string | null;
   path: string | null;
-  /** The project lead's own verification, in words, for an artifact the
-   *  gate cannot check mechanically; drawn as the evidence line, with the
-   *  excerpt kept behind the same `more`. */
-  lead_verified: string | null;
+  /** The project orchestrator's own verification, in words, for an artifact
+   *  the gate cannot check mechanically; drawn as the evidence line, with
+   *  the excerpt kept behind the same `more`. */
+  orchestrator_verified: string | null;
   excerpt: string | null;
   verified_at: WireTime | null;
   problem: string | null;
@@ -221,7 +221,7 @@ export interface Task {
   cadence?: { words: string; secs: number } | null;
   rank: number | null;
   verify: 'user' | 'none' | null;
-  /** A lead's record of the look it completed on the user's behalf. */
+  /** An orchestrator's record of the look it completed on the user's behalf. */
   attested?: { evidence: string; at: WireTime } | null;
   /** The user reserved this row's pick: the sweep leaves it for them. */
   reserved?: 'user' | null;
@@ -297,7 +297,7 @@ export interface Marks {
   overdue: boolean;
   /** Is anyone on this? No touch past the band, or a dead owner. */
   stale: boolean;
-  /** Every child terminal, its retro run - an epic the lead may close. */
+  /** Every child terminal, its retro run - an epic the orchestrator may close. */
   to_close: boolean;
 }
 
@@ -374,14 +374,14 @@ export interface BoardTransition {
 
 /**
  * One named miss on a fleet row, narrowed once where it enters: the wire
- * sends `"stalled_queue"` or `{"unaccounted_worker": "label"}`, and a
+ * sends `"stalled_queue"` or `{"unaccounted_thread": "label"}`, and a
  * shape this client is older than reads as `unknown` rather than being
  * dropped - a miss nobody can see is the failure this board exists to
  * end.
  */
 export type MissRow =
   | { kind: 'stalled'; label: string }
-  | { kind: 'no-row'; label: string; worker: string }
+  | { kind: 'no-row'; label: string; thread: string }
   | { kind: 'unknown'; label: string };
 
 /** Narrow one raw miss value from the wire. */
@@ -389,12 +389,12 @@ export function missFrom(value: unknown): MissRow {
   if (value === 'stalled_queue') {
     return { kind: 'stalled', label: 'queue is stalling' };
   }
-  if (typeof value === 'object' && value !== null && 'unaccounted_worker' in value) {
-    const label = (value as { unaccounted_worker?: unknown }).unaccounted_worker;
+  if (typeof value === 'object' && value !== null && 'unaccounted_thread' in value) {
+    const label = (value as { unaccounted_thread?: unknown }).unaccounted_thread;
     if (typeof label === 'string') {
       // The bare label rides too: the window's own line names the seat and
       // what to do about it, rather than re-reading the sentence.
-      return { kind: 'no-row', label: `${label} holds no row`, worker: label };
+      return { kind: 'no-row', label: `${label} holds no row`, thread: label };
     }
   }
   return { kind: 'unknown', label: 'a miss this client does not know' };
@@ -407,8 +407,8 @@ export function missFrom(value: unknown): MissRow {
  */
 export interface FleetRow {
   project: string;
-  live_workers: number;
-  /** The project's worker cap, resolved (override or default). */
+  live_threads: number;
+  /** The project's thread cap, resolved (override or default). */
   slots: number | null;
   /** Ready unowned rows. */
   queue: number;
@@ -425,7 +425,8 @@ export interface FleetRow {
 export interface AttentionRow {
   /** The task's id: the wait's identity. */
   task: string;
-  /** The seat that raised it, by its label (`lead` for the project's own). */
+  /** The seat that raised it, by its label (`orchestrator` for the project's
+   *  own). */
   owner: string;
   subject: string;
   /** The ask's own words, verbatim. */
@@ -474,10 +475,10 @@ export interface CronEntry {
   prompt: string;
   description?: string;
   /**
-   * The worker label the cron was created by, which is what decides the seat
-   * that reads it: `None` targets the project lead, so a row keeps the lead's
-   * set or its own label's - never the other's. The same ownership rule the
-   * connector subscriptions carry.
+   * The thread label the cron was created by, which is what decides the seat
+   * that reads it: `None` targets the project orchestrator, so a row keeps
+   * the orchestrator's set or its own label's - never the other's. The same
+   * ownership rule the connector subscriptions carry.
    */
   team_role?: string | null;
   created_at: WireTime;
@@ -485,7 +486,7 @@ export interface CronEntry {
   next_fire: WireTime;
 }
 
-/** One agent as a view reads it: a lead and a worker are the same row. */
+/** One agent as a view reads it: an orchestrator and a thread are the same row. */
 export interface AgentRow {
   slot: SessionSlot;
   label: string;
@@ -537,19 +538,21 @@ export interface AgentRow {
   engine: EngineName | null;
   /**
    * The seat's own tree, home-shortened ("~/Projects/nazar"), when the
-   * worker runs somewhere other than its project's directory - a worker a
-   * lead pointed at a sibling repo. `null` for a lead, for a worker in its
-   * project's own tree, and for one the server cannot place, so a row
-   * carrying one is naming a tree its project's siblings do not share.
+   * thread runs somewhere other than its project's directory - a thread the
+   * orchestrator pointed at a sibling repo. `null` for an orchestrator, for
+   * a thread in its project's own tree, and for one the server cannot
+   * place, so a row carrying one is naming a tree its project's siblings do
+   * not share.
    */
   tree: string | null;
   /**
    * The seat's OWN working tree, which is not the project's.
    *
-   * A worker's is its worktree and the lead's is the project's path, so a
-   * row drawing `ProjectWire.work` instead names a different seat's branch.
-   * `null` is a seat forge holds no directory for - a despawned worker's
-   * label - and it draws nothing rather than borrowing the project's read.
+   * A thread's is its worktree and the orchestrator's is the project's path,
+   * so a row drawing `ProjectWire.work` instead names a different seat's
+   * branch. `null` is a seat forge holds no directory for - a despawned
+   * thread's label - and it draws nothing rather than borrowing the
+   * project's read.
    */
   work: WorkState | null;
 }
@@ -950,7 +953,7 @@ export function rowFrom(entry: unknown): BoardRow {
  * **Three of the fleet row's figures are the task set's own**: the ready
  * queue, the waits on the person and the row count. The frame carries the
  * whole set, so a task write is applied here rather than answered with a whole
- * home read (rule 32; the read was ~198 KB at 1.82/s - #3063). `live_workers`,
+ * home read (rule 32; the read was ~198 KB at 1.82/s - #3063). `live_threads`,
  * the marks and the misses are the server's own derivation and stay what the
  * last read said, refreshed by the floor's read.
  */
@@ -1105,7 +1108,7 @@ function evidenceFrom(raw: unknown): EvidenceWire | null {
   return {
     commit: text('commit'),
     path: text('path'),
-    lead_verified: text('lead_verified'),
+    orchestrator_verified: text('orchestrator_verified'),
     excerpt: text('excerpt'),
     verified_at: (held['verified_at'] as WireTime | null | undefined) ?? null,
     problem: text('problem'),
@@ -1160,9 +1163,9 @@ function estimateFrom(raw: unknown): Task['estimate'] {
 }
 
 /**
- * The lead's attestation, where the row carries one. A record without its
- * quoted evidence is not an attestation this client can draw, so it reads as
- * none rather than as a blank claim.
+ * The orchestrator's attestation, where the row carries one. A record without
+ * its quoted evidence is not an attestation this client can draw, so it reads
+ * as none rather than as a blank claim.
  */
 function attestedFrom(raw: unknown): { evidence: string; at: WireTime } | null {
   if (raw === null || raw === undefined) return null;
@@ -1186,7 +1189,7 @@ function waitingFrom(raw: unknown): WaitingWire | null {
     held.kind === 'user' ||
     held.kind === 'dependency' ||
     held.kind === 'resource' ||
-    held.kind === 'lead'
+    held.kind === 'orchestrator'
       ? held.kind
       : null;
   return {

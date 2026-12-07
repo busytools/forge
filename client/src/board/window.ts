@@ -31,8 +31,8 @@ export interface NeedCard {
   options: string[];
   /** A teaching's class: the recurring trouble the lesson settles. */
   class: string | null;
-  /** The project lead's own verification, in words, when the row carries
-   *  it. Provenance is this field, never text inside `evidence`: the
+  /** The project orchestrator's own verification, in words, when the row
+   *  carries it. Provenance is this field, never text inside `evidence`: the
    *  component draws the marker only when it is set. */
   vouched: string | null;
   /** The bounded excerpt text: the line when no quote rides the card, and
@@ -107,7 +107,7 @@ export interface AttentionView {
 
 /** One row under EXCEPTIONS: a fact that contradicts the state, not a badge. */
 export interface ExceptionCard {
-  /** The row, or `null` for a fleet-level exception (a stopped worker). */
+  /** The row, or `null` for a fleet-level exception (a stopped thread). */
   id: string | null;
   subject: string;
   /** What is wrong, in one line, with the evidence behind it. */
@@ -159,7 +159,7 @@ export interface WindowView {
     ready: number;
     /** Rows waiting on the reader. */
     onYou: number;
-    /** Live workers holding no row. */
+    /** Live threads holding no row. */
     stopped: number;
   };
 }
@@ -247,11 +247,11 @@ function needCardOf(row: BoardRow, rows: BoardRow[], nowSecs: number): NeedCard 
         ? 'This row has no verified evidence behind its completion; move it with an evidence claim first.'
         : null;
   const kind: NeedKind = verification ? 'look' : (request?.kind ?? 'decision');
-  // The lead's own verification is the line when the row carries one: it
-  // is what stands for the artifact the gate could not check. Blank words
-  // are not a verification the server would accept, so they read absent.
-  // The excerpt then folds behind the same `more`, never dropped.
-  const quote = task.evidence?.lead_verified?.trim() ?? '';
+  // The orchestrator's own verification is the line when the row carries
+  // one: it is what stands for the artifact the gate could not check. Blank
+  // words are not a verification the server would accept, so they read
+  // absent. The excerpt then folds behind the same `more`, never dropped.
+  const quote = task.evidence?.orchestrator_verified?.trim() ?? '';
   const excerpt = task.evidence?.excerpt?.trim() ?? '';
   return {
     id: task.id,
@@ -284,8 +284,8 @@ function needCardOf(row: BoardRow, rows: BoardRow[], nowSecs: number): NeedCard 
 
 /**
  * One exception, or none: a row whose evidence the gate refused, a row
- * nobody has touched past the band, a row whose owner is gone - and a worker
- * holding nothing, which the fleet's own misses name.
+ * nobody has touched past the band, a row whose owner is gone - and a
+ * thread holding nothing, which the fleet's own misses name.
  */
 function exceptionOf(row: BoardRow): ExceptionCard | null {
   const task = row.task;
@@ -302,8 +302,8 @@ function exceptionOf(row: BoardRow): ExceptionCard | null {
     };
   }
   // **Backlog is the queue's, not an exception**: a ready unowned row is
-  // what the lead dispatches from, and drawing every aged one here reads
-  // the queue as a fault.
+  // what the orchestrator dispatches from, and drawing every aged one here
+  // reads the queue as a fault.
   if (row.marks.ready && task.owner === null) return null;
   if (!row.owner_live && task.owner !== null) {
     return {
@@ -326,7 +326,7 @@ function exceptionOf(row: BoardRow): ExceptionCard | null {
   return null;
 }
 
-/** The rank order the lead would dispatch from: rank, then creation. */
+/** The rank order the orchestrator would dispatch from: rank, then creation. */
 function ordered(rows: BoardRow[]): BoardRow[] {
   return [...rows].sort((a, b) => {
     const rankA = a.task.rank ?? Number.MAX_SAFE_INTEGER;
@@ -407,7 +407,7 @@ export function windowView(
     });
 
   // EXCEPTIONS: what contradicts the state - and never a row already drawn
-  // as an ask, which would report the same fact twice. A stopped worker is
+  // as an ask, which would report the same fact twice. A stopped thread is
   // the fleet's own miss, drawn here because this is the page where the
   // work is.
   const fleet = wire.fleet.find((entry) => entry.project === project);
@@ -417,7 +417,7 @@ export function windowView(
     .map((row) => exceptionOf(row))
     .filter((card): card is ExceptionCard => card !== null);
   for (const miss of fleet?.misses ?? []) {
-    const stopped = stoppedWorkerOf(miss);
+    const stopped = stoppedThreadOf(miss);
     if (stopped !== null) {
       // The line is a timestamp like the row exceptions': when the seat was
       // last active is the fact behind "nothing for it to do".
@@ -440,7 +440,7 @@ export function windowView(
 
   // LIVE: one line per seat HOLDING work on this project, saying what it
   // holds. A seat holding nothing is the fleet's business (the header
-  // count and the stopped-worker exception), not this list's. The agent
+  // count and the stopped-thread exception), not this list's. The agent
   // rows are the home's; the row is the board's. A seat between turns
   // holds its row and is not doing anything yet - drawn as unknown, never
   // as progress.
@@ -478,7 +478,7 @@ export function windowView(
     })
     .sort((a, b) => a.label.localeCompare(b.label));
 
-  // NEXT: the ranked ready queue the lead dispatches from.
+  // NEXT: the ranked ready queue the orchestrator dispatches from.
   const next: NextRow[] = ordered(rows)
     .filter((row) => row.marks.ready && row.task.owner === null)
     .map((row) => ({
@@ -507,10 +507,10 @@ export function windowView(
 }
 
 /**
- * The worker's label a fleet miss names, where the miss is a stopped one.
+ * The thread's label a fleet miss names, where the miss is a stopped one.
  * The miss arrives narrowed by `missFrom` (wire/home.ts), so this reads
  * the client's own union - never a raw server shape.
  */
-function stoppedWorkerOf(miss: MissRow): string | null {
-  return miss.kind === 'no-row' ? miss.worker : null;
+function stoppedThreadOf(miss: MissRow): string | null {
+  return miss.kind === 'no-row' ? miss.thread : null;
 }

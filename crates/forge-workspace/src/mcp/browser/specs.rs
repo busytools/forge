@@ -801,7 +801,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
         // drive is ended here rather than by a kill from outside.
         ToolSpec {
             name: "browser_end_host",
-            description: "End the browser host this session's profile resolves to and let the next call start a fresh one. Use it when page calls keep failing on a host that browser_tabs can still list, especially after a popup wedged the browser. The profile is the org's, or a project's override, so every session using it loses its tabs, including sessions in other projects; the profile's data is kept. Any lead whose project resolves to that profile can call it - a worker asks its lead instead.",
+            description: "End the browser host this session's profile resolves to and let the next call start a fresh one. Use it when page calls keep failing on a host that browser_tabs can still list, especially after a popup wedged the browser. The profile is the org's, or a project's override, so every session using it loses its tabs, including sessions in other projects; the profile's data is kept. Any orchestrator whose project resolves to that profile can call it - a thread asks its orchestrator instead.",
             schema: json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
@@ -923,7 +923,7 @@ mod tests {
     /// **The door states whose profile it takes and who may call it.** The
     /// description is read at the moment of the call, so the scope - every
     /// session on the resolved profile, other projects included - and the
-    /// lead-only rule are pinned there.
+    /// orchestrator-only rule are pinned there.
     #[test]
     fn the_end_host_door_states_its_scope_and_its_caller() {
         let spec =
@@ -931,8 +931,8 @@ mod tests {
         for phrase in [
             "The profile is the org's, or a project's override",
             "including sessions in other projects",
-            "Any lead whose project resolves to that profile can call it",
-            "a worker asks its lead instead",
+            "Any orchestrator whose project resolves to that profile can call it",
+            "a thread asks its orchestrator instead",
         ] {
             assert!(
                 spec.description.contains(phrase),

@@ -16,9 +16,9 @@
 //! ([`state`], the account-usage cache), the
 //! usage scan's per-file token summaries ([`token_usage`]), cached
 //! model pricing ([`pricing`]), plugin update history ([`plugins`]),
-//! and the catalog's per-file worker-tag scans ([`session_tags`]).
+//! and the catalog's per-file thread-tag scans ([`session_tags`]).
 //!
-//! [`dynamic_workers`] is the retired worker table: nothing writes it,
+//! [`dynamic_workers`] is the retired thread table: nothing writes it,
 //! and it holds only until the boot sweep has moved every row onto
 //! [`sessions`].
 //!
@@ -45,6 +45,7 @@ pub mod model_catalog;
 pub mod plugins;
 pub mod policy;
 pub mod pricing;
+pub mod reserved_label;
 pub mod review;
 pub mod session_tags;
 pub mod sessions;

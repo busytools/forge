@@ -37,7 +37,7 @@ describe('the tree segment', () => {
   });
 
   it("puts a repository event on the shown seat's strip as one transient line", () => {
-    const slot = { org: 'TestOrg', project: 'forge', label: 'lead' };
+    const slot = { org: 'TestOrg', project: 'forge', label: 'orchestrator' };
     git.show(slot);
     git.sync({
       label: 'web-home-layout \u{b7} 3 files',
@@ -62,7 +62,7 @@ describe('the tree segment', () => {
 
   it("gives the row back to the tree after the event's moment", () => {
     vi.useFakeTimers();
-    const slot = { org: 'TestOrg', project: 'forge', label: 'lead' };
+    const slot = { org: 'TestOrg', project: 'forge', label: 'orchestrator' };
     git.show(slot);
     git.note(slot, 'committed on main');
     expect(git.noteNow()?.line, 'the event is on the row').toBe('committed on main');
@@ -72,7 +72,7 @@ describe('the tree segment', () => {
   });
 
   it('draws the note with no tree row at all, as on a clean default branch', () => {
-    const slot = { org: 'TestOrg', project: 'forge', label: 'lead' };
+    const slot = { org: 'TestOrg', project: 'forge', label: 'orchestrator' };
     git.show(slot);
     git.sync(null);
     git.note(slot, 'committed on main');
@@ -89,13 +89,13 @@ describe('the tree segment', () => {
   });
 
   it('drops a live note when the strip moves to another seat', () => {
-    const lead = { org: 'TestOrg', project: 'forge', label: 'lead' };
-    const worker = { ...lead, label: 'w1' };
-    git.show(lead);
-    git.note(lead, 'committed on main');
+    const orchestrator = { org: 'TestOrg', project: 'forge', label: 'orchestrator' };
+    const thread = { ...orchestrator, label: 'w1' };
+    git.show(orchestrator);
+    git.note(orchestrator, 'committed on main');
     expect(git.noteNow()?.line).toBe('committed on main');
 
-    git.show(worker);
+    git.show(thread);
     expect(git.noteNow(), "the next seat does not inherit the last one's event").toBeNull();
   });
 

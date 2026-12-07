@@ -1,7 +1,7 @@
 //! The acknowledgement the drive has already named as forgotten, per row.
 //!
 //! **Persisted, not held in memory**: the drive names an
-//! acknowledged-but-unanswered ask to the lead once, and a restart must not
+//! acknowledged-but-unanswered ask to the orchestrator once, and a restart must not
 //! lose that record and re-name the same forgetting. The row itself keeps
 //! `acknowledged_at`; this table keeps which acknowledgement the drive has
 //! already spoken about, so a changed acknowledgement is a new one to name.

@@ -19,11 +19,11 @@ pub mod plugins;
 pub mod reviews;
 pub mod roster;
 pub mod session;
+pub mod threads;
 pub mod upload;
 pub mod usage;
 pub mod vault;
 pub mod voice;
-pub mod workers;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,7 +44,7 @@ pub use forge_workspace::protocol::PendingAsk;
 pub use forge_workspace::{DictateFailure, DictateModelState, DictateOutcome, LoadingState};
 pub use roster::Roster;
 pub use session::{SessionState, machine_turn};
-pub use workers::{WorkerRef, Workers};
+pub use threads::{ThreadRef, Threads};
 
 /// How long one whole-conversation read answers asks, while the transcript's
 /// own bytes have not moved.
@@ -58,7 +58,7 @@ pub use workers::{WorkerRef, Workers};
 /// one parse per window while its entry is held, plus one per change; empty,
 /// over-bound and evicted reads are not kept.** An unchanged revision serves exactly
 /// the rows a fresh read would, and a moved transcript, a moved sidecar or a
-/// new delivered prompt takes a fresh read. The live lead session's files
+/// new delivered prompt takes a fresh read. The live orchestrator session's files
 /// changed 0.70 times a second, so a burst that asked twelve times a second
 /// parses at most about once a second (the window's own expiry) plus once per
 /// change - a few a second, not twelve.
@@ -91,7 +91,7 @@ const CONVERSATION_READ_WINDOW: std::time::Duration = std::time::Duration::from_
 /// they keep the per-ask read this cache exists to remove; the bound is stated
 /// here so the acceptance claims only the seats under it.
 ///
-/// **Sized from the measured seat, with room for a second.** The live lead
+/// **Sized from the measured seat, with room for a second.** The live orchestrator
 /// seat's read charged about 54.1 MB, so the 64 MiB bound (67.1 MB decimal)
 /// left almost no room for the next seat's burst; 128 MiB holds two such
 /// seats.
@@ -573,13 +573,13 @@ impl ViewSurface {
     }
 
     /// One session's operational state. `cwd_raw` is the caller's own
-    /// cwd for the session, which a git worker's worktree overrides.
+    /// cwd for the session, which a git thread's worktree overrides.
     pub fn session(&self, slot: &SessionSlot, cwd_raw: &Path) -> SessionState {
         SessionState::collect(&self.workspace, slot, cwd_raw)
     }
 
     /// The directory `slot` works in: its project's root, or the worktree a
-    /// git worker was forked into.
+    /// git thread was forked into.
     ///
     /// **The cheap door, not [`crate::surface::Roster::cwd_for`].** A roster
     /// read collects every project's view; the transport asks this once per
@@ -639,9 +639,9 @@ impl ViewSurface {
         self.workspace.seat_epoch_opened_with_rows(slot)
     }
 
-    /// The live workers, per project.
-    pub fn workers(&self) -> Workers {
-        Workers::collect(Arc::clone(&self.workspace))
+    /// The live threads, per project.
+    pub fn threads(&self) -> Threads {
+        Threads::collect(Arc::clone(&self.workspace))
     }
 
     /// The installed and npm-published `claude` CLI versions. The same
@@ -762,7 +762,7 @@ impl ViewSurface {
     /// offload it rather than run it in a handler, the way this project's
     /// other async work does with a spawned task on its own channel.
     ///
-    /// `cwd_raw` is the session's own cwd, which a git worker's worktree
+    /// `cwd_raw` is the session's own cwd, which a git thread's worktree
     /// overrides. An empty `cwd_raw` resolves to the slot's recorded path,
     /// because the read's no-directory arm walks every `projects/` directory
     /// for the first file named after the session: that pays the walk per
@@ -1234,39 +1234,39 @@ mod tests {
         std::fs::write(projects.join(format!("{session_id}.jsonl")), body).expect("write");
     }
 
-    /// A worker's transcript is written under its worktree's project key,
+    /// A thread's transcript is written under its worktree's project key,
     /// not the project root's, so the verb has to resolve the cwd the way
     /// the session verb beside it does: a caller handing it the project
-    /// root still reads the worker's own conversation rather than an
+    /// root still reads the thread's own conversation rather than an
     /// empty one.
     #[test]
-    fn conversation_resolves_a_workers_worktree() {
+    fn conversation_resolves_a_threads_worktree() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _updates) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         let project_root = dir.path().join("project");
         std::fs::create_dir_all(&project_root).expect("project dir");
         workspace.seed_test_project("forge", &project_root.to_string_lossy());
 
-        let worker = SessionSlot::worker("TestOrg", "forge", "probe-a");
+        let thread = SessionSlot::thread("TestOrg", "forge", "probe-a");
         let worktree = project_root.join(".claude/worktrees/probe-a");
         std::fs::create_dir_all(&worktree).expect("worktree");
-        workspace.seed_test_running_session_id(&worker, SESSION_A);
+        workspace.seed_test_running_session_id(&thread, SESSION_A);
         let project = ViewSurface::new(Arc::clone(&workspace))
             .roster()
             .project_named("forge")
             .expect("seeded project")
             .key
             .clone();
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project,
-            forge_workspace::WorkerEntry {
+            forge_workspace::ThreadEntry {
                 label: "probe-a".to_owned(),
                 charter: "charter".to_owned(),
-                slot: worker.clone(),
+                slot: thread.clone(),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: true,
                 cwd: None,
@@ -1284,9 +1284,9 @@ mod tests {
         std::fs::create_dir_all(&projects).expect("projects dir");
         seed_transcript(&projects, SESSION_A, 2);
 
-        let read = ViewSurface::new(Arc::clone(&workspace)).conversation(&worker, &project_root);
+        let read = ViewSurface::new(Arc::clone(&workspace)).conversation(&thread, &project_root);
 
-        assert_eq!(read.messages.len(), 2, "the worker reads its worktree transcript");
+        assert_eq!(read.messages.len(), 2, "the thread reads its worktree transcript");
     }
 
     /// An empty `cwd_raw` is a state a project picker produces, and the read
@@ -1297,8 +1297,8 @@ mod tests {
     #[test]
     fn conversation_places_an_empty_cwd_from_the_session_record() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
 
         // The fixture's one project lives at `/tmp`; the transcript lands
         // under its key inside the fixture's own config dir.
@@ -1308,7 +1308,8 @@ mod tests {
         std::fs::create_dir_all(&projects).expect("projects dir");
         seed_transcript(&projects, SESSION_A, 2);
 
-        let read = ViewSurface::new(Arc::clone(&workspace)).conversation(&lead, Path::new(""));
+        let read =
+            ViewSurface::new(Arc::clone(&workspace)).conversation(&orchestrator, Path::new(""));
 
         assert_eq!(read.messages.len(), 2, "the record places the read the caller could not");
     }
@@ -1323,8 +1324,8 @@ mod tests {
     #[test]
     fn a_conversation_burst_reads_the_transcript_once_until_a_file_moves() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
 
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -1340,8 +1341,11 @@ mod tests {
         // Long enough that the test states the window instead of racing it.
         surface.set_conversation_read_window(std::time::Duration::from_secs(60));
         let reads = || surface.test_conversation_reads();
-        let repair =
-            || surface.conversation_shared(&lead, Path::new("")).expect("the transcript is there");
+        let repair = || {
+            surface
+                .conversation_shared(&orchestrator, Path::new(""))
+                .expect("the transcript is there")
+        };
 
         let first = repair();
         let second = repair();
@@ -1368,8 +1372,8 @@ mod tests {
     #[test]
     fn a_backdated_read_past_the_window_is_read_again() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -1377,8 +1381,11 @@ mod tests {
         seed_transcript(&projects, SESSION_A, 2);
 
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let repair =
-            || surface.conversation_shared(&lead, Path::new("")).expect("the transcript is there");
+        let repair = || {
+            surface
+                .conversation_shared(&orchestrator, Path::new(""))
+                .expect("the transcript is there")
+        };
 
         assert_eq!(repair().messages.len(), 2);
         assert_eq!(surface.test_conversation_reads(), 1);
@@ -1386,7 +1393,7 @@ mod tests {
         {
             let mut reads =
                 surface.conversation_reads.lock().expect("the read cache is not poisoned");
-            let entry = reads.get_mut(&lead).expect("the read is held");
+            let entry = reads.get_mut(&orchestrator).expect("the read is held");
             entry.at = std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_secs(61))
                 .expect("the test clock has 61 s to give");
@@ -1403,8 +1410,8 @@ mod tests {
     #[test]
     fn a_delivered_prompt_between_two_asks_takes_a_fresh_read() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -1413,13 +1420,16 @@ mod tests {
 
         let surface = ViewSurface::new(Arc::clone(&workspace));
         surface.set_conversation_read_window(std::time::Duration::from_secs(60));
-        let repair =
-            || surface.conversation_shared(&lead, Path::new("")).expect("the transcript is there");
+        let repair = || {
+            surface
+                .conversation_shared(&orchestrator, Path::new(""))
+                .expect("the transcript is there")
+        };
 
         assert_eq!(repair().messages.len(), 2);
         assert_eq!(surface.test_conversation_reads(), 1);
 
-        workspace.seed_test_delivered_prompts(&lead, &[("forge_prompt_1", "steer there")]);
+        workspace.seed_test_delivered_prompts(&orchestrator, &[("forge_prompt_1", "steer there")]);
         assert_eq!(repair().messages.len(), 2);
         assert_eq!(
             surface.test_conversation_reads(),
@@ -1434,8 +1444,8 @@ mod tests {
     #[test]
     fn an_empty_read_is_not_cached() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -1444,8 +1454,11 @@ mod tests {
 
         let surface = ViewSurface::new(Arc::clone(&workspace));
         surface.set_conversation_read_window(std::time::Duration::from_secs(60));
-        let repair =
-            || surface.conversation_shared(&lead, Path::new("")).expect("the transcript is there");
+        let repair = || {
+            surface
+                .conversation_shared(&orchestrator, Path::new(""))
+                .expect("the transcript is there")
+        };
 
         assert!(repair().messages.is_empty());
         assert!(repair().messages.is_empty());
@@ -1458,8 +1471,8 @@ mod tests {
     #[test]
     fn a_read_past_the_cache_bound_is_not_kept() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -1469,8 +1482,11 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         surface.set_conversation_read_window(std::time::Duration::from_secs(60));
         surface.set_conversation_read_cache_bytes(1);
-        let repair =
-            || surface.conversation_shared(&lead, Path::new("")).expect("the transcript is there");
+        let repair = || {
+            surface
+                .conversation_shared(&orchestrator, Path::new(""))
+                .expect("the transcript is there")
+        };
 
         assert_eq!(repair().messages.len(), 2);
         assert_eq!(repair().messages.len(), 2);
@@ -1490,7 +1506,7 @@ mod tests {
         let now = Instant::now();
         let held = |name: &str, age: u64, charge: u64| {
             (
-                SessionSlot::lead("TestOrg", name),
+                SessionSlot::orchestrator("TestOrg", name),
                 now.checked_sub(Duration::from_secs(age)).expect("the test clock has time to give"),
                 charge,
             )
@@ -1541,8 +1557,8 @@ mod tests {
     #[test]
     fn two_asks_that_miss_together_parse_once() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -1565,7 +1581,7 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         surface
-                            .conversation_shared(&lead, Path::new(""))
+                            .conversation_shared(&orchestrator, Path::new(""))
                             .map(|read| read.messages.len())
                     })
                 })
@@ -1599,8 +1615,8 @@ mod tests {
     #[test]
     fn a_read_re_resolves_its_key_after_waiting() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -1619,7 +1635,9 @@ mod tests {
 
         std::thread::scope(|scope| {
             let ask = scope.spawn(|| {
-                surface.conversation_shared(&lead, Path::new("")).map(|read| read.messages.len())
+                surface
+                    .conversation_shared(&orchestrator, Path::new(""))
+                    .map(|read| read.messages.len())
             });
             // The ask has its pre-flight key now; move the file under it.
             parked.wait();
@@ -1641,13 +1659,15 @@ mod tests {
         {
             let reads = surface.conversation_reads.lock().expect("the read cache is not poisoned");
             assert_eq!(
-                reads.get(&lead).expect("the read is held").revision,
+                reads.get(&orchestrator).expect("the read is held").revision,
                 now,
                 "the kept read is keyed by the post-wait file, not the pre-flight one",
             );
         }
         assert_eq!(
-            surface.conversation_shared(&lead, Path::new("")).map(|read| read.messages.len()),
+            surface
+                .conversation_shared(&orchestrator, Path::new(""))
+                .map(|read| read.messages.len()),
             Some(3),
         );
         assert_eq!(
@@ -1672,8 +1692,8 @@ mod tests {
     #[test]
     fn a_read_from_another_directory_is_not_served_the_first_ones_rows() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let write = |cwd: &str, text: &str| -> std::path::PathBuf {
             let key =
                 forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(cwd));
@@ -1711,9 +1731,11 @@ mod tests {
             read.messages.iter().any(|message| format!("{message:?}").contains(text))
         };
 
-        let first = surface.conversation_shared(&lead, Path::new("/tmp/alpha")).expect("alpha");
+        let first =
+            surface.conversation_shared(&orchestrator, Path::new("/tmp/alpha")).expect("alpha");
         assert!(speaks(&first, "row A"));
-        let second = surface.conversation_shared(&lead, Path::new("/tmp/beta")).expect("beta");
+        let second =
+            surface.conversation_shared(&orchestrator, Path::new("/tmp/beta")).expect("beta");
         assert!(
             speaks(&second, "row B") && !speaks(&second, "row A"),
             "a same-fingerprint transcript in another directory is read, not shared",
@@ -1728,8 +1750,8 @@ mod tests {
     #[test]
     fn a_replaced_read_is_logged_with_its_miss() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -1738,7 +1760,7 @@ mod tests {
 
         let surface = ViewSurface::new(Arc::clone(&workspace));
         surface.set_conversation_read_window(std::time::Duration::from_secs(60));
-        let _ = surface.conversation_shared(&lead, Path::new(""));
+        let _ = surface.conversation_shared(&orchestrator, Path::new(""));
         assert_eq!(surface.test_conversation_reads(), 1);
 
         // Age the held read past the resolution of the log's age, then move
@@ -1746,14 +1768,14 @@ mod tests {
         {
             let mut reads =
                 surface.conversation_reads.lock().expect("the read cache is not poisoned");
-            reads.get_mut(&lead).expect("the read is held").at = std::time::Instant::now()
+            reads.get_mut(&orchestrator).expect("the read is held").at = std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_millis(50))
                 .expect("the test clock has time to give");
         }
         seed_transcript(&projects, SESSION_A, 3);
 
         let events = logged(|| {
-            let _ = surface.conversation_shared(&lead, Path::new(""));
+            let _ = surface.conversation_shared(&orchestrator, Path::new(""));
         });
         let held = events
             .iter()
@@ -1782,10 +1804,10 @@ mod tests {
     #[test]
     fn the_cache_drops_the_seat_it_evicts() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        let one = SessionSlot::worker("TestOrg", "forge", "one");
-        let two = SessionSlot::worker("TestOrg", "forge", "two");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        let one = SessionSlot::thread("TestOrg", "forge", "one");
+        let two = SessionSlot::thread("TestOrg", "forge", "two");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         workspace.seed_test_running_session_id(&one, SESSION_B);
         workspace.seed_test_running_session_id(&two, SESSION_C);
         let projects = workspace.config_dir().join("projects").join(
@@ -1800,13 +1822,17 @@ mod tests {
         surface.set_conversation_read_window(std::time::Duration::from_secs(60));
         let cwd = Path::new("/tmp");
         assert_eq!(
-            surface.conversation_shared(&lead, cwd).expect("the lead reads").messages.len(),
+            surface
+                .conversation_shared(&orchestrator, cwd)
+                .expect("the orchestrator reads")
+                .messages
+                .len(),
             2
         );
         assert_eq!(surface.conversation_shared(&one, cwd).expect("one reads").messages.len(), 2);
         let charge = {
             let reads = surface.conversation_reads.lock().expect("the read cache is not poisoned");
-            let charge = reads.get(&lead).expect("the lead's read is held").charge;
+            let charge = reads.get(&orchestrator).expect("the orchestrator's read is held").charge;
             assert_eq!(
                 reads.get(&one).expect("one's read is held").charge,
                 charge,
@@ -1840,7 +1866,7 @@ mod tests {
             cached.1,
         );
         assert!(
-            cached.1.contains(&format!("evicted={} ", lead.display())),
+            cached.1.contains(&format!("evicted={} ", orchestrator.display())),
             "the record names the seat it shed: {:?}",
             cached.1,
         );
@@ -1852,7 +1878,7 @@ mod tests {
             .cloned()
             .collect();
 
-        assert!(!held.contains(&lead), "the read evicted for room is gone: {held:?}");
+        assert!(!held.contains(&orchestrator), "the read evicted for room is gone: {held:?}");
         assert!(held.contains(&one) && held.contains(&two), "the two newest are kept: {held:?}");
     }
 
@@ -1862,11 +1888,11 @@ mod tests {
     #[test]
     fn the_cache_record_lists_every_seat_it_sheds() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        let one = SessionSlot::worker("TestOrg", "forge", "one");
-        let two = SessionSlot::worker("TestOrg", "forge", "two");
-        let four = SessionSlot::worker("TestOrg", "forge", "four");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        let one = SessionSlot::thread("TestOrg", "forge", "one");
+        let two = SessionSlot::thread("TestOrg", "forge", "two");
+        let four = SessionSlot::thread("TestOrg", "forge", "four");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         workspace.seed_test_running_session_id(&one, SESSION_B);
         workspace.seed_test_running_session_id(&two, SESSION_C);
         workspace.seed_test_running_session_id(&four, SESSION_D);
@@ -1881,15 +1907,15 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         surface.set_conversation_read_window(std::time::Duration::from_secs(60));
         let cwd = Path::new("/tmp");
-        let _ = surface.conversation_shared(&lead, cwd).expect("the lead reads");
+        let _ = surface.conversation_shared(&orchestrator, cwd).expect("the orchestrator reads");
         let _ = surface.conversation_shared(&one, cwd).expect("one reads");
         let _ = surface.conversation_shared(&two, cwd).expect("two reads");
         let charge = surface
             .conversation_reads
             .lock()
             .expect("the read cache is not poisoned")
-            .get(&lead)
-            .expect("the lead's read is held")
+            .get(&orchestrator)
+            .expect("the orchestrator's read is held")
             .charge;
 
         // Exactly one read fits: the fourth must shed all three, oldest first.
@@ -1917,7 +1943,7 @@ mod tests {
         assert!(
             cached.1.contains(&format!(
                 "evicted={},{},{} ",
-                lead.display(),
+                orchestrator.display(),
                 one.display(),
                 two.display(),
             )),
@@ -1931,8 +1957,8 @@ mod tests {
     #[test]
     fn the_cache_charge_includes_the_message_overhead() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -1954,7 +1980,11 @@ mod tests {
 
         surface.set_conversation_read_cache_bytes(parsed.saturating_add(overhead / 2));
         assert_eq!(
-            surface.conversation_shared(&lead, Path::new("")).expect("reads").messages.len(),
+            surface
+                .conversation_shared(&orchestrator, Path::new(""))
+                .expect("reads")
+                .messages
+                .len(),
             2,
         );
         assert!(
@@ -1964,12 +1994,20 @@ mod tests {
 
         surface.set_conversation_read_cache_bytes(parsed.saturating_add(overhead));
         assert_eq!(
-            surface.conversation_shared(&lead, Path::new("")).expect("reads").messages.len(),
+            surface
+                .conversation_shared(&orchestrator, Path::new(""))
+                .expect("reads")
+                .messages
+                .len(),
             2,
         );
         assert_eq!(surface.test_conversation_reads(), 2);
         assert_eq!(
-            surface.conversation_shared(&lead, Path::new("")).expect("reads").messages.len(),
+            surface
+                .conversation_shared(&orchestrator, Path::new(""))
+                .expect("reads")
+                .messages
+                .len(),
             2,
         );
         assert_eq!(
@@ -1986,8 +2024,8 @@ mod tests {
     #[test]
     fn the_cache_charge_counts_the_sidecar_body_bytes() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -2016,7 +2054,7 @@ mod tests {
         };
 
         let events = logged(|| {
-            let _ = surface.conversation_shared(&lead, Path::new(""));
+            let _ = surface.conversation_shared(&orchestrator, Path::new(""));
         });
         let expected = transcript_len.saturating_add(500).saturating_add(overhead);
         assert!(
@@ -2034,7 +2072,7 @@ mod tests {
         std::fs::write(sidecars.join("agent-two.jsonl"), vec![b'x'; too_big])
             .expect("an over-budget body");
         let events = logged(|| {
-            let _ = surface.conversation_shared(&lead, Path::new(""));
+            let _ = surface.conversation_shared(&orchestrator, Path::new(""));
         });
         let capped = transcript_len
             .saturating_add(forge_workspace::userdata::catalog::scan::SIDECAR_BUDGET_BYTES)
@@ -2054,8 +2092,8 @@ mod tests {
     #[test]
     fn the_cache_records_what_it_held_and_what_it_refused() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -2079,10 +2117,10 @@ mod tests {
         let events = logged(|| {
             // Over the bound first: the read is refused and says why.
             surface.set_conversation_read_cache_bytes(1);
-            let _ = surface.conversation_shared(&lead, Path::new(""));
+            let _ = surface.conversation_shared(&orchestrator, Path::new(""));
             // Then under it: the next read is held and says what it knew.
             surface.set_conversation_read_cache_bytes(bound);
-            let _ = surface.conversation_shared(&lead, Path::new(""));
+            let _ = surface.conversation_shared(&orchestrator, Path::new(""));
         });
 
         let named = |event_name: &str| {
@@ -2110,7 +2148,7 @@ mod tests {
             assert!(held.1.contains(field), "the held read's record names `{field}`: {:?}", held.1);
         }
         assert!(
-            held.1.contains(&format!("slot={} ", lead.display())),
+            held.1.contains(&format!("slot={} ", orchestrator.display())),
             "the seat it belongs to: {:?}",
             held.1,
         );
@@ -2123,7 +2161,7 @@ mod tests {
         // **An empty read** is refused for its own reason.
         std::fs::write(projects.join(format!("{SESSION_A}.jsonl")), "").expect("empty transcript");
         let empty = logged(|| {
-            let _ = surface.conversation_shared(&lead, Path::new(""));
+            let _ = surface.conversation_shared(&orchestrator, Path::new(""));
         });
         let empty_refused = empty
             .iter()
@@ -2143,7 +2181,7 @@ mod tests {
         std::fs::remove_file(projects.join(format!("{SESSION_A}.jsonl")))
             .expect("the transcript is removed");
         let gone = logged(|| {
-            let _ = surface.conversation_shared(&lead, Path::new(""));
+            let _ = surface.conversation_shared(&orchestrator, Path::new(""));
         });
         assert!(
             gone.iter().any(|(level, fields)| {
@@ -2161,8 +2199,8 @@ mod tests {
     #[test]
     fn a_vanished_transcript_drops_its_held_read() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -2173,7 +2211,7 @@ mod tests {
         surface.set_conversation_read_window(std::time::Duration::from_secs(60));
         assert_eq!(
             surface
-                .conversation_shared(&lead, Path::new(""))
+                .conversation_shared(&orchestrator, Path::new(""))
                 .expect("the transcript")
                 .messages
                 .len(),
@@ -2184,20 +2222,21 @@ mod tests {
                 .conversation_reads
                 .lock()
                 .expect("the read cache is not poisoned")
-                .contains_key(&lead),
+                .contains_key(&orchestrator),
             "the read is held",
         );
 
         std::fs::remove_file(projects.join(format!("{SESSION_A}.jsonl")))
             .expect("the transcript is removed");
-        let read = surface.conversation_shared(&lead, Path::new("")).expect("an empty read");
+        let read =
+            surface.conversation_shared(&orchestrator, Path::new("")).expect("an empty read");
         assert!(read.messages.is_empty(), "a vanished transcript reads empty");
         assert!(
             !surface
                 .conversation_reads
                 .lock()
                 .expect("the read cache is not poisoned")
-                .contains_key(&lead),
+                .contains_key(&orchestrator),
             "the no-file ask dropped the held read rather than leaving it for the next sweep",
         );
     }
@@ -2231,9 +2270,9 @@ mod tests {
     #[test]
     fn conversation_puts_the_delivery_id_back_on_a_delivered_row() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
-        workspace.seed_test_delivered_prompts(&lead, &[("forge_prompt_9", "steer there")]);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        workspace.seed_test_delivered_prompts(&orchestrator, &[("forge_prompt_9", "steer there")]);
 
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -2245,7 +2284,8 @@ mod tests {
         )
         .expect("write transcript");
 
-        let read = ViewSurface::new(Arc::clone(&workspace)).conversation(&lead, Path::new(""));
+        let read =
+            ViewSurface::new(Arc::clone(&workspace)).conversation(&orchestrator, Path::new(""));
 
         assert_eq!(read.messages.len(), 1);
         let Message::User { uuid, .. } = &read.messages[0] else {
@@ -2265,8 +2305,8 @@ mod tests {
     #[test]
     fn conversation_carries_subagent_frames() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -2290,7 +2330,8 @@ mod tests {
         )
         .expect("sidecar");
 
-        let read = ViewSurface::new(Arc::clone(&workspace)).conversation(&lead, Path::new(""));
+        let read =
+            ViewSurface::new(Arc::clone(&workspace)).conversation(&orchestrator, Path::new(""));
 
         assert_eq!(
             read.messages.len(),
@@ -2319,8 +2360,8 @@ mod tests {
     #[test]
     fn conversation_carries_a_subagents_denied_result() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&lead, SESSION_A);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
         );
@@ -2345,7 +2386,8 @@ mod tests {
         )
         .expect("sidecar");
 
-        let read = ViewSurface::new(Arc::clone(&workspace)).conversation(&lead, Path::new(""));
+        let read =
+            ViewSurface::new(Arc::clone(&workspace)).conversation(&orchestrator, Path::new(""));
 
         let denied = read
             .messages
@@ -2385,7 +2427,7 @@ mod tests {
         std::fs::create_dir_all(&stranger).expect("projects dir");
         seed_transcript(&stranger, SESSION_A, 2);
 
-        let unplaced = SessionSlot::lead("TestOrg", "not-a-project");
+        let unplaced = SessionSlot::orchestrator("TestOrg", "not-a-project");
         workspace.seed_test_running_session_id(&unplaced, SESSION_A);
 
         let read = ViewSurface::new(Arc::clone(&workspace)).conversation(&unplaced, Path::new(""));
@@ -2413,9 +2455,9 @@ mod tests {
         // One project, three seats: the neighbours differ by label rather
         // than by project, so a read that resolves the wrong seat is the
         // one this catches.
-        let a = SessionSlot::lead("TestOrg", "forge");
-        let b = SessionSlot::worker("TestOrg", "forge", "probe-a");
-        let idle = SessionSlot::worker("TestOrg", "forge", "asleep");
+        let a = SessionSlot::orchestrator("TestOrg", "forge");
+        let b = SessionSlot::thread("TestOrg", "forge", "probe-a");
+        let idle = SessionSlot::thread("TestOrg", "forge", "asleep");
         workspace.seed_test_running_session_id(&a, SESSION_A);
         workspace.seed_test_running_session_id(&b, SESSION_B);
 
@@ -2451,7 +2493,7 @@ mod tests {
             })
         };
 
-        let idle = SessionSlot::lead("TestOrg", "forge");
+        let idle = SessionSlot::orchestrator("TestOrg", "forge");
         let no_session = logged(|| {
             let read = surface.conversation(&idle, Path::new("/tmp"));
             assert!(read.messages.is_empty(), "a slot with no session still reads as empty");
@@ -2462,7 +2504,7 @@ mod tests {
              {no_session:?}",
         );
 
-        let unplaced = SessionSlot::lead("TestOrg", "not-a-project");
+        let unplaced = SessionSlot::orchestrator("TestOrg", "not-a-project");
         workspace.seed_test_running_session_id(&unplaced, SESSION_A);
         let no_cwd = logged(|| {
             let read = surface.conversation(&unplaced, Path::new(""));
@@ -2493,7 +2535,7 @@ mod tests {
         let (workspace, _dir) =
             crate::surface::testing::workspace_with_document_roots(tree.path(), documents.path());
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let seat = SessionSlot::lead("TestOrg", "forge");
+        let seat = SessionSlot::orchestrator("TestOrg", "forge");
 
         let plan = documents.path().join("plan.md");
         let document = surface

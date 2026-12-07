@@ -5,7 +5,7 @@
 use crate::userdata::catalog::scan::{
     SessionTagCache, project_key_for_directory, tag_and_project_of,
 };
-use forge_primitives::worker_tag;
+use forge_primitives::thread_tag;
 use forge_sdk::projects_dir_for;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -24,20 +24,20 @@ pub enum TranscriptError {
 }
 
 /// The newest transcript in `run_dir`'s directory that carries `label`'s
-/// worker tag AND was tagged by `project`: its session id and whether its
+/// thread tag AND was tagged by `project`: its session id and whether its
 /// row predates the project field (`true` means the adopting project must
 /// stamp it). `None` when the directory holds no match.
 ///
 /// The tag is what says whose session a transcript is, not the
 /// directory: everything that ran with that cwd writes there, the
-/// worker's own subagents included, so the newest file in the directory
-/// is often not the worker's. The project (the tag row's `project`
+/// thread's own subagents included, so the newest file in the directory
+/// is often not the thread's. The project (the tag row's `project`
 /// field) is the second half: the composed worktree directory is shared
 /// across a repository's projects, so a label alone would let another
 /// project resume this session. A tag row written before the field
 /// existed carries no project and stays eligible, flagged so the caller
 /// can bound the window to one adoption.
-pub fn newest_worker_session(
+pub fn newest_thread_session(
     config_dir: &Path,
     run_dir: &Path,
     label: &str,
@@ -51,7 +51,11 @@ pub fn newest_worker_session(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(TranscriptError::Unreadable { path: dir, source }),
     };
-    let wanted = worker_tag(label);
+    let wanted = thread_tag(label);
+    // A pre-cut transcript carries the old `forge:worker:` prefix. The
+    // lookup still matches it so a rollout respawn with `resume_session:
+    // true` finds the session it was running before the cut.
+    let wanted_legacy = format!("forge:worker:{label}");
     let mut newest: Option<(SystemTime, String, bool)> = None;
     for entry in entries {
         let entry =
@@ -81,7 +85,8 @@ pub fn newest_worker_session(
             continue;
         }
         let (tag, owner) = read_tag(&path, metadata.len(), tag_cache)?;
-        if tag.as_deref() != Some(wanted.as_str()) {
+        let tag = tag.as_deref();
+        if tag != Some(wanted.as_str()) && tag != Some(wanted_legacy.as_str()) {
             continue;
         }
         if owner.as_deref().is_some_and(|owner| owner != project) {
@@ -127,7 +132,7 @@ mod tests {
         let listed = session_ids(&dir);
         let newest = listed[1].clone();
         write_session(&dir, &newest, "steward", 1_800_000_000);
-        let found = newest_worker_session(root.path(), run_dir, "steward", "Default/forge", None)
+        let found = newest_thread_session(root.path(), run_dir, "steward", "Default/forge", None)
             .expect("lookup");
         assert_eq!(
             found,
@@ -138,7 +143,7 @@ mod tests {
     }
 
     /// Everything that ran in this directory writes here, so the newest
-    /// file is often not the worker's: a subagent of its own, or a
+    /// file is often not the thread's: a subagent of its own, or a
     /// session a person started by hand. The tag is what says whose
     /// history this is.
     #[test]
@@ -147,9 +152,9 @@ mod tests {
         let run_dir = Path::new("/p/.claude/worktrees/w");
         let dir = transcript_dir(root.path(), run_dir);
         write_session(&dir, "mine", "steward", 1_700_000_000);
-        write_session(&dir, "other-worker", "reviewer", 1_800_000_000);
+        write_session(&dir, "other-thread", "reviewer", 1_800_000_000);
         write_untagged_session(&dir, "untagged", 1_900_000_000);
-        let found = newest_worker_session(root.path(), run_dir, "steward", "Default/forge", None)
+        let found = newest_thread_session(root.path(), run_dir, "steward", "Default/forge", None)
             .expect("lookup");
         assert_eq!(found, Some(("mine".to_owned(), true)));
     }
@@ -167,7 +172,7 @@ mod tests {
         write_project_session(&dir, "mine", "steward", "Default/proj-b", 1_700_000_000);
         write_session(&dir, "old", "steward", 1_600_000_000);
 
-        let found = newest_worker_session(root.path(), run_dir, "steward", "Default/proj-b", None)
+        let found = newest_thread_session(root.path(), run_dir, "steward", "Default/proj-b", None)
             .expect("lookup");
         assert_eq!(
             found,
@@ -176,7 +181,7 @@ mod tests {
         );
 
         std::fs::remove_file(dir.join("mine.jsonl")).expect("remove mine");
-        let found = newest_worker_session(root.path(), run_dir, "steward", "Default/proj-b", None)
+        let found = newest_thread_session(root.path(), run_dir, "steward", "Default/proj-b", None)
             .expect("lookup");
         assert_eq!(
             found,
@@ -198,7 +203,7 @@ mod tests {
         for session_id in ["aaaa", "mmmm", "zzzz"] {
             write_session(&dir, session_id, "steward", 1_700_000_000);
         }
-        let found = newest_worker_session(root.path(), run_dir, "steward", "Default/forge", None)
+        let found = newest_thread_session(root.path(), run_dir, "steward", "Default/forge", None)
             .expect("lookup");
         assert_eq!(found, Some(("zzzz".to_owned(), true)), "the greater id wins an mtime tie");
     }
@@ -211,19 +216,38 @@ mod tests {
         write_session(&dir, "mine", "steward", 1_700_000_000);
         // claude leaves these beside the sessions, they are newer than
         // the session they belong to, and they carry its tag.
-        let tagged = "{\"type\":\"tag\",\"tag\":\"forge:worker:steward\"}\n";
+        let tagged = "{\"type\":\"tag\",\"tag\":\"forge:thread:steward\"}\n";
         for sibling in ["other.jsonl.partial", "other.jsonl.bak"] {
             write_file(&dir.join(sibling), tagged, 1_900_000_000);
         }
-        let found = newest_worker_session(root.path(), run_dir, "steward", "Default/forge", None)
+        let found = newest_thread_session(root.path(), run_dir, "steward", "Default/forge", None)
             .expect("lookup");
         assert_eq!(found, Some(("mine".to_owned(), true)));
+    }
+
+    /// A transcript written before the cut carries `forge:worker:`. The
+    /// rollout respawns a mid-cut thread with `resume_session: true`, and
+    /// that respawn must find the transcript the old build wrote.
+    #[test]
+    fn a_pre_cut_worker_tag_is_still_resumed() {
+        let root = tempfile::tempdir().expect("config dir");
+        let run_dir = Path::new("/p/.claude/worktrees/w");
+        let dir = transcript_dir(root.path(), run_dir);
+        let tag = "{\"type\":\"tag\",\"tag\":\"forge:worker:steward\"}\n";
+        write_file(&dir.join("legacy.jsonl"), tag, 1_700_000_000);
+        let found = newest_thread_session(root.path(), run_dir, "steward", "Default/forge", None)
+            .expect("lookup");
+        assert_eq!(
+            found,
+            Some(("legacy".to_owned(), true)),
+            "the pre-cut tag is the same label's session during the transition",
+        );
     }
 
     #[test]
     fn a_directory_that_is_not_there_is_absence_not_failure() {
         let root = tempfile::tempdir().expect("config dir");
-        let found = newest_worker_session(
+        let found = newest_thread_session(
             root.path(),
             Path::new("/p/.claude/worktrees/never"),
             "steward",
@@ -257,7 +281,7 @@ mod tests {
     /// `<session_id>.jsonl` in `dir`, tagged for `label`, last written at
     /// `modified` (unix seconds).
     fn write_session(dir: &Path, session_id: &str, label: &str, modified: u64) {
-        let tag = format!("{{\"type\":\"tag\",\"tag\":\"forge:worker:{label}\"}}\n");
+        let tag = format!("{{\"type\":\"tag\",\"tag\":\"forge:thread:{label}\"}}\n");
         write_file(&dir.join(format!("{session_id}.jsonl")), &tag, modified);
     }
 
@@ -270,12 +294,12 @@ mod tests {
         modified: u64,
     ) {
         let tag = format!(
-            "{{\"type\":\"tag\",\"tag\":\"forge:worker:{label}\",\"project\":\"{project}\"}}\n"
+            "{{\"type\":\"tag\",\"tag\":\"forge:thread:{label}\",\"project\":\"{project}\"}}\n"
         );
         write_file(&dir.join(format!("{session_id}.jsonl")), &tag, modified);
     }
 
-    /// A session that ran in this directory and carries no worker tag.
+    /// A session that ran in this directory and carries no thread tag.
     fn write_untagged_session(dir: &Path, session_id: &str, modified: u64) {
         write_file(&dir.join(format!("{session_id}.jsonl")), "", modified);
     }

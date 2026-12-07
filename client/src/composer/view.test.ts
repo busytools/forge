@@ -189,7 +189,7 @@ describe('what the read wait stands behind', () => {
     ).toBe('Waking up agent...');
     expect(
       blocked(seatRead({ lifecycle: null }), NO_COMPOSER, null, false, false, true)?.line,
-      'the read hold covered a worker that is not running',
+      'the read hold covered a thread that is not running',
     ).toBe('not running');
     expect(
       blocked(

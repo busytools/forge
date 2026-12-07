@@ -2,7 +2,7 @@
 //!
 //! One note per `(project, class)`: a second lesson on the same class
 //! replaces the first, because the note is the class's standing rule rather
-//! than a log. The project's leads read the set at spawn and through
+//! than a log. The project's orchestrators read the set at spawn and through
 //! `tasks__policy`, and the drive reads it so an ask of a settled class is
 //! not raised again.
 

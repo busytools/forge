@@ -425,7 +425,7 @@
    * A seat taken out from under the reader moves them off it.
    *
    * Two frames ask for it: the removal a cascade or a despawn lands
-   * (`WorkerStatusChanged`), and the release announcement every close begins
+   * (`ThreadStatusChanged`), and the release announcement every close begins
    * with - the only word a viewer gets when the close was made in ANOTHER
    * view (#1930). The reader's own close lands them in `closeSeat`, and the
    * marks are forgotten as the roster catches up, so a project started again

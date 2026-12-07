@@ -47,7 +47,7 @@ const sent = (uuid: string, id: string, words: string): unknown => ({
         type: 'tool_use',
         id,
         name: 'mcp__forge__agents__send_message',
-        input: { project: 'forge', label: 'lead', message: words },
+        input: { project: 'forge', label: 'orchestrator', message: words },
       },
     ],
   },

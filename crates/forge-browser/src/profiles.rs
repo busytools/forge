@@ -183,7 +183,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let client = dir.path().join("client/browser");
         std::fs::create_dir_all(dir.path().join("shared/cef")).expect("the shared tree");
-        std::fs::create_dir_all(dir.path().join("profiles/lead/cef")).expect("a named tree");
+        std::fs::create_dir_all(dir.path().join("profiles/orchestrator/cef"))
+            .expect("a named tree");
         std::fs::write(dir.path().join("profiles/owner.json"), b"{}").expect("a stray file");
         std::fs::create_dir_all(dir.path().join("profiles/Busytools/work/cef"))
             .expect("an org tree");
@@ -194,14 +195,15 @@ mod tests {
         // **The real client layout**: its shared cache is `cef-profile`,
         // beside `profiles/`, not a directory named `shared`.
         std::fs::create_dir_all(client.join("cef-profile")).expect("the client's shared cache");
-        std::fs::create_dir_all(client.join("profiles/lead/cef")).expect("a client profile");
+        std::fs::create_dir_all(client.join("profiles/orchestrator/cef"))
+            .expect("a client profile");
         std::fs::create_dir_all(client.join("profiles/notes")).expect("a client dir, no cache");
 
         let store = Store::at(dir.path());
         let first = store.delete_legacy_at(Some(&client)).expect("the first boot deletes");
         assert_eq!(first.removed.len(), 4, "the server's two legacy trees and the client's two go");
         assert!(!dir.path().join("shared").exists());
-        assert!(!dir.path().join("profiles/lead").exists());
+        assert!(!dir.path().join("profiles/orchestrator").exists());
         assert!(dir.path().join("profiles/Busytools/work/cef").exists(), "an org tree stays");
         assert!(
             dir.path().join("profiles/Busytools/cef/cef").exists(),
@@ -209,7 +211,7 @@ mod tests {
         );
         assert!(dir.path().join("profiles/owner.json").exists(), "a stray file is not a profile");
         assert!(!client.join("cef-profile").exists(), "the client's shared cache goes");
-        assert!(!client.join("profiles/lead").exists(), "its per-profile cache goes");
+        assert!(!client.join("profiles/orchestrator").exists(), "its per-profile cache goes");
         assert!(client.join("profiles/notes").exists(), "a directory with no cef cache stays");
 
         std::fs::create_dir_all(client.join("cef-profile")).expect("a client cache returns");
@@ -227,7 +229,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temp dir");
         let profiles = dir.path().join("profiles");
-        std::fs::create_dir_all(profiles.join("lead/cef")).expect("a legacy tree");
+        std::fs::create_dir_all(profiles.join("orchestrator/cef")).expect("a legacy tree");
         std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o500))
             .expect("profiles made read-only");
 

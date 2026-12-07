@@ -11,7 +11,7 @@ import type { SessionSlot } from '../wire/types';
 import { Chat } from './conversation';
 import { fold, pageFactsOf } from './units';
 
-const SEAT: SessionSlot = { org: 'Bench', project: 'seat', label: 'lead' };
+const SEAT: SessionSlot = { org: 'Bench', project: 'seat', label: 'orchestrator' };
 const ENDING = 'Agent "Review #3938 dependency security" finished';
 
 /** The CLI's own ending for the call, as both carriers spell it. */

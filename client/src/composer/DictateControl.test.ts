@@ -38,7 +38,7 @@ import { Dictation, openCapture } from './dictate.svelte';
 import DictateControl from './DictateControl.svelte';
 import { wire as fakeWire, type Wire } from './testing';
 
-const SEAT: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const SEAT: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 /** How long a press must be held before it is the settings door rather than a take. */
 const HOLD_MS = 450;
 

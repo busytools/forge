@@ -33,7 +33,7 @@ fn stack() -> PathBuf {
 }
 
 fn seat() -> SessionSlot {
-    SessionSlot::lead("TestOrg", "custom")
+    SessionSlot::orchestrator("TestOrg", "custom")
 }
 
 /// A service on a scratch root, with the vendored stack checked first so a

@@ -14,7 +14,7 @@ const TASKS = [
     status: 'in_progress' as const,
     display: 'Landing the schedules row',
     subject: 'Land the schedules row',
-    owner: 'lead',
+    owner: 'orchestrator',
     meta: 'in progress \u{b7} 2h',
   },
   {

@@ -645,7 +645,7 @@ mod tests {
         let facade = Arc::new(MockVaultFacade::new());
         let family = VaultTools::new(
             Arc::clone(&facade) as Arc<dyn VaultFacade>,
-            SessionSlot::lead("Default", "forge"),
+            SessionSlot::orchestrator("Default", "forge"),
         );
         let output = family
             .call(tool.as_str(), args)
@@ -660,8 +660,10 @@ mod tests {
     #[test]
     fn every_tool_schema_is_closed() {
         let facade = Arc::new(MockVaultFacade::new());
-        let family =
-            VaultTools::new(facade as Arc<dyn VaultFacade>, SessionSlot::lead("Default", "forge"));
+        let family = VaultTools::new(
+            facade as Arc<dyn VaultFacade>,
+            SessionSlot::orchestrator("Default", "forge"),
+        );
         let described = family.tools();
         assert_eq!(described.len(), VaultTool::ALL.len(), "one description per tool");
         for (tool, described) in VaultTool::ALL.into_iter().zip(described) {
@@ -738,7 +740,7 @@ mod tests {
         let facade = Arc::new(MockVaultFacade::new());
         let family = VaultTools::new(
             Arc::clone(&facade) as Arc<dyn VaultFacade>,
-            SessionSlot::lead("Default", "forge"),
+            SessionSlot::orchestrator("Default", "forge"),
         );
         let output = family
             .call(
@@ -944,7 +946,7 @@ mod tests {
         let facade = Arc::new(MockVaultFacade::new());
         let family = VaultTools::new(
             Arc::clone(&facade) as Arc<dyn VaultFacade>,
-            SessionSlot::lead("Default", "forge"),
+            SessionSlot::orchestrator("Default", "forge"),
         );
         let output = family
             .call("vault__create", json!({ "name": "pinterest", "password_file": "pinterest.txt" }))
@@ -967,7 +969,7 @@ mod tests {
         let facade = Arc::new(MockVaultFacade::new());
         let family = VaultTools::new(
             Arc::clone(&facade) as Arc<dyn VaultFacade>,
-            SessionSlot::lead("Default", "forge"),
+            SessionSlot::orchestrator("Default", "forge"),
         );
         let output = family
             .call(
@@ -1009,7 +1011,7 @@ mod tests {
         facade.fail_next("the vault is locked");
         let family = VaultTools::new(
             Arc::clone(&facade) as Arc<dyn VaultFacade>,
-            SessionSlot::lead("Default", "forge"),
+            SessionSlot::orchestrator("Default", "forge"),
         );
         let output = family
             .call("vault__folder_list", json!({}))
@@ -1024,8 +1026,10 @@ mod tests {
     #[test]
     fn every_tool_registers() {
         let facade = Arc::new(MockVaultFacade::new());
-        let family =
-            VaultTools::new(facade as Arc<dyn VaultFacade>, SessionSlot::lead("Default", "forge"));
+        let family = VaultTools::new(
+            facade as Arc<dyn VaultFacade>,
+            SessionSlot::orchestrator("Default", "forge"),
+        );
         let names: Vec<String> = family.tools().into_iter().map(|tool| tool.name).collect();
         for tool in VaultTool::ALL {
             assert!(names.contains(&tool.as_str().to_owned()), "{} missing", tool.as_str());
@@ -1037,8 +1041,10 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_tool_is_not_mine() {
         let facade = Arc::new(MockVaultFacade::new());
-        let family =
-            VaultTools::new(facade as Arc<dyn VaultFacade>, SessionSlot::lead("Default", "forge"));
+        let family = VaultTools::new(
+            facade as Arc<dyn VaultFacade>,
+            SessionSlot::orchestrator("Default", "forge"),
+        );
         assert!(family.call("agents__spawn", json!({})).await.is_none());
     }
 }

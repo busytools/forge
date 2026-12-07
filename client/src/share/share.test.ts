@@ -21,8 +21,8 @@ import {
   type UploadFn,
 } from './upload';
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-const WORKER: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+const THREAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
 
 let app: Record<string, unknown> | null = null;
 
@@ -84,7 +84,7 @@ function draw(
     target: document.body,
     props: {
       connection: over.connection ?? connection,
-      seats: over.seats ?? [LEAD, WORKER],
+      seats: over.seats ?? [ORCHESTRATOR, THREAD],
       shared: {
         files: over.files ?? FILES,
         error: over.error ?? null,
@@ -128,14 +128,14 @@ const lines = () =>
 
 describe('the share sheet', () => {
   it('preselects the seat the reader was last on', () => {
-    draw({ preselect: WORKER });
+    draw({ preselect: THREAD });
     expect(picker()?.getAttribute('aria-label')).toBe('to: proj \u{b7} w1');
   });
 
   it('opens on the first seat when there is no last one', () => {
     draw();
     // **The exact name is what pins the first seat**: the old `toContain('proj')`
-    // passed for the worker too, because both seats share the project word.
+    // passed for the thread too, because both seats share the project word.
     expect(picker()?.getAttribute('aria-label')).toBe('to: proj');
   });
 
@@ -151,8 +151,8 @@ describe('the share sheet', () => {
       flushSync();
       expect(dispatched).toHaveLength(1);
     });
-    expect(upload.mock.calls[0]?.[0]).toEqual(WORKER);
-    expect(dispatched[0]?.at).toEqual(WORKER);
+    expect(upload.mock.calls[0]?.[0]).toEqual(THREAD);
+    expect(dispatched[0]?.at).toEqual(THREAD);
   });
 
   it('draws the resume line and the progress the upload reports', async () => {
@@ -293,7 +293,7 @@ describe('the share sheet', () => {
     expect(dispatched).toHaveLength(1);
     const command = dispatched[0]?.command as Record<string, Record<string, unknown>>;
     expect(command['prompt_under']?.['text']).toBe('file: /inbox/photo.jpg');
-    expect(dispatched[0]?.at).toEqual(LEAD);
+    expect(dispatched[0]?.at).toEqual(ORCHESTRATOR);
   });
 
   it('retries only the prompt when the upload already landed', async () => {

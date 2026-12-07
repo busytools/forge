@@ -148,7 +148,7 @@ describe("the review panel's placement", () => {
   it('keeps the panel while focus moves into it', () => {
     // The portaled panel is outside the segment, so focus entering it is not
     // a departure - the guard reads the panel as well as the segment.
-    draw(record, '/session/Busytools/forge/lead/review');
+    draw(record, '/session/Busytools/forge/orchestrator/review');
     toggle()?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     flushSync();
     const door = document.querySelector<HTMLAnchorElement>('.sg-open');

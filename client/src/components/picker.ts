@@ -8,6 +8,6 @@
 export interface PickOption {
   value: string;
   label: string;
-  /** What the row is, said beside its name - a worker's kind, a scope. */
+  /** What the row is, said beside its name - a thread's kind, a scope. */
   note?: string;
 }

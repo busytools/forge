@@ -263,11 +263,11 @@ const NOT_NEWS: readonly string[] = [
   'vault_lock_changed',
 ];
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /** A `chat_appended` carrying one CLI frame, which is how the bulk of the stream arrives. */
 function appended(frame: Record<string, unknown>): SessionUpdate {
-  return { chat_appended: { key: LEAD, msg: frame } };
+  return { chat_appended: { key: ORCHESTRATOR, msg: frame } };
 }
 
 describe('what one update asks of the fleet', () => {
@@ -292,7 +292,7 @@ describe('what one update asks of the fleet', () => {
   it('calls a successful result a completion on its seat', () => {
     expect(fleetNews(appended({ type: 'result', is_error: false, subtype: 'success' }))).toEqual({
       kind: 'completed',
-      slot: LEAD,
+      slot: ORCHESTRATOR,
     });
   });
 
@@ -304,7 +304,7 @@ describe('what one update asks of the fleet', () => {
   it('tells a seat starting work from a frame that merely redraws', () => {
     expect(
       fleetNews(appended({ type: 'system', subtype: 'session_state_changed', state: 'running' })),
-    ).toEqual({ kind: 'running', slot: LEAD });
+    ).toEqual({ kind: 'running', slot: ORCHESTRATOR });
     expect(
       fleetNews(appended({ type: 'system', subtype: 'session_state_changed', state: 'idle' })),
     ).toEqual({ kind: 'redraw' });
@@ -315,14 +315,17 @@ describe('what one update asks of the fleet', () => {
 
   /** A fresh occupant takes the seat, which is the row set changing. */
   it('calls a new occupant an occupant, on its seat', () => {
-    expect(fleetNews({ spawning: { key: LEAD, display_name: 'forge' } })).toEqual({
+    expect(fleetNews({ spawning: { key: ORCHESTRATOR, display_name: 'forge' } })).toEqual({
       kind: 'occupant',
-      slot: LEAD,
+      slot: ORCHESTRATOR,
     });
-    expect(fleetNews({ connected: { key: LEAD } })).toEqual({ kind: 'occupant', slot: LEAD });
-    expect(fleetNews({ session_replaced: { key: LEAD } })).toEqual({
+    expect(fleetNews({ connected: { key: ORCHESTRATOR } })).toEqual({
       kind: 'occupant',
-      slot: LEAD,
+      slot: ORCHESTRATOR,
+    });
+    expect(fleetNews({ session_replaced: { key: ORCHESTRATOR } })).toEqual({
+      kind: 'occupant',
+      slot: ORCHESTRATOR,
     });
   });
 
@@ -337,29 +340,29 @@ describe('what one update asks of the fleet', () => {
       'cli_version_changed',
       'accounts_changed',
       'dictate_availability',
-      { connection_failed: { key: LEAD } },
-      { turn_error: { key: LEAD } },
-      { turn_cancelled: { key: LEAD } },
-      { permission_request: { key: LEAD } },
-      { question_request: { key: LEAD } },
-      { pending_interaction_resolved: { key: LEAD } },
-      { slack_post_pending: { key: LEAD } },
-      { slack_draft_resolved: { key: LEAD } },
-      { browser_hand_off_pending: { key: LEAD } },
-      { browser_hand_off_resolved: { key: LEAD } },
-      { settings_write_pending: { key: LEAD } },
-      { settings_write_resolved: { key: LEAD } },
-      { vault_ask_pending: { key: LEAD } },
-      { vault_ask_resolved: { key: LEAD } },
-      { worker_status_changed: {} },
+      { connection_failed: { key: ORCHESTRATOR } },
+      { turn_error: { key: ORCHESTRATOR } },
+      { turn_cancelled: { key: ORCHESTRATOR } },
+      { permission_request: { key: ORCHESTRATOR } },
+      { question_request: { key: ORCHESTRATOR } },
+      { pending_interaction_resolved: { key: ORCHESTRATOR } },
+      { slack_post_pending: { key: ORCHESTRATOR } },
+      { slack_draft_resolved: { key: ORCHESTRATOR } },
+      { browser_hand_off_pending: { key: ORCHESTRATOR } },
+      { browser_hand_off_resolved: { key: ORCHESTRATOR } },
+      { settings_write_pending: { key: ORCHESTRATOR } },
+      { settings_write_resolved: { key: ORCHESTRATOR } },
+      { vault_ask_pending: { key: ORCHESTRATOR } },
+      { vault_ask_resolved: { key: ORCHESTRATOR } },
+      { thread_status_changed: {} },
       // The seat going to sleep (#1930): the row moves to the closing mark,
       // and for a close made elsewhere this frame is the only one that says
       // so before the removal lands.
-      { releasing: { key: LEAD } },
+      { releasing: { key: ORCHESTRATOR } },
       // The turn's start (#1887). `queued` is the same news as `started`: the
       // roster goes Running the moment the prompt is routed, so the read the
       // first of the two asks for is answered with the turn already on.
-      { prompt_lifecycle: { key: LEAD, uuid: 'p1', state: 'sent', source: 'cli' } },
+      { prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' } },
     ];
     for (const update of redraws) {
       expect(fleetNews(update as SessionUpdate), JSON.stringify(update)).toEqual({
@@ -393,15 +396,15 @@ describe('what one update asks of the fleet', () => {
     expect(coversHome(appended({ type: 'assistant' }))).toBe(false);
     // **The board's own two do not reach the home** (#2517): their data left
     // the home's snapshot, so a home re-read could not answer for them.
-    expect(coversHome({ cron_schedules_changed: { key: LEAD, crons: [] } })).toBe(false);
+    expect(coversHome({ cron_schedules_changed: { key: ORCHESTRATOR, crons: [] } })).toBe(false);
     expect(
       coversHome({
-        connector_subscriptions_changed: { key: LEAD, gotify: [], slack: [] },
+        connector_subscriptions_changed: { key: ORCHESTRATOR, gotify: [], slack: [] },
       }),
     ).toBe(false);
     // A task write still does: the fleet's counts are derived from the same
     // tasks.
-    expect(coversHome({ tasks_changed: { key: LEAD, tasks: [] } })).toBe(true);
+    expect(coversHome({ tasks_changed: { key: ORCHESTRATOR, tasks: [] } })).toBe(true);
   });
 
   /**
@@ -421,7 +424,7 @@ describe('what one update asks of the fleet', () => {
     ).toBe('warning');
     expect(serviceReport({ service_status: { severity: 'warning', message: '' } })).toBeNull();
     expect(serviceReport({ service_status: { severity: 'warning' } })).toBeNull();
-    expect(serviceReport({ tasks_changed: { key: LEAD, tasks: [] } })).toBeNull();
+    expect(serviceReport({ tasks_changed: { key: ORCHESTRATOR, tasks: [] } })).toBeNull();
     expect(serviceReport('accounts_changed')).toBeNull();
   });
 
@@ -452,7 +455,7 @@ describe('what one update asks of the fleet', () => {
     expect(isBoardRefusal({ severity: 'warning', message: 'The board refused a move: nope' })).toBe(
       true,
     );
-    expect(isBoardRefusal({ severity: 'error', message: 'could not spawn a worker for x' })).toBe(
+    expect(isBoardRefusal({ severity: 'error', message: 'could not spawn a thread for x' })).toBe(
       false,
     );
   });
@@ -482,9 +485,9 @@ describe('what one update asks of the fleet', () => {
 
   /** Everything the fleet does not draw, which is most of the stream. */
   it('draws nothing of the variants no row shows', () => {
-    expect(fleetNews({ hook_observation: { key: LEAD } })).toEqual({ kind: 'nothing' });
-    expect(fleetNews({ mcp_operation_error: { key: LEAD } })).toEqual({ kind: 'nothing' });
-    expect(fleetNews({ dictate_level: { key: LEAD } })).toEqual({ kind: 'nothing' });
+    expect(fleetNews({ hook_observation: { key: ORCHESTRATOR } })).toEqual({ kind: 'nothing' });
+    expect(fleetNews({ mcp_operation_error: { key: ORCHESTRATOR } })).toEqual({ kind: 'nothing' });
+    expect(fleetNews({ dictate_level: { key: ORCHESTRATOR } })).toEqual({ kind: 'nothing' });
   });
 
   /**
@@ -502,15 +505,18 @@ describe('what one update asks of the fleet', () => {
     expect(occupants.length, 'the occupant arm was not read out of live.rs at all').toBe(3);
 
     for (const name of redraws) {
-      expect(fleetNews({ [snake(name)]: { key: LEAD } }), `${name} redraws on the server`).toEqual({
+      expect(
+        fleetNews({ [snake(name)]: { key: ORCHESTRATOR } }),
+        `${name} redraws on the server`,
+      ).toEqual({
         kind: 'redraw',
       });
     }
     for (const name of occupants) {
       expect(
-        fleetNews({ [snake(name)]: { key: LEAD } }),
+        fleetNews({ [snake(name)]: { key: ORCHESTRATOR } }),
         `${name} is an occupant on the server`,
-      ).toEqual({ kind: 'occupant', slot: LEAD });
+      ).toEqual({ kind: 'occupant', slot: ORCHESTRATOR });
     }
   });
 });
@@ -638,7 +644,7 @@ describe('the home variant census', () => {
       return appended({ type: 'result', is_error: false, subtype: 'success' });
     }
     if (UNIT.has(name)) return name;
-    return { [name]: keyed.has(name) ? { key: LEAD } : {} };
+    return { [name]: keyed.has(name) ? { key: ORCHESTRATOR } : {} };
   }
 
   it('decides every declared variant, and the predicate follows the decision', () => {
@@ -709,8 +715,8 @@ describe('the home variant census', () => {
       'dictate_models_changed',
       'fatal_error',
       'service_status',
+      'thread_status_changed',
       'vault_lock_changed',
-      'worker_status_changed',
     ]);
     expect([...HOME_IGNORES.keys()].sort()).toEqual([
       'connector_subscriptions_changed',
@@ -752,7 +758,7 @@ describe('the home variant census', () => {
    * (`envelope.rs`), so a keyless variant nobody has decided about is one
    * that reaches the home and is silently dropped here - the failure this
    * block exists to make loud, and the forward check the fleet census makes
-   * cannot see it. The board's own two are keyed on the project's lead and
+   * cannot see it. The board's own two are keyed on the project's orchestrator and
    * are named for the snapshot's history rather than for the keyless arm.
    */
   it('decides every keyless variant, in exactly one home table', () => {

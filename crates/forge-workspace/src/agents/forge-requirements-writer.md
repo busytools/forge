@@ -56,4 +56,4 @@ One page. If it needs more than a page, the scope is not settled: cut it in the 
 
 ## Bounds
 
-Strategy, architecture and implementation are not yours. Return scope and criteria; the system designer and the worker own the rest.
+Strategy, architecture and implementation are not yours. Return scope and criteria; the system designer and the thread own the rest.

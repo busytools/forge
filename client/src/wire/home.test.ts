@@ -32,7 +32,7 @@ function wire(fleet: HomeWire['fleet']): HomeWire {
 function row(project: string): HomeWire['fleet'][number] {
   return {
     project,
-    live_workers: 2,
+    live_threads: 2,
     slots: 4,
     queue: 9,
     waiting_on_user: 9,
@@ -47,7 +47,7 @@ describe('the fleet row a task frame carries', () => {
     const before = wire([row('proj'), row('other')]);
     const after = applyFleetCounts(before, 'proj', [
       { id: 't1', status: 'pending', owner: null, waiting_on: null, reserved: null },
-      { id: 't2', status: 'pending', owner: { org: 'o', project: 'proj', label: 'lead' } },
+      { id: 't2', status: 'pending', owner: { org: 'o', project: 'proj', label: 'orchestrator' } },
       {
         id: 't3',
         status: 'waiting',
@@ -69,7 +69,7 @@ describe('the fleet row a task frame carries', () => {
     expect(held?.waiting_on_user, 'the decision wait is on the person').toBe(1);
     expect(held?.rows, 'the row count is the set').toBe(5);
     // The server's own derivation is not the frame's to move.
-    expect(held?.live_workers, 'a task frame moved the worker count').toBe(2);
+    expect(held?.live_threads, 'a task frame moved the thread count').toBe(2);
     expect(after?.fleet[1], 'another project was touched').toEqual(row('other'));
   });
 

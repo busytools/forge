@@ -106,7 +106,7 @@ carries:
 | Kind | The ask | The bar |
 |---|---|---|
 | a look | `Approve <artifact> or say what to change` | `approve` (filled), `send back` (outlined), the send-back words behind `add a note` |
-| decision | the question, with the options the lead enumerated | the options as filled pills, answered with one press; the note optional |
+| decision | the question, with the options the orchestrator enumerated | the options as filled pills, answered with one press; the note optional |
 | clarification | a question whose answer is the reader's own words | `answer in your words` opens the box, `answer` sends it as text |
 | exception | something the run could not settle | `retry`, `rescope`, `drop`, `diagnose` as filled presses, one disposition |
 | teaching | a recurring trouble and the class it belongs to | `write the lesson` opens the box, `settle the class` sends the words as the answer and the lesson |
@@ -118,7 +118,7 @@ back in the box that began them - one take per page, the same rule the
 composer and the review page keep.
 
 A **teaching's** answer writes a project policy note for its class: the
-project's leads read it from their next spawn (a resumed lead sees it after
+project's orchestrator reads it from its next spawn (a resumed orchestrator sees it after
 its next spawn or its own `tasks__policy` read), and the drive stops
 raising that class. A **look card** also draws two of the core's refusals
 rather than offering the press: a root whose children are still open cannot
@@ -146,10 +146,10 @@ writes them is always the person's.
 Where a card carries evidence, it is one summary line: the gate's own word
 (`evidence verified`, `evidence unchecked`, `evidence refused`) and either
 the bounded excerpt, which `more` expands and `less` folds back, or - when
-the project's lead vouched for an artifact the gate cannot check
-mechanically, like one outside git - `lead-verified:` followed by the
-lead's own words. The marker is chrome drawn only from the row's
-`lead_verified` field, never composed into or out of the excerpt, so an
+the project's orchestrator vouched for an artifact the gate cannot check
+mechanically, like one outside git - `orchestrator-verified:` followed by the
+orchestrator's own words. The marker is chrome drawn only from the row's
+`orchestrator_verified` field, never composed into or out of the excerpt, so an
 excerpt that spells the marker proves nothing. The full line always rides
 the title. The expander is drawn when the drawn line is actually clipped at
 the card's width or when an excerpt is folded behind it, and it stays drawn
@@ -178,7 +178,7 @@ What contradicts the state, each a labelled fact rather than a badge:
 | `forge could not confirm its evidence: <why> - no change since HH:MM` | the row carries an evidence claim the repository could not back | the row's `evidence.problem` and its last touch |
 | `<owner> has no session behind it - no change since HH:MM` | the owner is gone | `owner_live` and the last touch |
 | `no change since HH:MM` | a held row nobody has touched past the band | the `stale` mark and the last touch |
-| `<worker> holds no row since HH:MM - feed it or despawn it` | a live worker with nothing to do | the fleet row's `unaccounted_worker` miss and the seat's last activity |
+| `<thread> holds no row since HH:MM - feed it or despawn it` | a live thread with nothing to do | the fleet row's `unaccounted_thread` miss and the seat's last activity |
 
 A row that is also an ask is drawn under needs you and not here: the ask's
 own card already states the fact. A seat with no recorded activity says
@@ -195,12 +195,12 @@ seat's label (its door into the session), the row's running words and when
 the seat was last active, what the row last touched, the measure the row is
 next judged by, and how many more rows the seat holds when it holds more
 than one. A seat holding nothing is the fleet's own count and the stopped
-worker's exception, not a line here. What cannot be known is drawn as
+thread's exception, not a line here. What cannot be known is drawn as
 unknown, never as progress.
 
 ### Next
 
-The ranked ready queue: the ready and unowned rows in the order the lead
+The ranked ready queue: the ready and unowned rows in the order the orchestrator
 would dispatch them (rank, then creation), each with its estimate - or its
 cadence, marked `standing`, for work that never finishes.
 
@@ -273,7 +273,7 @@ server's own derivation; the wait's kind and its age, `owner gone` and
 | `waiting on you` | warn | an ask on the person, or a look park on a row minted `verify: user` |
 | `on <row>` | warn | waiting on another row's completion |
 | `waiting on a resource` | warn | waiting on something outside the board |
-| `waiting on the lead` | warn | a worker's block on its lead's answer |
+| `waiting on the orchestrator` | warn | a thread's block on its orchestrator's answer |
 | `waiting <3h>` | bad | the wait's own age has passed the window |
 | `overdue` | bad | worked time has crossed the estimate |
 | `no change <5h` | dim | untouched past the band, and its owner is still live |
@@ -282,26 +282,26 @@ server's own derivation; the wait's kind and its age, `owner gone` and
 | `to close` | blue | a root whose children are all done, waiting for its close |
 | `reserved for you` | dim | the user reserved this pick: the drive leaves it, it never reads ready, and no claim takes it |
 
-A terminal row carries no chips at all: what it ended as, and the lead's
+A terminal row carries no chips at all: what it ended as, and the orchestrator's
 attestation where one was recorded, are read on the archived shelf.
 
 **The look has two doors, and the row page draws both.** The user's own
-`approve` sits on the window's look card and on the strip; a lead who
+`approve` sits on the window's look card and on the strip; an orchestrator who
 watched the user approve in chat completes the row through `tasks__approve`,
 which requires the approval quoted and records it on the row. The row then
-ends, so its archived shelf line says `lead attested`, and its row page -
+ends, so its archived shelf line says `orchestrator attested`, and its row page -
 opened from that line - draws the quote with a `reopen` button: reopening
 strikes the attestation and parks the row on the user again. The page's
 `pick` line is the other side of the drive: `reserve for you` marks the row
 so the drive never dispatches it, and `release` takes that back.
 
-**A wait leads with its ask.** The row page opens on a lead wait's
+**A wait leads with its ask.** The row page opens on an orchestrator wait's
 `question` where the row carries one, else the wait's own `detail`, else the
 row's `detail`, and a wait with neither falls back to the state's sentence.
-A `lead` wait is a worker's block on its lead's answer: it is not the
+An `orchestrator` wait is a thread's block on its orchestrator's answer: it is not the
 person's to answer, so it stays out of the waiting strip and draws no card
 there - the strip is the person's - while its lane card draws
-`waiting on the lead` and the row page says `Waiting on the lead's answer.`
+`waiting on the orchestrator` and the row page says `Waiting on the orchestrator's answer.`
 under the question. In a look the artifact is
 its own door, `look at <name>`, in the same pill grammar as `approve` and
 `send back`; when the artifact is already one of the row's references, the
@@ -314,7 +314,7 @@ label, and a path or a branch draws as text rather than a dead anchor.
 
 The `archived` toggle reads the closed view and is where finished work
 lives: the terminal rows still in the live set, then the archive, each with
-its state mark and word, `lead attested` where the lead recorded one, when
+its state mark and word, `orchestrator attested` where the orchestrator recorded one, when
 it was archived (a row closed but not yet archived says so), and a `restore`
 that brings the row and the tree it took back to the live set. The row's
 subject is a door: it opens the row page whole, which is where a completed
@@ -367,7 +367,7 @@ clarification or a teaching, `disposition` for an exception - with the
 note in `words` and a teaching's policy note in `lesson`. `task_ack` marks
 an ask seen, `task_snooze` defers it (`until` a span such as `1h`, or
 `activity`), and `board_seen` stamps the last look as the reader leaves
-the window. `task_create` files a row, `task_reopen` strikes a lead's
+the window. `task_create` files a row, `task_reopen` strikes an orchestrator's
 attestation, `task_reserve` reserves or releases the pick, `task_restore`
 brings a closed row back, and `task_detail` asks for one row whole. A
 refused edit says so on the service line rather than silently reverting.

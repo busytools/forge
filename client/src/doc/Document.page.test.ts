@@ -1086,7 +1086,7 @@ describe('the reviewable document', () => {
     expect(nudge?.text).toContain(`doc:${PATH}`);
     expect(nudge?.text).toContain('Read it back under that scope');
     expect(nudge?.text, 'and never hands the scope away: every seat has the tools').not.toContain(
-      'or hand the scope to your lead',
+      'or hand the scope to your orchestrator',
     );
     expect(nudge?.text, 'and promises no hand-off answer that never comes').not.toContain(
       'hand-off answer',
@@ -1483,7 +1483,9 @@ describe('the reviewable document', () => {
     });
 
     const note = document.querySelector('.doc-note:not(.doc-quoted)');
-    expect(note?.textContent, 'the thread draws under the lead row').toContain('from before');
+    expect(note?.textContent, 'the thread draws under the orchestrator row').toContain(
+      'from before',
+    );
     expect(document.querySelector('.doc-stale'), 'and not at the bottom').toBeNull();
   });
 

@@ -150,7 +150,7 @@ describe('the canvas viewer', () => {
     surface.phase = 'failed';
     surface.profile = 'hunt';
     surface.reason = 'the browser host exited';
-    surface.seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    surface.seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     const target = document.createElement('div');
     document.body.appendChild(target);
     shown = mount(BrowserSurface, { target, props: { connection } });

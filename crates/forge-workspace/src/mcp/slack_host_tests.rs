@@ -34,11 +34,11 @@ use crate::mcp::test_support::text_of;
 use crate::workspace::Workspace;
 
 fn caller() -> SessionSlot {
-    SessionSlot::lead("TestOrg", "forge")
+    SessionSlot::orchestrator("TestOrg", "forge")
 }
 
 /// Whether the ledger refuses `ts` for the caller these tests run as. A post
-/// is recorded under `host.caller`'s project and worker label, and a lead
+/// is recorded under `host.caller`'s project and thread label, and an orchestrator
 /// resolves to the project with no label.
 fn ledgered(ws: &Arc<Workspace>, workspace: &str, conversation: &str, ts: &str) -> bool {
     ledgered_by(ws, workspace, conversation, ts, "forge", None)
@@ -554,7 +554,7 @@ impl SlackApi for RecordingApi {
 }
 
 /// A workspace whose one Slack workspace is the recording double, with
-/// a lead session recorded so the caller resolves to a project.
+/// an orchestrator session recorded so the caller resolves to a project.
 fn facade_with_recording_slack() -> (
     Arc<dyn SlackFacade>,
     Arc<Workspace>,
@@ -664,7 +664,7 @@ token = "y"
     for (project, expected) in [("alpha", "acme"), ("beta", "beta-ws")] {
         let tool = forge_tools::slack::SlackTools::new(
             facade.clone(),
-            SessionSlot::lead("Busytools", project),
+            SessionSlot::orchestrator("Busytools", project),
         );
         let out = forge_mcp::ToolProvider::call(&tool, "slack__me", serde_json::json!({}))
             .await
@@ -679,8 +679,10 @@ token = "y"
         );
     }
 
-    let unbound =
-        forge_tools::slack::SlackTools::new(facade, SessionSlot::lead("Busytools", "gamma"));
+    let unbound = forge_tools::slack::SlackTools::new(
+        facade,
+        SessionSlot::orchestrator("Busytools", "gamma"),
+    );
     let out = forge_mcp::ToolProvider::call(&unbound, "slack__list", serde_json::json!({}))
         .await
         .expect("the slack family owns slack__list")
@@ -2576,7 +2578,7 @@ fn cfg(label: &str) -> SlackConfig {
     }
 }
 
-/// A workspace whose `[[slack]]` holds exactly `label`, with a lead
+/// A workspace whose `[[slack]]` holds exactly `label`, with an orchestrator
 /// session recorded so the caller resolves to a project.
 fn workspace_with_one_slack_workspace(label: &str) -> (Arc<Workspace>, Arc<dyn SlackFacade>) {
     let dir = tempdir().expect("tempdir");
@@ -2696,14 +2698,15 @@ async fn unsubscribe_returns_the_row_it_removed_and_leaves_the_other() {
 #[tokio::test]
 async fn unsubscribe_refuses_another_owners_row() {
     let (facade, ws, _api, _rx) = facade_with_recording_slack();
-    let worker = live_worker(&ws, "forge", "tester");
-    let owned =
-        facade.subscribe(&caller(), SlackSubscribeRequest::Mentions).expect("the lead subscribes");
+    let thread = live_thread(&ws, "forge", "tester");
+    let owned = facade
+        .subscribe(&caller(), SlackSubscribeRequest::Mentions)
+        .expect("the orchestrator subscribes");
 
     assert_eq!(
-        facade.unsubscribe(&worker, owned[0].id),
+        facade.unsubscribe(&thread, owned[0].id),
         Err(SlackUnsubscribeError::NotOwnedByCaller),
-        "the lead's subscription is not the worker's to remove, and the refusal says which case it is",
+        "the orchestrator's subscription is not the thread's to remove, and the refusal says which case it is",
     );
     assert_eq!(
         ws.slack.slack_subscriptions_for_project("forge").len(),
@@ -2749,26 +2752,26 @@ fn unsubscribe_refuses_an_id_from_another_project_as_absent() {
     );
 }
 
-/// A live worker row with `label`, so a caller on that slot resolves
+/// A live thread row with `label`, so a caller on that slot resolves
 /// to the project and owns subscriptions under its label.
-fn live_worker(ws: &Workspace, project: &str, label: &str) -> SessionSlot {
-    let slot = SessionSlot::worker("TestOrg", project, label);
+fn live_thread(ws: &Workspace, project: &str, label: &str) -> SessionSlot {
+    let slot = SessionSlot::thread("TestOrg", project, label);
     let project_key = ws
         .list_projects()
         .into_iter()
         .find(|view| view.name == project)
         .expect("the seeded project")
         .key;
-    ws.insert_live_worker(
+    ws.insert_live_thread(
         &project_key,
-        crate::mcp::workers::types::WorkerEntry {
+        crate::mcp::threads::types::ThreadEntry {
             label: label.into(),
             charter: "c".into(),
             slot: slot.clone(),
             session_id: None,
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", project),
+            spawned_by: SessionSlot::orchestrator("TestOrg", project),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -2787,15 +2790,16 @@ fn live_worker(ws: &Workspace, project: &str, label: &str) -> SessionSlot {
 #[tokio::test]
 async fn unsubscribe_refusals_name_the_case_through_the_tool() {
     let (ws, facade) = workspace_with_one_slack_workspace("acme");
-    let worker = live_worker(&ws, "forge", "tester");
-    let lead_sub =
-        facade.subscribe(&caller(), SlackSubscribeRequest::Mentions).expect("the lead subscribes");
-    let tool = forge_tools::slack::SlackTools::new(facade, worker);
+    let thread = live_thread(&ws, "forge", "tester");
+    let orchestrator_sub = facade
+        .subscribe(&caller(), SlackSubscribeRequest::Mentions)
+        .expect("the orchestrator subscribes");
+    let tool = forge_tools::slack::SlackTools::new(facade, thread);
 
     let not_yours = forge_mcp::ToolProvider::call(
         &tool,
         "slack__unsubscribe",
-        serde_json::json!({ "id": lead_sub[0].id.to_string() }),
+        serde_json::json!({ "id": orchestrator_sub[0].id.to_string() }),
     )
     .await
     .expect("the slack family owns slack__unsubscribe")
@@ -2805,7 +2809,7 @@ async fn unsubscribe_refusals_name_the_case_through_the_tool() {
         text_of(&not_yours),
         format!(
             "subscription {} exists in this project but was not subscribed by you",
-            lead_sub[0].id
+            orchestrator_sub[0].id
         ),
         "a live subscription owned by another session must say so, not report it missing",
     );
@@ -3260,40 +3264,40 @@ async fn a_bookmarks_read_reaches_the_workspace_client_with_its_conversation() {
     assert_eq!(api.bookmark_reads.lock().as_slice(), ["C1"]);
 }
 
-/// The list marks only the CALLER's own subscriptions: a lead and a
-/// worker in the same project each see their own records, never each
+/// The list marks only the CALLER's own subscriptions: an orchestrator and a
+/// thread in the same project each see their own records, never each
 /// other's.
 #[tokio::test]
 async fn subscribed_targets_scopes_to_the_callers_role() {
     let (ws, facade) = workspace_with_one_slack_workspace("acme");
-    let lead = caller();
+    let orchestrator = caller();
     facade
         .subscribe(
-            &lead,
+            &orchestrator,
             SlackSubscribeRequest::Conversations(vec![SlackChannelWatch {
                 id: "C1".to_owned(),
                 mode: SlackWatchMode::All,
             }]),
         )
-        .expect("the lead subscribes to C1");
+        .expect("the orchestrator subscribes to C1");
 
-    let worker_key = SessionSlot::worker("TestOrg", "forge", "tester");
+    let thread_key = SessionSlot::thread("TestOrg", "forge", "tester");
     let project_key = ws
         .list_projects()
         .into_iter()
         .find(|view| view.name == "forge")
         .expect("the seeded project")
         .key;
-    ws.insert_live_worker(
+    ws.insert_live_thread(
         &project_key,
-        crate::mcp::workers::types::WorkerEntry {
+        crate::mcp::threads::types::ThreadEntry {
             label: "tester".into(),
             charter: "c".into(),
-            slot: worker_key.clone(),
+            slot: thread_key.clone(),
             session_id: None,
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", "forge"),
+            spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -3302,25 +3306,25 @@ async fn subscribed_targets_scopes_to_the_callers_role() {
         },
     );
     facade
-        .subscribe(&worker_key, SlackSubscribeRequest::DirectMessages)
-        .expect("the worker subscribes to the DM class");
+        .subscribe(&thread_key, SlackSubscribeRequest::DirectMessages)
+        .expect("the thread subscribes to the DM class");
 
-    let lead_targets: Vec<SlackSubscriptionTarget> =
-        facade.subscribed_targets(&lead, "acme").into_iter().map(|s| s.target).collect();
+    let orchestrator_targets: Vec<SlackSubscriptionTarget> =
+        facade.subscribed_targets(&orchestrator, "acme").into_iter().map(|s| s.target).collect();
     assert_eq!(
-        lead_targets,
+        orchestrator_targets,
         vec![SlackSubscriptionTarget::Conversation {
             id: "C1".to_owned(),
             name: None,
             mode: SlackWatchMode::All,
         }],
-        "the lead sees only its own record",
+        "the orchestrator sees only its own record",
     );
-    let worker_targets: Vec<SlackSubscriptionTarget> =
-        facade.subscribed_targets(&worker_key, "acme").into_iter().map(|s| s.target).collect();
+    let thread_targets: Vec<SlackSubscriptionTarget> =
+        facade.subscribed_targets(&thread_key, "acme").into_iter().map(|s| s.target).collect();
     assert_eq!(
-        worker_targets,
+        thread_targets,
         vec![SlackSubscriptionTarget::DirectMessages],
-        "the worker sees only its own record, never the lead's",
+        "the thread sees only its own record, never the orchestrator's",
     );
 }

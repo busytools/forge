@@ -85,7 +85,7 @@ export interface ForgeCard {
   tail?: { text: string; tone: 'warn' } | null;
   /**
    * The mark this row draws instead of its family's, for a card whose subject
-   * is not the family's: a capacity reads as a gauge, not as the worker glyph
+   * is not the family's: a capacity reads as a gauge, not as the thread glyph
    * every other agents row carries.
    */
   glyph?: string | null;
@@ -542,7 +542,7 @@ const FAMILY_NOUN: Record<ForgeFamily, string> = {
   slack: 'conversations',
   review: 'reviews',
   settings: 'settings',
-  agents: 'workers',
+  agents: 'threads',
   handoff: 'handoff',
   terminal: 'terminal',
   vault: 'the vault',
@@ -639,7 +639,7 @@ function slackFallbackTitle(verb: string, held: Record<string, unknown>): string
  * upload is `uploading 'brief.pdf'` while it waits and `uploaded 'brief.pdf'`
  * only once it answers. The title comes from the call's own input where that
  * names a subject - in the SUCCESS card's own wording, so a failed write
- * reads `spawned worker 'reviewer'` under a tail that says it failed - and
+ * reads `spawned thread 'reviewer'` under a tail that says it failed - and
  * from the family's own noun where the input names nothing. Never the tool:
  * `forge: slack__list` is the plumbing a reader scans past.
  */
@@ -657,7 +657,7 @@ export function forgeRowTitle(
     if (written !== null) return written.title;
     if (verb === 'post') return postTitle(null, str(held, 'conversation'));
     const spawned = verb === 'spawn' ? str(held, 'label') : null;
-    if (spawned !== null && spawned.trim() !== '') return `spawned worker '${spawned}'`;
+    if (spawned !== null && spawned.trim() !== '') return `spawned thread '${spawned}'`;
     // A failed vault call reads in the success wording too, under the tail
     // that says it failed.
     const vault = family === 'vault' ? vaultSubject(verb, held, true) : null;
@@ -1014,7 +1014,7 @@ function tallyPhrase(chips: ForgeChip[]): string {
   return chips.map((chip) => chip.text).join(', ');
 }
 
-/** The turns of a comment's thread, with the reviewer read apart from a worker. */
+/** The turns of a comment's thread, with the reviewer read apart from a thread. */
 function turnsOf(value: unknown): ForgeComment['turns'] {
   if (!Array.isArray(value)) return [];
   const turns: ForgeComment['turns'] = [];
@@ -1057,8 +1057,8 @@ function statusTone(status: string): ForgeChip['tone'] {
  * The agents family's card: the spawn echo the server answers with.
  *
  * The label is the call's own input - the result names the session, not the
- * worker - so the row is titled by what the lead asked for and the row the
- * server echoed rides the body beside where the worker landed.
+ * thread - so the row is titled by what the orchestrator asked for and the
+ * row the server echoed rides the body beside where the thread landed.
  */
 function agentsCard(verb: string, input: unknown, answer: unknown): ForgeCard | null {
   if (verb === 'update') return updateCard(input, answer);
@@ -1068,7 +1068,7 @@ function agentsCard(verb: string, input: unknown, answer: unknown): ForgeCard | 
   const held = obj(answer);
   const session = str(held, 'session_id');
   if (session === null) return null;
-  const label = str(obj(input), 'label') ?? 'worker';
+  const label = str(obj(input), 'label') ?? 'thread';
   const chips: ForgeChip[] = [
     held['resumed'] === true ? { text: 'resumed', tone: 'info' } : { text: 'fresh', tone: 'plain' },
   ];
@@ -1103,7 +1103,7 @@ function agentsCard(verb: string, input: unknown, answer: unknown): ForgeCard | 
     pieces.push({ kind: 'warnline', label: 'account', text: notice });
   }
   return {
-    title: `spawned worker '${label}'`,
+    title: `spawned thread '${label}'`,
     chips,
     figure: session.slice(0, 6),
     pieces,
@@ -1557,7 +1557,7 @@ function handoffCard(input: unknown, answer: unknown): ForgeCard | null {
 }
 
 /**
- * A worker whose fields moved: the label and the field names the server says
+ * A thread whose fields moved: the label and the field names the server says
  * it wrote. The values are not echoed - only the names - so the row chips the
  * names and says when they take effect rather than inventing what they became.
  */
@@ -1568,7 +1568,7 @@ function updateCard(input: unknown, answer: unknown): ForgeCard | null {
   if (label === null || !Array.isArray(updated)) return null;
   const fields = updated.filter((field): field is string => typeof field === 'string');
   return {
-    title: `updated worker '${label}'`,
+    title: `updated thread '${label}'`,
     chips: fields.map((field) => ({ text: field, tone: 'plain' as const })),
     figure: 'next respawn',
     pieces: [],
@@ -1590,9 +1590,9 @@ function capacityCard(answer: unknown): ForgeCard | null {
   if (project !== null) pairs.push(['project', project]);
   if (source !== null) pairs.push(['cap source', source]);
   const available = countOf(held['available']);
-  const from = source === 'max_workers' ? 'forge.toml' : source;
+  const from = source === 'max_threads' ? 'forge.toml' : source;
   return {
-    title: 'worker capacity',
+    title: 'thread capacity',
     chips: [
       { text: `${live} live`, tone: 'plain' },
       { text: from === null ? `cap ${cap}` : `cap ${cap} \u{b7} ${from}`, tone: 'dim' },
@@ -1605,20 +1605,20 @@ function capacityCard(answer: unknown): ForgeCard | null {
 }
 
 /**
- * A worker taken out of the pool, or the refusal that stopped it.
+ * A thread taken out of the pool, or the refusal that stopped it.
  *
  * A refusal is a RESULT and not a failed call - the tool answered cleanly that
- * the worker stays up - so the row carries the reason on its own tail, where a
+ * the thread stays up - so the row carries the reason on its own tail, where a
  * failed call carries its error, and says the same in words in the body.
  */
 function despawnCard(input: unknown, answer: unknown): ForgeCard | null {
   const held = obj(answer);
   const status = str(held, 'status');
-  const label = str(obj(input), 'label') ?? 'worker';
+  const label = str(obj(input), 'label') ?? 'thread';
   if (status === 'blocked') {
-    const reason = str(held, 'reason') ?? 'the worker could not be closed';
+    const reason = str(held, 'reason') ?? 'the thread could not be closed';
     return {
-      title: `worker '${label}' still live`,
+      title: `thread '${label}' still live`,
       chips: [],
       figure: null,
       pieces: [{ kind: 'warnline', label: 'blocked', text: reason }],
@@ -1638,7 +1638,7 @@ function despawnCard(input: unknown, answer: unknown): ForgeCard | null {
     pieces.push({ kind: 'warnline', label: name, text: warning });
   }
   return {
-    title: `closed worker '${label}'`,
+    title: `closed thread '${label}'`,
     // The chip is the factual half of the row and never contradicts the body:
     // the server sends a worktree warning exactly when the teardown failed.
     chips: worktreeRemoved ? [{ text: 'worktree removed', tone: 'dim' }] : [],
@@ -1852,10 +1852,10 @@ function withWorkspace(title: string, workspace: string | null): string {
 }
 
 /** A post's title: the workspace first, then the channel, whichever are known. */
-function postTitle(workspace: string | null, channel: string | null, lead = 'posted'): string {
-  if (workspace !== null && channel !== null) return `${lead} to ${workspace} \u{b7} ${channel}`;
-  if (channel !== null) return `${lead} to ${channel}`;
-  return workspace === null ? `${lead} to Slack` : `${lead} to ${workspace}`;
+function postTitle(workspace: string | null, channel: string | null, word = 'posted'): string {
+  if (workspace !== null && channel !== null) return `${word} to ${workspace} \u{b7} ${channel}`;
+  if (channel !== null) return `${word} to ${channel}`;
+  return workspace === null ? `${word} to Slack` : `${word} to ${workspace}`;
 }
 
 /** The ts list a post answered with, or null for an answer that is not one. */
@@ -1916,11 +1916,12 @@ function tasksCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
     }
     // The words the caller left with the wait: the tool's echo carries the
     // record and not its `waiting_on`, so what the row now waits on is read
-    // off the call's own input - the same statement the server wrote. A
-    // lead wait's words are its `question`; the record's own detail, drawn
-    // above, is the only why a lead wait has (its wait detail is refused).
+    // off the call's own input - the same statement the server wrote. An
+    // orchestrator wait's words are its `question`; the record's own detail,
+    // drawn above, is the only why an orchestrator wait has (its wait detail
+    // is refused).
     const held = obj(input);
-    const said = str(held, 'kind') === 'lead' ? str(held, 'question') : str(held, 'detail');
+    const said = str(held, 'kind') === 'orchestrator' ? str(held, 'question') : str(held, 'detail');
     if (said !== null && said.trim() !== '') {
       pieces.push({ kind: 'tag', text: 'the wait' });
       pieces.push({ kind: 'quote', text: said });
@@ -2085,7 +2086,7 @@ function waitChip(input: unknown, record: TaskRecord): ForgeChip {
     return { text: `on ${str(held, 'on') ?? 'another row'}`, tone: 'warn' };
   }
   if (kind === 'resource') return { text: 'waiting on a resource', tone: 'warn' };
-  if (kind === 'lead') return { text: 'waiting on the lead', tone: 'warn' };
+  if (kind === 'orchestrator') return { text: 'waiting on the orchestrator', tone: 'warn' };
   return statusChip(record.status);
 }
 

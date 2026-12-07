@@ -109,7 +109,7 @@ impl Workspace {
     /// **A parked write outlives its own future.** The blocked MCP handler's
     /// future is dropped when the session's task goes, but a detached control
     /// task is not aborted by the client's disconnect, so the registry sweep
-    /// is what tells every other view the dock is over. Worker labels are
+    /// is what tells every other view the dock is over. Thread labels are
     /// reused, and an entry left behind would draw the previous occupant's
     /// write on the next session's dock.
     pub(crate) fn abandon_settings_writes(&self, slot: &SessionSlot) {
@@ -136,7 +136,7 @@ mod tests {
     use serde_json::json;
 
     fn caller() -> SessionSlot {
-        SessionSlot::lead("Default", "forge")
+        SessionSlot::orchestrator("Default", "forge")
     }
 
     fn an_ask(key: &str) -> SettingsWriteAsk {
@@ -157,13 +157,13 @@ mod tests {
         Workspace::testing_stub()
     }
 
-    /// The prompt is addressed to the session that asked, never the lead:
+    /// The prompt is addressed to the session that asked, never the orchestrator:
     /// the agent blocked on the oneshot is the one the answer belongs to.
     #[test]
     fn a_write_is_addressed_to_the_session_that_asked() {
         let (ws, mut rx) = Workspace::testing_stub();
-        let asked = SessionSlot::worker("Default", "forge", "settings-worker");
-        let mut ask = an_ask("orgs.Default.projects.forge.max_workers");
+        let asked = SessionSlot::thread("Default", "forge", "settings-thread");
+        let mut ask = an_ask("orgs.Default.projects.forge.max_threads");
         ask.id = Uuid::new_v4();
         let _held = ws.register_settings_write(&asked, ask);
 
@@ -175,7 +175,7 @@ mod tests {
                 addressed.push(key);
             }
         }
-        assert_eq!(addressed, vec![asked], "the write is addressed to the worker that asked");
+        assert_eq!(addressed, vec![asked], "the write is addressed to the thread that asked");
     }
 
     /// The record read a client takes on reconnect carries the held write,
@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn the_record_read_reports_the_held_write() {
         let (ws, _rx) = stub();
-        let mut ask = an_ask("orgs.Default.projects.forge.max_workers");
+        let mut ask = an_ask("orgs.Default.projects.forge.max_threads");
         ask.id = Uuid::new_v4();
         let (id, _held) = ws.register_settings_write(&caller(), ask);
 
@@ -195,7 +195,7 @@ mod tests {
             )),
             "a client that attached after the ask has no other way to read it",
         );
-        assert!(ws.pending_asks(&SessionSlot::lead("Other", "project")).is_empty());
+        assert!(ws.pending_asks(&SessionSlot::orchestrator("Other", "project")).is_empty());
     }
 
     /// An approval resolves the waiter true and a decline false; a second
@@ -227,7 +227,7 @@ mod tests {
         ask.id = Uuid::new_v4();
         let (id, _held) = ws.register_settings_write(&caller(), ask);
 
-        let elsewhere = SessionSlot::worker("Default", "forge", "someone-else");
+        let elsewhere = SessionSlot::thread("Default", "forge", "someone-else");
         assert!(!ws.resolve_settings_write(id, &elsewhere, true));
         assert!(ws.settings_write_waiting(id, &caller()), "the write is still the asker's");
     }
@@ -316,8 +316,8 @@ mod tests {
     #[tokio::test]
     async fn another_session_answering_through_dispatch_is_refused() {
         let (ws, _rx) = stub();
-        let asker = SessionSlot::worker("Default", "forge", "settings-worker");
-        let other = SessionSlot::worker("Default", "forge", "another-worker");
+        let asker = SessionSlot::thread("Default", "forge", "settings-thread");
+        let other = SessionSlot::thread("Default", "forge", "another-thread");
         let mut ask = an_ask("server.port");
         ask.id = Uuid::new_v4();
         let (id, _decision) = ws.register_settings_write(&asker, ask);
@@ -338,7 +338,7 @@ mod tests {
     /// **A session going away ends every write it holds.** A detached MCP
     /// control task is not aborted by the client's disconnect, so without
     /// this sweep the entry would outlive the session that could answer it -
-    /// and a reused worker label would draw the previous occupant's write on
+    /// and a reused thread label would draw the previous occupant's write on
     /// the next session's dock.
     #[test]
     fn a_session_teardown_abandons_the_writes_it_holds() {

@@ -1,6 +1,6 @@
 ---
 name: agent-portfolio-review
-description: Use when the monthly agent-portfolio review falls due, when a shipped review agent underperforms, sits idle, or is absorbed by general-purpose work, or when a candidate agent design needs evaluating against transcript evidence before it joins the 26.
+description: Use when the monthly agent-portfolio review falls due, when a shipped review agent underperforms, sits idle, or is absorbed by general-purpose work, or when a candidate agent design needs evaluating against transcript evidence before it joins the 30.
 ---
 
 # Agent portfolio review
@@ -9,8 +9,8 @@ Keep the shipped agent portfolio improving on evidence, once a month: autonomous
 
 ## The cadence and its cron
 
-- The lead owns a monthly cron created with `cron__create` whose prompt names this skill and the ledger. On each run, check `cron__list`: recreate the cron if it is missing or stale, and if the ledger's last entry is more than one cycle old, record the missed run and continue.
-- The ledger is `docs/superpowers/reports/agent-portfolio-ledger.md` (git-excluded). The spec is `docs/superpowers/reports/2026-11-30-forge-subagent-portfolio.md`. Both live in the main checkout, not a worker worktree.
+- The orchestrator owns a monthly cron created with `cron__create` whose prompt names this skill and the ledger. On each run, check `cron__list`: recreate the cron if it is missing or stale, and if the ledger's last entry is more than one cycle old, record the missed run and continue.
+- The ledger is `docs/superpowers/reports/agent-portfolio-ledger.md` (git-excluded). The spec is `docs/superpowers/reports/2026-11-30-forge-subagent-portfolio.md`. Both live in the main checkout, not a thread worktree.
 
 ## Inputs, re-read every run
 
@@ -18,7 +18,7 @@ Nothing comes from memory. Read:
 
 - the ledger and every revision of the report;
 - the maintainer's review comments on the portfolio report, and the PRs that touched agents;
-- the transcript scan: the parent session files under `~/.claude/projects/*/*.jsonl`, parsed for tool-use lines and dispatch types. Exclude known templates (peer messages, worker kicks, crons, task notifications) and worktree sessions, as the report's method section does; counts are a floor;
+- the transcript scan: the parent session files under `~/.claude/projects/*/*.jsonl`, parsed for tool-use lines and dispatch types. Exclude known templates (peer messages, thread kicks, crons, task notifications) and worktree sessions, as the report's method section does; counts are a floor;
 - the current assets under `crates/forge-workspace/src/agents/`, the eval manifest at `evals/agents/manifest.json`, and the replacement map in the report;
 - the discovery channels (the official and community marketplaces, the large collections, the GitHub topics) and the language review sources the report lists;
 - what changed in the installed plugins on this machine since the last run.
@@ -40,7 +40,7 @@ Nothing comes from memory. Read:
 
 Small, evidence-backed changes go through the normal branch, review and merge flow without asking: a checklist refinement, a prompt fix, a new finding class inside an approved family, retiring an idle agent that has a named cover.
 
-Wait for the maintainer on structural changes: adding or removing a whole family, changing the 26-agent size or grouping, flipping a plugin key, or anything that changes a shipped, user-visible surface.
+Wait for the maintainer on structural changes: adding or removing a whole family, changing the 30-agent size or grouping, flipping a plugin key, or anything that changes a shipped, user-visible surface.
 
 ## Output
 

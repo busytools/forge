@@ -1,0 +1,40 @@
+---
+name: forge-thread-lifecycle
+description: "Opens, kicks, winds down and despawns a thread - the clean handshake and the label rule. Use when the orchestrator dispatches a cut, when a thread finishes or is abandoned, or when the user says spawn, wind down or despawn. Not for doing the work (forge-thread), not for the board sweep (forge-board-sweep)."
+---
+
+# forge-thread-lifecycle
+
+Not for doing the work (forge-thread), not for the board sweep (forge-board-sweep).
+
+Board: the owner and the close.
+
+## Step 1
+
+Choose a task-specific label.
+
+writes: the label.
+
+## Step 2
+
+Open with agents__spawn(label, charter, kick, interactive), passing `interactive: true` unless the thread never talks to the user (a pure sweep or measurement), and naming that exception in the charter.
+
+writes: the thread row and the kick.
+
+## Step 3
+
+Confirm pickup from agents__list and the claimed row.
+
+writes: the pickup line on the row.
+
+## Step 4
+
+Wind down with the handshake: finish the step, hand off anything in flight, commit what is in flight, leave its worktree clean, name any branch commits it must keep, then ping.
+
+writes: the thread's confirm.
+
+## Step 5
+
+Despawn with agents__despawn; a dirty tree blocks.
+
+writes: the despawn result and the closed row.

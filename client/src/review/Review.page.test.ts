@@ -116,7 +116,7 @@ import type { SessionSlot } from '../wire/types';
 import Review from './Review.svelte';
 import { anchorHash } from './write';
 
-const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** One file with one line, which the comment box's door is drawn on. */
 const DIFF = {
@@ -1689,7 +1689,7 @@ describe('the steppers', () => {
 
   /**
    * **A notice-driven answer does not switch the page's base tracking off.**
-   * A worker replying to a thread has the page's re-read answered with an
+   * A thread replying to a review has the page's re-read answered with an
    * ordinary record; the base LINE is provenance and hides for it, but the
    * chain the page is watching belongs to the page being mounted, so the next
    * move still asks - and that read is the page's own.

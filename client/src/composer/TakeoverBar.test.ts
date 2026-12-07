@@ -164,7 +164,7 @@ describe("the takeover bar's tab picker", () => {
           number: 2,
           title: 'org tabs fixture',
           url: 'http://127.0.0.1:8799/',
-          owner: { org: 'Busytools', project: 'forge', label: 'lead' },
+          owner: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           opener: null,
           state: 'idle',
           dialog: null,
@@ -193,7 +193,7 @@ describe("the takeover bar's tab picker", () => {
     const options = [...(picker?.options ?? [])].map((option) => option.text);
     expect(options[0]).toContain('2');
     expect(options[0]).toContain('org tabs fixture');
-    expect(options[0]).toContain('Busytools/forge/lead');
+    expect(options[0]).toContain('Busytools/forge/orchestrator');
     expect(options[1]).toContain('https://example.com/');
     expect(options[1]).toContain('Busytools/forge/w1');
 
@@ -234,7 +234,7 @@ describe("the takeover bar's tab picker", () => {
           number: 2,
           title: 'two',
           url: 'http://b/',
-          owner: { org: 'Busytools', project: 'forge', label: 'lead' },
+          owner: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           opener: null,
           state: 'idle',
           dialog: null,
@@ -243,7 +243,7 @@ describe("the takeover bar's tab picker", () => {
           number: 3,
           title: 'three',
           url: 'http://c/',
-          owner: { org: 'Busytools', project: 'forge', label: 'lead' },
+          owner: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           opener: null,
           state: 'idle',
           dialog: null,

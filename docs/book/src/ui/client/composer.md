@@ -162,8 +162,8 @@ bar's height does not move with it.
 
 **The `/resume` list is the set that command can actually resume.** The
 argument has to be a whole word, so a second word opens nothing rather than
-composing a line the core answers as a misuse. A lead is offered its own
-project's sessions and never its workers'; a worker is offered only the runs
+composing a line the core answers as a misuse. An orchestrator is offered its own
+project's sessions and never its threads'; a thread is offered only the runs
 carrying its own label, and only from the directory its own resume runs in.
 The session the seat is already on is not offered: every row is a real jump.
 A pick writes the id alone, so the send is the ordinary `/resume <id>`.
@@ -321,8 +321,8 @@ refusal is logged at debug.
 | A handoff | `handing this session over`, the sweep, no field |
 | Compacting | `compacting this session`, the sweep, no field |
 | A command in flight | `Running <name>` for the slash command the turn is still working on, the sweep |
-| Waking | `Waking up agent...` while the lead's seat comes up, the sweep |
-| Not running | `not running` and the seat's own reason: a worker's seat has no spawn coming, and says so |
+| Waking | `Waking up agent...` while the orchestrator's seat comes up, the sweep |
+| Not running | `not running` and the seat's own reason: a thread's seat has no spawn coming, and says so |
 | Reading | `Reading the conversation...` while the seat's first page is still out, with the sweep, no field |
 | A take that does not come up | the body stays, with the line above it: the microphone did not come up, or the device layer's own named failure |
 | A take that failed | the field comes back with the notice above it, no recording band and no stop control: the take produced no words, so the reader is told to re-speak rather than discover it |

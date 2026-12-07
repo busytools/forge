@@ -171,7 +171,7 @@ pub trait BrowserHost: Send + Sync {
     async fn replace_seat(&self, seat: &SessionSlot);
 
     /// **The seat has ended**, as opposed to a sweep's guess: the fleet must
-    /// answer a hand-off resolution from this fact, so a closed lead's held
+    /// answer a hand-off resolution from this fact, so a closed orchestrator's held
     /// tab does not survive Done. Synchronous, so it lands before the close
     /// work that follows it. A successor clears it by warming or calling.
     fn session_ended(&self, seat: &SessionSlot);

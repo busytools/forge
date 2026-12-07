@@ -7,7 +7,7 @@ import type { Connection } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import Router from './Router.svelte';
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /**
  * A connection the server render never reaches.
@@ -68,7 +68,7 @@ function untouched(): Connection {
 function draw(): string {
   return render(Router, {
     props: {
-      route: { name: 'session', slot: LEAD },
+      route: { name: 'session', slot: ORCHESTRATOR },
       settings: DEFAULT_SETTINGS,
       address: '127.0.0.1:8790',
       home: { wire: homeWire, refused: null, failed: null, report: null },
@@ -90,7 +90,7 @@ describe('the router at a document address', () => {
   it("mounts the document viewer for the route's document", () => {
     const body = render(Router, {
       props: {
-        route: { name: 'doc', slot: LEAD, path: '/proj/docs/plan.md', reviewable: false },
+        route: { name: 'doc', slot: ORCHESTRATOR, path: '/proj/docs/plan.md', reviewable: false },
         settings: DEFAULT_SETTINGS,
         address: '127.0.0.1:8790',
         home: { wire: homeWire, refused: null, failed: null, report: null },

@@ -475,7 +475,7 @@ describe('the forge card row', () => {
     forge: {
       title: 'Wire the review notice into the chat',
       chips: [{ text: 'in progress', tone: 'info' }],
-      figure: 'owner lead',
+      figure: 'owner orchestrator',
       pieces: [{ kind: 'kv', pairs: [['changed', 'status']] }],
     },
     skill: null,
@@ -494,7 +494,7 @@ describe('the forge card row', () => {
     expect(drawn, 'and never by the tool').not.toContain('tasks__update');
     expect(drawn, 'the state is a chip that carries its own word').toContain('fam-chip info');
     expect(drawn, 'with the word in it').toContain('in progress');
-    expect(drawn, 'and the owner is the figure').toContain('owner lead');
+    expect(drawn, 'and the owner is the figure').toContain('owner orchestrator');
     expect(drawn, 'the body draws the facts as one inline run').toContain('fam-meta');
     expect(drawn, 'with the changed field named').toContain('changed');
   });
@@ -633,7 +633,7 @@ describe('the forge card row', () => {
       props: {
         call: tasksUpdate({
           forge: {
-            title: "worker 'implementer' still live",
+            title: "thread 'implementer' still live",
             chips: [],
             figure: null,
             pieces: [],
@@ -655,7 +655,7 @@ describe('the forge card row', () => {
           row: { kind: 'forge', family: 'agents' },
           name: 'mcp__forge__agents__capacity',
           forge: {
-            title: 'worker capacity',
+            title: 'thread capacity',
             chips: [
               { text: '7 live', tone: 'plain' },
               { text: 'cap 8', tone: 'dim' },

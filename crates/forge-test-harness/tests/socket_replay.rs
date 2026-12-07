@@ -321,7 +321,7 @@ census!(SessionUpdate,
         PluginsInventoryRefreshFailed struct, PluginsCliActionSucceeded struct,
         PluginsCliActionFailed struct, PluginsUpdateRunProgress struct,
         PluginsUpdateRunFinished struct, PluginsRollbackSucceeded struct,
-        PluginsRollbackFailed struct, WorkerStatusChanged struct,
+        PluginsRollbackFailed struct, ThreadStatusChanged struct,
         PeerEnvelopeAppended struct,
         GotifyNotificationAppended struct,
         SlackMessageAppended struct, SlackPostPending struct, SlackDraftResolved struct,
@@ -369,8 +369,8 @@ census!(Command,
         TaskCreate struct, TaskMove struct, TaskReopen struct, TaskReserve struct,
         TaskRestore struct, TaskDetail struct,
         DeliverPeerPrompt struct,
-        SpawnWorker struct, CloseWorker struct, DespawnWorker struct,
-        DeliverWorkerPrompt struct, DeliverWorkerPromptToLead struct,
+        SpawnThread struct, CloseThread struct, DespawnThread struct,
+        DeliverThreadPrompt struct, DeliverThreadPromptToOrchestrator struct,
         DeliverGotifyMessage struct, DictateStream struct,
         DictateStop struct,
         SetReviewThreadStatus struct,
@@ -501,7 +501,7 @@ fn the_review_commands_cross_as_their_names() {
         ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
     };
 
-    let slot = SessionSlot::lead("TestOrg", "proj");
+    let slot = SessionSlot::orchestrator("TestOrg", "proj");
     let thread = ReviewThread {
         id: "t1".to_owned(),
         anchor: ReviewAnchor {
@@ -823,7 +823,7 @@ struct Contract {
 }
 
 fn seat() -> SessionSlot {
-    SessionSlot::lead("TestOrg", "proj")
+    SessionSlot::orchestrator("TestOrg", "proj")
 }
 
 /// The frame census, plus the one update payload this record samples.
@@ -1344,7 +1344,7 @@ fn frames_record() -> Value {
                 ask: forge_primitives::settings::SettingsWriteAsk {
                     id: uuid::Uuid::from_u128(11),
                     edits: vec![forge_primitives::settings::SettingsWriteChange {
-                        key: "orgs.Default.projects.forge.max_workers".to_owned(),
+                        key: "orgs.Default.projects.forge.max_threads".to_owned(),
                         current: serde_json::json!(2),
                         proposed: serde_json::json!(4),
                         unset: false,
@@ -1532,7 +1532,7 @@ fn frames_record() -> Value {
     payload_sampled.insert(
         "FileContent".to_owned(),
         shape_of(&ServerMessage::FileContent {
-            session: SessionSlot::lead("TestOrg", "proj"),
+            session: SessionSlot::orchestrator("TestOrg", "proj"),
             path: "src/a.rs".to_owned(),
             sha: Some("abc123".to_owned()),
             content: forge_server::transport::wire::FileContentWire::Read {
@@ -1821,9 +1821,9 @@ fn frames_record() -> Value {
             data: json!({
                 "agents": [{
                     "op": "set",
-                    "id": { "org": "TestOrg", "project": "proj", "label": "lead" },
+                    "id": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
                     "record": {
-                        "slot": { "org": "TestOrg", "project": "proj", "label": "lead" },
+                        "slot": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
                     },
                 }],
             }),
@@ -1837,7 +1837,7 @@ fn frames_record() -> Value {
     payload_sampled.insert(
         "PatchSession".to_owned(),
         shape_of(&ServerMessage::Patch {
-            subject: Subject::Session(SessionSlot::lead("TestOrg", "proj")),
+            subject: Subject::Session(SessionSlot::orchestrator("TestOrg", "proj")),
             version: None,
             data: json!({
                 "reviews": {
@@ -1866,42 +1866,76 @@ fn frames_record() -> Value {
     // reads field names this record pins: a rename here is a drawer that
     // draws blank. One row of each shape-bearing member rides the sample; an
     // empty list pins nothing.
-    payload_sampled.insert(
-        "SnapshotArchived".to_owned(),
-        shape_of(&ServerMessage::Snapshot {
-            subject: Subject::Archived,
-            version: StreamVersion(1),
-            data: serde_json::to_value(ArchivedWire {
-                projects: vec![ProjectArchivedWire {
-                    project: ProjectIdentity { org: "TestOrg".to_owned(), name: "proj".to_owned() },
-                    rows: vec![
-                        serde_json::from_value::<forge_primitives::tasks::Task>(json!({
-                            "id": "t-archived",
-                            "project_name": "proj",
-                            "subject": "a closed row",
-                            "status": "completed",
-                            "owner": { "org": "TestOrg", "project": "proj", "label": "lead" },
-                            "links": [{
-                                "kind": "pr",
-                                "label": "the change",
-                                "target": "https://example.test/pr/1",
-                                "state": "merged",
-                                "last_check": null,
-                                "added_at": { "secs_since_epoch": 1, "nanos_since_epoch": 0 }
-                            }],
-                            "version": 2,
-                            "archived_at": { "secs_since_epoch": 5, "nanos_since_epoch": 0 },
-                            "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
-                            "updated_at": { "secs_since_epoch": 4, "nanos_since_epoch": 0 }
-                        }))
-                        .expect("the archived sample row decodes against the Task type"),
-                    ],
-                }],
-                refused: None,
-            })
-            .expect("the archived read encodes"),
-        }),
-    );
+    //
+    // The second row is a thread blocked on its orchestrator. Its
+    // `waiting_on.kind` crosses through the real `WaitingKind`: a renamed
+    // wire word fails this sample's decode at runtime (this test panics, and
+    // the release build carries the same test), and the value the DECODED
+    // task re-serialises to is written into the record below, so a rename
+    // that kept an alias for the old spelling still moves the record - the
+    // input literal alone would not.
+    let orchestrator_wait_task = serde_json::from_value::<forge_primitives::tasks::Task>(json!({
+        "id": "t-archived-orchestrator-wait",
+        "project_name": "proj",
+        "subject": "a thread blocked on its orchestrator",
+        "status": "waiting",
+        "owner": { "org": "TestOrg", "project": "proj", "label": "w2" },
+        "waiting_on": {
+            "kind": "orchestrator",
+            "detail": null,
+            "question": "Should the wire stay additive?",
+            "on": null,
+            "verification": false
+        },
+        "version": 1,
+        "archived_at": { "secs_since_epoch": 7, "nanos_since_epoch": 0 },
+        "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
+        "updated_at": { "secs_since_epoch": 6, "nanos_since_epoch": 0 }
+    }))
+    .expect("the archived wait row decodes against the Task type");
+    let orchestrator_wait_kind = serde_json::to_value(&orchestrator_wait_task)
+        .expect("the decoded wait row encodes")
+        .get("waiting_on")
+        .and_then(|waiting| waiting.get("kind"))
+        .cloned()
+        .expect("the decoded wait carries its kind");
+    let mut archived_sample = shape_of(&ServerMessage::Snapshot {
+        subject: Subject::Archived,
+        version: StreamVersion(1),
+        data: serde_json::to_value(ArchivedWire {
+            projects: vec![ProjectArchivedWire {
+                project: ProjectIdentity { org: "TestOrg".to_owned(), name: "proj".to_owned() },
+                rows: vec![
+                    serde_json::from_value::<forge_primitives::tasks::Task>(json!({
+                        "id": "t-archived",
+                        "project_name": "proj",
+                        "subject": "a closed row",
+                        "status": "completed",
+                        "owner": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
+                        "links": [{
+                            "kind": "pr",
+                            "label": "the change",
+                            "target": "https://example.test/pr/1",
+                            "state": "merged",
+                            "last_check": null,
+                            "added_at": { "secs_since_epoch": 1, "nanos_since_epoch": 0 }
+                        }],
+                        "version": 2,
+                        "archived_at": { "secs_since_epoch": 5, "nanos_since_epoch": 0 },
+                        "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
+                        "updated_at": { "secs_since_epoch": 4, "nanos_since_epoch": 0 }
+                    }))
+                    .expect("the archived sample row decodes against the Task type"),
+                    orchestrator_wait_task,
+                ],
+            }],
+            refused: None,
+        })
+        .expect("the archived read encodes"),
+    });
+    archived_sample
+        .insert("/data/projects[]/rows[]/waiting_on/kind".to_owned(), orchestrator_wait_kind);
+    payload_sampled.insert("SnapshotArchived".to_owned(), archived_sample);
     // **The extensions read, built from the server's own types** so a field
     // rename moves this record rather than only the page. One of each member
     // rides the sample: an empty list pins nothing about the rows it would
@@ -2469,7 +2503,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "BrowserView".to_owned(),
         sample(ClientMessage::BrowserView {
-            seat: SessionSlot::lead("TestOrg", "proj"),
+            seat: SessionSlot::orchestrator("TestOrg", "proj"),
             tab: Some(3),
             reply_to: Some(1),
         }),
@@ -2496,7 +2530,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "BrowserTabs".to_owned(),
         sample(ClientMessage::BrowserTabs {
-            seat: SessionSlot::lead("TestOrg", "proj"),
+            seat: SessionSlot::orchestrator("TestOrg", "proj"),
             reply_to: Some(2),
         }),
     );
@@ -2523,7 +2557,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "SeatRange".to_owned(),
         sample(ClientMessage::SeatRange {
-            slot: SessionSlot::lead("TestOrg", "proj"),
+            slot: SessionSlot::orchestrator("TestOrg", "proj"),
             epoch: Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
             from: 1,
             to: 4,
@@ -2536,7 +2570,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "DocumentRead".to_owned(),
         sample(ClientMessage::DocumentRead {
-            session: SessionSlot::lead("TestOrg", "proj"),
+            session: SessionSlot::orchestrator("TestOrg", "proj"),
             path: "docs/readme.md".to_owned(),
             reviewable: true,
         }),
@@ -2546,7 +2580,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "FileContent".to_owned(),
         sample(ClientMessage::FileContent {
-            session: SessionSlot::lead("TestOrg", "proj"),
+            session: SessionSlot::orchestrator("TestOrg", "proj"),
             path: "src/a.rs".to_owned(),
             sha: None,
         }),

@@ -37,7 +37,7 @@ const { keptMounted, records } = await import('./testing/records');
 
 installResizeObserver();
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** A connection the test drives by hand, answering only what a mount asks. */
 function stub() {
@@ -62,7 +62,7 @@ function stub() {
     connection,
     page(turns: unknown[]): void {
       for (const fn of listeners) {
-        fn({ kind: 'page', conversation: LEAD, turns, cursor: null });
+        fn({ kind: 'page', conversation: ORCHESTRATOR, turns, cursor: null });
       }
       flushSync();
     },
@@ -184,7 +184,7 @@ describe('a turn crossing the split at the foot', () => {
     const server = stub();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     cross(server);
@@ -222,7 +222,7 @@ describe('a turn crossing the split at the foot', () => {
     const server = stub();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     cross(server);
@@ -258,7 +258,7 @@ describe('a turn crossing the split at the foot', () => {
     const server = stub();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     cross(server);

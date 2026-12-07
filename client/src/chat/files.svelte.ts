@@ -1,7 +1,7 @@
 /**
  * The seat's whole tree, as the strip's files slip draws it: the path the
  * panel names, and the tree's own NAME when it is not the project's (a
- * worker's worktree) - the slip itself carries no count (the maintainer, 2026-10-17),
+ * thread's worktree) - the slip itself carries no count (the maintainer, 2026-10-17),
  * because what a reader needs there is WHICH tree the door opens.
  *
  * Held as the record is: one seat is on screen, so one slip, replaced whole

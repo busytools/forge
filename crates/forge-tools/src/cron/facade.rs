@@ -24,8 +24,8 @@ pub struct CronCaller {
 }
 
 /// What the facade needs from the workspace it is registered on: the
-/// caller's project and worker label, resolved from `forge.toml` and the
-/// worker registry.
+/// caller's project and thread label, resolved from `forge.toml` and the
+/// thread registry.
 pub trait CronFacadeHost: Send + Sync {
     fn caller(&self, caller: &SessionSlot) -> Option<CronCaller>;
 }
@@ -158,8 +158,8 @@ impl CronFacade for ProdCronFacade {
         if cron.durable_crons_unavailable() {
             return Err(CronListError::Unavailable);
         }
-        // Symmetric: every caller sees only its own crons - a lead
-        // (`worker_label == None`) the lead crons, a worker its own.
+        // Symmetric: every caller sees only its own crons - an orchestrator
+        // (`worker_label == None`) the orchestrator crons, a thread its own.
         Ok(cron
             .crons_for_project(&cx.project_name)
             .into_iter()

@@ -2078,7 +2078,7 @@ mod tests {
         };
         let session = test_session(&config, Some(dir.path()), "store").expect("session");
         session.audit(
-            &SessionSlot::lead("Default", "forge"),
+            &SessionSlot::orchestrator("Default", "forge"),
             VaultTool::Get,
             Some("item-id"),
             Some("bank"),
@@ -2154,7 +2154,7 @@ mod tests {
         }));
         assert!(!session.is_locked());
 
-        session.note_decrypt_failure(&SessionSlot::lead("Default", "forge"), None);
+        session.note_decrypt_failure(&SessionSlot::orchestrator("Default", "forge"), None);
 
         assert!(session.is_locked(), "the stale keys are dropped");
         assert!(matches!(session.keys(), Err(VaultError::Locked)));

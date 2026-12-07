@@ -10,8 +10,8 @@
    * sprite the rest of the page draws, and the thing that carries it is a
    * control with an accessible name rather than a `title` on a `span`.
    *
-   * The ROW supplies the act. Which command a close sends - a worker closes
-   * through `close_worker`, a project's row through `close_session` - and
+   * The ROW supplies the act. Which command a close sends - a thread closes
+   * through `close_thread`, a project's row through `close_session` - and
    * where the reader lands afterwards are rail decisions (`session/close.ts`),
    * made where the row is drawn and not here.
    */

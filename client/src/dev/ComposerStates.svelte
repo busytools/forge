@@ -43,7 +43,7 @@
   import type { Take } from '../composer/wire';
   import type { SessionSlot } from '../wire/types';
 
-  const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+  const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
   /**
    * The one specimen with a running turn, on its own seat: the pin is read per
    * seat, so a shared slot would put the figures on every specimen's row.
@@ -125,7 +125,7 @@
         status: 'in_progress',
         display: 'Rolling the chip',
         subject: 'Roll the chip',
-        owner: 'lead',
+        owner: 'orchestrator',
         meta: '1 of 3',
       },
     ]);
@@ -174,7 +174,7 @@
 
   function blank(): ComposerRecord {
     return {
-      slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+      slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
       composer: { take: null, notice: null, machine: null },
       pending_asks: [],
       header: { turn_in_flight: false },
@@ -518,7 +518,7 @@
       id: '0192e1c0-0000-7000-8000-0000000000bb',
       edits: [
         {
-          key: 'orgs.Busytools.projects.forge.max_workers',
+          key: 'orgs.Busytools.projects.forge.max_threads',
           current: 2,
           proposed: 4,
           unset: false,

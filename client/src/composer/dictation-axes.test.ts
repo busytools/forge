@@ -72,7 +72,7 @@ describe('the axes', () => {
   });
 
   it('reads the axes this client stored, and the config defaults where it stored none', () => {
-    const seat = 'session:TestOrg/proj/lead';
+    const seat = 'session:TestOrg/proj/orchestrator';
     rememberAxes(seat, null);
     expect(axesFor(seat, DEFAULT_AXES), 'nothing stored is the greeting values').toEqual(
       DEFAULT_AXES,
@@ -114,7 +114,7 @@ describe('the key hint', () => {
 
 describe('the picked input', () => {
   it('is remembered and held in the same move, so a press never opens a device under itself', () => {
-    const seat = 'session:TestOrg/proj/lead';
+    const seat = 'session:TestOrg/proj/orchestrator';
     rememberDevice(seat, 'coreaudio:one');
     expect(deviceFor(seat), 'the pick is what a press reads').toBe('coreaudio:one');
     expect(
@@ -130,7 +130,7 @@ describe('the picked input', () => {
   });
 
   it('is what a page that takes typing holds, pick or default', () => {
-    const seat = 'session:TestOrg/proj/lead';
+    const seat = 'session:TestOrg/proj/orchestrator';
     holdDeviceFor(seat);
     expect(shell.holds, 'a seat with no pick records from the default').toEqual([null]);
 

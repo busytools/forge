@@ -66,8 +66,8 @@ vi.mock('./timeline', async (importOriginal) => {
   };
 });
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
-const PIN = subjectKey({ session: LEAD });
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+const PIN = subjectKey({ session: ORCHESTRATOR });
 
 /** Every top-level field read off the turn's own frames, which a fold costs. */
 let reads = 0;
@@ -258,7 +258,7 @@ async function painted(): Promise<void> {
 
 const appended = (msg: unknown): ServerMessage => ({
   kind: 'update',
-  update: { chat_appended: { key: LEAD, msg } } as SessionUpdate,
+  update: { chat_appended: { key: ORCHESTRATOR, msg } } as SessionUpdate,
 });
 
 let app: Record<string, unknown> | null = null;
@@ -289,10 +289,10 @@ describe('the column as the frames arrive', () => {
     const server = stub();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
-    server.send({ kind: 'page', conversation: LEAD, turns: [], cursor: null });
+    server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: [], cursor: null });
     await painted();
     server.send(appended(frames[0]));
     for (const frame of frames.slice(1)) server.send(appended(frame));
@@ -334,10 +334,10 @@ describe('the column as the frames arrive', () => {
     const server = stub();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
-    server.send({ kind: 'page', conversation: LEAD, turns: [], cursor: null });
+    server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: [], cursor: null });
     await painted();
     server.send(appended(frames[0]));
     for (const frame of frames.slice(1)) server.send(appended(frame));
@@ -426,10 +426,10 @@ describe('the page history a turn is handed', () => {
     const server = stub();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
-    server.send({ kind: 'page', conversation: LEAD, turns: rows, cursor: null });
+    server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: rows, cursor: null });
     await painted();
     // A dispatch row opened the way a reader opens one: its timeline is where
     // the page history is read at all.
@@ -571,14 +571,14 @@ describe('the carried fold draws what the whole fold draws', () => {
   /** One frame at a time, folded both ways: the carry may not move a row. */
   it('equals fold(), frame for frame, across a live turn', () => {
     const frames: unknown[] = [
-      // A dispatched agent's frame can LEAD a turn's array: one that draws
+      // A dispatched agent's frame can ORCHESTRATOR a turn's array: one that draws
       // nothing and finds no turn to join waits in the store and rides ahead
       // of whatever opens the next turn (`conversation.ts`'s `unturned`) -
       // and its stamp is still not the turn's.
       counted({
         type: 'system',
         subtype: 'thinking_tokens',
-        uuid: 't-lead-sub',
+        uuid: 't-orchestrator-sub',
         parent_tool_use_id: 'c0',
         estimated_tokens_delta: 5,
         timestamp: '2026-10-01T06:00:40Z',

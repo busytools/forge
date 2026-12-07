@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::config::{
     ConfigReload, DEFAULT_HANDOFF_AFTER_COMPACTIONS, DEFAULT_HANDOFF_AT_PERCENT,
-    DEFAULT_MAX_WORKERS_PER_PROJECT, LoadedConfig, LoadedProject, format_session_duration,
+    DEFAULT_MAX_THREADS_PER_PROJECT, LoadedConfig, LoadedProject, format_session_duration,
 };
 
 /// One area's fixed identity: the id the document keys on, the name it
@@ -46,7 +46,7 @@ pub const AREAS: &[AreaSpec] = &[
     AreaSpec {
         id: "sessions",
         name: "sessions",
-        note: "whether a dead lead or worker comes back, and how often it tries",
+        note: "whether a dead orchestrator or thread comes back, and how often it tries",
     },
     AreaSpec {
         id: "connectors",
@@ -200,7 +200,7 @@ fn edit_spec(path: &str) -> EditSpec {
         "orgs[].projects[].permission_mode" => named(choice(PERMISSION_MODES), "project"),
         "orgs[].projects[].engine" => named(choice(ENGINES), "project"),
         "orgs[].projects[].connector" => named(choice(CONNECTORS), "project"),
-        "orgs[].projects[].max_workers"
+        "orgs[].projects[].max_threads"
         | "orgs[].projects[].handoff.at_percent"
         | "orgs[].projects[].handoff.after_compactions" => named(NUMBER, "project"),
         "orgs[].projects[].env.*"
@@ -620,7 +620,7 @@ const PROJECT_KEYS: &[ConfigKey] = &[
         },
     },
     ConfigKey {
-        path: "orgs[].projects[].max_workers",
+        path: "orgs[].projects[].max_threads",
         area: "projects",
         class: EffectClass::NextSession,
         rows: |config| {
@@ -629,8 +629,8 @@ const PROJECT_KEYS: &[ConfigKey] = &[
                 .iter()
                 .map(|p| {
                     number(
-                        project_path(p, "max_workers"),
-                        p.max_workers.unwrap_or(DEFAULT_MAX_WORKERS_PER_PROJECT),
+                        project_path(p, "max_threads"),
+                        p.max_threads.unwrap_or(DEFAULT_MAX_THREADS_PER_PROJECT),
                     )
                 })
                 .collect()
@@ -2167,7 +2167,7 @@ path = "/tmp/proj"
 model = "glm-5.3-flash"
 permission_mode = "auto"
 connector = "github"
-max_workers = 3
+max_threads = 3
 env_file = "/tmp/forge-settings-test.env"
 document_roots = ["/tmp"]
 browser_profile = "projprofile"
@@ -2492,6 +2492,10 @@ models = ["m"]
                 other => panic!("no catalogue rule for the top-level field `{other}`"),
             }
         }
+        // The retired `max_workers` spelling is a serde field only so the
+        // loader can refuse it with its replacement named; it is not a
+        // settable key and has no catalogue row.
+        accepted.remove("orgs[].projects[].max_workers");
         let catalogue: BTreeSet<String> = all_keys().map(|key| key.path.to_owned()).collect();
         assert_eq!(
             accepted, catalogue,
@@ -2903,7 +2907,7 @@ accounts = ["A"]
 [[orgs.projects]]
 name = "plain"
 path = "/tmp/plain"
-max_workers = 3
+max_threads = 3
 
 [[accounts]]
 display_name = "A"
@@ -2926,7 +2930,7 @@ models = ["m"]
             line("orgs[].projects[].model")
         );
         assert!(line("server.port").contains("  unset  "), "a loader default is not a file key");
-        assert!(line("orgs[].projects[].max_workers").contains("  set  "), "a file key reads set");
+        assert!(line("orgs[].projects[].max_threads").contains("  set  "), "a file key reads set");
         assert!(
             line("orgs[].engine").contains("  unset  "),
             "the built-in engine is not a file key"
@@ -2938,8 +2942,8 @@ models = ["m"]
         assert!(!presence.row_is_set("server.port", "server.port"));
         assert!(!presence.row_is_set("orgs[].engine", "orgs.Org.engine"));
         assert!(presence.row_is_set(
-            "orgs[].projects[].max_workers",
-            "orgs.Org.projects.plain.max_workers",
+            "orgs[].projects[].max_threads",
+            "orgs.Org.projects.plain.max_threads",
         ));
 
         // The header is shipped text a caller reads before acting: it
@@ -3544,7 +3548,7 @@ env_file = "/tmp/two.env"
     fn the_owning_project_is_read_off_the_path() {
         let config = load(TWO_PROJECTS);
         assert_eq!(
-            owning_project(&config, "orgs.Acme.projects.two.max_workers")
+            owning_project(&config, "orgs.Acme.projects.two.max_threads")
                 .map(|project| project.name.as_str()),
             Some("two"),
         );

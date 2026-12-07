@@ -175,7 +175,7 @@ export type NoticeSeverity = 'info' | 'warning' | 'error';
 /**
  * A line the conversation carries that nobody typed.
  *
- * The envelope's own kind (`gotify`, `cron`, `slack`, `peer`, `worker`) is not
+ * The envelope's own kind (`gotify`, `cron`, `slack`, `peer`, `thread`) is not
  * a field here: nothing draws it, and the text already names where the line
  * came from - an app, a workspace, an agent - so carrying it would be data
  * waiting for a renderer rather than data a view reads.
@@ -267,7 +267,8 @@ export type PeerRow = 'sent' | 'arrived' | 'failed' | 'whoami' | 'list';
 
 /**
  * The reader's own SEAT, which is the slot the page is drawing: the label is
- * part of it, because a worker and its own lead are two seats of one project.
+ * part of it, because a thread and its own orchestrator are two seats of one
+ * project.
  *
  * The org is what a counterparty's tag is compared against; the whole slot is
  * what tells a row whether it is the seat being read.
@@ -295,7 +296,7 @@ export interface SeatRow {
   project: string;
   /** The one clause that says what the seat is for. */
   what: string;
-  /** The worker's own activity; empty for a project's own agent, which has none. */
+  /** The thread's own activity; empty for a project's own agent, which has none. */
   liveness: string;
 }
 
@@ -1211,9 +1212,11 @@ function isSkillReminder(text: string): boolean {
  * recognizer finds nothing.
  */
 export function skillBody(text: string): { name: string; body: string } | null {
-  const [lead, ...rest] = text.split('\n');
-  if (lead === undefined || !lead.startsWith('Base directory for this skill:')) return null;
-  const parts = lead.slice('Base directory for this skill:'.length).trim().split('/');
+  const [firstLine, ...rest] = text.split('\n');
+  if (firstLine === undefined || !firstLine.startsWith('Base directory for this skill:')) {
+    return null;
+  }
+  const parts = firstLine.slice('Base directory for this skill:'.length).trim().split('/');
   // A plugin-cached skill's path ends in its version, so the name is the last
   // segment that is not one: `.../ui-ux-pro-max/2.13.0` is `ui-ux-pro-max`.
   const name = parts.reverse().find((part) => part !== '' && !/^\d/.test(part)) ?? 'skill';
@@ -1327,8 +1330,8 @@ function imageNoteOf(text: string): string | null {
  * differ in case and separator - and the whole text is the body.
  */
 export function headingNameOf(text: string): string | null {
-  const lead = text.trimStart().split('\n')[0] ?? '';
-  const match = /^#{1,6}\s+(.+)$/.exec(lead.trim());
+  const firstLine = text.trimStart().split('\n')[0] ?? '';
+  const match = /^#{1,6}\s+(.+)$/.exec(firstLine.trim());
   return match?.[1] ?? null;
 }
 
@@ -1605,8 +1608,16 @@ export function inbound(text: string, self: Self | null): Envelope | null {
     };
   }
 
-  if (header.startsWith("Worker '")) {
-    const opened = after(header.slice("Worker '".length), '');
+  // `Thread` is what the server emits now. `Worker` is the same notice as it
+  // reads in transcripts stored before the seat rename: reading old stored
+  // data, not a compatibility shim (rule 25), so both prefixes open the row.
+  const spawnFail = header.startsWith("Thread '")
+    ? "Thread '"
+    : header.startsWith("Worker '")
+      ? "Worker '"
+      : null;
+  if (spawnFail !== null) {
+    const opened = after(header.slice(spawnFail.length), '');
     const label = opened === null ? null : between(opened, '', "' spawn failed id=");
     if (label === null) return null;
     const reason = after(label[1], ': ') ?? '';
@@ -1811,22 +1822,24 @@ function seatFacts(result: Block | undefined): SeatFacts | null {
 /**
  * The seats a `list` answer carries, in the order the server returned them.
  *
- * **Two row shapes arrive in one array** - a project's own agent and a worker,
- * each with its own snapshot fields - and nothing in the answer labels which
- * is which, so the slot's own label does: `lead` is the project's agent, and
- * anything else is a worker and carries the charter it was spawned with. A row
- * whose slot will not read is dropped rather than drawn as a nameless row.
+ * **Two row shapes arrive in one array** - a project's own agent and a
+ * thread, each with its own snapshot fields - and nothing in the answer
+ * labels which is which, so the slot's own label does: `orchestrator` is the
+ * project's agent, and anything else is a thread and carries the charter it
+ * was spawned with. A row whose slot will not read is dropped rather than
+ * drawn as a nameless row.
  *
- * **What a row says it is for is the reader's own address, read three ways.**
- * Only the seat the page is DRAWING names itself - the whole slot, so a worker
- * reading its own project's list does not call its siblings `this session`. A
- * project's own agent is the reader's if it is the seat being read, the
- * reader's own project's if only the project matches, and another project's
- * otherwise; every other row is a worker and carries the phrase of its charter.
+ * **What a row says it is for is the reader's own address, read three
+ * ways.** Only the seat the page is DRAWING names itself - the whole slot, so
+ * a thread reading its own project's list does not call its siblings `this
+ * session`. A project's own agent is the reader's if it is the seat being
+ * read, the reader's own project's if only the project matches, and another
+ * project's otherwise; every other row is a thread and carries the phrase of
+ * its charter.
  *
  * **What a row is for and its liveness both depend on the shape.** A
  * project's agent has no activity to report, so its liveness is empty; a
- * worker's comes from `activity`, which is the axis that keeps moving, not
+ * thread's comes from `activity`, which is the axis that keeps moving, not
  * from the spawn outcome `status` freezes at `Running`.
  */
 function seatRows(result: Block | undefined, self: Self | null): SeatRow[] {
@@ -1844,7 +1857,7 @@ function seatRows(result: Block | undefined, self: Self | null): SeatRow[] {
     // page is drawing, and the org and project alone are the one it sits in.
     const inMyProject = self !== null && org === self.org && project === self.project;
     const mySeat = inMyProject && self !== null && self.label === label;
-    const agent = label === 'lead';
+    const agent = label === 'orchestrator';
     rows.push({
       org,
       label,
@@ -1877,7 +1890,7 @@ function phrase(text: string): string {
 /**
  * The wire's own word for a state, as a row prints it.
  *
- * `SessionLifecycleState` and `WorkerLiveness` serialize their variants as
+ * `SessionLifecycleState` and `ThreadLiveness` serialize their variants as
  * they are spelled in Rust - `Running`, `Idle` - where `PeerLiveness` is
  * snake_case, so one row's liveness read `Running` beside another's `running`.
  */
@@ -1968,7 +1981,7 @@ function address(fields: Record<string, unknown>): string | null {
   const project = str(fields, 'project');
   if (project === null) return null;
   const label = str(fields, 'label');
-  return label === null || label === 'lead' ? project : `${project}/${label}`;
+  return label === null || label === 'orchestrator' ? project : `${project}/${label}`;
 }
 
 /**

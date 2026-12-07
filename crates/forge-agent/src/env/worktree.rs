@@ -1,4 +1,4 @@
-//! Git-worktree helpers for the worker spawn and despawn paths:
+//! Git-worktree helpers for the thread spawn and despawn paths:
 //! detecting a repo, reading a worktree's branch, deciding whether a
 //! worktree is safe to remove, removing it, and reaping the branch
 //! behind it.
@@ -29,7 +29,7 @@ pub fn is_git_repo(path: &Path) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-/// The tree a worker spawned at `cwd` runs in: the repo root when the
+/// The tree a thread spawned at `cwd` runs in: the repo root when the
 /// path is inside a repository, the path itself otherwise. Both are
 /// canonical, because the `claude` CLI derives the session JSONL's
 /// directory from the canonical path - measured: a worktree under
@@ -51,7 +51,7 @@ pub fn worker_root(cwd: &Path) -> Result<std::path::PathBuf, String> {
     Ok(std::fs::canonicalize(toplevel.trim()).unwrap_or(resolved))
 }
 
-/// The checkout root the `claude` CLI forks a worker's `--worktree` under:
+/// The checkout root the `claude` CLI forks a thread's `--worktree` under:
 /// the repository's main working tree, resolved from the first entry of
 /// `git worktree list --porcelain` - the main checkout when the project is
 /// itself a linked worktree, the repo root for a subdirectory. Measured on
@@ -61,7 +61,7 @@ pub fn worker_root(cwd: &Path) -> Result<std::path::PathBuf, String> {
 /// CLI never creates (#2460). A path that is not a repository is its own
 /// base.
 ///
-/// A repository kept in a separate git dir is NOT a supported worker
+/// A repository kept in a separate git dir is NOT a supported thread
 /// layout: git names its admin dir (not a checkout) as the first worktree
 /// entry, and the CLI's own base for that shape is unverified, so forge
 /// follows git's answer rather than guessing a checkout it cannot derive.
@@ -111,7 +111,7 @@ fn report_unresolved_root(root: &Path) {
         target: "forge_agent::env::worktree",
         event_name = "worktree_base_unresolved",
         repo = %root.display(),
-        "git would not name this checkout's root, so worker paths compose from the project path \
+        "git would not name this checkout's root, so thread paths compose from the project path \
          until it can; a linked-worktree project records the wrong directory meanwhile",
     );
 }
@@ -201,7 +201,7 @@ pub enum WorktreeError {
 /// upstream ref has been deleted was pushed and its remote branch is
 /// gone, which is how a squash land reads once the branch is pruned. A
 /// repo with no remote-tracking refs stays not-unpushed. The despawn
-/// path calls this BEFORE any teardown so a dirty worker is blocked
+/// path calls this BEFORE any teardown so a dirty thread is blocked
 /// without being killed.
 pub fn worktree_dirty_reason(path: &Path) -> Option<String> {
     if let Some(reason) = worktree_uncommitted_reason(path) {
@@ -663,7 +663,7 @@ fn worktree_record_path(repo: &Path) -> Option<std::path::PathBuf> {
 
 /// Append one state for `label` in this checkout. Append-only with last
 /// line winning: a rewrite would race another spawn's record in the same
-/// process, and the file is a handful of bytes per worker lifecycle. The
+/// process, and the file is a handful of bytes per thread lifecycle. The
 /// checkout root is stored with the path because the common dir can be
 /// shared by several checkouts.
 fn record_worktree_state(repo: &Path, label: &str, path: &Path, state: WorktreeRecord) {
@@ -836,7 +836,7 @@ pub enum WorktreeEnsure {
     AlreadyPresent,
     /// `path` was created and an existing `worktree-<label>` branch was
     /// attached to it. The branch predates the call and may hold the
-    /// worker's only copy of its commits.
+    /// thread's only copy of its commits.
     AttachedExistingBranch,
     /// `path` was created and `worktree-<label>` was minted at claude's
     /// fresh base: `origin/<default-branch>`, or the local HEAD when the
@@ -844,8 +844,8 @@ pub enum WorktreeEnsure {
     CreatedWithNewBranch,
 }
 
-/// Recreate the worker worktree at `path` when a despawn removed it, so
-/// a resumed worker can run with its worktree as cwd again - the
+/// Recreate the thread worktree at `path` when a despawn removed it, so
+/// a resumed thread can run with its worktree as cwd again - the
 /// transcript lives under the worktree's storage key, so `claude
 /// --resume` cannot find it from any other directory. Anchored on the
 /// branch: attach the surviving `worktree-<label>` when despawn kept
@@ -924,7 +924,7 @@ pub fn ensure_worker_worktree(
         // **The base claude's own `--worktree` uses.** Its
         // `worktree.baseRef` defaults to `fresh`, which cuts from
         // `origin/<default-branch>`; a resume that recreates the branch at
-        // the local HEAD starts the worker from a commit its launcher would
+        // the local HEAD starts the thread from a commit its launcher would
         // not have chosen whenever HEAD is ahead (#1594). A repo that names
         // no remote default has no origin base and keeps the local HEAD.
         cmd.arg("-b").arg(&branch).arg(path);
@@ -947,7 +947,7 @@ pub fn ensure_worker_worktree(
 /// then refused, so the refusal strands neither worktree nor branch.
 /// The worktree goes only when ensure created it, the branch only when
 /// ensure minted it - an `AttachedExistingBranch` keeps the branch,
-/// which predates the call and may hold the worker's only copy of its
+/// which predates the call and may hold the thread's only copy of its
 /// commits. Returns git's complaint when something had to stay behind;
 /// the spawn is already refused, so a failure is a warning, not an
 /// error.
@@ -973,14 +973,14 @@ pub fn discard_worker_worktree(
     }
 }
 
-/// What git refuses to create a worker's worktree for at `path`, when there
+/// What git refuses to create a thread's worktree for at `path`, when there
 /// is something: the `worktree-<label>` branch already checked out in
 /// another worktree, a path taken by something that is not this worktree,
 /// or a registration git will not reuse.
 ///
 /// The worktree is claude's to create - it is handed `--worktree <label>` -
 /// and a creation that does nothing still leaves the session started, so a
-/// worker can read live with nowhere to work. Asking git the question that
+/// thread can read live with nowhere to work. Asking git the question that
 /// creation asks lets the caller refuse that spawn instead, and leaves who
 /// creates the worktree unchanged.
 ///
@@ -1007,7 +1007,7 @@ pub fn worktree_creation_obstacle(repo: &Path, label: &str, path: &Path) -> Opti
                 repo = %repo.display(),
                 label = %label,
                 %err,
-                "git could not be asked whether this worker's worktree can be created, so this \
+                "git could not be asked whether this thread's worktree can be created, so this \
                  spawn is not refused here and may start without a worktree",
             );
             return None;
@@ -1078,7 +1078,7 @@ fn obstacle_from_listing(
     {
         return Some(format!(
             "the branch '{branch}' is already checked out in the worktree at {at}, so this \
-             worker's worktree cannot be created; remove that worktree, or spawn under a \
+             thread's worktree cannot be created; remove that worktree, or spawn under a \
              different label"
         ));
     }
@@ -1089,7 +1089,7 @@ fn obstacle_from_listing(
         Some(_) => Some(format!(
             "the worktree registration at {} cannot be reused - its .git link is not the plain \
              file git writes, the gitdir it names is gone or belongs to another repository, or \
-             its HEAD does not resolve - so this worker's worktree cannot be created there; \
+             its HEAD does not resolve - so this thread's worktree cannot be created there; \
              unlock it with `git worktree unlock {}` (which errors harmlessly when it is not \
              locked), delete that directory if it is still there, then `git worktree prune` in \
              {} and spawn again",
@@ -1098,7 +1098,7 @@ fn obstacle_from_listing(
             repo.display(),
         )),
         None if path_is_taken(path) => Some(format!(
-            "{} already exists and is not an empty directory, so this worker's worktree cannot \
+            "{} already exists and is not an empty directory, so this thread's worktree cannot \
              be created there; remove it, or spawn under a different label",
             path.display()
         )),
@@ -1157,12 +1157,12 @@ fn worktree_gitdir_resolves(path: &Path) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-/// Why the worktree a git worker's spawn put it in is not usable, or `None`
+/// Why the worktree a git thread's spawn put it in is not usable, or `None`
 /// when it is there and git can read it.
 ///
 /// The spawn-time check runs before creation; this is the read after it. A
 /// tree that went away before the session connected otherwise leaves the
-/// worker reading live with nowhere to work (#1593).
+/// thread reading live with nowhere to work (#1593).
 pub fn worktree_missing_reason(path: &Path) -> Option<String> {
     if !path.is_dir() {
         return Some(format!("its worktree {} is gone", path.display()));
@@ -1795,7 +1795,7 @@ fn parse_lock_pid(reason: &str) -> Option<u32> {
 /// CLI's auto-clean does not count, while uncommitted edits are a tree
 /// the CLI handed back deliberately. Only `branch` is ever aimed at -
 /// a branch the subagent checked out itself is left to git's normal
-/// lifecycle, the same rule the worker despawn applies.
+/// lifecycle, the same rule the thread despawn applies.
 pub fn reap_agent_worktree(agent_worktree: &AgentWorktree) -> AgentWorktreeReap {
     let path = &agent_worktree.path;
     if !path.exists() {
@@ -1868,7 +1868,7 @@ mod tests {
     }
 
     /// A spawn's tree is the repo root of wherever it points: a
-    /// subdirectory must land the worker at the root, because that is
+    /// subdirectory must land the thread at the root, because that is
     /// where claude's `--worktree` forks from.
     #[test]
     fn worker_root_resolves_a_subdirectory_to_the_repo_root() {
@@ -1885,7 +1885,7 @@ mod tests {
         );
     }
 
-    /// A path outside any repo is its own tree, resolved: the worker runs
+    /// A path outside any repo is its own tree, resolved: the thread runs
     /// there without a worktree.
     #[test]
     fn worker_root_keeps_a_path_outside_a_repo_as_itself() {
@@ -1940,7 +1940,7 @@ mod tests {
         assert_eq!(
             worktree_base(&linked),
             main,
-            "a project that is a linked worktree forks its workers' worktrees under the main \
+            "a project that is a linked worktree forks its threads' worktrees under the main \
              checkout",
         );
         assert_eq!(
@@ -1989,7 +1989,7 @@ mod tests {
             &checkout,
             &["worktree", "add", "-q", "-b", "sep-linked", separate_linked.to_str().expect("utf8")],
         );
-        // A repo kept in a separate git dir is NOT a supported worker
+        // A repo kept in a separate git dir is NOT a supported thread
         // layout: git names the ADMIN dir as its main worktree here, and
         // the CLI's own base for this shape is unverified. forge follows
         // git's answer rather than guessing a checkout it cannot derive.
@@ -2371,7 +2371,7 @@ mod tests {
         assert!(reason.contains("unpushed"), "reason names unpushed commits: {reason:?}");
     }
 
-    /// The measured wind-down (#2486): a worker branch cut from main
+    /// The measured wind-down (#2486): a thread branch cut from main
     /// tracks `origin/main`, its head is pushed to a remote branch, and
     /// the content landed on main as a squash commit. The upstream
     /// comparison reads ahead forever because the squash has a different
@@ -2397,7 +2397,7 @@ mod tests {
         let main = git_stdout(dir.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
         run_git(dir.path(), &["push", "-q", "-u", "origin", "HEAD"]);
 
-        // The worker branch: cut from main, tracking it, head pushed to
+        // The thread branch: cut from main, tracking it, head pushed to
         // its own remote ref the way the PR's branch is.
         run_git(&wt, &["branch", "--set-upstream-to", &format!("origin/{main}")]);
         fs::write(wt.join("work.txt"), "the PR's content").expect("write work");
@@ -2424,7 +2424,7 @@ mod tests {
         assert_eq!(worktree_dirty_reason(&wt), None);
     }
 
-    /// The landing after the remote branch is gone: the worker pushed
+    /// The landing after the remote branch is gone: the thread pushed
     /// with `-u`, the PR squash-merged three commits (one of them
     /// empty), the head branch was deleted on the remote and a prune
     /// dropped its tracking ref. No remote ref reaches HEAD and no
@@ -2441,7 +2441,7 @@ mod tests {
         );
         run_git(dir.path(), &["push", "-q", "-u", "origin", "HEAD"]);
 
-        // The worker pushes with `-u`, so its upstream is its own branch.
+        // The thread pushes with `-u`, so its upstream is its own branch.
         fs::write(wt.join("one.txt"), "first").expect("write one");
         run_git(&wt, &["add", "."]);
         run_git(&wt, &["commit", "-q", "-m", "first"]);
@@ -2512,7 +2512,7 @@ mod tests {
         );
         run_git(dir.path(), &["push", "-q", "-u", "origin", "HEAD"]);
 
-        // No upstream on the worker branch, and the commit is pushed
+        // No upstream on the thread branch, and the commit is pushed
         // nowhere: reachability from a remote ref is the whole question.
         fs::write(wt.join("work.txt"), "local only").expect("write work");
         run_git(&wt, &["add", "."]);
@@ -2723,7 +2723,7 @@ mod tests {
     /// A repo moved or renamed after a failed despawn keeps its leftover's
     /// `.git` link pointing at the path the repo left. The removal record
     /// travels with the repo's `.git`, so it is what proves the leftover
-    /// is ours - otherwise the resumed worker dies on git's already-exists,
+    /// is ours - otherwise the resumed thread dies on git's already-exists,
     /// the #1767 symptom, for the moved-repo edge (#2344).
     #[test]
     fn orphan_removal_clears_its_leftover_after_the_repo_moved() {
@@ -3022,7 +3022,7 @@ mod tests {
         init_repo_at(&before);
         let branch = add_worker_worktree(&before, "lbl");
         let wt = before.join(".claude").join("worktrees").join("lbl");
-        // The live worker's directory is gone before the forced despawn,
+        // The live thread's directory is gone before the forced despawn,
         // and the removal itself fails - git cannot even be spawned from
         // the missing parent - so only the admission record can outlive
         // the call.
@@ -3040,7 +3040,7 @@ mod tests {
             deregister_worktree(&before, "lbl");
         }
         run_git(&before, &["worktree", "add", "-q", wt.to_str().expect("utf8 path"), &branch]);
-        fs::write(wt.join("uncommitted.txt"), "new worker's work").expect("write work");
+        fs::write(wt.join("uncommitted.txt"), "new thread's work").expect("write work");
         deregister_worktree(&before, "lbl");
         let after = parent.path().join("after");
         fs::rename(&before, &after).expect("move the repo");
@@ -3050,7 +3050,7 @@ mod tests {
             .expect_err("the spent admission does not authorize deleting the new worktree");
 
         assert!(matches!(err, WorktreeError::ForeignLeftover { .. }), "{err:?}");
-        assert!(wt.join("uncommitted.txt").exists(), "the new worker's work is intact");
+        assert!(wt.join("uncommitted.txt").exists(), "the new thread's work is intact");
     }
 
     /// A directory with no `.git` is decided by the removal record: no
@@ -3275,7 +3275,7 @@ mod tests {
     }
 
     /// A project that is itself a linked worktree keeps its git dir in the
-    /// main repo's common dir, and a worker worktree created inside it is
+    /// main repo's common dir, and a thread worktree created inside it is
     /// registered there too. Ownership must be compared against
     /// `git rev-parse --git-common-dir`, not `<repo>/.git`, or such a
     /// project never matches its own worktree's link.
@@ -3315,7 +3315,7 @@ mod tests {
         }
     }
 
-    /// Init a repo with one commit plus a claude-shaped worker worktree:
+    /// Init a repo with one commit plus a claude-shaped thread worktree:
     /// `worktree add -b worktree-<label>` at `.claude/worktrees/<label>`.
     /// The worktree is left in place; tests that reap remove it first,
     /// matching the despawn order.
@@ -3370,7 +3370,7 @@ mod tests {
     }
 
     #[test]
-    fn reaps_a_pristine_worker_branch() {
+    fn reaps_a_pristine_thread_branch() {
         let (dir, wt, branch) = init_repo_with_worker_worktree("lbl");
         drop_worktree(dir.path(), &wt);
         assert_eq!(reap_worktree_branch(dir.path(), &branch), BranchReapOutcome::Reaped);
@@ -3399,7 +3399,7 @@ mod tests {
     #[test]
     fn keeps_a_branch_holding_unique_commits() {
         let (dir, wt, branch) = init_repo_with_worker_worktree("lbl");
-        fs::write(wt.join("work.txt"), "a worker committed here").expect("write work");
+        fs::write(wt.join("work.txt"), "a thread committed here").expect("write work");
         run_git(&wt, &["add", "."]);
         run_git(&wt, &["commit", "-q", "-m", "real work"]);
         drop_worktree(dir.path(), &wt);
@@ -3423,11 +3423,11 @@ mod tests {
     #[test]
     fn keeps_a_squash_merged_branch() {
         let (dir, wt, branch) = init_repo_with_worker_worktree("lbl");
-        fs::write(wt.join("work.txt"), "a worker committed here").expect("write work");
+        fs::write(wt.join("work.txt"), "a thread committed here").expect("write work");
         run_git(&wt, &["add", "."]);
         run_git(&wt, &["commit", "-q", "-m", "real work"]);
         run_git(dir.path(), &["merge", "-q", "--squash", &branch]);
-        run_git(dir.path(), &["commit", "-q", "-m", "squashed the worker's work"]);
+        run_git(dir.path(), &["commit", "-q", "-m", "squashed the thread's work"]);
         drop_worktree(dir.path(), &wt);
 
         assert!(
@@ -3449,7 +3449,7 @@ mod tests {
     fn reaps_a_pristine_branch_whose_tip_is_not_an_ancestor_of_head() {
         let dir = init_repo_with_commit();
         // The operator's own branch, parked at the first commit, then the
-        // worker's worktree branches off a newer one.
+        // thread's worktree branches off a newer one.
         run_git(dir.path(), &["branch", "operator-work"]);
         fs::write(dir.path().join("README.md"), "advanced").expect("write advance");
         run_git(dir.path(), &["commit", "-qam", "advance"]);
@@ -3501,12 +3501,12 @@ mod tests {
 
     /// The despawn-kept-branch shape: the worktree was removed but the
     /// branch survives (it held unreachable commits). Reattaching it must
-    /// bring the branch's content back with it, or the resumed worker
+    /// bring the branch's content back with it, or the resumed thread
     /// returns to an empty checkout.
     #[test]
     fn ensure_worker_worktree_reattaches_a_surviving_branch() {
         let (dir, wt, branch) = init_repo_with_worker_worktree("lbl");
-        fs::write(wt.join("work.txt"), "a worker committed here").expect("write work");
+        fs::write(wt.join("work.txt"), "a thread committed here").expect("write work");
         run_git(&wt, &["add", "."]);
         run_git(&wt, &["commit", "-q", "-m", "real work"]);
         drop_worktree(dir.path(), &wt);
@@ -3609,7 +3609,7 @@ mod tests {
     /// claude's own `--worktree` cuts a fresh branch from
     /// `origin/<default-branch>` (`worktree.baseRef` defaults to `fresh`),
     /// so a resume that recreates the branch must start there too. Cutting
-    /// at the local HEAD starts a resumed worker from a commit its
+    /// at the local HEAD starts a resumed thread from a commit its
     /// launcher would not have chosen whenever HEAD is ahead (#1594).
     #[test]
     fn ensure_worker_worktree_cuts_a_recreated_branch_from_the_origin_base() {
@@ -3704,10 +3704,10 @@ mod tests {
         );
     }
 
-    /// The worker's own worktree is where a fresh re-spawn lands, and the
+    /// The thread's own worktree is where a fresh re-spawn lands, and the
     /// worktree there is reused as it stands.
     #[test]
-    fn obstacle_is_none_for_the_workers_own_worktree() {
+    fn obstacle_is_none_for_the_threads_own_worktree() {
         let repo = init_repo_with_commit();
         let wt = repo.path().join(".claude").join("worktrees").join("lbl");
         fs::create_dir_all(wt.parent().expect("worktrees dir")).expect("mkdir worktrees");
@@ -3719,7 +3719,7 @@ mod tests {
         assert_eq!(
             worktree_creation_obstacle(repo.path(), "lbl", &wt),
             None,
-            "a worktree registered at the worker's own path is not an obstacle",
+            "a worktree registered at the thread's own path is not an obstacle",
         );
     }
 
@@ -3789,7 +3789,7 @@ mod tests {
     /// a git older than 2.36 prints for every stranded entry, and no `locked`
     /// marker either. Written against the listing rather than against git,
     /// since no git on this machine prints that older shape: an entry at the
-    /// worker's path it cannot reuse would otherwise go unrefused, which is
+    /// thread's path it cannot reuse would otherwise go unrefused, which is
     /// #1303 returning. The predicate reads no marker lines, so what the
     /// fixture pins is that they are not needed.
     #[test]
@@ -3885,7 +3885,7 @@ mod tests {
 
     /// A dangling symlink at the path is a path git refuses (`already
     /// exists`, exit 128 - measured), and one `exists()` cannot see: it
-    /// follows the link and answers false. Admitting it starts the worker
+    /// follows the link and answers false. Admitting it starts the thread
     /// with no worktree, which is the bug this check exists for.
     #[test]
     fn obstacle_refuses_a_dangling_symlink_at_the_path() {
@@ -3922,12 +3922,12 @@ mod tests {
     }
 
     /// The attach case is the data-loss guard: the branch predates the
-    /// ensure and may hold the worker's only copy of its commits, so a
+    /// ensure and may hold the thread's only copy of its commits, so a
     /// rollback removes the worktree and spares the branch.
     #[test]
     fn discard_worker_worktree_keeps_a_pre_existing_branch() {
         let (dir, wt, branch) = init_repo_with_worker_worktree("lbl");
-        fs::write(wt.join("work.txt"), "a worker committed here").expect("write work");
+        fs::write(wt.join("work.txt"), "a thread committed here").expect("write work");
         run_git(&wt, &["add", "."]);
         run_git(&wt, &["commit", "-q", "-m", "real work"]);
         drop_worktree(dir.path(), &wt);
@@ -3941,7 +3941,7 @@ mod tests {
         assert_eq!(
             git_stdout(dir.path(), &["rev-list", "--count", &branch]),
             "2",
-            "the branch's two commits (seed + the worker's) are all still reachable"
+            "the branch's two commits (seed + the thread's) are all still reachable"
         );
     }
 
@@ -4232,7 +4232,7 @@ mod tests {
         for path in [
             "/repo/other/agent-abc123",
             "/repo/worktrees/agent-abc123",
-            "/repo/.claude/worktrees/worker-abc123",
+            "/repo/.claude/worktrees/other-abc123",
             ".claude/worktrees/agent-abc123",
         ] {
             assert!(
@@ -4709,7 +4709,7 @@ mod tests {
     #[test]
     fn stale_agent_worktrees_ignores_non_agent_names_and_plain_files() {
         let (dir, _wt, _branch) = init_repo_with_agent_worktree("abc123");
-        add_worker_worktree(dir.path(), "worker-z");
+        add_worker_worktree(dir.path(), "other-z");
         let scratch = dir.path().join(".claude").join("worktrees").join("agent-plain-file");
         fs::write(&scratch, "a file, not a tree").expect("write scratch");
 

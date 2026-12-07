@@ -25,7 +25,7 @@ import { sessionFrom, type SessionRecord } from './wire';
  * sends, which is how the chat's own fold went wrong.
  */
 
-const SLOT = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** A record as the server answers it, with nothing in it yet. */
 function empty(): SessionRecord {
@@ -1122,7 +1122,7 @@ describe('applyUpdate', () => {
         id: 'w1',
         edits: [
           {
-            key: 'orgs.Default.projects.forge.max_workers',
+            key: 'orgs.Default.projects.forge.max_threads',
             current: 2,
             proposed: 4,
             unset: false,
@@ -1310,9 +1310,9 @@ describe('applyUpdate', () => {
       expect(
         frames.map((record) => [record.phase, record.before, record.generation, record.session]),
       ).toEqual([
-        ['started', 'none', 7, 'Busytools/forge/lead'],
-        ['transcribing', 'recording', 7, 'Busytools/forge/lead'],
-        ['ended', 'transcribing', 7, 'Busytools/forge/lead'],
+        ['started', 'none', 7, 'Busytools/forge/orchestrator'],
+        ['transcribing', 'recording', 7, 'Busytools/forge/orchestrator'],
+        ['ended', 'transcribing', 7, 'Busytools/forge/orchestrator'],
       ]);
     });
 
@@ -1722,19 +1722,19 @@ describe('applyUpdate', () => {
     });
 
     it("clears a dead CLI's rows, where no per-row frame ever will", () => {
-      // The refuting sequence, on the seat kind it strands: a NON-LEAD seat,
-      // a queue the read carried, and the death event - the lead seats
-      // self-heal through the auto-respawn's REPLACES, workers do not, and
+      // The refuting sequence, on the seat kind it strands: a NON-ORCHESTRATOR seat,
+      // a queue the read carried, and the death event - the orchestrator seats
+      // self-heal through the auto-respawn's REPLACES, threads do not, and
       // the handler is label-blind. The queue died with the process and the
       // core clears its own pile on the same event; without the client doing
       // the same the cards stand until something reads the seat again, which
-      // for a dead worker is its next spawn - and a row that vanishes with
+      // for a dead thread is its next spawn - and a row that vanishes with
       // no word reads as one that was delivered.
-      const worker = sessionFrom({
+      const thread = sessionFrom({
         slot: { org: 'Busytools', project: 'forge', label: 'w1' },
         state: { scan_cwd: '/tmp' },
       });
-      const held = applyUpdate(worker, { prompt_queued: queued });
+      const held = applyUpdate(thread, { prompt_queued: queued });
       const next = applyUpdate(held, {
         connection_failed: {
           key: { org: 'Busytools', project: 'forge', label: 'w1' },
@@ -1823,7 +1823,7 @@ const EVERY_VARIANT = [
   'plugins_update_run_finished',
   'plugins_rollback_succeeded',
   'plugins_rollback_failed',
-  'worker_status_changed',
+  'thread_status_changed',
   'peer_envelope_appended',
   'gotify_notification_appended',
   'slack_message_appended',

@@ -4,11 +4,11 @@
 //! A forge session subscribes the configured Gotify server; matching
 //! notifications deliver into the session as a user-turn, spawning it if
 //! asleep. `gotify__subscribe` / `gotify__list` / `gotify__unsubscribe`
-//! manage the caller's OWN subscriptions - a lead the lead's, a worker
+//! manage the caller's OWN subscriptions - a orchestrator the orchestrator's, a thread
 //! its own, neither the other's; `gotify__apps` / `gotify__recent` are
 //! read-only server queries (application names, recent-notification
 //! catch-up). All are ANY-CALLER - mirroring the cron family, not the
-//! lead-only agents verbs, down to the owner scoping on list + remove.
+//! orchestrator-only agents verbs, down to the owner scoping on list + remove.
 //!
 //! - [`facade`] - the `GotifyFacade` seam (prod over `Weak<Workspace>` +
 //!   a mock for tool tests).
@@ -31,7 +31,7 @@ pub(crate) mod facade;
 pub mod types;
 
 /// Attach the five Gotify tools to an existing [`McpServerBuilder`].
-/// Called for BOTH lead and worker sessions (any-caller), so
+/// Called for BOTH orchestrator and thread sessions (any-caller), so
 /// `build_forge_server` invokes this unconditionally. `apps` / `recent`
 /// are server-global reads and don't take the caller slot.
 pub(crate) fn add_tools(
@@ -188,7 +188,7 @@ impl Tool for List {
     }
 
     fn description(&self) -> &'static str {
-        "List YOUR OWN active Gotify subscriptions (a lead sees the lead's, a worker its own). \
+        "List YOUR OWN active Gotify subscriptions (a orchestrator sees the orchestrator's, a thread its own). \
          Returns a JSON array of {id, project, applications, min_priority}. Use an id with \
          gotify__unsubscribe. An empty array means no subscriptions. Takes no arguments. Any \
          session in the project may call this."

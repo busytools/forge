@@ -764,7 +764,7 @@ mod tests {
     #[test]
     fn the_handoff_brief_line_emits_under_the_default_directives() {
         let record = forge_primitives::HandoffRecord {
-            slot: forge_primitives::SessionSlot::lead("Busytools", "forge"),
+            slot: forge_primitives::SessionSlot::orchestrator("Busytools", "forge"),
             from: "9cfe315c-aaaa-bbbb-cccc-dddddddddddd".to_owned(),
             to: "4b21e0a7-aaaa-bbbb-cccc-dddddddddddd".to_owned(),
             reason: forge_primitives::HandoffReason::Manual,
@@ -775,7 +775,7 @@ mod tests {
             brief: forge_primitives::HandoffBrief {
                 ground_truth: vec![forge_primitives::HandoffSection {
                     label: "seat".to_owned(),
-                    lines: vec!["Busytools/forge/lead".to_owned()],
+                    lines: vec!["Busytools/forge/orchestrator".to_owned()],
                 }],
                 judgment: vec![forge_primitives::HandoffSection {
                     label: "note".to_owned(),

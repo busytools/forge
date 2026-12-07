@@ -5,7 +5,7 @@
 //!
 //! - `agents` - every session reaches every other by its slot: `list`,
 //!   `tell`, `ask`, `whoami` and `handoff` for any caller, plus `spawn`,
-//!   `despawn`, `update` and `capacity` for a lead. Tools render as
+//!   `despawn`, `update` and `capacity` for an orchestrator. Tools render as
 //!   `mcp__forge__agents__<name>`.
 //! - `documents` - the document hand-off: a session hands the person at a
 //!   client a document that opens in the client's own viewer. Renders as
@@ -31,13 +31,13 @@
 //!
 //! Tool surface depends on the calling session's kind:
 //!
-//! - **Lead** sessions (project leads, including project sessions
-//!   another agent spawned) see all eight `agents__*` verbs. A lead is
-//!   the only role that can spawn, despawn, update or read capacity,
-//!   because each of those acts on the caller's own project.
-//! - **Worker** sessions see the four shared verbs and none of the
-//!   lead-only ones. The reach is the same: a worker may address any
-//!   other session by its slot, its own lead and siblings included. A
+//! - **Orchestrator** sessions (project orchestrators, including project
+//!   sessions another agent spawned) see all eight `agents__*` verbs. An
+//!   orchestrator is the only role that can spawn, despawn, update or read
+//!   capacity, because each of those acts on the caller's own project.
+//! - **Thread** sessions see the four shared verbs and none of the
+//!   orchestrator-only ones. The reach is the same: a thread may address any
+//!   other session by its slot, its own orchestrator and siblings included. A
 //!   handoff is shared because a seat is its own to hand over.
 //!
 //! Future submodules slot in alongside these (e.g. `worktree`,
@@ -60,7 +60,7 @@ use crate::mcp::review::facade::ReviewFacade;
 use crate::mcp::settings::facade::SettingsFacade;
 use crate::mcp::systemone::facade::SystemOneFacade;
 use crate::mcp::tasks::facade::TasksFacade;
-use crate::mcp::workers::facade::WorkerFacade;
+use crate::mcp::threads::facade::ThreadFacade;
 
 pub mod agents;
 pub mod browser;
@@ -78,23 +78,23 @@ pub mod tasks;
 pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod threads;
 pub mod voice;
-pub mod workers;
 
 /// Identifies which kind of session the MCP server is being built
 /// for. Drives the tool-surface filter in [`build_forge_server`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionKind {
-    /// Project lead - the session representing a project. Sees all
+    /// Project orchestrator: the session representing a project. Sees all
     /// eight `agents__*` verbs.
-    Lead,
-    /// Worker - a child agent a lead spawned. Sees the four shared
-    /// `agents__*` verbs and none of the lead-only ones.
-    Worker,
+    Orchestrator,
+    /// Thread: a child agent an orchestrator spawned. Sees the four shared
+    /// `agents__*` verbs and none of the orchestrator-only ones.
+    Thread,
 }
 
 /// The toggleable MCP families. `agents` is always on and is not here:
-/// a worker without `tell`/`ask` cannot report to its lead. `review` is
+/// a thread without `tell`/`ask` cannot report to its orchestrator. `review` is
 /// always on too, but it is here because a selection may still name it
 /// (old calls and stored rows do) - listing it is redundant, not refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -122,7 +122,7 @@ impl McpFamily {
         McpFamily::Vault,
     ];
 
-    /// The default set: a worker whose row names none gets everything.
+    /// The default set: a thread whose row names none gets everything.
     pub fn all() -> BTreeSet<McpFamily> {
         Self::ALL.into_iter().collect()
     }
@@ -153,9 +153,9 @@ impl McpFamily {
 /// hand-edited row could carry one - it is dropped loudly rather than
 /// widening or narrowing the surface silently.
 ///
-/// `review` is always on for every worker and is inserted into whatever
-/// the row selects, so a review on the worker's own branch is answered by
-/// the worker that did the work. Both consumers - the server build and
+/// `review` is always on for every thread and is inserted into whatever
+/// the row selects, so a review on the thread's own branch is answered by
+/// the thread that did the work. Both consumers - the server build and
 /// the prompt composer - read this set, so the rule lives here once.
 /// Listing `review` stays accepted (old calls and stored rows carry it)
 /// and is simply redundant.
@@ -201,7 +201,7 @@ pub(crate) fn resolve_mcp_families(stored: Option<&[String]>) -> BTreeSet<McpFam
 /// build applies, so the prompt's withheld lines cannot drift from the
 /// tools the session really gets. `[systemone]` and `[tts]` off are the
 /// config gates that remove a family outright. `review` has no gate: it
-/// is always on for every worker, so no config and no stored selection
+/// is always on for every thread, so no config and no stored selection
 /// can remove it.
 pub(crate) fn effective_mcp_families(
     stored: Option<&[String]>,
@@ -232,7 +232,7 @@ pub(crate) fn canonical_mcp_families(names: &[String]) -> Result<Option<Vec<Stri
     let mut selected: BTreeSet<McpFamily> = BTreeSet::new();
     for name in names {
         if name == "agents" {
-            return Err("`agents` is always on for every worker and cannot be listed".to_owned());
+            return Err("`agents` is always on for every thread and cannot be listed".to_owned());
         }
         // The browser is the other always-on group, for a different reason:
         // it is one machine-global client rather than a project's scope, so
@@ -253,9 +253,9 @@ pub(crate) fn canonical_mcp_families(names: &[String]) -> Result<Option<Vec<Stri
     Ok(Some(selected.into_iter().map(McpFamily::as_str).map(str::to_owned).collect()))
 }
 
-/// The lines a worker's prompt carries for the families it was NOT
+/// The lines a thread's prompt carries for the families it was NOT
 /// given: one per withheld family, in wire order. All families selected
-/// means no lines. This wording ships as the worker's own instruction
+/// means no lines. This wording ships as the thread's own instruction
 /// (rule 17), so it says what is absent and what to do instead.
 pub(crate) fn withheld_family_lines(families: &BTreeSet<McpFamily>) -> Vec<&'static str> {
     McpFamily::ALL
@@ -267,35 +267,35 @@ pub(crate) fn withheld_family_lines(families: &BTreeSet<McpFamily>) -> Vec<&'sta
             // match is exhaustive over the enum.
             McpFamily::Review => {
                 "This session has no `review__*` tools. Review threads for your work are \
-                 handled through your lead - ask it to relay findings or to post your replies."
+                 handled through your orchestrator - ask it to relay findings or to post your replies."
             }
             McpFamily::Cron => {
                 "This session has no `cron__*` tools. You cannot schedule durable work; ask \
-                 your lead to set up any recurring task."
+                 your orchestrator to set up any recurring task."
             }
             McpFamily::Tasks => {
                 "This session has no `tasks__*` tools. The project task list is not yours to \
-                 edit; report status to your lead instead."
+                 edit; report status to your orchestrator instead."
             }
             McpFamily::Gotify => {
                 "This session has no `gotify__*` tools. Notifications from Gotify do not \
-                 reach you; your lead carries anything urgent."
+                 reach you; your orchestrator carries anything urgent."
             }
             McpFamily::Slack => {
                 "This session has no `slack__*` tools. Channel reads and posts go through \
-                 your lead."
+                 your orchestrator."
             }
             McpFamily::Systemone => {
                 "This session has no `systemone__*` decision tools. When a decision is \
-                 material and not obvious, route it to your lead instead of guessing."
+                 material and not obvious, route it to your orchestrator instead of guessing."
             }
             McpFamily::Voice => {
                 "This session has no `voice__*` tools. The person listening cannot hear this \
-                 session; put anything they should know in your message to your lead."
+                 session; put anything they should know in your message to your orchestrator."
             }
             McpFamily::Vault => {
                 "This session has no `vault__*` tools. Credentials in the vault are not \
-                 reachable from this session; ask your lead to read or change them."
+                 reachable from this session; ask your orchestrator to read or change them."
             }
         })
         .collect()
@@ -305,7 +305,7 @@ pub(crate) fn withheld_family_lines(families: &BTreeSet<McpFamily>) -> Vec<&'sta
 /// plus one per toggleable family.
 pub struct ForgeServerFacades {
     pub workspace: Arc<dyn WorkspaceFacade>,
-    pub worker: Arc<dyn WorkerFacade>,
+    pub threads: Arc<dyn ThreadFacade>,
     pub browser: Arc<dyn BrowserFacade>,
     pub terminal: Arc<dyn crate::mcp::terminal::facade::TerminalFacade>,
     pub documents: Arc<dyn DocumentFacade>,
@@ -334,8 +334,8 @@ pub struct ForgeServerFacades {
 /// `forge` carrying the coordination tool groups appropriate for the
 /// calling session's [`SessionKind`]:
 ///
-/// - [`SessionKind::Lead`] → agents (all seven) + the selected families.
-/// - [`SessionKind::Worker`] → agents (the shared three) + the selected
+/// - [`SessionKind::Orchestrator`] → agents (all eight) + the selected families.
+/// - [`SessionKind::Thread`] → agents (the shared four) + the selected
 ///   families.
 ///
 /// `families` narrows the toggleable groups: only the selected ones
@@ -343,12 +343,12 @@ pub struct ForgeServerFacades {
 /// doubly gated - the family and a configured client.
 ///
 /// `review`, `cron`, `tasks`, `gotify` and `slack` are any-caller, so they
-/// register for both kinds - unlike the four lead-only `agents__*` verbs. What
+/// register for both kinds - unlike the four orchestrator-only `agents__*` verbs. What
 /// each acts on is scoped rather than gated on session kind: a review
 /// conversation belongs to a project and branch, crons and subscriptions to
 /// the caller that made them, and tasks to the caller's project. A review
-/// nudge lands on a worker seat, so the family is always on for workers:
-/// the worker that did the work can always answer a review on its branch.
+/// nudge lands on a thread seat, so the family is always on for threads:
+/// the thread that did the work can always answer a review on its branch.
 ///
 /// All submodules share the server name so the LLM sees a single
 /// namespace (`mcp__forge__<group>__*`) and the auto-approve fast-path
@@ -372,7 +372,7 @@ pub fn build_forge_server(
 ) -> McpServer {
     let ForgeServerFacades {
         workspace,
-        worker,
+        threads,
         browser,
         terminal,
         documents,
@@ -387,16 +387,16 @@ pub fn build_forge_server(
         vault,
     } = facades;
     let mut builder = McpServerBuilder::new("forge", env!("CARGO_PKG_VERSION"));
-    let dispatcher = Arc::new(AgentDispatcher::new(workspace, worker.clone()));
+    let dispatcher = Arc::new(AgentDispatcher::new(workspace, threads.clone()));
     builder = agents::add_shared_tools(builder, dispatcher, slot.clone());
-    if matches!(kind, SessionKind::Lead) {
-        builder = agents::add_lead_tools(builder, worker, slot.clone());
+    if matches!(kind, SessionKind::Orchestrator) {
+        builder = agents::add_orchestrator_tools(builder, threads, slot.clone());
     }
     // Unconditional for both kinds: the browser is the SERVER's fleet rather
     // than a per-project scope, so every session may drive it, and a server
     // with no host answers with its own sentence rather than a tool that
     // varies by who is running. The one exception is `browser_end_host`: every
-    // session is offered it, and only a lead may use it, because it ends a
+    // session is offered it, and only an orchestrator may use it, because it ends a
     // host every session on the profile shares.
     builder = browser::add_tools(builder, browser, slot.clone());
     // Unconditional for the same reason: the terminal is one per seat on the
@@ -425,7 +425,12 @@ pub fn build_forge_server(
         builder = gotify::add_tools(builder, gotify, slot.clone());
     }
     if families.contains(&McpFamily::Tasks) {
-        builder = tasks::add_tools(builder, tasks, slot.clone(), matches!(kind, SessionKind::Lead));
+        builder = tasks::add_tools(
+            builder,
+            tasks,
+            slot.clone(),
+            matches!(kind, SessionKind::Orchestrator),
+        );
     }
     // Doubly gated: the family is selected AND a client exists - a
     // disabled `[systemone]` leaves no tool a session could try.
@@ -466,31 +471,30 @@ work: a landed row with no children and no epic above it is deleted in the same 
 pass, never left completed; a landed \
 child of an epic - open or already terminal - is completed and left terminal so \
 the epic can read `to close` (a verify=user child parks in waiting on the user \
-first). Read it \
-with tasks__list. Claim an unassigned row; \
-one in progress per worker. \
+first). Claim an unassigned row; \
+one in progress per thread. \
 Keep your row true: tasks__update on every \
 change - the update is your alive signal, and every write names its \
-version - and attach the PR at once. When blocked, tasks__wait: `kind` is \
-user (a question for the user, minted only by the lead - a hold they \
+version - and attach the PR. When blocked, tasks__wait: `kind` is \
+user (a question for the user, minted only by the orchestrator - a hold they \
 asked for, something ambiguous after the decision model, peers and your \
 own review, or a review they should give when they return), dependency \
-(another task - put its id \
-in `on`), resource (an account, CI or a machine), or lead (a worker's \
-block on its lead); a user ask's `ask` \
+(another task - its id \
+in `on`), resource (an account, CI, a machine), or orchestrator (a thread's \
+block on its orchestrator); a user ask's `ask` \
 is decision, clarification, exception or teaching. Acknowledge and snooze \
 are the person's acts: no tool writes \
-either. A lead who can continue but wants \
+either. An orchestrator who can continue but wants \
 the person's review raises the same wait - prose is not a surface. **Urgency**: \
 an ask needed now goes to the person; anything else is a wait - a row waiting \
 on the person is blocked on them. File what \
-you find with tasks__create, under your epic, except a \
-defect in the cut's own scope, which the authoring worker or spawned fix \
-worker fixes rather than filing; pre-existing/out-of-scope defects file as \
+you find with tasks__create under your epic, except a \
+defect in the cut's own scope, which the authoring thread or spawned fix \
+thread fixes rather than filing; pre-existing/out-of-scope defects file as \
 issues; nothing else \
 is deferred. A verify=user row's \
 completion waits on the user's look: completing it parks it in waiting, and a \
-move into waiting on a row holding no wait mints the same park; the lead \
+move into waiting on a row holding no wait mints the same park; the orchestrator \
 records the quoted look with tasks__approve (never a decision: the user's to \
 answer), and that gate is minted on the row - never inherited from an epic, \
 whose own gate governs only its own completion; completing the ROOT row of an \
@@ -508,7 +512,7 @@ mod tests {
     use crate::mcp::settings::facade::MockSettingsFacade;
     use crate::mcp::systemone::facade::MockSystemOneFacade;
     use crate::mcp::tasks::facade::MockTasksFacade;
-    use crate::mcp::workers::facade::MockWorkerFacade;
+    use crate::mcp::threads::facade::MockThreadFacade;
     use forge_tools::cron::facade::MockCronFacade;
     use forge_tools::slack::SlackTools;
     use forge_tools::slack::facade::MockSlackFacade;
@@ -546,7 +550,7 @@ mod tests {
     /// reaches the real initialize result, not just the source.
     #[tokio::test]
     async fn the_built_server_carries_the_task_instructions() {
-        let server = forge_server(SessionKind::Lead);
+        let server = forge_server(SessionKind::Orchestrator);
         let request: forge_sdk::mcp::protocol::JsonRpcRequest =
             serde_json::from_value(serde_json::json!({
                 "jsonrpc": "2.0",
@@ -572,7 +576,7 @@ mod tests {
     /// completion refused with nowhere to put the claim.
     #[tokio::test]
     async fn the_served_catalogue_offers_evidence_on_both_task_write_tools() {
-        for kind in [SessionKind::Worker, SessionKind::Lead] {
+        for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
             let server = forge_server(kind);
             let request: forge_sdk::mcp::protocol::JsonRpcRequest =
                 serde_json::from_value(serde_json::json!({
@@ -596,7 +600,7 @@ mod tests {
                 let evidence = properties
                     .get("evidence")
                     .unwrap_or_else(|| panic!("{name} serves `evidence` for {kind:?}: {entry}"));
-                for field in ["commit", "repo", "path", "lead_verified", "excerpt"] {
+                for field in ["commit", "repo", "path", "orchestrator_verified", "excerpt"] {
                     assert!(
                         evidence["properties"].get(field).is_some(),
                         "{name}'s served `evidence` carries `{field}` for {kind:?}: {evidence}",
@@ -607,7 +611,7 @@ mod tests {
     }
 
     /// **The served catalogue carries every field a wait can carry.** The
-    /// lead's ask, its question and a dependency's `on` were reported as
+    /// orchestrator's ask, its question and a dependency's `on` were reported as
     /// never reaching the server (2026-11-29), so what a session is
     /// offered is pinned here, for both session kinds, the same way
     /// `evidence` is. A field missing from this list is one a call cannot
@@ -616,7 +620,7 @@ mod tests {
     /// nowhere to put them, while a missing `ask` reads as a decision.
     #[tokio::test]
     async fn the_served_catalogue_offers_every_tasks_wait_field() {
-        for kind in [SessionKind::Worker, SessionKind::Lead] {
+        for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
             let server = forge_server(kind);
             let request: forge_sdk::mcp::protocol::JsonRpcRequest =
                 serde_json::from_value(serde_json::json!({
@@ -673,19 +677,19 @@ mod tests {
         );
         assert!(
             TASK_BOARD_INSTRUCTIONS
-                .contains("user (a question for the user, minted only by the lead"),
-            "the user wait is the lead's to mint: {TASK_BOARD_INSTRUCTIONS}",
+                .contains("user (a question for the user, minted only by the orchestrator"),
+            "the user wait is the orchestrator's to mint: {TASK_BOARD_INSTRUCTIONS}",
         );
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "A lead who can continue but wants the person's review raises the same wait - \
+                "An orchestrator who can continue but wants the person's review raises the same wait - \
                  prose is not a surface"
             ),
             "the at-convenience channel rides the same rule: {TASK_BOARD_INSTRUCTIONS}",
         );
         assert!(
-            TASK_BOARD_INSTRUCTIONS.contains("lead (a worker's block on its lead)"),
-            "the wait-kind list names every kind, the lead's included: {TASK_BOARD_INSTRUCTIONS}",
+            TASK_BOARD_INSTRUCTIONS.contains("orchestrator (a thread's block on its orchestrator)"),
+            "the wait-kind list names every kind, the orchestrator's included: {TASK_BOARD_INSTRUCTIONS}",
         );
     }
 
@@ -728,18 +732,18 @@ mod tests {
         );
     }
 
-    /// A finding of a cut under review goes to its authoring worker, not
+    /// A finding of a cut under review goes to its authoring thread, not
     /// the board: the instructions every session reads are where the
     /// filing habit was taught, so they carry the carve-out too.
     #[test]
     fn the_task_instructions_send_a_cuts_finding_to_its_author() {
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "except a defect in the cut's own scope, which the authoring worker or \
-                 spawned fix worker fixes rather than filing; pre-existing/out-of-scope \
+                "except a defect in the cut's own scope, which the authoring thread or \
+                 spawned fix thread fixes rather than filing; pre-existing/out-of-scope \
                  defects file as issues"
             ),
-            "the filing clause carries the authoring-worker carve-out: {TASK_BOARD_INSTRUCTIONS}",
+            "the filing clause carries the authoring-thread carve-out: {TASK_BOARD_INSTRUCTIONS}",
         );
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains("nothing else is deferred"),
@@ -792,13 +796,13 @@ mod tests {
         );
     }
 
-    /// The claim is scoped to unassigned rows (#2416): a lead assigns a
-    /// worker's row at creation, and a worker reading only this block
+    /// The claim is scoped to unassigned rows (#2416): an orchestrator assigns a
+    /// thread's row at creation, and a thread reading only this block
     /// would otherwise claim another row than the one it was given.
     #[test]
     fn the_task_instructions_claim_only_an_unassigned_row() {
         assert!(
-            TASK_BOARD_INSTRUCTIONS.contains("Claim an unassigned row; one in progress per worker"),
+            TASK_BOARD_INSTRUCTIONS.contains("Claim an unassigned row; one in progress per thread"),
             "the instructions scope the claim: {TASK_BOARD_INSTRUCTIONS}",
         );
     }
@@ -845,7 +849,7 @@ mod tests {
         build_forge_server(
             ForgeServerFacades {
                 workspace: MockWorkspaceFacade::new().into_arc(),
-                worker: MockWorkerFacade::new().into_arc(),
+                threads: MockThreadFacade::new().into_arc(),
                 browser: MockBrowserFacade::new().into_arc(),
                 terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),
                 documents: MockDocumentFacade::new().into_arc(),
@@ -879,7 +883,7 @@ mod tests {
     #[test]
     fn an_absent_vault_configuration_registers_no_vault_tools() {
         let server = forge_server_families_with(
-            SessionKind::Lead,
+            SessionKind::Orchestrator,
             &McpFamily::all(),
             Some(MockSystemOneFacade::new().into_arc()),
             false,
@@ -889,7 +893,7 @@ mod tests {
             !names.iter().any(|name| name.starts_with("vault__")),
             "no vault tool registers without a configured session: {names:?}",
         );
-        let configured = names_of(&forge_server(SessionKind::Lead));
+        let configured = names_of(&forge_server(SessionKind::Orchestrator));
         assert!(
             configured.iter().any(|name| name.starts_with("vault__")),
             "the control: the same build with [vault] configured does register them",
@@ -1001,9 +1005,9 @@ mod tests {
     ];
 
     #[test]
-    fn a_lead_sees_all_eight() {
+    fn an_orchestrator_sees_all_eight() {
         assert_eq!(
-            agents_tools(SessionKind::Lead),
+            agents_tools(SessionKind::Orchestrator),
             [
                 "agents__capacity",
                 "agents__despawn",
@@ -1018,19 +1022,19 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_sees_only_the_shared_four() {
-        // The role gate: a worker gains the cross-project reach the
-        // merge adds, and must NOT gain a lead-only verb with it. The
+    fn a_thread_sees_only_the_shared_four() {
+        // The role gate: a thread gains the cross-project reach the
+        // merge adds, and must NOT gain an orchestrator-only verb with it. The
         // handoff is shared because a seat is its own to hand over.
         assert_eq!(
-            agents_tools(SessionKind::Worker),
+            agents_tools(SessionKind::Thread),
             ["agents__handoff", "agents__list", "agents__send_message", "agents__whoami"],
         );
     }
 
     #[test]
     fn the_retired_names_are_gone() {
-        for kind in [SessionKind::Lead, SessionKind::Worker] {
+        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
             let names = registered_names(kind);
             for old in OLD_NAMES {
                 assert!(!names.contains(&old.to_owned()), "{old} survives for {kind:?}: {names:?}");
@@ -1042,7 +1046,7 @@ mod tests {
     fn every_any_caller_group_registers_for_both_kinds() {
         let browser: Vec<String> =
             crate::mcp::browser::specs::specs().iter().map(|spec| spec.name.to_owned()).collect();
-        for kind in [SessionKind::Lead, SessionKind::Worker] {
+        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
             let names = registered_names(kind);
             for expected in ANY_CALLER_TOOLS
                 .iter()
@@ -1054,16 +1058,19 @@ mod tests {
         }
     }
 
-    /// The lead's attestation door is lead-only (#2423/B): a worker is not
-    /// offered the verb at all, and a lead is.
+    /// The orchestrator's attestation door is orchestrator-only (#2423/B): a thread is not
+    /// offered the verb at all, and an orchestrator is.
     #[test]
-    fn tasks_approve_registers_for_a_lead_only() {
-        let lead = registered_names(SessionKind::Lead);
-        let worker = registered_names(SessionKind::Worker);
-        assert!(lead.contains(&"tasks__approve".to_owned()), "a lead misses the door: {lead:?}");
+    fn tasks_approve_registers_for_an_orchestrator_only() {
+        let orchestrator = registered_names(SessionKind::Orchestrator);
+        let thread = registered_names(SessionKind::Thread);
         assert!(
-            !worker.contains(&"tasks__approve".to_owned()),
-            "a worker is offered the lead's door: {worker:?}",
+            orchestrator.contains(&"tasks__approve".to_owned()),
+            "an orchestrator misses the door: {orchestrator:?}"
+        );
+        assert!(
+            !thread.contains(&"tasks__approve".to_owned()),
+            "a thread is offered the orchestrator's door: {thread:?}",
         );
     }
 
@@ -1072,7 +1079,7 @@ mod tests {
     /// chose not to offer.
     #[test]
     fn systemone_tools_absent_without_a_client() {
-        for kind in [SessionKind::Lead, SessionKind::Worker] {
+        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
             let names = names_of(&forge_server_with(kind, None));
             for absent in ["systemone__ask_noul", "systemone__ask_choice", "systemone__ask_score"] {
                 assert!(
@@ -1084,8 +1091,8 @@ mod tests {
     }
 
     /// Withhold every toggleable family and only the always-on cores
-    /// survive: the three shared verbs plus the browser surface for a
-    /// worker, all seven for a lead.
+    /// survive: the four shared verbs plus the browser surface for a
+    /// thread, all eight for an orchestrator.
     ///
     /// **The browser tools are here rather than in a family, and that is the
     /// rule this test now pins**: they register for a session whose every
@@ -1094,12 +1101,12 @@ mod tests {
     #[test]
     fn withholding_every_family_leaves_only_the_agents_core() {
         let none: std::collections::BTreeSet<McpFamily> = std::collections::BTreeSet::new();
-        let mut worker = names_of(&forge_server_families(
-            SessionKind::Worker,
+        let mut thread = names_of(&forge_server_families(
+            SessionKind::Thread,
             &none,
             Some(MockSystemOneFacade::new().into_arc()),
         ));
-        worker.sort();
+        thread.sort();
         let mut expected: Vec<String> =
             ["agents__handoff", "agents__list", "agents__send_message", "agents__whoami"]
                 .into_iter()
@@ -1136,19 +1143,19 @@ mod tests {
                 .collect();
         expected.sort();
         assert_eq!(
-            worker, expected,
+            thread, expected,
             "a withheld family leaves no trace, and the browser core is not one"
         );
 
-        let lead = names_of(&forge_server_families(SessionKind::Lead, &none, None));
-        assert!(lead.contains(&"agents__spawn".to_owned()), "{lead:?}");
+        let orchestrator = names_of(&forge_server_families(SessionKind::Orchestrator, &none, None));
+        assert!(orchestrator.contains(&"agents__spawn".to_owned()), "{orchestrator:?}");
         assert!(
-            !lead.iter().any(|name| {
+            !orchestrator.iter().any(|name| {
                 name.starts_with("cron__")
                     || name.starts_with("systemone__")
                     || name.starts_with("slack__")
             }),
-            "no toggleable family registers for a lead with everything withheld: {lead:?}"
+            "no toggleable family registers for an orchestrator with everything withheld: {orchestrator:?}"
         );
     }
 
@@ -1173,7 +1180,7 @@ mod tests {
             let server = build_forge_server(
                 ForgeServerFacades {
                     workspace: MockWorkspaceFacade::new().into_arc(),
-                    worker: MockWorkerFacade::new().into_arc(),
+                    threads: MockThreadFacade::new().into_arc(),
                     browser: MockBrowserFacade::new().into_arc(),
                     terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),
                     documents: documents.into_arc(),
@@ -1196,7 +1203,7 @@ mod tests {
                 },
                 &families,
                 &fake_key("test"),
-                SessionKind::Worker,
+                SessionKind::Thread,
             );
             let answer = server
                 .dispatch(&forge_sdk::mcp::protocol::JsonRpcRequest {
@@ -1225,7 +1232,7 @@ mod tests {
     fn a_cron_only_selection_registers_the_core_and_cron() {
         let families: std::collections::BTreeSet<McpFamily> =
             [McpFamily::Cron].into_iter().collect();
-        let mut names = names_of(&forge_server_families(SessionKind::Worker, &families, None));
+        let mut names = names_of(&forge_server_families(SessionKind::Thread, &families, None));
         names.sort();
         let mut expected: Vec<String> =
             ["agents__handoff", "agents__list", "agents__send_message", "agents__whoami"]
@@ -1291,9 +1298,9 @@ mod tests {
         );
     }
 
-    /// `review` is always on for every worker: a stored row that narrows
-    /// everything else still resolves WITH it, so a worker can answer a
-    /// review on its own branch however its lead narrowed the surface.
+    /// `review` is always on for every thread: a stored row that narrows
+    /// everything else still resolves WITH it, so a thread can answer a
+    /// review on its own branch however its orchestrator narrowed the surface.
     /// This is the single source of the rule - the spawn's server build
     /// and the prompt composer both read this set.
     #[test]
@@ -1326,14 +1333,14 @@ mod tests {
         assert_eq!(
             withheld_family_lines(&none),
             [
-                "This session has no `review__*` tools. Review threads for your work are handled through your lead - ask it to relay findings or to post your replies.",
-                "This session has no `cron__*` tools. You cannot schedule durable work; ask your lead to set up any recurring task.",
-                "This session has no `tasks__*` tools. The project task list is not yours to edit; report status to your lead instead.",
-                "This session has no `gotify__*` tools. Notifications from Gotify do not reach you; your lead carries anything urgent.",
-                "This session has no `slack__*` tools. Channel reads and posts go through your lead.",
-                "This session has no `systemone__*` decision tools. When a decision is material and not obvious, route it to your lead instead of guessing.",
-                "This session has no `voice__*` tools. The person listening cannot hear this session; put anything they should know in your message to your lead.",
-                "This session has no `vault__*` tools. Credentials in the vault are not reachable from this session; ask your lead to read or change them.",
+                "This session has no `review__*` tools. Review threads for your work are handled through your orchestrator - ask it to relay findings or to post your replies.",
+                "This session has no `cron__*` tools. You cannot schedule durable work; ask your orchestrator to set up any recurring task.",
+                "This session has no `tasks__*` tools. The project task list is not yours to edit; report status to your orchestrator instead.",
+                "This session has no `gotify__*` tools. Notifications from Gotify do not reach you; your orchestrator carries anything urgent.",
+                "This session has no `slack__*` tools. Channel reads and posts go through your orchestrator.",
+                "This session has no `systemone__*` decision tools. When a decision is material and not obvious, route it to your orchestrator instead of guessing.",
+                "This session has no `voice__*` tools. The person listening cannot hear this session; put anything they should know in your message to your orchestrator.",
+                "This session has no `vault__*` tools. Credentials in the vault are not reachable from this session; ask your orchestrator to read or change them.",
             ],
         );
 
@@ -1393,7 +1400,7 @@ mod tests {
     }
 
     /// `[vault]` absent removes the vault family from the effective set too,
-    /// so the tools and the worker's prompt agree on the double gate.
+    /// so the tools and the thread's prompt agree on the double gate.
     #[test]
     fn an_absent_vault_removes_it_from_the_effective_set() {
         let all_without_vault = effective_mcp_families(None, true, true, false);
@@ -1411,11 +1418,11 @@ mod tests {
 
     /// The config gate reaches the COMPOSER too: a selected-but-disabled
     /// systemone produces its withheld line, which is what the spawn
-    /// description promises a worker it was not given.
+    /// description promises a thread it was not given.
     #[test]
     fn a_disabled_systemone_still_produces_its_withheld_line() {
         let selected = vec!["systemone".to_owned()];
-        let line = "This session has no `systemone__*` decision tools. When a decision is material and not obvious, route it to your lead instead of guessing.";
+        let line = "This session has no `systemone__*` decision tools. When a decision is material and not obvious, route it to your orchestrator instead of guessing.";
         assert!(
             !withheld_family_lines(&effective_mcp_families(Some(&selected), true, true, true))
                 .contains(&line),
@@ -1424,7 +1431,7 @@ mod tests {
         assert!(
             withheld_family_lines(&effective_mcp_families(Some(&selected), false, true, true))
                 .contains(&line),
-            "[systemone] off is withheld for the worker's prompt as well as its tools",
+            "[systemone] off is withheld for the thread's prompt as well as its tools",
         );
     }
 
@@ -1434,7 +1441,7 @@ mod tests {
     /// looking for a spelling.
     #[test]
     fn the_always_on_groups_are_refused_by_name() {
-        for (name, why) in [("agents", "worker"), ("browser", "session")] {
+        for (name, why) in [("agents", "thread"), ("browser", "session")] {
             let refused = canonical_mcp_families(&[name.to_owned()])
                 .expect_err("an always-on group cannot be listed");
             assert!(refused.contains(name), "the refusal names it: {refused}");
@@ -1480,7 +1487,7 @@ mod tests {
         let without_systemone: std::collections::BTreeSet<McpFamily> =
             McpFamily::all().into_iter().filter(|family| *family != McpFamily::Systemone).collect();
         let names = names_of(&forge_server_families(
-            SessionKind::Worker,
+            SessionKind::Thread,
             &without_systemone,
             Some(MockSystemOneFacade::new().into_arc()),
         ));
@@ -1489,7 +1496,7 @@ mod tests {
             "a client alone does not inject the family: {names:?}"
         );
 
-        let names = names_of(&forge_server_families(SessionKind::Worker, &McpFamily::all(), None));
+        let names = names_of(&forge_server_families(SessionKind::Thread, &McpFamily::all(), None));
         assert!(
             !names.iter().any(|name| name.starts_with("systemone__")),
             "[systemone] off injects nothing however the set reads: {names:?}"
@@ -1720,7 +1727,7 @@ mod tests {
     fn the_server_is_named_forge_for_every_session_kind() {
         // The SDK auto-approve fast-path matches `mcp__forge__` once, so
         // every group has to share the server name.
-        for kind in [SessionKind::Lead, SessionKind::Worker] {
+        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
             let debug = format!("{:?}", forge_server(kind));
             assert!(
                 debug.contains("name: \"forge\""),

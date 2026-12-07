@@ -737,7 +737,7 @@ mod tests {
     }
 
     fn seat() -> Value {
-        json!({ "org": "TestOrg", "project": "proj", "label": "lead" })
+        json!({ "org": "TestOrg", "project": "proj", "label": "orchestrator" })
     }
 
     fn share_of(dir: &std::path::Path, name: &str, bytes: &[u8]) -> SharedFile {

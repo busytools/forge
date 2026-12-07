@@ -154,6 +154,16 @@ jobs:
       - uses: actions/checkout@v7
       - run: ./scripts/check_no_unicode_punctuation.sh
 
+  # The orchestrator/thread rename gate. No path filter, like the
+  # punctuation gate: any file can carry a stale seat word, and the script's
+  # own planted-word control proves the patterns can still report one.
+  rename-sweep:
+    name: rename sweep
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./scripts/rename-sweep.sh
+
   ui-word-count:
     name: ui word-count gate
     # No path filter, like the punctuation gate: a docs-only pull request is
@@ -615,6 +625,7 @@ jobs:
       - changes
       - fmt
       - unicode-punct
+      - rename-sweep
       - ui-word-count
       - agent-checks
       - script-tests
@@ -645,6 +656,7 @@ jobs:
           groups = {
               "fmt": ("rust", "client_tauri"),
               "unicode-punct": (),
+              "rename-sweep": (),
               "ui-word-count": (),
               "agent-checks": (),
               "script-tests": ("scripts",),

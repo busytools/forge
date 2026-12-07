@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # macOS copies a locally-signed bundle into a `X/<bundle-id>.code_sign_clone`
 # directory on EVERY launch and nothing reaps them - the E2E loop accumulated
-# clones at a rate the lead caught as a disk finding (2026-10-07).
+# clones at a rate the orchestrator caught as a disk finding (2026-10-07).
 #
-# **The cost, re-measured the same day (the lead's ask): two dead clones
+# **The cost, re-measured the same day (the orchestrator's ask): two dead clones
 # whose `du` read 7.2G freed 18 MB of df free space.** The du number is hard
 # links and CoW clones, not disk pressure; reap for the litter and the
 # inodes, and never quote du as pressure for these.
@@ -15,8 +15,8 @@
 # `lsof +D`.** A clone is a hard-link farm: `lsof +D` matches by (device,
 # inode), so a live process holding a file in ITS clone makes that inode read
 # as open in every other clone sharing it - every clone looked live while any
-# instance ran, which is exactly when the reaper matters (the lead's read,
-# 2026-10-07).
+# instance ran, which is exactly when the reaper matters (the orchestrator's
+# read, 2026-10-07).
 #
 # Usage: reap-clones.sh <bundle identifier> [more identifiers ...]
 #        reap-clones.sh --self-test   prove the liveness matcher both ways

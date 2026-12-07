@@ -29,7 +29,7 @@ const { installResizeObserver } = await import('./testing/viewport');
 
 installResizeObserver();
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** The connection the column reaches for, and the asks it makes of it. */
 function stub() {
@@ -60,7 +60,8 @@ function stub() {
     asks,
     /** The page the server would answer `more` with. */
     answer(turns: unknown[]): void {
-      for (const fn of listeners) fn({ kind: 'page', conversation: LEAD, turns, cursor: null });
+      for (const fn of listeners)
+        fn({ kind: 'page', conversation: ORCHESTRATOR, turns, cursor: null });
       flushSync();
     },
   };
@@ -90,7 +91,7 @@ describe('the chat column under a page that re-reads', () => {
     const reads = writable(0);
     app = mount(Churned, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection, reads },
+      props: { slot: ORCHESTRATOR, connection: server.connection, reads },
     });
     flushSync();
     server.answer([{ key: 't1', messages: [{ type: 'assistant', uuid: 'a1' }] }]);
@@ -115,7 +116,7 @@ describe('the chat column under a page that re-reads', () => {
     const server = stub();
     app = mount(Churned, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection, reads: writable(0) },
+      props: { slot: ORCHESTRATOR, connection: server.connection, reads: writable(0) },
     });
     flushSync();
     server.answer([

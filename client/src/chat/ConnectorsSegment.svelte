@@ -9,8 +9,9 @@
    * when it holds none.
    *
    * **Each seat reads its own.** The sets cross per project with a `team_role`
-   * owner on every subscription, so the lead's page reads the no-owner set and
-   * a worker's page its own label's; the filter lives in `seatConnectorRows`.
+   * owner on every subscription, so the orchestrator's page reads the
+   * no-owner set and a thread's page its own label's; the filter lives in
+   * `seatConnectorRows`.
    *
    * **Nothing pops here, deliberately.** A subscription change already lands
    * in the chat when a message arrives, and the maintainer ruled the segment need only

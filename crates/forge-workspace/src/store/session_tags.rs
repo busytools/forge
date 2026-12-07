@@ -1,4 +1,4 @@
-//! Per-file worker-tag scan cache on the redb `session_tags` table.
+//! Per-file thread-tag scan cache on the redb `session_tags` table.
 //!
 //! Keyed by session-file path; the value is how far that transcript has
 //! been scanned and the tag found up to there. A tag row can sit
@@ -103,12 +103,12 @@ mod tests {
 
         assert!(load_all(&db).unwrap().is_empty(), "a fresh database caches nothing");
 
-        store_all(&db, &[("/p/a.jsonl".to_owned(), scan(Some("forge:worker:x"), 4096))]).unwrap();
+        store_all(&db, &[("/p/a.jsonl".to_owned(), scan(Some("forge:thread:x"), 4096))]).unwrap();
 
         let loaded = load_all(&db).unwrap();
         assert_eq!(
             loaded.get("/p/a.jsonl"),
-            Some(&scan(Some("forge:worker:x"), 4096)),
+            Some(&scan(Some("forge:thread:x"), 4096)),
             "both halves must survive: a tag with no offset re-scans, an offset with no tag lies"
         );
     }
