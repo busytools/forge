@@ -145,7 +145,7 @@ mod tests {
 
     fn record(to: &str, at: &str) -> HandoffRecord {
         HandoffRecord {
-            slot: SessionSlot::worker("Busytools", "forge", "handoff-cut"),
+            slot: SessionSlot::thread("Busytools", "forge", "handoff-cut"),
             from: "old".to_owned(),
             to: to.to_owned(),
             reason: HandoffReason::Fill,
@@ -204,7 +204,7 @@ mod tests {
     fn an_absent_table_reads_as_none() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = open_db(dir.path());
-        let slot = SessionSlot::lead("Busytools", "forge");
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
         assert!(for_successor(&db, &slot, "anyone").expect("read").is_none());
     }
 
@@ -217,7 +217,7 @@ mod tests {
         put(&db, &worker, &[]).expect("put");
 
         assert!(
-            for_successor(&db, &SessionSlot::lead("Busytools", "forge"), "w-new")
+            for_successor(&db, &SessionSlot::orchestrator("Busytools", "forge"), "w-new")
                 .expect("read")
                 .is_none(),
             "the lead's seat holds no row of its worker's",

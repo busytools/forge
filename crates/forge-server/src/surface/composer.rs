@@ -142,7 +142,7 @@ mod tests {
     use crate::surface::ViewSurface;
 
     fn slot() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "forge")
+        SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     /// A seat whose CLI has advertised nothing reads as empty: a view
@@ -169,7 +169,7 @@ mod tests {
         );
         assert_eq!(commands[0].description, "Open help", "the rest of the entry comes through");
         assert!(
-            surface.slash_commands(&SessionSlot::lead("TestOrg", "nothing")).is_empty(),
+            surface.slash_commands(&SessionSlot::orchestrator("TestOrg", "nothing")).is_empty(),
             "and a seat with no declaration reads as empty rather than sharing one",
         );
     }
@@ -222,7 +222,7 @@ mod tests {
 
         let held = surface.file_index(&seat).expect("the walk the seat holds comes back");
         assert!(held.entries.contains_key("src/main.rs"), "with the files the walk found");
-        let other = SessionSlot::worker("TestOrg", "forge", "worker");
+        let other = SessionSlot::thread("TestOrg", "forge", "worker");
         assert!(surface.file_index(&other).is_none(), "and it is the seat's own, not another's");
     }
 }

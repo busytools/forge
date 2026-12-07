@@ -106,7 +106,7 @@ mod tests {
     use std::time::Instant;
 
     fn seat(label: &str) -> SessionSlot {
-        SessionSlot::lead("TestOrg", label)
+        SessionSlot::orchestrator("TestOrg", label)
     }
 
     fn reading(percent: u8, max_tokens: u64) -> ContextUsage {

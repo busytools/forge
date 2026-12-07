@@ -1305,7 +1305,7 @@ mod tests {
     const KICK_SETTLE: Duration = Duration::from_secs(60);
 
     fn seat() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "forge")
+        SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     /// Hold the seat and mark the record read, the way a subscribe does: the

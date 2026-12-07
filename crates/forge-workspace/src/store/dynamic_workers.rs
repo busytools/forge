@@ -19,7 +19,7 @@ const DYNAMIC_WORKERS: TableDefinition<(&str, &str), &[u8]> =
 /// The spawning lead's session_id was deliberately absent: a re-spawn
 /// re-parents to whatever lead is current on reconnect.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DynamicWorker {
+pub struct DynamicThread {
     pub project_key: String,
     pub label: String,
     pub charter: String,
@@ -38,7 +38,7 @@ pub struct DynamicWorker {
 
 /// Every persisted worker, in key order. The one-time sweep into the
 /// `sessions` table reads the whole set, not one project's slice.
-pub fn list_all(db: &Db) -> anyhow::Result<Vec<DynamicWorker>> {
+pub fn list_all(db: &Db) -> anyhow::Result<Vec<DynamicThread>> {
     let txn = db.database().begin_read()?;
     let table = match txn.open_table(DYNAMIC_WORKERS) {
         Ok(t) => t,
@@ -48,7 +48,7 @@ pub fn list_all(db: &Db) -> anyhow::Result<Vec<DynamicWorker>> {
     let mut out = Vec::new();
     for entry in table.iter()? {
         let (key, value) = entry?;
-        match serde_json::from_slice::<DynamicWorker>(value.value()) {
+        match serde_json::from_slice::<DynamicThread>(value.value()) {
             Ok(worker) => out.push(worker),
             // One undecodable record (schema drift, a corrupt blob) must not
             // wipe the rest of the durable set - skip it and warn. The key
@@ -115,7 +115,7 @@ pub fn drop_table(db: &Db) -> anyhow::Result<bool> {
 /// Plant a row, so a test can exercise the sweep against a store that
 /// still has the old table. Production has no write path here.
 #[cfg(test)]
-pub(crate) fn insert_for_test(db: &Db, worker: &DynamicWorker) -> anyhow::Result<()> {
+pub(crate) fn insert_for_test(db: &Db, worker: &DynamicThread) -> anyhow::Result<()> {
     put_raw_for_test(db, &worker.project_key, &worker.label, &serde_json::to_vec(worker)?)
 }
 
@@ -142,8 +142,8 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn worker(project: &str, label: &str) -> DynamicWorker {
-        DynamicWorker {
+    fn worker(project: &str, label: &str) -> DynamicThread {
+        DynamicThread {
             project_key: project.to_owned(),
             label: label.to_owned(),
             charter: format!("charter for {label}"),
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(loaded.len(), 1, "a row written before `interactive` existed still decodes");
         assert_eq!(
             loaded[0],
-            DynamicWorker {
+            DynamicThread {
                 project_key: "proj-a".to_owned(),
                 label: "steward".to_owned(),
                 charter: "mind the queues".to_owned(),

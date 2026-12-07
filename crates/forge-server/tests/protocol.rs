@@ -128,7 +128,8 @@ fn of_kind<'a>(transcript: &'a [Value], kind: &str) -> Vec<&'a Value> {
 #[tokio::test]
 async fn the_protocol_client_walks_the_whole_protocol() {
     let (url, _fleet) = a_server().await;
-    let transcript = walk("subscribe home\nsubscribe session TestOrg/proj/lead\n", &url).await;
+    let transcript =
+        walk("subscribe home\nsubscribe session TestOrg/proj/orchestrator\n", &url).await;
 
     let snapshots = of_kind(&transcript, "snapshot");
     assert_eq!(
@@ -281,8 +282,8 @@ async fn the_file_content_read_answers_the_seats_own_file() {
     let url = serve_over(&fleet).await;
 
     let transcript = walk(
-        "file_content TestOrg/proj/lead lines.txt\n\
-         file_content TestOrg/proj/lead never.txt\n",
+        "file_content TestOrg/proj/orchestrator lines.txt\n\
+         file_content TestOrg/proj/orchestrator never.txt\n",
         &url,
     )
     .await;
@@ -316,7 +317,7 @@ async fn the_file_content_read_answers_the_seats_own_file() {
 #[tokio::test]
 async fn an_awaited_command_is_answered_with_a_reply() {
     let (url, _fleet) = a_server().await;
-    let seat = r#"{"org":"TestOrg","project":"proj","label":"lead"}"#;
+    let seat = r#"{"org":"TestOrg","project":"proj","label":"orchestrator"}"#;
     let script = format!(
         "ask {{\"submit_review\":{{\"project\":\"proj\",\"branch\":\"main\",\"summary\":null,\"thread_ids\":[],\"origin\":{seat}}}}}\n"
     );

@@ -65,14 +65,16 @@ pub enum WaitingKind {
     User,
     Dependency,
     Resource,
-    /// The project lead's answer: a worker's block that is the lead's to
-    /// release. It names no row, because the project has one lead.
-    Lead,
+    /// The project orchestrator's answer: a thread's block that is the
+    /// orchestrator's to release. It names no row, because the project has
+    /// one orchestrator.
+    Orchestrator,
 }
 
-/// A lead's record of a look approval it witnessed, written when the lead
-/// completes a look wait on the user's behalf. Only a lead attests, and
-/// only a look: a decision is the user's to answer.
+/// An orchestrator's record of a look approval it witnessed, written when
+/// the orchestrator completes a look wait on the user's behalf. Only an
+/// orchestrator attests, and only a look: a decision is the user's to
+/// answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attestation {
     /// The approval quoted from the user, as the lead read it.
@@ -479,18 +481,18 @@ pub struct Evidence {
     pub repo: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
-    /// The project lead's own verification, in words. It is a claim form
-    /// of its own: when present and non-empty, the mechanical check is
-    /// skipped and only the project's lead seat (or the user's own
-    /// approve) may move the row with it. A worker cannot vouch for its
+    /// The project orchestrator's own verification, in words. It is a claim
+    /// form of its own: when present and non-empty, the mechanical check is
+    /// skipped and only the project's orchestrator seat (or the user's own
+    /// approve) may move the row with it. A thread cannot vouch for its
     /// own artifact.
     #[serde(default)]
-    pub lead_verified: Option<String>,
+    pub orchestrator_verified: Option<String>,
     #[serde(default)]
     pub excerpt: Option<String>,
     /// When the claim last verified: the gate's check of the artifact,
     /// or a move that accepted the project lead's word for one the check
-    /// cannot reach (the quote rides `lead_verified`; a later approve
+    /// cannot reach (the quote rides `orchestrator_verified`; a later approve
     /// re-stamps it).
     #[serde(default)]
     pub verified_at: Option<SystemTime>,
@@ -504,11 +506,11 @@ pub struct Evidence {
     pub problem: Option<String>,
 }
 
-/// The lead's verification as a claim: trimmed, with blank words read as
-/// no claim at all. Every seam reads the field through this - the write
-/// doors, the gate, the read boundary and the client - so a blank stored
-/// value cannot drift between them.
-pub fn lead_verification(words: Option<&str>) -> Option<&str> {
+/// The orchestrator's verification as a claim: trimmed, with blank words
+/// read as no claim at all. Every seam reads the field through this - the
+/// write doors, the gate, the read boundary and the client - so a blank
+/// stored value cannot drift between them.
+pub fn orchestrator_verification(words: Option<&str>) -> Option<&str> {
     words.map(str::trim).filter(|words| !words.is_empty())
 }
 
@@ -751,7 +753,7 @@ mod tests {
             detail: Some("One agents__ MCP family.".to_owned()),
             status: TaskStatus::InProgress,
             kind: TaskKind::Finite,
-            owner: Some(SessionSlot::worker("Busytools", "forge", "agents-merge")),
+            owner: Some(SessionSlot::thread("Busytools", "forge", "agents-merge")),
             parent: None,
             request: Some(Request {
                 kind: AskKind::Decision,
@@ -787,7 +789,7 @@ mod tests {
                 commit: Some("0123456789abcdef".to_owned()),
                 repo: Some("/tmp/port".to_owned()),
                 path: Some("crates/forge-primitives/src/tasks.rs".to_owned()),
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: Some("cargo nextest run: 206 passed".to_owned()),
                 verified_at: Some(std::time::SystemTime::UNIX_EPOCH),
                 verified_repo: Some("/tmp/port".to_owned()),
@@ -1045,7 +1047,7 @@ mod tests {
             commit: Some("0123456789abcdef".to_owned()),
             repo: Some("/tmp/port".to_owned()),
             path: Some("crates/forge-workspace/src/board.rs".to_owned()),
-            lead_verified: None,
+            orchestrator_verified: None,
             excerpt: Some("12 tests run: 12 passed".to_owned()),
             verified_at: Some(std::time::SystemTime::UNIX_EPOCH),
             verified_repo: Some("/tmp/port".to_owned()),
@@ -1062,17 +1064,17 @@ mod tests {
                 "verified_at":null,"problem":null}"#,
         )
         .expect("a block written before the field existed still reads");
-        assert_eq!(older.lead_verified, None, "absence is no lead verification");
+        assert_eq!(older.orchestrator_verified, None, "absence is no lead verification");
 
         // The field's own key: a reader of the wire finds the lead's word
-        // under `lead_verified`, not folded into the excerpt.
+        // under `orchestrator_verified`, not folded into the excerpt.
         let vouched = Evidence {
-            lead_verified: Some("read the sibling repo at this sha".to_owned()),
+            orchestrator_verified: Some("read the sibling repo at this sha".to_owned()),
             ..evidence.clone()
         };
         let json = serde_json::to_value(&vouched).expect("serialize");
         assert_eq!(
-            json["lead_verified"], "read the sibling repo at this sha",
+            json["orchestrator_verified"], "read the sibling repo at this sha",
             "the lead's verification crosses the wire under its own key",
         );
 
@@ -1150,7 +1152,7 @@ mod tests {
     #[test]
     fn a_lead_wait_keeps_its_question() {
         let waiting = Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("Should the wire stay additive?".to_owned()),
             on: None,
@@ -1164,7 +1166,7 @@ mod tests {
             expired_at: None,
         };
         let json = serde_json::to_value(&waiting).expect("serialize");
-        assert_eq!(json["kind"], "lead", "the kind crosses the wire under its own name");
+        assert_eq!(json["kind"], "orchestrator", "the kind crosses the wire under its own name");
         assert_eq!(
             json["question"], "Should the wire stay additive?",
             "the lead's ask is a field, not prose inside detail",
@@ -1285,7 +1287,7 @@ mod tests {
             from: Some(TaskStatus::Pending),
             to: TaskStatus::InProgress,
             at: std::time::SystemTime::UNIX_EPOCH,
-            by: By::Seat(SessionSlot::worker("Busytools", "forge", "task-board")),
+            by: By::Seat(SessionSlot::thread("Busytools", "forge", "task-board")),
         };
         let json = serde_json::to_vec(&transition).expect("serialize");
         let back: TaskTransition = serde_json::from_slice(&json).expect("deserialize");

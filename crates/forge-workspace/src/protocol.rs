@@ -89,13 +89,13 @@ impl std::fmt::Debug for PendingInteractionSlot {
     }
 }
 
-/// Synchronous return from `Command::SpawnWorker` - the session_id
+/// Synchronous return from `Command::SpawnThread` - the session_id
 /// that the new worker was issued and the tag value applied. Threaded
 /// back to the calling `agents__spawn` Tool impl via the oneshot
 /// receiver so the LLM sees `{session_id, tag}` in the tool result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub struct WorkerSpawnReply {
+pub struct ThreadSpawnReply {
     pub session_id: String,
     pub tag: String,
     /// The families the worker actually got, canonicalised into wire
@@ -138,7 +138,7 @@ pub enum SessionChoice {
     FreshWithoutPrior,
 }
 
-/// Outcome of a [`Command::DespawnWorker`], sent back to the calling
+/// Outcome of a [`Command::DespawnThread`], sent back to the calling
 /// `agents__despawn` Tool via the command's `respond` oneshot.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -166,20 +166,20 @@ pub enum DespawnResult {
     Failed { reason: String },
 }
 
-/// Mutation kind for a `SessionUpdate::WorkerStatusChanged` event.
-/// `Added` and `StatusChanged` carry a fresh `WorkerStatus` snapshot;
+/// Mutation kind for a `SessionUpdate::ThreadStatusChanged` event.
+/// `Added` and `StatusChanged` carry a fresh `ThreadStatus` snapshot;
 /// `Removed` carries the last-known snapshot for symmetry but a view's
 /// reducer treats it as a delete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WorkerStatusAction {
+pub enum ThreadStatusAction {
     Added,
     Removed,
     StatusChanged,
 }
 
 /// What has happened to a worker's git worktree as of the
-/// `SessionUpdate::WorkerStatusChanged` event carrying it. Only the
+/// `SessionUpdate::ThreadStatusChanged` event carrying it. Only the
 /// `agents__despawn` path ever removes one. Among the spawn
 /// rollbacks, the dividing line is `Connected`: one that fires before
 /// the subprocess connected reports [`Self::Absent`], because claude
@@ -789,7 +789,7 @@ pub enum Command {
     /// the named session via `SessionTarget::Session` instead of
     /// spawning fresh. The session_id MUST already carry the
     /// `forge:worker:<label>` tag (the lead Connected hook verifies
-    /// this before dispatching). `WorkerEntry::needs_tag` is set false
+    /// this before dispatching). `ThreadEntry::needs_tag` is set false
     /// on the resume path since the tag is already on disk. `None`
     /// preserves the original fresh-spawn path used by `agents__spawn`.
     ///
@@ -799,7 +799,7 @@ pub enum Command {
     /// resume path the lead Connected hook ignores the reply (the
     /// worker is for the lead's benefit, not in response to a tool
     /// call).
-    SpawnWorker {
+    SpawnThread {
         project_key: crate::ProjectKey,
         label: String,
         charter: String,
@@ -850,25 +850,25 @@ pub enum Command {
         /// caller to hear it.
         from_boot_respawn: bool,
         #[serde(skip)]
-        return_to: Option<oneshot::Sender<Result<WorkerSpawnReply, String>>>,
+        return_to: Option<oneshot::Sender<Result<ThreadSpawnReply, String>>>,
     },
     /// Close (terminate agent + remove from `live_workers`) the
     /// worker identified by `label` in `project_key`. Dispatched by
     /// a view's per-row close click. If duplicates exist, the latest-
     /// spawned matching entry is removed.
-    CloseWorker {
+    CloseThread {
         project_key: crate::ProjectKey,
         label: String,
     },
     /// Despawn the worker identified by `label` in `project_key`:
     /// terminate its agent, drop it from `live_workers`, AND clean up
     /// its git worktree. Dispatched by the
-    /// `agents__despawn` MCP tool (lead-only). Unlike `CloseWorker`
+    /// `agents__despawn` MCP tool (lead-only). Unlike `CloseThread`
     /// (a view's X-button), this also removes the worker's git worktree:
     /// a clean worktree is removed; a dirty one (uncommitted/untracked
     /// or unpushed commits) blocks the despawn unless `force`. The
     /// outcome flows back via `respond`.
-    DespawnWorker {
+    DespawnThread {
         project_key: crate::ProjectKey,
         label: String,
         force: bool,
@@ -884,7 +884,7 @@ pub enum Command {
     /// a successor's swap, or parked for its connect - and `Err(reason)` when
     /// nothing could take it. The sender's ack is built from this answer
     /// alone, so it can only claim what the delivery really did.
-    DeliverWorkerPrompt {
+    DeliverThreadPrompt {
         caller: SessionSlot,
         project_key: crate::ProjectKey,
         target_label: String,
@@ -894,15 +894,15 @@ pub enum Command {
     },
     /// Deliver a wrapped prompt from a worker back to its lead.
     /// Dispatched by the `agents__send_message` Tool impl
-    /// when the caller addresses `label="lead"`. The target
+    /// when the caller addresses `label="orchestrator"`. The target
     /// `SessionSlot` is resolved at Tool dispatch time from the
     /// worker's `spawned_by_session_id` so the handler can deliver
     /// directly without re-doing the lookup against a possibly-mutated
     /// `live_workers` map. Wire shape is identical to
-    /// `DeliverWorkerPrompt` (same PeerEnvelopeAppended update + same
+    /// `DeliverThreadPrompt` (same PeerEnvelopeAppended update + same
     /// `Command::PromptUnder` dispatch into the target session), and its
     /// `respond` carries the same acceptance answer.
-    DeliverWorkerPromptToLead {
+    DeliverThreadPromptToOrchestrator {
         caller: SessionSlot,
         target_lead_key: SessionSlot,
         wrapped: WrappedPrompt,
@@ -985,7 +985,7 @@ pub enum Command {
     /// Insert or replace one review thread by id in `(project, branch)`.
     /// `respond` carries whether the write was confirmed, so the
     /// overlay's at-risk durability flag stays honest (the same
-    /// value-returning shape as `SpawnWorker.return_to`). The handler
+    /// value-returning shape as `SpawnThread.return_to`). The handler
     /// runs inline in dispatch, so the response is present the moment
     /// dispatch returns. App-level command (`key()` returns `None`).
     UpsertReviewThread {
@@ -1108,11 +1108,11 @@ impl Command {
             | Self::DictateStream { .. }
             | Self::DictateStop { .. }
             | Self::DeliverPeerPrompt { .. }
-            | Self::SpawnWorker { .. }
-            | Self::CloseWorker { .. }
-            | Self::DespawnWorker { .. }
-            | Self::DeliverWorkerPrompt { .. }
-            | Self::DeliverWorkerPromptToLead { .. }
+            | Self::SpawnThread { .. }
+            | Self::CloseThread { .. }
+            | Self::DespawnThread { .. }
+            | Self::DeliverThreadPrompt { .. }
+            | Self::DeliverThreadPromptToOrchestrator { .. }
             | Self::DeliverGotifyMessage { .. }
             | Self::DictateCatalogueCheck
             | Self::DictateInstall { .. }
@@ -1187,7 +1187,7 @@ impl Command {
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Custom Debug: discriminant + routing key (and a few cheap
-        // identifying fields) only. `oneshot::Sender` on `SpawnWorker`
+        // identifying fields) only. `oneshot::Sender` on `SpawnThread`
         // isn't Debug, so deriving isn't an option; payloads can be
         // bulky and aren't useful in trace output.
         match self {
@@ -1320,32 +1320,32 @@ impl std::fmt::Debug for Command {
                 .field("caller", caller)
                 .field("target_project", target_project)
                 .finish_non_exhaustive(),
-            Self::SpawnWorker { project_key, label, spawned_by, .. } => f
-                .debug_struct("SpawnWorker")
+            Self::SpawnThread { project_key, label, spawned_by, .. } => f
+                .debug_struct("SpawnThread")
                 .field("project_key", project_key)
                 .field("label", label)
                 .field("spawned_by", spawned_by)
                 .field("return_to", &"<oneshot::Sender>")
                 .finish_non_exhaustive(),
-            Self::CloseWorker { project_key, label } => f
-                .debug_struct("CloseWorker")
+            Self::CloseThread { project_key, label } => f
+                .debug_struct("CloseThread")
                 .field("project_key", project_key)
                 .field("label", label)
                 .finish(),
-            Self::DespawnWorker { project_key, label, force, .. } => f
-                .debug_struct("DespawnWorker")
+            Self::DespawnThread { project_key, label, force, .. } => f
+                .debug_struct("DespawnThread")
                 .field("project_key", project_key)
                 .field("label", label)
                 .field("force", force)
                 .finish_non_exhaustive(),
-            Self::DeliverWorkerPrompt { caller, project_key, target_label, .. } => f
-                .debug_struct("DeliverWorkerPrompt")
+            Self::DeliverThreadPrompt { caller, project_key, target_label, .. } => f
+                .debug_struct("DeliverThreadPrompt")
                 .field("caller", caller)
                 .field("project_key", project_key)
                 .field("target_label", target_label)
                 .finish_non_exhaustive(),
-            Self::DeliverWorkerPromptToLead { caller, target_lead_key, .. } => f
-                .debug_struct("DeliverWorkerPromptToLead")
+            Self::DeliverThreadPromptToOrchestrator { caller, target_lead_key, .. } => f
+                .debug_struct("DeliverThreadPromptToOrchestrator")
                 .field("caller", caller)
                 .field("target_lead_key", target_lead_key)
                 .finish_non_exhaustive(),
@@ -1552,8 +1552,8 @@ pub use forge_dictate::host::DictateOutcome;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpawnRole {
-    Lead,
-    Worker {
+    Orchestrator,
+    Thread {
         label: String,
         /// Whether this spawn wrote the worker's durable row rather than
         /// adopting one that was already there. A rollback may take the
@@ -2209,12 +2209,12 @@ pub enum SessionUpdate {
     /// change (relevant for Added and StatusChanged; ignored for
     /// Removed but carried for symmetry). `worktree` is what has
     /// become of the worker's worktree, read on `Removed` events
-    /// (after which the `WorkerEntry` is gone from `live_workers`, so a
+    /// (after which the `ThreadEntry` is gone from `live_workers`, so a
     /// lookup-by-label would fail).
-    WorkerStatusChanged {
+    ThreadStatusChanged {
         project_key: crate::ProjectKey,
-        action: WorkerStatusAction,
-        status: forge_primitives::WorkerStatus,
+        action: ThreadStatusAction,
+        status: forge_primitives::ThreadStatus,
         worktree: WorktreeDisposition,
     },
     /// A peer-coordination envelope arrived at `key`.
@@ -2700,7 +2700,7 @@ impl SessionUpdate {
             | Self::PluginsUpdateRunFinished { .. }
             | Self::PluginsRollbackSucceeded { .. }
             | Self::PluginsRollbackFailed { .. }
-            | Self::WorkerStatusChanged { .. }
+            | Self::ThreadStatusChanged { .. }
             | Self::ReviewsChanged { .. }
             | Self::DictateAvailability { .. }
             | Self::FatalError { .. }
@@ -2939,8 +2939,8 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("cwd_raw", cwd_raw)
                 .field("plugin_id", plugin_id)
                 .finish_non_exhaustive(),
-            Self::WorkerStatusChanged { project_key, action, status, worktree } => f
-                .debug_struct("WorkerStatusChanged")
+            Self::ThreadStatusChanged { project_key, action, status, worktree } => f
+                .debug_struct("ThreadStatusChanged")
                 .field("project_key", project_key)
                 .field("action", action)
                 .field("label", &status.label)
@@ -4236,7 +4236,7 @@ mod workers_command_tests {
 
     #[test]
     fn worker_spawn_reply_constructs() {
-        let r = WorkerSpawnReply {
+        let r = ThreadSpawnReply {
             session_id: "abc".into(),
             tag: "forge:worker:reviewer".into(),
             mcp_families: None,
@@ -4312,13 +4312,13 @@ mod workers_command_tests {
     #[test]
     fn a_prompt_under_names_the_dispatch_its_press_made() {
         let named: Command = serde_json::from_str(
-            r#"{"prompt_under":{"key":{"org":"Org","project":"p","label":"lead"},"text":"hi","attachments":[],"uuid":"u1","source":"you","dispatch_id":9}}"#,
+            r#"{"prompt_under":{"key":{"org":"Org","project":"p","label":"orchestrator"},"text":"hi","attachments":[],"uuid":"u1","source":"you","dispatch_id":9}}"#,
         )
         .expect("a press that names its dispatch");
         assert_eq!(named.dispatch_id(), Some(9), "the accessor reads the press's own id");
 
         let bare: Command = serde_json::from_str(
-            r#"{"prompt_under":{"key":{"org":"Org","project":"p","label":"lead"},"text":"hi","attachments":[],"uuid":"u1","source":"you"}}"#,
+            r#"{"prompt_under":{"key":{"org":"Org","project":"p","label":"orchestrator"},"text":"hi","attachments":[],"uuid":"u1","source":"you"}}"#,
         )
         .expect("a press that named none still parses");
         assert_eq!(bare.dispatch_id(), None, "and answers none");
@@ -4358,16 +4358,16 @@ mod workers_command_tests {
     /// unknown message. A key that IS there comes through rather than
     /// being dropped.
     #[test]
-    fn a_spawn_worker_carries_an_optional_cwd() {
+    fn a_spawn_thread_carries_an_optional_cwd() {
         let frame = |cwd: &str| {
             format!(
-                r#"{{"spawn_worker":{{"project_key":"proj","label":"w","charter":"c","spawned_by":{{"org":"o","project":"p","label":"lead"}},"resume_existing":null,"kick":null,"resume_kick":null,"interactive":false,"mcp_families":null{cwd},"from_boot_respawn":false}}}}"#
+                r#"{{"spawn_thread":{{"project_key":"proj","label":"w","charter":"c","spawned_by":{{"org":"o","project":"p","label":"orchestrator"}},"resume_existing":null,"kick":null,"resume_kick":null,"interactive":false,"mcp_families":null{cwd},"from_boot_respawn":false}}}}"#
             )
         };
         let bare: Command =
             serde_json::from_str(&frame("")).expect("a frame written before the key");
         match bare {
-            Command::SpawnWorker { cwd, .. } => {
+            Command::SpawnThread { cwd, .. } => {
                 assert_eq!(cwd, None, "an absent tree is None, which is the project's own path");
             }
             other => panic!("parsed as {other:?}"),
@@ -4376,7 +4376,7 @@ mod workers_command_tests {
         let stated: Command =
             serde_json::from_str(&frame(r#","cwd":"/tmp/nazar""#)).expect("a frame with a tree");
         match stated {
-            Command::SpawnWorker { cwd, .. } => {
+            Command::SpawnThread { cwd, .. } => {
                 assert_eq!(cwd.as_deref(), Some("/tmp/nazar"), "a stated tree crosses whole");
             }
             other => panic!("parsed as {other:?}"),

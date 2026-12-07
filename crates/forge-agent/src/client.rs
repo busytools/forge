@@ -13,8 +13,8 @@ pub struct SessionLaunchSettings {
     pub agent_progress_summaries: Option<bool>,
     /// Charter appended to the spawned agent subprocess's system
     /// prompt via `--append-system-prompt`. Set for worker spawns (the
-    /// LLM-supplied inline persona, via `handle_spawn_worker`) and for
-    /// lead spawns (the lead charter, via `apply_lead_charter`); `None`
+    /// LLM-supplied inline persona, via `handle_spawn_thread`) and for
+    /// lead spawns (the lead charter, via `apply_orchestrator_charter`); `None`
     /// only when the caller supplies none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charter: Option<String>,

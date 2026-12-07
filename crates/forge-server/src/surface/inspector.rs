@@ -395,7 +395,7 @@ mod tests {
     use crate::surface::ViewSurface;
 
     fn seat(label: &str) -> SessionSlot {
-        SessionSlot::lead("TestOrg", label)
+        SessionSlot::orchestrator("TestOrg", label)
     }
 
     /// **A run that answered nothing is not a measurement.** The row must not

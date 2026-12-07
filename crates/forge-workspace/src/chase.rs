@@ -426,7 +426,7 @@ pub(crate) fn crossings(
                     fmt_secs(row.task.wait_age_secs(now).unwrap_or(row.updated_secs_ago)),
                     wait.map_or_else(
                         || "no question stated".to_owned(),
-                        crate::tasks::lead_question
+                        crate::tasks::orchestrator_question
                     ),
                 ),
             });
@@ -974,7 +974,7 @@ impl Workspace {
         let mut delivered = 0;
         for view in self.list_projects() {
             let project = view.name.clone();
-            let lead = SessionSlot::lead(&view.org, &project);
+            let lead = SessionSlot::orchestrator(&view.org, &project);
             let rows = self.board_rows(&project, now, crate::board::DEFAULT_STALE_SECS);
             let history = self.history_for_project(&project);
             let unaccounted = self.unaccounted(&project);
@@ -1187,7 +1187,7 @@ mod tests {
     fn running_over_estimate(ws: &Workspace, id: &str, owner: Option<&str>) {
         let mut row = task(id, TaskStatus::InProgress);
         row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
-        row.owner = owner.map(|label| SessionSlot::worker("TestOrg", PROJECT, label));
+        row.owner = owner.map(|label| SessionSlot::thread("TestOrg", PROJECT, label));
         row.updated_at = epoch(100);
         ws.seed_test_task(row);
         let guard = ws.db.lock();
@@ -1230,23 +1230,23 @@ mod tests {
     fn live_lead(
         ws: &Workspace,
     ) -> tokio::sync::mpsc::UnboundedReceiver<forge_primitives::AgentCommand> {
-        ws.install_testing_stub(&SessionSlot::lead("TestOrg", PROJECT))
+        ws.install_testing_stub(&SessionSlot::orchestrator("TestOrg", PROJECT))
     }
 
     /// A live worker in `project` holding no row: the shape the
     /// unaccounted rung names.
-    fn worker_holding_no_row(ws: &Workspace, project: &str, label: &str) {
+    fn thread_holding_no_row(ws: &Workspace, project: &str, label: &str) {
         let key = project_key(ws, project);
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: label.to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", project, label),
+                slot: SessionSlot::thread("TestOrg", project, label),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: epoch(0),
-                spawned_by: SessionSlot::lead("TestOrg", project),
+                spawned_by: SessionSlot::orchestrator("TestOrg", project),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -1349,9 +1349,9 @@ mod tests {
         let ws = fixture(dir.path());
         ws.seed_test_project("other", "/tmp/tp-chase-other");
         let _lead_rx = live_lead(&ws);
-        let _other_rx = ws.install_testing_stub(&SessionSlot::lead("TestOrg", "other"));
-        worker_holding_no_row(&ws, PROJECT, "w-1");
-        worker_holding_no_row(&ws, "other", "w-2");
+        let _other_rx = ws.install_testing_stub(&SessionSlot::orchestrator("TestOrg", "other"));
+        thread_holding_no_row(&ws, PROJECT, "w-1");
+        thread_holding_no_row(&ws, "other", "w-2");
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, 100), 2, "one nudge per project");
@@ -1379,7 +1379,7 @@ mod tests {
         let ws = fixture(dir.path());
         ws.seed_test_project("empty", "/tmp/tp-chase-empty");
         let _lead_rx = live_lead(&ws);
-        worker_holding_no_row(&ws, PROJECT, "w-1");
+        thread_holding_no_row(&ws, PROJECT, "w-1");
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, 100), 1, "the worker is named");
@@ -1394,7 +1394,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        worker_holding_no_row(&ws, PROJECT, "w-1");
+        thread_holding_no_row(&ws, PROJECT, "w-1");
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, 100), 1, "named on appearance");
@@ -1413,7 +1413,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        worker_holding_no_row(&ws, PROJECT, "w-1");
+        thread_holding_no_row(&ws, PROJECT, "w-1");
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, 100), 1, "named on appearance");
@@ -1428,7 +1428,7 @@ mod tests {
             "the cleared worker's naming is gone from the log",
         );
         // It drifts again, inside the old cadence.
-        worker_holding_no_row(&ws, PROJECT, "w-1");
+        thread_holding_no_row(&ws, PROJECT, "w-1");
         assert_eq!(sweep(&ws, &deliver, 200), 1, "the clear reset the slate");
     }
 
@@ -1440,7 +1440,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        worker_holding_no_row(&ws, PROJECT, "w-1");
+        thread_holding_no_row(&ws, PROJECT, "w-1");
         let deliver = Recording::default();
 
         assert_eq!(sweep(&ws, &deliver, 100), 1, "named");
@@ -1537,7 +1537,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -1649,7 +1649,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -1690,7 +1690,7 @@ mod tests {
         );
         let seen = deliver.seen.lock();
         assert!(
-            seen.iter().any(|(seat, text)| seat == &SessionSlot::lead("TestOrg", PROJECT)
+            seen.iter().any(|(seat, text)| seat == &SessionSlot::orchestrator("TestOrg", PROJECT)
                 && text.contains("the re-plan ask was raised")),
             "the escalation reaches the lead: {seen:?}",
         );
@@ -1717,7 +1717,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -1752,7 +1752,7 @@ mod tests {
         );
         let seen = deliver.seen.lock();
         assert!(
-            seen.iter().any(|(seat, text)| seat == &SessionSlot::lead("TestOrg", PROJECT)
+            seen.iter().any(|(seat, text)| seat == &SessionSlot::orchestrator("TestOrg", PROJECT)
                 && text.contains("on a resource")),
             "the resource rung reaches the lead: {seen:?}",
         );
@@ -1833,7 +1833,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -1879,7 +1879,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -1932,7 +1932,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-waiter", Some("w-1"));
         let deliver = Recording::default();
@@ -1942,7 +1942,7 @@ mod tests {
         assert_eq!(says(&deliver, "It is parked:"), 1, "{:?}", deliver.seen.lock());
         // The owner converts the wait to a dependency on another row, kept
         // fresh so the blocker's own stuck rung stays out of the count.
-        let blocker_slot = SessionSlot::worker("TestOrg", PROJECT, "w-blocker");
+        let blocker_slot = SessionSlot::thread("TestOrg", PROJECT, "w-blocker");
         let _blocker_rx = ws.install_testing_stub(&blocker_slot);
         let mut blocker = task("t-blocker", TaskStatus::InProgress);
         blocker.owner = Some(blocker_slot.clone());
@@ -2007,7 +2007,7 @@ mod tests {
         let mut row = task("t-1", TaskStatus::Waiting);
         row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
         row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
             on: None,
@@ -2032,7 +2032,7 @@ mod tests {
         assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 1, "{:?}", deliver.seen.lock());
         let seen = deliver.seen.lock();
         let (seat, text) = seen.last().expect("the message");
-        assert_eq!(seat, &SessionSlot::lead("TestOrg", PROJECT), "the lead hears it");
+        assert_eq!(seat, &SessionSlot::orchestrator("TestOrg", PROJECT), "the lead hears it");
         assert!(text.contains("on your answer"), "the rung names whose ask it is: {text}");
         assert!(text.contains("ship the additive shape?"), "and carries the question: {text}");
         assert!(text.contains("or say why it has to stay open"), "and the reason door: {text}");
@@ -2060,7 +2060,7 @@ mod tests {
         let mut row = task("t-1", TaskStatus::Waiting);
         row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
         row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
             on: None,
@@ -2093,7 +2093,7 @@ mod tests {
         let mut row = task("t-1", TaskStatus::Waiting);
         row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
         row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
             on: None,
@@ -2130,7 +2130,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -2473,14 +2473,14 @@ mod tests {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
             subject: Some("10".to_owned()),
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"subject t-1\" passed its estimate of 10s.".to_owned(),
         };
 
         assert!(
             ws.deliver_crossing(
                 &Recording::default(),
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(2_000),
@@ -2513,14 +2513,14 @@ mod tests {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
             subject: Some("10".to_owned()),
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"subject t-1\" passed its estimate of 10s.".to_owned(),
         };
 
         assert!(
             ws.deliver_crossing(
                 &Recording::default(),
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(2_000),
@@ -2613,7 +2613,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let mover = Arc::clone(&ws);
@@ -2663,7 +2663,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project(PROJECT, "/tmp/tp-chase");
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::InProgress);
         row.owner = Some(owner.clone());
@@ -2683,7 +2683,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -2723,7 +2723,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -2782,7 +2782,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -2847,7 +2847,7 @@ mod tests {
             rung: ChaseRung::QueueStall,
             task_id: None,
             subject: None,
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"a queued row\" has been ready and unowned - dispatch it."
                 .to_owned(),
         };
@@ -2856,7 +2856,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -2905,7 +2905,7 @@ mod tests {
 
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::InProgress);
         row.owner = Some(owner.clone());
@@ -2928,7 +2928,7 @@ mod tests {
 
         assert!(ws.deliver_crossing(
             &deliver,
-            &SessionSlot::lead("TestOrg", PROJECT),
+            &SessionSlot::orchestrator("TestOrg", PROJECT),
             PROJECT,
             &crossing,
             epoch(200),
@@ -2967,7 +2967,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::Waiting);
         row.owner = Some(owner.clone());
@@ -3000,7 +3000,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -3023,7 +3023,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let crossing = Crossing {
@@ -3039,7 +3039,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -3078,7 +3078,7 @@ mod tests {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
             subject: Some("10".to_owned()),
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"subject t-1\" passed its estimate of 10s - it is at 2m and \
                    the re-plan ask was raised 30m ago."
                 .to_owned(),
@@ -3088,7 +3088,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(1_000),
@@ -3112,7 +3112,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::InProgress);
         // 55s: over the SUM of the row's two intervals (10 + 50), but over
@@ -3135,7 +3135,7 @@ mod tests {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
             subject: Some(subject.to_owned()),
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"subject t-1\" passed its estimate of 55s.".to_owned(),
         };
         let deliver = Recording::default();
@@ -3147,7 +3147,7 @@ mod tests {
         assert!(
             ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing("55"),
                 epoch(200),
@@ -3158,7 +3158,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing("30"),
                 epoch(201),
@@ -3207,7 +3207,7 @@ mod tests {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
             subject: Some("50".to_owned()),
-            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
             text: "task board: \"subject t-1\" passed its estimate of 50s.".to_owned(),
         };
         let deliver = Recording::default();
@@ -3216,7 +3216,7 @@ mod tests {
         assert!(
             !ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -3238,7 +3238,7 @@ mod tests {
         assert!(
             ws.deliver_crossing(
                 &deliver,
-                &SessionSlot::lead("TestOrg", PROJECT),
+                &SessionSlot::orchestrator("TestOrg", PROJECT),
                 PROJECT,
                 &crossing,
                 epoch(200),
@@ -3413,7 +3413,7 @@ mod tests {
     /// own deferral of the ask.
     fn user_wait_for_lead(ws: &Workspace, id: &str, parked: bool) {
         let mut row = task(id, TaskStatus::Waiting);
-        row.owner = Some(SessionSlot::lead("TestOrg", PROJECT));
+        row.owner = Some(SessionSlot::orchestrator("TestOrg", PROJECT));
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("which shape".to_owned()),
@@ -3490,7 +3490,12 @@ mod tests {
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
         user_wait_for_lead(&ws, "t-user", false);
-        dependency_wait_on(&ws, "t-mid", Some(SessionSlot::lead("TestOrg", PROJECT)), "t-user");
+        dependency_wait_on(
+            &ws,
+            "t-mid",
+            Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
+            "t-user",
+        );
         dependency_wait_on(&ws, "t-dep", None, "t-mid");
         let deliver = Recording::default();
 
@@ -3508,9 +3513,9 @@ mod tests {
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
         let mut blocker = task("t-lead", TaskStatus::Waiting);
-        blocker.owner = Some(SessionSlot::lead("TestOrg", PROJECT));
+        blocker.owner = Some(SessionSlot::orchestrator("TestOrg", PROJECT));
         blocker.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
             on: None,
@@ -3543,16 +3548,16 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-chase"); // already seeded; harmless
         let key =
             ws.list_projects().into_iter().find(|v| v.name == PROJECT).expect("view").key.clone();
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: "w-1".to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", PROJECT, "w-1"),
+                slot: SessionSlot::thread("TestOrg", PROJECT, "w-1"),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: epoch(0),
-                spawned_by: SessionSlot::lead("TestOrg", PROJECT),
+                spawned_by: SessionSlot::orchestrator("TestOrg", PROJECT),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -3571,7 +3576,7 @@ mod tests {
         );
         let seen = deliver.seen.lock();
         assert_eq!(seen.len(), 1, "exactly one message: {seen:?}");
-        assert_eq!(seen[0].0, SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        assert_eq!(seen[0].0, SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         assert!(seen[0].1.contains("subject t-1"), "the message names the row: {}", seen[0].1);
         assert!(
             seen[0].1.contains("It is parked: rescope it, split it, or close it"),
@@ -3612,7 +3617,7 @@ mod tests {
         let seen = deliver.seen.lock();
         let (_, words) = seen
             .iter()
-            .find(|(seat, _)| seat == &SessionSlot::lead("TestOrg", PROJECT))
+            .find(|(seat, _)| seat == &SessionSlot::orchestrator("TestOrg", PROJECT))
             .expect("the lead hears it");
         assert!(words.contains("It is parked:"), "the park is named: {words}");
         assert!(
@@ -3657,7 +3662,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::InProgress);
         row.kind = forge_primitives::tasks::TaskKind::Standing;
@@ -3691,7 +3696,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let mut row = task("t-1", TaskStatus::InProgress);
         row.owner = Some(owner.clone());
@@ -3716,7 +3721,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         let check_at = epoch(2_000);
         let mut row = task("t-1", TaskStatus::Pending);
@@ -3767,7 +3772,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let blocker_slot = SessionSlot::worker("TestOrg", PROJECT, "w-blocker");
+        let blocker_slot = SessionSlot::thread("TestOrg", PROJECT, "w-blocker");
         let _blocker_rx = ws.install_testing_stub(&blocker_slot);
         let mut blocker = task("t-blocker", TaskStatus::InProgress);
         blocker.owner = Some(blocker_slot.clone());
@@ -3845,7 +3850,7 @@ mod tests {
         // The gate is the state: with `running` deleted at the nudge, the
         // park would refuse this row at delivery and the sweep would still
         // be silent. Read the crossings the state itself yields.
-        let lead = SessionSlot::lead("TestOrg", PROJECT);
+        let lead = SessionSlot::orchestrator("TestOrg", PROJECT);
         let reached = crossings(&lead, &rows, &[], &[], &[], epoch(WINDOW + 1));
         assert!(
             reached.iter().all(|crossing| crossing.rung != ChaseRung::EstimateNudge
@@ -3867,7 +3872,7 @@ mod tests {
         );
         let seen = deliver.seen.lock();
         assert!(
-            seen.iter().any(|(seat, text)| seat == &SessionSlot::lead("TestOrg", PROJECT)
+            seen.iter().any(|(seat, text)| seat == &SessionSlot::orchestrator("TestOrg", PROJECT)
                 && text.contains("on a resource")),
             "the genuine resource wait is checked with the lead: {seen:?}",
         );
@@ -3928,7 +3933,7 @@ mod tests {
         );
         // No ask is ever logged for this row, so an assertion on the log
         // could pass with the escalation armed. The crossing is the fact.
-        let lead = SessionSlot::lead("TestOrg", PROJECT);
+        let lead = SessionSlot::orchestrator("TestOrg", PROJECT);
         let reached = crossings(&lead, &rows, &[], &[], &[], epoch(WINDOW + 1));
         assert!(
             reached.iter().all(|crossing| crossing.rung != ChaseRung::EstimateNudge
@@ -3959,16 +3964,16 @@ mod tests {
         let ws = fixture(dir.path());
         let key =
             ws.list_projects().into_iter().find(|v| v.name == PROJECT).expect("view").key.clone();
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: "w-1".to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", PROJECT, "w-1"),
+                slot: SessionSlot::thread("TestOrg", PROJECT, "w-1"),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: epoch(0),
-                spawned_by: SessionSlot::lead("TestOrg", PROJECT),
+                spawned_by: SessionSlot::orchestrator("TestOrg", PROJECT),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -3977,7 +3982,7 @@ mod tests {
             },
         );
         let mut row = task("t-1", TaskStatus::Pending);
-        row.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        row.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         row.updated_at = epoch(100);
         ws.seed_test_task(row);
         {
@@ -4000,7 +4005,7 @@ mod tests {
         sweep(&ws, &deliver, 100);
         let seen = deliver.seen.lock();
         assert!(
-            seen.iter().any(|(seat, text)| seat == &SessionSlot::worker("TestOrg", PROJECT, "w-1")
+            seen.iter().any(|(seat, text)| seat == &SessionSlot::thread("TestOrg", PROJECT, "w-1")
                 && text.contains("was waiting")),
             "the waiter's owner hears the release: {seen:?}",
         );
@@ -4058,7 +4063,7 @@ mod tests {
         ws.update_task(
             PROJECT,
             &TaskId::from("epic"),
-            By::Seat(SessionSlot::lead("TestOrg", PROJECT)),
+            By::Seat(SessionSlot::orchestrator("TestOrg", PROJECT)),
             |task| {
                 task.links.push(TaskLink {
                     kind: LinkKind::Path,
@@ -4096,7 +4101,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project(PROJECT, "/tmp/tp-chase");
-        let key = SessionSlot::lead("TestOrg", PROJECT);
+        let key = SessionSlot::orchestrator("TestOrg", PROJECT);
         ws.enable_test_dispatch_intercept();
         let deliver = PromptDeliver { workspace: Arc::clone(&ws) };
 
@@ -4135,7 +4140,7 @@ mod tests {
     fn a_restated_identical_wait_keeps_both_markers() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         running_over_estimate(&ws, "t-1", Some("w-1"));
         assert!(
             ws.park_overrun(
@@ -4238,7 +4243,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -4300,7 +4305,7 @@ mod tests {
         let _lead_rx = live_lead(&ws);
         let mut row = task("t-1", TaskStatus::Pending);
         row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
-        row.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        row.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         row.updated_at = epoch(30);
         ws.seed_test_task(row);
         append_transition(&ws, "t-1", TaskStatus::Pending, TaskStatus::InProgress, 10);
@@ -4308,7 +4313,7 @@ mod tests {
         assert_over_at(&ws, "t-1", WINDOW + 1);
         // The gate is the state, not the park's refusal: the sweep below
         // would also be silent if a nudge crossing were dropped at delivery.
-        let lead = SessionSlot::lead("TestOrg", PROJECT);
+        let lead = SessionSlot::orchestrator("TestOrg", PROJECT);
         let rows = ws.board_rows(PROJECT, epoch(WINDOW + 1), WINDOW);
         let reached = crossings(&lead, &rows, &[], &[], &[], epoch(WINDOW + 1));
         assert!(reached.is_empty(), "a pending row yields no crossing at all: {reached:?}");
@@ -4336,7 +4341,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -4386,7 +4391,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
@@ -4425,7 +4430,7 @@ mod tests {
         ws.seed_test_project(PROJECT, "/tmp/tp-chase");
         let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
         ws.install_db_for_test(db);
-        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _owner_rx = ws.install_testing_stub(&owner);
         running_over_estimate(&ws, "t-1", Some("w-1"));
         ws.sweep_clock.lock().extend([epoch(100), epoch(200)]);

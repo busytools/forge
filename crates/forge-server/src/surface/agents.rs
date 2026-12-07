@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::time::SystemTime;
 
-use forge_primitives::{SessionLifecycleState, SessionSlot, WorkerLiveness};
+use forge_primitives::{SessionLifecycleState, SessionSlot, ThreadLiveness};
 use forge_workspace::{ProjectKey, Workspace};
 
 use crate::surface::ViewSurface;
@@ -15,7 +15,7 @@ use crate::surface::ViewSurface;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct AgentRow {
     pub slot: SessionSlot,
-    /// The worker's own label, or `"lead"` for a project's own agent.
+    /// The worker's own label, or `"orchestrator"` for a project's own agent.
     pub label: String,
     pub lifecycle: SessionLifecycleState,
     /// Which heal attempt is next while the seat is `Restarting`; `None`
@@ -97,7 +97,7 @@ impl Agents {
         let mut spans = HashMap::new();
 
         for project in workspace.list_projects() {
-            let lead = SessionSlot::lead(&project.org, &project.name);
+            let lead = SessionSlot::orchestrator(&project.org, &project.name);
             // A project with no session behind it is the home's Start row
             // rather than an agent, so it contributes no rows at all - but a
             // row is still owed while a failure stands, and while a death no
@@ -113,9 +113,9 @@ impl Agents {
                 continue;
             }
             let start = rows.len();
-            rows.push(row_for(workspace, lead, "lead".to_owned(), None, None));
+            rows.push(row_for(workspace, lead, "orchestrator".to_owned(), None, None));
             for label in labels.get(&project.key).into_iter().flatten() {
-                let slot = SessionSlot::worker(&project.org, &project.name, label);
+                let slot = SessionSlot::thread(&project.org, &project.name, label);
                 let state = live
                     .get(&project.key)
                     .and_then(|states| states.iter().find(|s| &s.label == label));
@@ -153,14 +153,14 @@ fn row_for(
     workspace: &Workspace,
     slot: SessionSlot,
     label: String,
-    status: Option<WorkerLiveness>,
+    status: Option<ThreadLiveness>,
     reason: Option<String>,
 ) -> AgentRow {
     let lifecycle = match status {
-        Some(WorkerLiveness::Spawning) => SessionLifecycleState::Spawning,
-        Some(WorkerLiveness::Failed) => SessionLifecycleState::Failed,
-        Some(WorkerLiveness::Restarting) => SessionLifecycleState::Restarting,
-        Some(WorkerLiveness::Running) | None => workspace.session_activity(&slot),
+        Some(ThreadLiveness::Spawning) => SessionLifecycleState::Spawning,
+        Some(ThreadLiveness::Failed) => SessionLifecycleState::Failed,
+        Some(ThreadLiveness::Restarting) => SessionLifecycleState::Restarting,
+        Some(ThreadLiveness::Running) | None => workspace.session_activity(&slot),
     };
     let heal = workspace.heal_progress(&slot);
     // One ledger walk for the row's two needs-you facts.
@@ -232,7 +232,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::SystemTime;
 
-    use forge_primitives::{SessionLifecycleState, SessionSlot, WorkerLiveness};
+    use forge_primitives::{SessionLifecycleState, SessionSlot, ThreadLiveness};
 
     use crate::surface::ViewSurface;
     use crate::surface::agents::{PendingKind, short_path};
@@ -265,7 +265,7 @@ mod tests {
     /// workers in the persisted-label order. Catches a collect that heads
     /// the list with the workers, that reads labels from the live registry
     /// rather than the persisted rows, or that drops the lead row because
-    /// no `WorkerEntry` describes it.
+    /// no `ThreadEntry` describes it.
     #[test]
     fn agents_rows_a_projects_lead_first_then_its_workers() {
         let (workspace, _dir) = crate::surface::testing::workspace();
@@ -273,19 +273,19 @@ mod tests {
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
 
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.register_domain_session(lead.clone(), None);
         workspace.seed_test_worker_row(&project, "probe-a");
-        workspace.register_domain_session(SessionSlot::worker("TestOrg", "forge", "probe-a"), None);
+        workspace.register_domain_session(SessionSlot::thread("TestOrg", "forge", "probe-a"), None);
 
         let agents = surface.agents();
         let rows = agents.for_project(&project);
 
         assert_eq!(rows.len(), 2, "the lead and the one worker label the registry holds");
         assert_eq!(rows[0].slot, lead, "the lead's row comes first");
-        assert_eq!(rows[0].label, "lead", "the lead's row is labelled for what it is");
+        assert_eq!(rows[0].label, "orchestrator", "the lead's row is labelled for what it is");
         assert_eq!(rows[1].label, "probe-a", "then each worker under its own label");
-        assert_eq!(rows[1].slot, SessionSlot::worker("TestOrg", "forge", "probe-a"));
+        assert_eq!(rows[1].slot, SessionSlot::thread("TestOrg", "forge", "probe-a"));
         assert_eq!(agents.all().len(), 2, "all() carries every row for_project answers");
     }
 
@@ -309,9 +309,9 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("engine-proj").expect("seeded project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "engine-proj");
-        let cli = SessionSlot::worker("TestOrg", "engine-proj", "cli-hand");
-        let unlaunched = SessionSlot::worker("TestOrg", "engine-proj", "never-ran");
+        let lead = SessionSlot::orchestrator("TestOrg", "engine-proj");
+        let cli = SessionSlot::thread("TestOrg", "engine-proj", "cli-hand");
+        let unlaunched = SessionSlot::thread("TestOrg", "engine-proj", "never-ran");
 
         workspace.register_domain_session(lead.clone(), None).lock().configured_engine = None;
         workspace.seed_test_worker_row(&project, "cli-hand");
@@ -377,14 +377,14 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        workspace.register_domain_session(SessionSlot::lead("TestOrg", "forge"), None);
+        workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
 
-        let spawning = SessionSlot::worker("TestOrg", "forge", "probe-spawn");
-        let failed = SessionSlot::worker("TestOrg", "forge", "probe-failed");
+        let spawning = SessionSlot::thread("TestOrg", "forge", "probe-spawn");
+        let failed = SessionSlot::thread("TestOrg", "forge", "probe-failed");
         workspace.seed_test_worker_row(&project, "probe-spawn");
         workspace.seed_test_worker_row(&project, "probe-failed");
-        workspace.insert_live_worker(&project, worker_row("probe-spawn", WorkerLiveness::Spawning));
-        workspace.insert_live_worker(&project, worker_row("probe-failed", WorkerLiveness::Failed));
+        workspace.insert_live_thread(&project, worker_row("probe-spawn", ThreadLiveness::Spawning));
+        workspace.insert_live_thread(&project, worker_row("probe-failed", ThreadLiveness::Failed));
 
         let agents = surface.agents();
         let rows = agents.for_project(&project);
@@ -418,12 +418,12 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.register_domain_session(lead.clone(), None);
-        let worker = SessionSlot::worker("TestOrg", "forge", "probe-heal");
+        let worker = SessionSlot::thread("TestOrg", "forge", "probe-heal");
         workspace.seed_test_worker_row(&project, "probe-heal");
         workspace
-            .insert_live_worker(&project, worker_row("probe-heal", WorkerLiveness::Restarting));
+            .insert_live_thread(&project, worker_row("probe-heal", ThreadLiveness::Restarting));
         let next_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
         workspace.set_heal_progress(&worker, 1, next_at);
         workspace.set_heal_progress(&lead, 2, next_at);
@@ -456,7 +456,7 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        workspace.register_domain_session(SessionSlot::lead("TestOrg", "forge"), None);
+        workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
         workspace.seed_test_worker_row(&project, "probe-gone");
 
         let agents = surface.agents();
@@ -482,10 +482,10 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        workspace.register_domain_session(SessionSlot::lead("TestOrg", "forge"), None);
+        workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
 
-        let asked = SessionSlot::worker("TestOrg", "forge", "probe-asked");
-        let quiet = SessionSlot::worker("TestOrg", "forge", "probe-quiet");
+        let asked = SessionSlot::thread("TestOrg", "forge", "probe-asked");
+        let quiet = SessionSlot::thread("TestOrg", "forge", "probe-quiet");
         workspace.seed_test_worker_row(&project, "probe-asked");
         workspace.seed_test_worker_row(&project, "probe-quiet");
         workspace.seed_test_pending_interaction(&asked, PendingKind::Question);
@@ -528,14 +528,14 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        workspace.register_domain_session(SessionSlot::lead("TestOrg", "forge"), None);
+        workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
         workspace.seed_test_worker_row(&project, "probe-dead");
         workspace.seed_test_worker_row(&project, "probe-live");
 
-        let mut dead = worker_row("probe-dead", WorkerLiveness::Failed);
+        let mut dead = worker_row("probe-dead", ThreadLiveness::Failed);
         dead.diagnostic = Some("OAuth token expired; run /login to retry".to_owned());
-        workspace.insert_live_worker(&project, dead);
-        workspace.insert_live_worker(&project, worker_row("probe-live", WorkerLiveness::Running));
+        workspace.insert_live_thread(&project, dead);
+        workspace.insert_live_thread(&project, worker_row("probe-live", ThreadLiveness::Running));
 
         let agents = surface.agents();
         let rows = agents.for_project(&project);
@@ -550,7 +550,7 @@ mod tests {
         );
         assert_eq!(reason_of("probe-live"), None, "a live worker has no failure to explain");
         assert_eq!(
-            reason_of("lead"),
+            reason_of("orchestrator"),
             None,
             "a lead that has not failed carries none, the same as a live worker",
         );
@@ -565,10 +565,10 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        workspace.register_domain_session(SessionSlot::lead("TestOrg", "forge"), None);
+        workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
 
-        let failed = SessionSlot::worker("TestOrg", "forge", "probe-failed-turn");
-        let quiet = SessionSlot::worker("TestOrg", "forge", "probe-quiet-turn");
+        let failed = SessionSlot::thread("TestOrg", "forge", "probe-failed-turn");
+        let quiet = SessionSlot::thread("TestOrg", "forge", "probe-quiet-turn");
         workspace.seed_test_worker_row(&project, "probe-failed-turn");
         workspace.seed_test_worker_row(&project, "probe-quiet-turn");
         workspace.register_domain_session(failed.clone(), None);
@@ -596,7 +596,7 @@ mod tests {
             surface.roster().project_named("forge").expect("configured project").key.clone();
         // A project with no session behind it contributes no rows at all,
         // so the lead has to be up for the workers' rows to be drawn.
-        workspace.register_domain_session(SessionSlot::lead("TestOrg", "forge"), None);
+        workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
         // The worker's own tree, with the worktree a spawn would have
         // forked there - the row's `where` names the tree, and the row is
         // only offered when that tree's worktree is there.
@@ -605,14 +605,14 @@ mod tests {
         std::fs::create_dir_all(root.join(".claude").join("worktrees").join("probe-moved"))
             .expect("worker worktree");
         let entry = |label: &str, slot: &SessionSlot, cwd: Option<std::path::PathBuf>| {
-            forge_workspace::WorkerEntry {
+            forge_workspace::ThreadEntry {
                 label: label.to_owned(),
                 charter: "c".to_owned(),
                 slot: slot.clone(),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: true,
                 cwd,
@@ -620,11 +620,11 @@ mod tests {
                 kick: None,
             }
         };
-        let moved = SessionSlot::worker("TestOrg", "forge", "probe-moved");
-        workspace.insert_live_worker(&project, entry("probe-moved", &moved, Some(root.clone())));
+        let moved = SessionSlot::thread("TestOrg", "forge", "probe-moved");
+        workspace.insert_live_thread(&project, entry("probe-moved", &moved, Some(root.clone())));
         workspace.seed_test_worker_row_at(&project, "probe-moved", &root.to_string_lossy(), true);
-        let at_home = SessionSlot::worker("TestOrg", "forge", "probe-at-home");
-        workspace.insert_live_worker(&project, entry("probe-at-home", &at_home, None));
+        let at_home = SessionSlot::thread("TestOrg", "forge", "probe-at-home");
+        workspace.insert_live_thread(&project, entry("probe-at-home", &at_home, None));
         workspace.seed_test_worker_row(&project, "probe-at-home");
 
         let agents = surface.agents();
@@ -671,7 +671,7 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace
             .record_spawn_failure_for_test(&lead, "the claude subprocess closed its output stream");
 
@@ -706,7 +706,7 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.register_domain_session(lead.clone(), None);
         workspace.record_death_for_test(
             &lead,
@@ -746,7 +746,7 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace
             .record_spawn_failure_for_test(&lead, "the claude subprocess closed its output stream");
         workspace.record_death_for_test(
@@ -782,7 +782,7 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         // No domain session (the release took it) and no failure (the
         // recovering connect cleared it): the death alone.
         workspace.record_death_for_test(
@@ -819,7 +819,7 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.register_domain_session(lead.clone(), None);
         workspace.record_spawn_failure_for_test(&lead, "the subprocess exited");
 
@@ -845,7 +845,7 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.record_spawn_failure_for_test(&lead, "the account was rate limited");
 
         let agents = surface.agents();
@@ -881,10 +881,10 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let slot = SessionSlot::worker("TestOrg", "forge", "reviewer");
+        let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         // A project with no lead behind it contributes no rows at all, so the
         // project keeps a lead here for its worker row to be on the roster.
-        workspace.register_domain_session(SessionSlot::lead("TestOrg", "forge"), None);
+        workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
         workspace.seed_test_worker_row(&project, "reviewer");
         workspace.record_spawn_failure_for_test(&slot, "the account was rate limited");
 
@@ -901,7 +901,7 @@ mod tests {
         );
 
         workspace
-            .dispatch(forge_workspace::Command::CloseWorker {
+            .dispatch(forge_workspace::Command::CloseThread {
                 project_key: project.clone(),
                 label: "reviewer".to_owned(),
             })
@@ -930,20 +930,20 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let slot = SessionSlot::worker("TestOrg", "forge", "reviewer");
+        let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         // The project needs a lead behind it for its worker rows to be drawn.
-        workspace.register_domain_session(SessionSlot::lead("TestOrg", "forge"), None);
+        workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
         workspace.seed_test_worker_row(&project, "reviewer");
-        workspace.insert_live_worker(&project, worker_row("reviewer", WorkerLiveness::Failed));
+        workspace.insert_live_thread(&project, worker_row("reviewer", ThreadLiveness::Failed));
 
         workspace
-            .dispatch(forge_workspace::Command::CloseWorker {
+            .dispatch(forge_workspace::Command::CloseThread {
                 project_key: project.clone(),
                 label: "reviewer".to_owned(),
             })
             .expect("a close on a failed worker is dispatched");
 
-        assert!(workspace.list_live_workers(&project).is_empty(), "the tombstone entry goes");
+        assert!(workspace.list_live_threads(&project).is_empty(), "the tombstone entry goes");
         let agents = surface.agents();
         let row = agents
             .for_project(&project)
@@ -967,10 +967,10 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let slot = SessionSlot::worker("TestOrg", "forge", "reviewer");
-        workspace.register_domain_session(SessionSlot::lead("TestOrg", "forge"), None);
+        let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
+        workspace.register_domain_session(SessionSlot::orchestrator("TestOrg", "forge"), None);
         workspace.seed_test_worker_row(&project, "reviewer");
-        workspace.insert_live_worker(&project, worker_row("reviewer", WorkerLiveness::Failed));
+        workspace.insert_live_thread(&project, worker_row("reviewer", ThreadLiveness::Failed));
         workspace.record_spawn_failure_for_test(&slot, "the subprocess exited");
         workspace.record_death_for_test(
             &slot,
@@ -988,7 +988,7 @@ mod tests {
         assert_eq!(row.lifecycle, SessionLifecycleState::Failed, "beside the failed lifecycle");
 
         workspace
-            .dispatch(forge_workspace::Command::CloseWorker {
+            .dispatch(forge_workspace::Command::CloseThread {
                 project_key: project.clone(),
                 label: "reviewer".to_owned(),
             })
@@ -1022,7 +1022,7 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.record_spawn_failure_for_test(&lead, "the subprocess exited");
         workspace.record_death_for_test(
             &lead,
@@ -1056,8 +1056,8 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        let worker = SessionSlot::worker("TestOrg", "forge", "reviewer");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
+        let worker = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.register_domain_session(lead.clone(), None);
         workspace.seed_test_worker_row(&project, "reviewer");
         workspace.record_spawn_failure_for_test(&worker, "the account was rate limited");
@@ -1094,8 +1094,8 @@ mod tests {
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project =
             surface.roster().project_named("forge").expect("configured project").key.clone();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        let worker = SessionSlot::worker("TestOrg", "forge", "reviewer");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
+        let worker = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.register_domain_session(lead.clone(), None);
         workspace.seed_test_worker_row(&project, "reviewer");
         workspace.record_spawn_failure_for_test(&worker, "the subprocess exited");
@@ -1137,15 +1137,15 @@ mod tests {
         );
     }
 
-    fn worker_row(label: &str, status: WorkerLiveness) -> forge_workspace::WorkerEntry {
-        forge_workspace::WorkerEntry {
+    fn worker_row(label: &str, status: ThreadLiveness) -> forge_workspace::ThreadEntry {
+        forge_workspace::ThreadEntry {
             label: label.to_owned(),
             charter: format!("charter for {label}"),
-            slot: SessionSlot::worker("TestOrg", "forge", label),
+            slot: SessionSlot::thread("TestOrg", "forge", label),
             session_id: None,
             status,
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", "forge"),
+            spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,

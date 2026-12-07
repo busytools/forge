@@ -743,7 +743,7 @@ mod tests {
     #[tokio::test]
     async fn the_dock_answer_reaches_the_registry_through_dispatch() {
         let (ws, _dir, _rx) = workspace_with_one_slack_workspace("acme");
-        let caller = SessionSlot::worker("TestOrg", "forge", "caller");
+        let caller = SessionSlot::thread("TestOrg", "forge", "caller");
         let (id, decision) = ws.slack.register_slack_draft(&caller, draft("acme", "C1"));
 
         ws.dispatch(crate::protocol::Command::RespondSlackPost {
@@ -766,7 +766,7 @@ mod tests {
     #[tokio::test]
     async fn a_stale_dock_answer_is_refused_with_the_reason() {
         let (ws, _dir, _rx) = workspace_with_one_slack_workspace("acme");
-        let caller = SessionSlot::worker("TestOrg", "forge", "caller");
+        let caller = SessionSlot::thread("TestOrg", "forge", "caller");
         let (id, _decision) = ws.slack.register_slack_draft(&caller, draft("acme", "C1"));
         assert!(ws.slack.resolve_slack_draft(id, &caller, answered(true)), "the draft was waiting");
 
@@ -788,8 +788,8 @@ mod tests {
     #[tokio::test]
     async fn another_session_answering_through_dispatch_is_refused() {
         let (ws, _dir, _rx) = workspace_with_one_slack_workspace("acme");
-        let asker = SessionSlot::worker("TestOrg", "forge", "worker");
-        let other = SessionSlot::lead("TestOrg", "forge");
+        let asker = SessionSlot::thread("TestOrg", "forge", "worker");
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
         let (id, _decision) = ws.slack.register_slack_draft(&asker, draft("acme", "C1"));
 
         let refused = ws.dispatch(crate::protocol::Command::RespondSlackPost {
@@ -814,7 +814,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_send_back_note_never_resolves_the_draft() {
         let (ws, _dir, _rx) = workspace_with_one_slack_workspace("acme");
-        let caller = SessionSlot::worker("TestOrg", "forge", "caller");
+        let caller = SessionSlot::thread("TestOrg", "forge", "caller");
         let (id, _decision) = ws.slack.register_slack_draft(&caller, draft("acme", "C1"));
 
         let refused = ws.dispatch(crate::protocol::Command::RespondSlackPost {
@@ -844,7 +844,7 @@ mod tests {
         let updates = UpdateFanout::default();
         let seq: Arc<Mutex<HashMap<SessionSlot, u64>>> = Arc::new(Mutex::new(HashMap::new()));
         let ports = SlackPorts::new(Arc::new(Mutex::new(None)), updates.clone(), seq);
-        let key = SessionSlot::lead("TestOrg", "forge");
+        let key = SessionSlot::orchestrator("TestOrg", "forge");
         let draft = draft("acme", "C1");
 
         let mut observer = updates.subscribe(SubscriberRole::Observing);
@@ -1249,7 +1249,7 @@ mod tests {
     fn every_slack_write_announces_the_projects_subscriptions() {
         let (ws, _dir, mut rx) = workspace_with_one_slack_workspace("acme");
         ws.seed_test_project("forge", "/tmp/tp-slack");
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
 
         ws.slack.add_slack_subscription(sub_for("forge", None), true);
         let (key, gotify, slack) = next_connectors_changed(&mut rx);
@@ -1338,7 +1338,7 @@ mod tests {
     fn a_name_heal_announces_the_projects_subscriptions() {
         let (ws, _dir, mut rx) = workspace_with_one_slack_workspace("acme");
         ws.seed_test_project("forge", "/tmp/tp-slack-heal");
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
 
         let id = ws
             .slack
@@ -1384,7 +1384,7 @@ mod tests {
         let (ws, _dir, mut rx) = workspace_with_one_slack_workspace("acme");
         ws.seed_test_project("forge", "/tmp/tp-slack-teardown");
         let view_key = ws.project_key_for_name("forge").expect("seeded project");
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
 
         ws.slack.add_slack_subscription(sub_for("forge", None), true);
         ws.slack.add_slack_subscription(sub_for("forge", Some("reviewer")), true);
@@ -1562,7 +1562,7 @@ stale_after_hours = {hours}
         let (ws, _dir, mut rx) = workspace_with_one_slack_workspace("acme");
         ws.seed_test_project("glead", "/tmp/slack-delivery-seam");
         ws.record_connected_session("/tmp/slack-delivery-seam", "lead-uuid", None);
-        let lead_key = SessionSlot::lead("TestOrg", "glead");
+        let lead_key = SessionSlot::orchestrator("TestOrg", "glead");
         let (handle, _agent_rx) = Workspace::testing_stub_handle();
         ws.pool.lock().insert(
             lead_key.clone(),
@@ -1729,7 +1729,7 @@ stale_after_hours = {hours}
         // A running lead is where the block lands. The dispatch is
         // intercepted so the test never spawns a child.
         ws.record_connected_session(LIVE_PROJECT_PATH, "live-lead", None);
-        let lead_key = SessionSlot::lead("TestOrg", "live");
+        let lead_key = SessionSlot::orchestrator("TestOrg", "live");
         let (handle, _agent_rx) = Workspace::testing_stub_handle();
         ws.pool.lock().insert(
             lead_key.clone(),

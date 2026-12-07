@@ -2,7 +2,7 @@
 //! `mcp__forge__agents__list`.
 //!
 //! Registers the in-process agents MCP server (backed by
-//! `MockWorkerFacade` + `MockWorkspaceFacade`) on a single `claude`
+//! `MockThreadFacade` + `MockWorkspaceFacade`) on a single `claude`
 //! subprocess and asks the model to spawn a worker labelled "reviewer"
 //! then list agents. The captured trace covers the wire shape we care
 //! about:
@@ -33,9 +33,9 @@ use std::time::SystemTime;
 use forge_sdk::{OptionsBuilder, PermissionMode};
 use forge_test_harness::sdk_wire::run_live_scenario;
 use forge_workspace::SessionSlot;
-use forge_workspace::protocol::WorkerSpawnReply;
+use forge_workspace::protocol::ThreadSpawnReply;
 use forge_workspace::{
-    CallerProject, MockWorkerFacade, MockWorkspaceFacade, WorkerFacade, build_agents_server,
+    CallerProject, MockThreadFacade, MockWorkspaceFacade, ThreadFacade, build_agents_server,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -44,13 +44,15 @@ async fn worker_spawn_scenario() {
     let caller = SessionSlot::from_str_for_test("lead-test-session");
     let project_key = forge_workspace::ProjectKey::new("forge");
 
-    let mock = MockWorkerFacade::new();
-    mock.callers.lock().insert(caller.clone(), CallerProject { project_key, is_lead: true });
+    let mock = MockThreadFacade::new();
+    mock.callers
+        .lock()
+        .insert(caller.clone(), CallerProject { project_key, is_orchestrator: true });
     // Preloaded spawn reply: the mock returns this synthetic
     // {session_id, tag} as if a real worker had been spawned.
-    *mock.spawn_reply.lock() = Some(Ok(WorkerSpawnReply {
+    *mock.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
         session_id: "worker-session-uuid-stub".into(),
-        tag: forge_primitives::worker_tag("reviewer"),
+        tag: forge_primitives::thread_tag("reviewer"),
         mcp_families: None,
         rate_limited_account: None,
         durability_warning: None,
@@ -59,16 +61,16 @@ async fn worker_spawn_scenario() {
     }));
     // Pre-seed the worker pool so a follow-up agents__list call
     // returns the spawned worker without needing the spawn-side
-    // dispatch path to mutate state (the mock's spawn_worker captures
+    // dispatch path to mutate state (the mock's spawn_thread captures
     // the call but does not update its own `workers` map).
     mock.workers.lock().insert(
         "forge".to_string(),
-        vec![forge_primitives::WorkerStatus {
+        vec![forge_primitives::ThreadStatus {
             label: "reviewer".into(),
             charter: "You are a terse reviewer. Reply with one word answers.".into(),
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             session_id: "worker-session-uuid-stub".into(),
-            slot: SessionSlot::worker("TestOrg", "forge", "reviewer"),
+            slot: SessionSlot::thread("TestOrg", "forge", "reviewer"),
             spawned_at: SystemTime::now(),
             spawned_by: SessionSlot::from_str_for_test("lead-test-session"),
             diagnostic: None,
@@ -77,7 +79,7 @@ async fn worker_spawn_scenario() {
             activity: Some(forge_primitives::SessionLifecycleState::Idle),
         }],
     );
-    let facade: Arc<dyn WorkerFacade> = Arc::new(mock);
+    let facade: Arc<dyn ThreadFacade> = Arc::new(mock);
 
     // `agents__list` reads the configured projects off the peers facade,
     // so seed the one the caller's workers live in.

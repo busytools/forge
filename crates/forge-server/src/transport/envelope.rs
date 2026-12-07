@@ -251,7 +251,7 @@ fn seat_liveness(update: &SessionUpdate) -> bool {
             | SessionUpdate::SessionReplaced { .. }
             | SessionUpdate::Releasing { .. }
             | SessionUpdate::ConnectionFailed { .. }
-            | SessionUpdate::WorkerStatusChanged { .. }
+            | SessionUpdate::ThreadStatusChanged { .. }
     )
 }
 
@@ -1042,7 +1042,7 @@ mod tests {
     #[test]
     fn a_browser_view_and_its_input_round_trip() {
         let attached = ClientMessage::BrowserView {
-            seat: SessionSlot::lead("TestOrg", "proj"),
+            seat: SessionSlot::orchestrator("TestOrg", "proj"),
             tab: Some(3),
             reply_to: Some(41),
         };
@@ -1053,12 +1053,12 @@ mod tests {
         else {
             panic!("{json} decoded into another message")
         };
-        assert_eq!(seat, SessionSlot::lead("TestOrg", "proj"), "the seat crosses");
+        assert_eq!(seat, SessionSlot::orchestrator("TestOrg", "proj"), "the seat crosses");
         assert_eq!(tab, Some(3), "and the tab it named");
         assert_eq!(reply_to, Some(41), "and the answer the asker waits on");
 
         let paged = ClientMessage::BrowserViewPage {
-            seat: SessionSlot::lead("TestOrg", "proj"),
+            seat: SessionSlot::orchestrator("TestOrg", "proj"),
             target: "page-3".to_owned(),
             reply_to: Some(42),
         };
@@ -1069,7 +1069,7 @@ mod tests {
         else {
             panic!("{json} decoded into another message")
         };
-        assert_eq!(seat, SessionSlot::lead("TestOrg", "proj"), "the seat crosses");
+        assert_eq!(seat, SessionSlot::orchestrator("TestOrg", "proj"), "the seat crosses");
         assert_eq!(target, "page-3", "and the page the hand-off named");
         assert_eq!(reply_to, Some(42), "and the answer the asker waits on");
 
@@ -1135,7 +1135,7 @@ mod tests {
     #[test]
     fn a_browser_tabs_list_carries_its_rows_and_the_profile_state() {
         let asked = ClientMessage::BrowserTabs {
-            seat: SessionSlot::lead("TestOrg", "proj"),
+            seat: SessionSlot::orchestrator("TestOrg", "proj"),
             reply_to: Some(7),
         };
         let json = serde_json::to_string(&asked).expect("encode");
@@ -1151,7 +1151,7 @@ mod tests {
                 number: 2,
                 title: "portal".to_owned(),
                 url: "https://x/".to_owned(),
-                owner: SessionSlot::worker("TestOrg", "proj", "w"),
+                owner: SessionSlot::thread("TestOrg", "proj", "w"),
                 opener: None,
                 state: forge_primitives::browser::BrowserTabState::InUse,
                 dialog: Some(forge_primitives::browser::BrowserTabDialog {
@@ -1175,7 +1175,7 @@ mod tests {
         assert!(up && !connected, "the host and the driver are two facts");
         assert_eq!(closing_at_ms, Some(1_760_000_000_000));
         assert_eq!(rows.len(), 1, "and the rows the strip draws");
-        assert_eq!(rows[0].owner, SessionSlot::worker("TestOrg", "proj", "w"));
+        assert_eq!(rows[0].owner, SessionSlot::thread("TestOrg", "proj", "w"));
     }
 
     /// A subscribe that says nothing about answering reads as one that cannot
@@ -1197,7 +1197,7 @@ mod tests {
     /// the page needs no separate map (#3001).
     #[test]
     fn a_page_row_carries_its_cron_block() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let page = ServerMessage::Page {
             conversation: seat,
             turns: vec![crate::transport::wire::TurnWire {
@@ -1228,7 +1228,7 @@ mod tests {
     /// each answer to its own viewer rather than to whichever asked last.
     #[test]
     fn a_document_read_request_and_its_answer_round_trip_through_json() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let asked = ClientMessage::DocumentRead {
             session: seat.clone(),
             path: "docs/readme.md".to_owned(),
@@ -1454,7 +1454,7 @@ mod tests {
     #[test]
     fn the_pools_announcement_reaches_home_and_no_seat() {
         let update = accounts_changed();
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         assert!(update.slot().is_none(), "the pool addresses no seat, which is what routes it");
         assert!(Subject::Home.covers(&update), "home is the only subscription that could carry it");
@@ -1473,7 +1473,7 @@ mod tests {
     /// `Home(does not)` are asserted together.
     #[test]
     fn the_output_read_reaches_its_seat_and_not_the_home() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let update = SessionUpdate::CallOutput {
             key: seat.clone(),
             call_id: "tu-1".to_owned(),
@@ -1562,7 +1562,7 @@ mod tests {
             );
         }
 
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let session_news = SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None };
         assert!(
             !Subject::Extensions.covers(&session_news),
@@ -1581,7 +1581,7 @@ mod tests {
     /// for, with no session page open to forward it.
     #[test]
     fn the_slack_draft_pair_reaches_home_and_its_seat() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         for update in [
             SessionUpdate::SlackPostPending {
                 key: seat.clone(),
@@ -1623,7 +1623,7 @@ mod tests {
     /// the home silent and the ask undrawn.
     #[test]
     fn a_document_hand_off_reaches_home_and_its_seat() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         for update in [
             SessionUpdate::DocumentHandOffPending {
                 key: seat.clone(),
@@ -1660,7 +1660,7 @@ mod tests {
     #[test]
     fn the_section_pushes_reach_the_board_and_tasks_also_home() {
         let tasks = SessionUpdate::TasksChanged {
-            key: SessionSlot::lead("TestOrg", "proj"),
+            key: SessionSlot::orchestrator("TestOrg", "proj"),
             tasks: Vec::new(),
         };
         assert!(
@@ -1675,11 +1675,11 @@ mod tests {
 
         for update in [
             SessionUpdate::CronSchedulesChanged {
-                key: SessionSlot::lead("TestOrg", "proj"),
+                key: SessionSlot::orchestrator("TestOrg", "proj"),
                 crons: Vec::new(),
             },
             SessionUpdate::ConnectorSubscriptionsChanged {
-                key: SessionSlot::lead("TestOrg", "proj"),
+                key: SessionSlot::orchestrator("TestOrg", "proj"),
                 gotify: Vec::new(),
                 slack: Vec::new(),
             },
@@ -1703,7 +1703,7 @@ mod tests {
     /// and a turn frame does not (#2517).
     #[test]
     fn the_seat_liveness_frames_reach_the_board_and_a_turn_frame_does_not() {
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let model = || forge_primitives::CurrentModel {
             resolved_id: "claude".to_owned(),
             display_name_short: "claude".to_owned(),
@@ -1721,7 +1721,7 @@ mod tests {
                 key: seat.clone(),
                 project_name: "proj".to_owned(),
                 cwd: "/tmp".to_owned(),
-                display_name: "lead".to_owned(),
+                display_name: "orchestrator".to_owned(),
             },
             SessionUpdate::Connected {
                 key: seat.clone(),
@@ -1751,13 +1751,13 @@ mod tests {
                 message: "gone".to_owned(),
                 fatal: false,
             },
-            SessionUpdate::WorkerStatusChanged {
+            SessionUpdate::ThreadStatusChanged {
                 project_key: forge_workspace::ProjectKey::new("TestOrg-proj"),
-                action: forge_workspace::protocol::WorkerStatusAction::Removed,
-                status: forge_primitives::WorkerStatus {
+                action: forge_workspace::protocol::ThreadStatusAction::Removed,
+                status: forge_primitives::ThreadStatus {
                     label: "w1".to_owned(),
                     charter: "a worker".to_owned(),
-                    status: forge_primitives::WorkerLiveness::Running,
+                    status: forge_primitives::ThreadLiveness::Running,
                     session_id: "s".to_owned(),
                     slot: seat.clone(),
                     spawned_at: std::time::SystemTime::UNIX_EPOCH,
@@ -1818,7 +1818,7 @@ mod tests {
             "kind": "command",
             "command": {
                 "respond_browser_hand_off": {
-                    "key": { "org": "TestOrg", "project": "proj", "label": "lead" },
+                    "key": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
                     "id": "0192e1c0-0000-7000-8000-0000000000aa",
                     "answer": { "ending": { "type": "feedback" }, "source": "feedback" },
                 },
@@ -1858,7 +1858,7 @@ mod tests {
     /// ride the seat, where the client's reducer keeps no arm and drops it.
     #[test]
     fn a_take_belongs_to_the_dictate_subject_and_no_seat() {
-        let seat = SessionSlot::for_label("TestOrg", "proj", Some("lead"));
+        let seat = SessionSlot::for_label("TestOrg", "proj", Some("orchestrator"));
         let updates = [
             SessionUpdate::DictateStarted {
                 key: seat.clone(),
@@ -1910,7 +1910,7 @@ mod tests {
     /// holding one back.
     #[test]
     fn a_seal_is_exactly_the_three_record_replacers() {
-        let seat = SessionSlot::for_label("TestOrg", "proj", Some("lead"));
+        let seat = SessionSlot::for_label("TestOrg", "proj", Some("orchestrator"));
         let model = forge_primitives::runtime::CurrentModel {
             requested_id: None,
             resolved_id: "claude-opus-5".to_owned(),
@@ -1928,7 +1928,7 @@ mod tests {
                 key: seat.clone(),
                 project_name: "proj".to_owned(),
                 cwd: "/tmp".to_owned(),
-                display_name: "lead".to_owned(),
+                display_name: "orchestrator".to_owned(),
             },
             SessionUpdate::Connected {
                 key: seat.clone(),

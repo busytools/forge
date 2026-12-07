@@ -194,7 +194,7 @@ mod tests {
             model: None,
             env: std::collections::HashMap::new(),
             env_file: None,
-            max_workers: None,
+            max_threads: None,
             permission_mode: forge_primitives::permission::PermissionMode::Auto,
             document_roots: roots,
             handoff: None,
@@ -208,7 +208,7 @@ mod tests {
             config,
         )
         .expect("the stub builds");
-        (ws, SessionSlot::lead("TestOrg", "myproj"))
+        (ws, SessionSlot::orchestrator("TestOrg", "myproj"))
     }
 
     /// **A waiter that goes away releases its park.** The document guard

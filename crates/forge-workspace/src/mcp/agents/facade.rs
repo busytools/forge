@@ -5,10 +5,12 @@
 use std::sync::Arc;
 
 use crate::SessionSlot;
-use crate::mcp::agents::target::{AgentTarget, LEAD_LABEL};
+use crate::mcp::agents::target::{AgentTarget, ORCHESTRATOR_LABEL};
 use crate::mcp::peers::facade::{DeliverError, WorkspaceFacade};
 use crate::mcp::peers::types::WrappedPrompt;
-use crate::mcp::workers::facade::{WorkerDeliverError, WorkerFacade, WorkerLeadDeliverError};
+use crate::mcp::threads::facade::{
+    ThreadDeliverError, ThreadFacade, ThreadOrchestratorDeliverError,
+};
 
 /// The two engines, both held: a target inside the caller's project is
 /// served by the workers engine and one outside it by the peers
@@ -16,11 +18,11 @@ use crate::mcp::workers::facade::{WorkerDeliverError, WorkerFacade, WorkerLeadDe
 /// third implementation.
 pub struct AgentDispatcher {
     peers: Arc<dyn WorkspaceFacade>,
-    workers: Arc<dyn WorkerFacade>,
+    workers: Arc<dyn ThreadFacade>,
 }
 
 impl AgentDispatcher {
-    pub fn new(peers: Arc<dyn WorkspaceFacade>, workers: Arc<dyn WorkerFacade>) -> Self {
+    pub fn new(peers: Arc<dyn WorkspaceFacade>, workers: Arc<dyn ThreadFacade>) -> Self {
         Self { peers, workers }
     }
 
@@ -32,7 +34,7 @@ impl AgentDispatcher {
 
     /// The in-project engine, for the caller's own workers and every
     /// worker lifecycle verb.
-    pub fn workers(&self) -> &Arc<dyn WorkerFacade> {
+    pub fn workers(&self) -> &Arc<dyn ThreadFacade> {
         &self.workers
     }
 
@@ -55,7 +57,7 @@ impl AgentDispatcher {
         if own_project {
             return self.deliver_within_own_project(caller, target, wrapped).await;
         }
-        if target.label() == LEAD_LABEL {
+        if target.label() == ORCHESTRATOR_LABEL {
             return match self.peers.deliver_peer_prompt(caller, target.project(), wrapped) {
                 Ok(()) => Ok(()),
                 Err(DeliverError::UnknownTarget { .. }) => Err(format!(
@@ -72,7 +74,7 @@ impl AgentDispatcher {
         }
         match self
             .workers
-            .deliver_worker_prompt_to_project(
+            .deliver_thread_prompt_to_project(
                 caller,
                 target.org(),
                 target.project(),
@@ -92,34 +94,34 @@ impl AgentDispatcher {
         target: &AgentTarget,
         wrapped: WrappedPrompt,
     ) -> Result<(), String> {
-        if target.label() == LEAD_LABEL {
-            return match self.workers.deliver_prompt_to_lead(caller, wrapped).await {
+        if target.label() == ORCHESTRATOR_LABEL {
+            return match self.workers.deliver_prompt_to_orchestrator(caller, wrapped).await {
                 Ok(_) => Ok(()),
                 Err(err) => Err(lead_deliver_message(&err)),
             };
         }
-        match self.workers.deliver_worker_prompt(caller, target.label(), wrapped).await {
+        match self.workers.deliver_thread_prompt(caller, target.label(), wrapped).await {
             Ok(_) => Ok(()),
             Err(err) => Err(worker_deliver_message(target, &err)),
         }
     }
 }
 
-fn worker_deliver_message(target: &AgentTarget, err: &WorkerDeliverError) -> String {
+fn worker_deliver_message(target: &AgentTarget, err: &ThreadDeliverError) -> String {
     match err {
-        WorkerDeliverError::UnknownLabel { project_key, label } => format!(
+        ThreadDeliverError::UnknownLabel { project_key, label } => format!(
             "worker '{label}' is not available (no live worker by that label in '{project_key}', \
              the project you addressed as '{}'/'{}'). Call agents__list with `all_projects: \
              true` for the live workers.",
             target.org(),
             target.project(),
         ),
-        WorkerDeliverError::NotLive { project_key, label } => format!(
+        ThreadDeliverError::NotLive { project_key, label } => format!(
             "worker '{label}' in '{project_key}' is not live - its row is kept because it \
              crashed or was closed, so the message did not land. Nothing was delivered; \
              respawn the label (agents__spawn with resume_session) if you need it back.",
         ),
-        WorkerDeliverError::DispatchFailed { message } => format!(
+        ThreadDeliverError::DispatchFailed { message } => format!(
             "worker '{}' did not take the message ({message}). Nothing was delivered, so do not \
              wait on an answer from it; check agents__list with `all_projects: true` and send \
              again if the label is still there.",
@@ -130,22 +132,22 @@ fn worker_deliver_message(target: &AgentTarget, err: &WorkerDeliverError) -> Str
 
 /// `label` naming a project's own agent is worker-only addressing: a
 /// lead has no lead above it to talk back to.
-fn lead_deliver_message(err: &WorkerLeadDeliverError) -> String {
+fn lead_deliver_message(err: &ThreadOrchestratorDeliverError) -> String {
     match err {
-        WorkerLeadDeliverError::UnknownCaller => {
+        ThreadOrchestratorDeliverError::UnknownCaller => {
             "could not resolve caller to a known session (forge bug)".to_owned()
         }
-        WorkerLeadDeliverError::LeadCallerHasNoLead => {
+        ThreadOrchestratorDeliverError::OrchestratorCallerHasNoOrchestrator => {
             "the label 'lead' addresses your own project's agent, which is worker-only: this \
              session IS that agent, so it has nothing above it. Address another project by its \
              org and project name instead."
                 .to_owned()
         }
-        WorkerLeadDeliverError::LeadGone => {
+        ThreadOrchestratorDeliverError::OrchestratorGone => {
             "your lead is not available (its session closed since this worker was spawned)."
                 .to_owned()
         }
-        WorkerLeadDeliverError::DispatchFailed { message } => format!(
+        ThreadOrchestratorDeliverError::DispatchFailed { message } => format!(
             "your lead's session did not take the message ({message}). Nothing was delivered, so \
              do not wait on an answer; send again if the lead is still up."
         ),
@@ -158,22 +160,22 @@ mod tests {
     use crate::ProjectKey;
     use crate::mcp::peers::facade::MockWorkspaceFacade;
     use crate::mcp::peers::types::{MessageId, PeerLiveness, PeerStatus, WrappedKind};
-    use crate::mcp::workers::facade::{CallerProject, MockWorkerFacade};
-    use forge_primitives::{WorkerLiveness, WorkerStatus};
+    use crate::mcp::threads::facade::{CallerProject, MockThreadFacade};
+    use forge_primitives::{ThreadLiveness, ThreadStatus};
 
     /// Two projects: the caller's own (`acme`/`core`) and another
     /// (`other`/`proj`). The other project has a lead and one worker.
-    fn host() -> (Arc<MockWorkspaceFacade>, Arc<MockWorkerFacade>, AgentDispatcher) {
+    fn host() -> (Arc<MockWorkspaceFacade>, Arc<MockThreadFacade>, AgentDispatcher) {
         let peers = Arc::new(MockWorkspaceFacade::new());
         peers.peers.lock().extend([configured("acme", "core"), configured("other", "proj")]);
-        let workers = Arc::new(MockWorkerFacade::new());
+        let workers = Arc::new(MockThreadFacade::new());
         // `core` is the caller's project key; `proj` names the other
         // project, which the project-keyed delivery resolves by name.
         workers.workers.lock().insert("core".to_owned(), vec![worker("acme", "core", "w1")]);
         workers.workers.lock().insert("proj".to_owned(), vec![worker("other", "proj", "w1")]);
         let dispatcher = AgentDispatcher::new(
             Arc::clone(&peers) as Arc<dyn WorkspaceFacade>,
-            Arc::clone(&workers) as Arc<dyn WorkerFacade>,
+            Arc::clone(&workers) as Arc<dyn ThreadFacade>,
         );
         (peers, workers, dispatcher)
     }
@@ -184,7 +186,7 @@ mod tests {
         // refuse - it is the pair the dispatcher compares, and this is
         // that comparison on its own rather than a state forge can reach.
         let (peers, _workers, dispatcher) = host();
-        let caller = SessionSlot::lead("acme", "core");
+        let caller = SessionSlot::orchestrator("acme", "core");
         dispatcher
             .deliver(&caller, &target("other", "core", None), message())
             .await
@@ -202,15 +204,15 @@ mod tests {
         }
     }
 
-    fn worker(org: &str, project: &str, label: &str) -> WorkerStatus {
-        WorkerStatus {
+    fn worker(org: &str, project: &str, label: &str) -> ThreadStatus {
+        ThreadStatus {
             label: label.to_owned(),
             charter: format!("{label}'s charter"),
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             session_id: format!("{label}-session"),
-            slot: SessionSlot::worker(org, project, label),
+            slot: SessionSlot::thread(org, project, label),
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead(org, project),
+            spawned_by: SessionSlot::orchestrator(org, project),
             diagnostic: None,
             heal_attempt: None,
             heal_next_at: None,
@@ -232,17 +234,17 @@ mod tests {
         WrappedPrompt {
             id: MessageId::mint(),
             kind: WrappedKind::Message,
-            sender_name: "lead".to_owned(),
+            sender_name: "orchestrator".to_owned(),
             sender_org: "Personal".to_owned(),
             body: "hi".to_owned(),
         }
     }
 
-    fn caller_in_own_project(workers: &MockWorkerFacade) -> SessionSlot {
-        let slot = SessionSlot::lead("acme", "core");
+    fn caller_in_own_project(workers: &MockThreadFacade) -> SessionSlot {
+        let slot = SessionSlot::orchestrator("acme", "core");
         workers.callers.lock().insert(
             slot.clone(),
-            CallerProject { project_key: ProjectKey::new("core"), is_lead: true },
+            CallerProject { project_key: ProjectKey::new("core"), is_orchestrator: true },
         );
         slot
     }

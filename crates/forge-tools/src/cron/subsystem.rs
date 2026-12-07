@@ -448,7 +448,7 @@ impl Cron {
                         event_name = "cron_owner_gone",
                         project = %cron.project_name,
                         cron_id = %id,
-                        label = cron.team_role.as_deref().unwrap_or("lead"),
+                        label = cron.team_role.as_deref().unwrap_or("orchestrator"),
                         "cron slot has no session; removing the cron",
                     );
                     self.remove_cron(&cron.project_name, id);
@@ -472,7 +472,7 @@ impl Cron {
                             event_name = "cron_owner_cannot_be_woken",
                             project = %cron.project_name,
                             cron_id = %id,
-                            label = cron.team_role.as_deref().unwrap_or("lead"),
+                            label = cron.team_role.as_deref().unwrap_or("orchestrator"),
                             directory = %directory.display(),
                             recurring,
                             "cron owner cannot be woken, so this fire did not land; the owner's \
@@ -522,7 +522,7 @@ impl Cron {
                             event_name = "cron_deferred_cooling",
                             project = %cron.project_name,
                             cron_id = %id,
-                            label = cron.team_role.as_deref().unwrap_or("lead"),
+                            label = cron.team_role.as_deref().unwrap_or("orchestrator"),
                             org = %cooling.org,
                             model = %cooling.model,
                             cooling_accounts = cooling.tried,
@@ -542,7 +542,7 @@ impl Cron {
                             event_name = "cron_deferred_cooling",
                             project = %cron.project_name,
                             cron_id = %id,
-                            label = cron.team_role.as_deref().unwrap_or("lead"),
+                            label = cron.team_role.as_deref().unwrap_or("orchestrator"),
                             org = %cooling.org,
                             model = %cooling.model,
                             cooling_accounts = cooling.tried,

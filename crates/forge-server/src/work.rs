@@ -137,7 +137,7 @@ mod tests {
     use crate::work::{Gate, WorkCache};
 
     fn slot() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "forge")
+        SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     /// Spawn git the way the product does, scrub included. The product's

@@ -486,7 +486,7 @@ accounts = ["Stargate"]
 [[orgs.projects]]
 name = "forge"
 path = "/tmp/forge"
-max_workers = 2
+max_threads = 2
 
 [[orgs.projects]]
 name = "web"
@@ -516,7 +516,7 @@ provider = "anthropic"
     }
 
     fn caller() -> SessionSlot {
-        SessionSlot::lead("Default", "forge")
+        SessionSlot::orchestrator("Default", "forge")
     }
 
     fn item(key: &str, value: serde_json::Value) -> SettingsSetItem {
@@ -567,24 +567,24 @@ provider = "anthropic"
         assert_eq!(global.pattern, "server.port");
 
         let own = facade
-            .get(&caller(), "orgs.Default.projects.forge.max_workers")
+            .get(&caller(), "orgs.Default.projects.forge.max_threads")
             .await
             .expect("the caller's own project key reads");
         assert_eq!(own.value, json!(2));
 
-        let worker = SessionSlot::worker("Default", "forge", "settings-worker");
+        let worker = SessionSlot::thread("Default", "forge", "settings-worker");
         let same = facade
-            .get(&worker, "orgs.Default.projects.forge.max_workers")
+            .get(&worker, "orgs.Default.projects.forge.max_threads")
             .await
             .expect("a worker reads its own project");
         assert_eq!(same, own, "a lead and a worker share the own-project view");
 
         let error = facade
-            .get(&caller(), "orgs.Default.projects.web.max_workers")
+            .get(&caller(), "orgs.Default.projects.web.max_threads")
             .await
             .expect_err("another project's key is refused");
         let message = error.message();
-        assert!(message.contains("orgs.Default.projects.web.max_workers"), "{message}");
+        assert!(message.contains("orgs.Default.projects.web.max_threads"), "{message}");
         assert!(message.contains("Default/web"), "the owner is named: {message}");
         assert!(message.contains("agents__send_message"), "the request path is named: {message}");
         assert!(message.contains("reader"), "the fallback is named: {message}");
@@ -613,7 +613,7 @@ provider = "anthropic"
         assert!(!project.set, "and the answer says the file sets no engine");
 
         let set = facade
-            .get(&caller(), "orgs.Default.projects.forge.max_workers")
+            .get(&caller(), "orgs.Default.projects.forge.max_threads")
             .await
             .expect("a set key reads");
         assert!(set.set, "a key the file sets says so");
@@ -644,9 +644,9 @@ provider = "anthropic"
         assert!(!port.set, "and the file names no port");
 
         let workers = facade
-            .get(&caller(), "orgs.Default.projects.forge.max_workers")
+            .get(&caller(), "orgs.Default.projects.forge.max_threads")
             .await
-            .expect("max_workers reads");
+            .expect("max_threads reads");
         assert!(workers.set, "a key the file names reads set");
     }
 
@@ -714,21 +714,21 @@ provider = "anthropic"
         let facade = facade(&ws);
 
         let error = facade
-            .unset(&caller(), "orgs.Default.projects.web.max_workers")
+            .unset(&caller(), "orgs.Default.projects.web.max_threads")
             .await
             .expect_err("a resolved default the file never named is already unset");
         assert!(error.message().contains("already unset"), "{}", error.message());
 
         let task = tokio::spawn({
             let facade = Arc::clone(&facade);
-            async move { facade.unset(&caller(), "orgs.Default.projects.forge.max_workers").await }
+            async move { facade.unset(&caller(), "orgs.Default.projects.forge.max_threads").await }
         });
         let id = wait_for_write(&ws).await;
         assert!(ws.resolve_settings_write(id, &caller(), true));
         let outcome = task.await.expect("no panic").expect("the clear lands");
         assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }), "{outcome:?}");
         ws.reload_config().expect("the written file loads");
-        assert_eq!(ws.config_arc().projects[0].max_workers, None, "the key is cleared");
+        assert_eq!(ws.config_arc().projects[0].max_threads, None, "the key is cleared");
     }
 
     /// A set parks as a pending ask, the file is unchanged until the reader
@@ -738,7 +738,7 @@ provider = "anthropic"
         let (ws, _dir) = fixture();
         let _answerer = ws.subscribe_answerer();
         let facade = facade(&ws);
-        let key = "orgs.Default.projects.forge.max_workers";
+        let key = "orgs.Default.projects.forge.max_threads";
 
         let task = tokio::spawn({
             let facade = Arc::clone(&facade);
@@ -768,9 +768,9 @@ provider = "anthropic"
                 effects: vec![forge_primitives::EffectClass::NextSession],
             },
         );
-        assert!(read_config(&ws).contains("max_workers = 4"), "the value landed");
+        assert!(read_config(&ws).contains("max_threads = 4"), "the value landed");
         ws.reload_config().expect("the written file loads");
-        assert_eq!(ws.config_arc().projects[0].max_workers, Some(4));
+        assert_eq!(ws.config_arc().projects[0].max_threads, Some(4));
 
         let task = tokio::spawn({
             let facade = Arc::clone(&facade);
@@ -780,7 +780,7 @@ provider = "anthropic"
         assert!(ws.resolve_settings_write(id, &caller(), false));
         let outcome = task.await.expect("no panic").expect("a decline is an outcome");
         assert_eq!(outcome, SettingsWriteOutcome::Declined);
-        assert!(read_config(&ws).contains("max_workers = 4"), "a decline writes nothing");
+        assert!(read_config(&ws).contains("max_threads = 4"), "a decline writes nothing");
     }
 
     /// A section the config does not have emits no row either: the global
@@ -857,7 +857,7 @@ provider = "anthropic"
         let (ws, _dir) = fixture();
         let _answerer = ws.subscribe_answerer();
         let facade = facade(&ws);
-        let key = "orgs.Default.projects.web.max_workers";
+        let key = "orgs.Default.projects.web.max_threads";
 
         let task = tokio::spawn({
             let facade = Arc::clone(&facade);
@@ -878,7 +878,7 @@ provider = "anthropic"
         assert!(ws.resolve_settings_write(id, &caller(), true));
         let outcome = task.await.expect("no panic").expect("the write lands");
         assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }));
-        assert!(read_config(&ws).contains("max_workers = 5"));
+        assert!(read_config(&ws).contains("max_threads = 5"));
     }
 
     /// **An org's own keys belong to that org.** They are not a project's,
@@ -914,7 +914,7 @@ provider = "anthropic"
             let facade = Arc::clone(&facade);
             async move {
                 facade
-                    .set(&caller(), vec![item("orgs.Default.projects.forge.max_workers", json!(5))])
+                    .set(&caller(), vec![item("orgs.Default.projects.forge.max_threads", json!(5))])
                     .await
             }
         });
@@ -957,10 +957,10 @@ provider = "anthropic"
         assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
 
         let wrong = facade
-            .set(&caller(), vec![item("orgs.Default.projects.forge.max_workers", json!("four"))])
+            .set(&caller(), vec![item("orgs.Default.projects.forge.max_threads", json!("four"))])
             .await
             .expect_err("a wrong type is refused");
-        assert!(wrong.message().contains("max_workers"), "{}", wrong.message());
+        assert!(wrong.message().contains("max_threads"), "{}", wrong.message());
         assert!(
             wrong.message().contains("send it as a JSON number such as `13`"),
             "the refusal says what to send instead: {}",
@@ -985,14 +985,14 @@ provider = "anthropic"
 
         let task = tokio::spawn({
             let facade = Arc::clone(&facade);
-            async move { facade.unset(&caller(), "orgs.Default.projects.forge.max_workers").await }
+            async move { facade.unset(&caller(), "orgs.Default.projects.forge.max_threads").await }
         });
         let id = wait_for_write(&ws).await;
         assert!(ws.resolve_settings_write(id, &caller(), true));
         let outcome = task.await.expect("no panic").expect("the clear lands");
         assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }));
         assert!(
-            !read_config(&ws).contains("max_workers"),
+            !read_config(&ws).contains("max_threads"),
             "the key left the file: {}",
             read_config(&ws),
         );
@@ -1009,7 +1009,7 @@ provider = "anthropic"
             let ws = Arc::clone(&ws);
             async move {
                 facade(&ws)
-                    .set(&caller(), vec![item("orgs.Default.projects.forge.max_workers", json!(4))])
+                    .set(&caller(), vec![item("orgs.Default.projects.forge.max_threads", json!(4))])
                     .await
             }
         });
@@ -1026,7 +1026,7 @@ provider = "anthropic"
         assert!(ws.resolve_settings_write(id, &caller(), true));
         let outcome = task.await.expect("no panic").expect("the write applies");
         assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }));
-        assert!(read_config(&ws).contains("max_workers"), "the write landed: {}", read_config(&ws));
+        assert!(read_config(&ws).contains("max_threads"), "the write landed: {}", read_config(&ws));
     }
 
     /// A write shown against one file does not land on a file that moved
@@ -1042,7 +1042,7 @@ provider = "anthropic"
             let facade = Arc::clone(&facade);
             async move {
                 facade
-                    .set(&caller(), vec![item("orgs.Default.projects.forge.max_workers", json!(4))])
+                    .set(&caller(), vec![item("orgs.Default.projects.forge.max_threads", json!(4))])
                     .await
             }
         });
@@ -1052,7 +1052,7 @@ provider = "anthropic"
 
         let error = task.await.expect("no panic").expect_err("a stale write is refused");
         assert!(matches!(error, SettingsError::Refused(_)), "{error:?}");
-        assert!(!read_config(&ws).contains("max_workers = 4"), "nothing was written");
+        assert!(!read_config(&ws).contains("max_threads = 4"), "nothing was written");
     }
 
     /// **The acceptance case: a section whose keys are mutually required is
@@ -1191,7 +1191,7 @@ provider = "anthropic"
                 vec![
                     item("vault.url", json!("https://vault.test")),
                     item("vault.email", json!("me@vault.test")),
-                    item("orgs.Default.projects.forge.max_workers", json!("four")),
+                    item("orgs.Default.projects.forge.max_threads", json!("four")),
                 ],
             ),
         )
@@ -1199,7 +1199,7 @@ provider = "anthropic"
         .expect("the refusal precedes the ask, so nothing waits on an approval")
         .expect_err("a wrong-typed member refuses the batch");
 
-        assert!(error.message().contains("max_workers"), "{}", error.message());
+        assert!(error.message().contains("max_threads"), "{}", error.message());
         assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
         assert_eq!(read_config(&ws), CONFIG, "the good pair was not written");
     }
@@ -1212,7 +1212,7 @@ provider = "anthropic"
         let (ws, _dir) = fixture();
         let _answerer = ws.subscribe_answerer();
         let facade = facade(&ws);
-        let key = "orgs.Default.projects.forge.max_workers";
+        let key = "orgs.Default.projects.forge.max_threads";
 
         let error = tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -1222,7 +1222,7 @@ provider = "anthropic"
         .expect("the refusal precedes the ask, so nothing waits on an approval")
         .expect_err("a duplicate key is refused");
 
-        assert!(error.message().contains("max_workers"), "{}", error.message());
+        assert!(error.message().contains("max_threads"), "{}", error.message());
         assert!(error.message().contains("twice"), "{}", error.message());
         assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
         assert_eq!(read_config(&ws), CONFIG, "nothing was written");

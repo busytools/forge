@@ -1667,7 +1667,7 @@ mod tests {
 
     fn seat() -> HandoffSeat<'static> {
         HandoffSeat {
-            slot: Box::leak(Box::new(SessionSlot::worker("Busytools", "forge", "handoff-cut"))),
+            slot: Box::leak(Box::new(SessionSlot::thread("Busytools", "forge", "handoff-cut"))),
             from: "9cfe315c-aaaa-bbbb-cccc-dddddddddddd",
             cwd: Path::new("/tmp/forge"),
             transcript_path: Path::new("/tmp/projects/forge/9cfe315c.jsonl"),
@@ -2450,7 +2450,7 @@ fix the parser, then the client row.";
         let brief = HandoffBrief {
             ground_truth: vec![HandoffSection {
                 label: "seat".to_owned(),
-                lines: vec!["Busytools/forge/lead".to_owned()],
+                lines: vec!["Busytools/forge/orchestrator".to_owned()],
             }],
             judgment: vec![HandoffSection {
                 label: "Next".to_owned(),
@@ -2468,7 +2468,7 @@ fix the parser, then the client row.";
             "the successor is told which half to trust before it reads either: {text}",
         );
         assert!(ground < judgment, "ground truth first: {text}");
-        assert!(text.contains("seat: Busytools/forge/lead"), "the facts are rendered");
+        assert!(text.contains("seat: Busytools/forge/orchestrator"), "the facts are rendered");
         assert!(text.contains("Next: the client row"), "and so is the judgment");
         assert!(
             text.contains("PART 2: JUDGMENT (written by the session that is handing over)"),
@@ -2516,7 +2516,7 @@ fix the parser, then the client row.";
 
         let (workspace, mut rx) = crate::Workspace::testing_stub();
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::lead("Busytools", "forge");
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
 
         workspace
             .dispatch_handoff_brief(&slot, "HANDOFF - a -> b".to_owned(), "brief-1".to_owned())
@@ -2561,7 +2561,7 @@ fix the parser, then the client row.";
     #[test]
     fn a_handoff_is_in_flight_from_its_begin_until_the_swap_closes() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.register_domain_session(slot.clone(), None);
 
         assert!(!workspace.handoff_in_flight(&slot), "an idle seat takes input");
@@ -2584,7 +2584,7 @@ fix the parser, then the client row.";
         use crate::protocol::PromptSource;
 
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::lead("Busytools", "forge");
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
         workspace.begin_swap(&slot);
 
         workspace
@@ -2629,7 +2629,7 @@ fix the parser, then the client row.";
         let (calls, mut heard) = tokio::sync::mpsc::unbounded_channel();
         workspace
             .install_browser_host(std::sync::Arc::new(crate::browser::testing::StubHost { calls }));
-        let slot = SessionSlot::lead("Busytools", "forge");
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
         let token = workspace.begin_swap(&slot);
 
         Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))).await;
@@ -2654,7 +2654,7 @@ fix the parser, then the client row.";
     #[test]
     fn a_new_swap_invalidates_the_previous_token() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::lead("Busytools", "forge");
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
         let first = workspace.begin_swap(&slot);
         assert!(workspace.swap_is_current(&slot, first), "the opener owns the gate");
 
@@ -2679,7 +2679,7 @@ fix the parser, then the client row.";
         let (calls, mut heard) = tokio::sync::mpsc::unbounded_channel();
         workspace
             .install_browser_host(std::sync::Arc::new(crate::browser::testing::StubHost { calls }));
-        let slot = SessionSlot::lead("Busytools", "forge");
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
         let token = workspace.begin_swap(&slot);
         let mut build =
             Box::pin(Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))));
@@ -2750,7 +2750,7 @@ fix the parser, then the client row.";
     /// so a seat left holding the blocker would be one nobody can type into.
     #[tokio::test]
     async fn a_build_that_never_starts_hands_the_machine_turn_back() {
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
 
         // No token: the gate was never this build's.
         let (workspace, mut rx) = crate::Workspace::testing_stub();
@@ -2771,7 +2771,7 @@ fix the parser, then the client row.";
     #[tokio::test]
     async fn a_build_whose_successor_cannot_start_hands_the_machine_turn_back() {
         let (workspace, mut rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let token = workspace.begin_swap(&slot);
 
         Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))).await;
@@ -2826,7 +2826,7 @@ fix the parser, then the client row.";
         let dir = tempfile::tempdir().expect("tempdir");
         let transcript_path = dir.path().join("not-there.jsonl");
         let seat = HandoffSeat {
-            slot: &SessionSlot::worker("Busytools", "forge", "handoff-cut"),
+            slot: &SessionSlot::thread("Busytools", "forge", "handoff-cut"),
             from: "missing-session",
             cwd: dir.path(),
             transcript_path: &transcript_path,
@@ -4092,7 +4092,7 @@ fix the parser, then the client row.";
         std::fs::write(&transcript, body).expect("write transcript");
 
         let seat = HandoffSeat {
-            slot: &SessionSlot::worker("Busytools", "forge", "handoff-cut"),
+            slot: &SessionSlot::thread("Busytools", "forge", "handoff-cut"),
             from: session,
             cwd: &cwd,
             transcript_path: &transcript,

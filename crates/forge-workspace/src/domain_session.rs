@@ -1060,7 +1060,7 @@ mod tests {
     /// One prompt is one record, and the order is the order it started in.
     #[test]
     fn a_delivered_prompt_is_recorded_once_in_start_order() {
-        let slot = forge_primitives::SessionSlot::new("Org", "proj", "lead");
+        let slot = forge_primitives::SessionSlot::new("Org", "proj", "orchestrator");
         let mut domain = DomainSession::new(slot, None);
         domain.record_delivered_prompt("forge_prompt_1", "first");
         domain.record_delivered_prompt("forge_prompt_2", "second");
@@ -1093,7 +1093,7 @@ mod tests {
     /// and the newest time, and only the id can tell them apart.
     #[test]
     fn a_full_delivery_ring_is_told_apart_by_its_newest_id() {
-        let slot = forge_primitives::SessionSlot::new("Org", "proj", "lead");
+        let slot = forge_primitives::SessionSlot::new("Org", "proj", "orchestrator");
         let mut domain = DomainSession::new(slot, None);
         for at in 0..DELIVERED_PROMPTS_KEPT {
             domain.record_delivered_prompt(&format!("forge_prompt_{at}"), "words");
@@ -1200,7 +1200,7 @@ mod tests {
     /// life of the seat.
     #[test]
     fn a_prompt_queued_into_a_running_turn_joins_its_single_result() {
-        let mut domain = DomainSession::new(SessionSlot::lead("Org", "proj"), None);
+        let mut domain = DomainSession::new(SessionSlot::orchestrator("Org", "proj"), None);
         domain.commit_turn();
         domain.commit_turn();
 

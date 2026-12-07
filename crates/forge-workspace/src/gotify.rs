@@ -499,15 +499,15 @@ mod tests {
         );
     }
 
-    fn live_worker_entry(project: &str, label: &str) -> crate::mcp::workers::types::WorkerEntry {
-        crate::mcp::workers::types::WorkerEntry {
+    fn live_worker_entry(project: &str, label: &str) -> crate::mcp::threads::types::ThreadEntry {
+        crate::mcp::threads::types::ThreadEntry {
             label: label.to_owned(),
             charter: "c".to_owned(),
-            slot: SessionSlot::worker("TestOrg", project, label),
+            slot: SessionSlot::thread("TestOrg", project, label),
             session_id: None,
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", project),
+            spawned_by: SessionSlot::orchestrator("TestOrg", project),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -680,7 +680,7 @@ mod tests {
             .find(|v| v.name == "forge")
             .map(|v| v.key)
             .expect("seeded project view");
-        ws.insert_live_worker(&view_key, live_worker_entry("forge", "scratch"));
+        ws.insert_live_thread(&view_key, live_worker_entry("forge", "scratch"));
 
         let mut scratch_sub = gotify_sub("forge", &[], None);
         scratch_sub.team_role = Some("scratch".to_owned());
@@ -688,7 +688,7 @@ mod tests {
         ws.add_gotify_subscription(scratch_sub.clone(), true);
         ws.add_gotify_subscription(lead_sub.clone(), true);
 
-        crate::spawn::handle_close_worker(&ws, &view_key, "scratch");
+        crate::spawn::handle_close_thread(&ws, &view_key, "scratch");
 
         let in_mem = ws.gotify_subscriptions_for_project("forge");
         assert!(
@@ -730,8 +730,8 @@ mod tests {
         // "scratch" is not the lead: durability
         // must come solely from its persisted worker row.
         seed_worker_row(&ws, &view_key, "scratch");
-        let caller = SessionSlot::worker("TestOrg", "forge", "scratch");
-        ws.insert_live_worker(&view_key, live_worker_entry("forge", "scratch"));
+        let caller = SessionSlot::thread("TestOrg", "forge", "scratch");
+        ws.insert_live_thread(&view_key, live_worker_entry("forge", "scratch"));
 
         let (name, team_role, durable) = crate::mcp::gotify::facade::resolve_identity(&ws, &caller)
             .expect("the worker caller resolves to its project");
@@ -925,17 +925,17 @@ mod tests {
             .find(|v| v.name == "forge")
             .map(|v| v.key)
             .expect("seeded project view");
-        let worker_key = SessionSlot::worker("TestOrg", "forge", "reviewer");
-        ws.insert_live_worker(
+        let worker_key = SessionSlot::thread("TestOrg", "forge", "reviewer");
+        ws.insert_live_thread(
             &view_key,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: "reviewer".to_owned(),
                 charter: "review".to_owned(),
                 slot: worker_key.clone(),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -1020,9 +1020,9 @@ mod tests {
         ws.seed_test_project("forge", "/tmp/gotify-team");
         let view_key = ws.project_key_for_name("forge").expect("seeded project");
         let mut failed = live_worker_entry("forge", "reviewer");
-        failed.status = forge_primitives::WorkerLiveness::Failed;
+        failed.status = forge_primitives::ThreadLiveness::Failed;
         failed.diagnostic = Some("connection closed".to_owned());
-        ws.insert_live_worker(&view_key, failed);
+        ws.insert_live_thread(&view_key, failed);
 
         let notif = gotify_notif("Backups", "backup", "env", 5);
         ws.enable_test_dispatch_intercept();
@@ -1064,8 +1064,8 @@ mod tests {
             .find(|v| v.name == "forge")
             .map(|v| v.key)
             .expect("seeded project view");
-        let worker_key = SessionSlot::worker("TestOrg", "forge", "reviewer");
-        ws.insert_live_worker(&view_key, live_worker_entry("forge", "reviewer"));
+        let worker_key = SessionSlot::thread("TestOrg", "forge", "reviewer");
+        ws.insert_live_thread(&view_key, live_worker_entry("forge", "reviewer"));
         // Register the domain WITHOUT stamping session_id: still Spawning.
         ws.register_domain_session(worker_key.clone(), None);
 
@@ -1120,7 +1120,7 @@ mod tests {
         let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("forge", "/tmp/tp-gotify");
         let view_key = ws.project_key_for_name("forge").expect("seeded project");
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
 
         // The sibling connector carries a set of its own, so an announcer
         // that sent a hardcoded empty beside the moved set cannot pass: the

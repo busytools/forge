@@ -1667,10 +1667,10 @@ port = {port}
             "the fixture's accounts settle before the wave",
         );
         workspace
-            .seed_seat_state_for_test("TestOrg", "forge", "lead", SeatState::Idle)
+            .seed_seat_state_for_test("TestOrg", "forge", "orchestrator", SeatState::Idle)
             .expect("seed the parked seat");
         workspace
-            .seed_seat_state_for_test("TestOrg", "notes", "lead", SeatState::InTurn)
+            .seed_seat_state_for_test("TestOrg", "notes", "orchestrator", SeatState::InTurn)
             .expect("seed the interrupted seat");
 
         start_boot_wave(Arc::clone(&workspace), None, false);
@@ -1707,10 +1707,10 @@ port = {port}
             "the fixture's accounts settle before the wave",
         );
         workspace
-            .seed_seat_state_for_test("TestOrg", "forge", "lead", SeatState::Idle)
+            .seed_seat_state_for_test("TestOrg", "forge", "orchestrator", SeatState::Idle)
             .expect("seed the open seat");
         workspace
-            .seed_seat_state_for_test("TestOrg", "notes", "lead", SeatState::Closed)
+            .seed_seat_state_for_test("TestOrg", "notes", "orchestrator", SeatState::Closed)
             .expect("seed the closed seat");
 
         start_boot_wave(Arc::clone(&workspace), None, false);
@@ -1754,7 +1754,7 @@ port = {port}
             "the fixture's accounts settle before the wave",
         );
         workspace
-            .seed_seat_state_for_test("TestOrg", "notes", "lead", SeatState::InTurn)
+            .seed_seat_state_for_test("TestOrg", "notes", "orchestrator", SeatState::InTurn)
             .expect("seed the interrupted seat");
 
         start_boot_wave(Arc::clone(&workspace), None, true);
@@ -1786,7 +1786,7 @@ port = {port}
             "the fixture's accounts settle before the wave",
         );
         workspace
-            .seed_seat_state_for_test("TestOrg", "forge", "lead", SeatState::Closed)
+            .seed_seat_state_for_test("TestOrg", "forge", "orchestrator", SeatState::Closed)
             .expect("seed the closed seat");
 
         start_boot_wave(Arc::clone(&workspace), Some("forge".to_owned()), false);
@@ -1932,7 +1932,7 @@ port = 49201
 
         let key = |project: &str| {
             fleet
-                .profile_for(&SessionSlot::lead("Busytools", project))
+                .profile_for(&SessionSlot::orchestrator("Busytools", project))
                 .expect("a seat resolves")
                 .as_str()
                 .to_owned()

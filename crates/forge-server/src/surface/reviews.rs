@@ -217,23 +217,23 @@ mod tests {
             forge_workspace::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
 
-        let worker = SessionSlot::worker("TestOrg", "forge", "reader");
+        let worker = SessionSlot::thread("TestOrg", "forge", "reader");
         let project = ViewSurface::new(Arc::clone(&workspace))
             .roster()
             .project_named("forge")
             .expect("seeded project")
             .key
             .clone();
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project,
-            forge_workspace::WorkerEntry {
+            forge_workspace::ThreadEntry {
                 label: "reader".to_owned(),
                 charter: "charter".to_owned(),
                 slot: worker.clone(),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -299,23 +299,23 @@ mod tests {
         let (workspace, _dir) =
             crate::surface::testing::workspace_with_document_roots(tree.path(), documents.path());
 
-        let worker = SessionSlot::worker("TestOrg", "forge", "reader");
+        let worker = SessionSlot::thread("TestOrg", "forge", "reader");
         let project = ViewSurface::new(Arc::clone(&workspace))
             .roster()
             .project_named("forge")
             .expect("declared project")
             .key
             .clone();
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project,
-            forge_workspace::WorkerEntry {
+            forge_workspace::ThreadEntry {
                 label: "reader".to_owned(),
                 charter: "charter".to_owned(),
                 slot: worker.clone(),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,

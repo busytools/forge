@@ -60,7 +60,7 @@ use crate::mcp::review::facade::ReviewFacade;
 use crate::mcp::settings::facade::SettingsFacade;
 use crate::mcp::systemone::facade::SystemOneFacade;
 use crate::mcp::tasks::facade::TasksFacade;
-use crate::mcp::workers::facade::WorkerFacade;
+use crate::mcp::threads::facade::ThreadFacade;
 
 pub mod agents;
 pub mod browser;
@@ -78,19 +78,19 @@ pub mod tasks;
 pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod threads;
 pub mod voice;
-pub mod workers;
 
 /// Identifies which kind of session the MCP server is being built
 /// for. Drives the tool-surface filter in [`build_forge_server`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionKind {
-    /// Project lead - the session representing a project. Sees all
+    /// Project orchestrator: the session representing a project. Sees all
     /// eight `agents__*` verbs.
-    Lead,
-    /// Worker - a child agent a lead spawned. Sees the four shared
-    /// `agents__*` verbs and none of the lead-only ones.
-    Worker,
+    Orchestrator,
+    /// Thread: a child agent an orchestrator spawned. Sees the four shared
+    /// `agents__*` verbs and none of the orchestrator-only ones.
+    Thread,
 }
 
 /// The toggleable MCP families. `agents` is always on and is not here:
@@ -305,7 +305,7 @@ pub(crate) fn withheld_family_lines(families: &BTreeSet<McpFamily>) -> Vec<&'sta
 /// plus one per toggleable family.
 pub struct ForgeServerFacades {
     pub workspace: Arc<dyn WorkspaceFacade>,
-    pub worker: Arc<dyn WorkerFacade>,
+    pub worker: Arc<dyn ThreadFacade>,
     pub browser: Arc<dyn BrowserFacade>,
     pub terminal: Arc<dyn crate::mcp::terminal::facade::TerminalFacade>,
     pub documents: Arc<dyn DocumentFacade>,
@@ -334,8 +334,8 @@ pub struct ForgeServerFacades {
 /// `forge` carrying the coordination tool groups appropriate for the
 /// calling session's [`SessionKind`]:
 ///
-/// - [`SessionKind::Lead`] → agents (all seven) + the selected families.
-/// - [`SessionKind::Worker`] → agents (the shared three) + the selected
+/// - [`SessionKind::Orchestrator`] → agents (all seven) + the selected families.
+/// - [`SessionKind::Thread`] → agents (the shared three) + the selected
 ///   families.
 ///
 /// `families` narrows the toggleable groups: only the selected ones
@@ -389,8 +389,8 @@ pub fn build_forge_server(
     let mut builder = McpServerBuilder::new("forge", env!("CARGO_PKG_VERSION"));
     let dispatcher = Arc::new(AgentDispatcher::new(workspace, worker.clone()));
     builder = agents::add_shared_tools(builder, dispatcher, slot.clone());
-    if matches!(kind, SessionKind::Lead) {
-        builder = agents::add_lead_tools(builder, worker, slot.clone());
+    if matches!(kind, SessionKind::Orchestrator) {
+        builder = agents::add_orchestrator_tools(builder, worker, slot.clone());
     }
     // Unconditional for both kinds: the browser is the SERVER's fleet rather
     // than a per-project scope, so every session may drive it, and a server
@@ -425,7 +425,12 @@ pub fn build_forge_server(
         builder = gotify::add_tools(builder, gotify, slot.clone());
     }
     if families.contains(&McpFamily::Tasks) {
-        builder = tasks::add_tools(builder, tasks, slot.clone(), matches!(kind, SessionKind::Lead));
+        builder = tasks::add_tools(
+            builder,
+            tasks,
+            slot.clone(),
+            matches!(kind, SessionKind::Orchestrator),
+        );
     }
     // Doubly gated: the family is selected AND a client exists - a
     // disabled `[systemone]` leaves no tool a session could try.
@@ -508,7 +513,7 @@ mod tests {
     use crate::mcp::settings::facade::MockSettingsFacade;
     use crate::mcp::systemone::facade::MockSystemOneFacade;
     use crate::mcp::tasks::facade::MockTasksFacade;
-    use crate::mcp::workers::facade::MockWorkerFacade;
+    use crate::mcp::threads::facade::MockThreadFacade;
     use forge_tools::cron::facade::MockCronFacade;
     use forge_tools::slack::SlackTools;
     use forge_tools::slack::facade::MockSlackFacade;
@@ -546,7 +551,7 @@ mod tests {
     /// reaches the real initialize result, not just the source.
     #[tokio::test]
     async fn the_built_server_carries_the_task_instructions() {
-        let server = forge_server(SessionKind::Lead);
+        let server = forge_server(SessionKind::Orchestrator);
         let request: forge_sdk::mcp::protocol::JsonRpcRequest =
             serde_json::from_value(serde_json::json!({
                 "jsonrpc": "2.0",
@@ -572,7 +577,7 @@ mod tests {
     /// completion refused with nowhere to put the claim.
     #[tokio::test]
     async fn the_served_catalogue_offers_evidence_on_both_task_write_tools() {
-        for kind in [SessionKind::Worker, SessionKind::Lead] {
+        for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
             let server = forge_server(kind);
             let request: forge_sdk::mcp::protocol::JsonRpcRequest =
                 serde_json::from_value(serde_json::json!({
@@ -596,7 +601,7 @@ mod tests {
                 let evidence = properties
                     .get("evidence")
                     .unwrap_or_else(|| panic!("{name} serves `evidence` for {kind:?}: {entry}"));
-                for field in ["commit", "repo", "path", "lead_verified", "excerpt"] {
+                for field in ["commit", "repo", "path", "orchestrator_verified", "excerpt"] {
                     assert!(
                         evidence["properties"].get(field).is_some(),
                         "{name}'s served `evidence` carries `{field}` for {kind:?}: {evidence}",
@@ -616,7 +621,7 @@ mod tests {
     /// nowhere to put them, while a missing `ask` reads as a decision.
     #[tokio::test]
     async fn the_served_catalogue_offers_every_tasks_wait_field() {
-        for kind in [SessionKind::Worker, SessionKind::Lead] {
+        for kind in [SessionKind::Thread, SessionKind::Orchestrator] {
             let server = forge_server(kind);
             let request: forge_sdk::mcp::protocol::JsonRpcRequest =
                 serde_json::from_value(serde_json::json!({
@@ -824,7 +829,7 @@ mod tests {
         build_forge_server(
             ForgeServerFacades {
                 workspace: MockWorkspaceFacade::new().into_arc(),
-                worker: MockWorkerFacade::new().into_arc(),
+                worker: MockThreadFacade::new().into_arc(),
                 browser: MockBrowserFacade::new().into_arc(),
                 terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),
                 documents: MockDocumentFacade::new().into_arc(),
@@ -858,7 +863,7 @@ mod tests {
     #[test]
     fn an_absent_vault_configuration_registers_no_vault_tools() {
         let server = forge_server_families_with(
-            SessionKind::Lead,
+            SessionKind::Orchestrator,
             &McpFamily::all(),
             Some(MockSystemOneFacade::new().into_arc()),
             false,
@@ -868,7 +873,7 @@ mod tests {
             !names.iter().any(|name| name.starts_with("vault__")),
             "no vault tool registers without a configured session: {names:?}",
         );
-        let configured = names_of(&forge_server(SessionKind::Lead));
+        let configured = names_of(&forge_server(SessionKind::Orchestrator));
         assert!(
             configured.iter().any(|name| name.starts_with("vault__")),
             "the control: the same build with [vault] configured does register them",
@@ -982,7 +987,7 @@ mod tests {
     #[test]
     fn a_lead_sees_all_eight() {
         assert_eq!(
-            agents_tools(SessionKind::Lead),
+            agents_tools(SessionKind::Orchestrator),
             [
                 "agents__capacity",
                 "agents__despawn",
@@ -1002,14 +1007,14 @@ mod tests {
         // merge adds, and must NOT gain a lead-only verb with it. The
         // handoff is shared because a seat is its own to hand over.
         assert_eq!(
-            agents_tools(SessionKind::Worker),
+            agents_tools(SessionKind::Thread),
             ["agents__handoff", "agents__list", "agents__send_message", "agents__whoami"],
         );
     }
 
     #[test]
     fn the_retired_names_are_gone() {
-        for kind in [SessionKind::Lead, SessionKind::Worker] {
+        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
             let names = registered_names(kind);
             for old in OLD_NAMES {
                 assert!(!names.contains(&old.to_owned()), "{old} survives for {kind:?}: {names:?}");
@@ -1021,7 +1026,7 @@ mod tests {
     fn every_any_caller_group_registers_for_both_kinds() {
         let browser: Vec<String> =
             crate::mcp::browser::specs::specs().iter().map(|spec| spec.name.to_owned()).collect();
-        for kind in [SessionKind::Lead, SessionKind::Worker] {
+        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
             let names = registered_names(kind);
             for expected in ANY_CALLER_TOOLS
                 .iter()
@@ -1037,8 +1042,8 @@ mod tests {
     /// offered the verb at all, and a lead is.
     #[test]
     fn tasks_approve_registers_for_a_lead_only() {
-        let lead = registered_names(SessionKind::Lead);
-        let worker = registered_names(SessionKind::Worker);
+        let lead = registered_names(SessionKind::Orchestrator);
+        let worker = registered_names(SessionKind::Thread);
         assert!(lead.contains(&"tasks__approve".to_owned()), "a lead misses the door: {lead:?}");
         assert!(
             !worker.contains(&"tasks__approve".to_owned()),
@@ -1051,7 +1056,7 @@ mod tests {
     /// chose not to offer.
     #[test]
     fn systemone_tools_absent_without_a_client() {
-        for kind in [SessionKind::Lead, SessionKind::Worker] {
+        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
             let names = names_of(&forge_server_with(kind, None));
             for absent in ["systemone__ask_noul", "systemone__ask_choice", "systemone__ask_score"] {
                 assert!(
@@ -1074,7 +1079,7 @@ mod tests {
     fn withholding_every_family_leaves_only_the_agents_core() {
         let none: std::collections::BTreeSet<McpFamily> = std::collections::BTreeSet::new();
         let mut worker = names_of(&forge_server_families(
-            SessionKind::Worker,
+            SessionKind::Thread,
             &none,
             Some(MockSystemOneFacade::new().into_arc()),
         ));
@@ -1119,7 +1124,7 @@ mod tests {
             "a withheld family leaves no trace, and the browser core is not one"
         );
 
-        let lead = names_of(&forge_server_families(SessionKind::Lead, &none, None));
+        let lead = names_of(&forge_server_families(SessionKind::Orchestrator, &none, None));
         assert!(lead.contains(&"agents__spawn".to_owned()), "{lead:?}");
         assert!(
             !lead.iter().any(|name| {
@@ -1152,7 +1157,7 @@ mod tests {
             let server = build_forge_server(
                 ForgeServerFacades {
                     workspace: MockWorkspaceFacade::new().into_arc(),
-                    worker: MockWorkerFacade::new().into_arc(),
+                    worker: MockThreadFacade::new().into_arc(),
                     browser: MockBrowserFacade::new().into_arc(),
                     terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),
                     documents: documents.into_arc(),
@@ -1175,7 +1180,7 @@ mod tests {
                 },
                 &families,
                 &fake_key("test"),
-                SessionKind::Worker,
+                SessionKind::Thread,
             );
             let answer = server
                 .dispatch(&forge_sdk::mcp::protocol::JsonRpcRequest {
@@ -1204,7 +1209,7 @@ mod tests {
     fn a_cron_only_selection_registers_the_core_and_cron() {
         let families: std::collections::BTreeSet<McpFamily> =
             [McpFamily::Cron].into_iter().collect();
-        let mut names = names_of(&forge_server_families(SessionKind::Worker, &families, None));
+        let mut names = names_of(&forge_server_families(SessionKind::Thread, &families, None));
         names.sort();
         let mut expected: Vec<String> =
             ["agents__handoff", "agents__list", "agents__send_message", "agents__whoami"]
@@ -1459,7 +1464,7 @@ mod tests {
         let without_systemone: std::collections::BTreeSet<McpFamily> =
             McpFamily::all().into_iter().filter(|family| *family != McpFamily::Systemone).collect();
         let names = names_of(&forge_server_families(
-            SessionKind::Worker,
+            SessionKind::Thread,
             &without_systemone,
             Some(MockSystemOneFacade::new().into_arc()),
         ));
@@ -1468,7 +1473,7 @@ mod tests {
             "a client alone does not inject the family: {names:?}"
         );
 
-        let names = names_of(&forge_server_families(SessionKind::Worker, &McpFamily::all(), None));
+        let names = names_of(&forge_server_families(SessionKind::Thread, &McpFamily::all(), None));
         assert!(
             !names.iter().any(|name| name.starts_with("systemone__")),
             "[systemone] off injects nothing however the set reads: {names:?}"
@@ -1699,7 +1704,7 @@ mod tests {
     fn the_server_is_named_forge_for_every_session_kind() {
         // The SDK auto-approve fast-path matches `mcp__forge__` once, so
         // every group has to share the server name.
-        for kind in [SessionKind::Lead, SessionKind::Worker] {
+        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
             let debug = format!("{:?}", forge_server(kind));
             assert!(
                 debug.contains("name: \"forge\""),

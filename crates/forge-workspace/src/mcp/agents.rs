@@ -19,9 +19,9 @@ use crate::mcp::agents::target::{AgentTarget, TargetError};
 #[cfg(any(test, feature = "testing"))]
 use crate::mcp::peers::facade::WorkspaceFacade;
 use crate::mcp::peers::types::{MessageId, PeerStatus, WrappedKind, WrappedPrompt};
-use crate::mcp::workers::facade::{
-    DespawnOutcome, WorkerCapSource, WorkerDespawnError, WorkerFacade, WorkerSpawnError,
-    WorkerUpdateError,
+use crate::mcp::threads::facade::{
+    DespawnOutcome, ThreadCapSource, ThreadDespawnError, ThreadFacade, ThreadSpawnError,
+    ThreadUpdateError,
 };
 use crate::protocol::SessionChoice;
 
@@ -365,13 +365,13 @@ impl Tool for List {
             if filter.is_some_and(|name| name != project.name) {
                 continue;
             }
-            let slot = SessionSlot::lead(&project.org, &project.name);
+            let slot = SessionSlot::orchestrator(&project.org, &project.name);
             match row(&slot, &project) {
                 Ok(row) => rows.push(row),
                 Err(err) => return tool_error(err),
             }
         }
-        for worker in self.dispatcher.workers().list_all_workers() {
+        for worker in self.dispatcher.workers().list_all_threads() {
             if filter.is_some_and(|name| name != worker.slot.project()) {
                 continue;
             }
@@ -539,22 +539,22 @@ impl Tool for SendMessage {
 #[cfg(any(test, feature = "testing"))]
 pub fn build_server(
     peers: Arc<dyn WorkspaceFacade>,
-    workers: Arc<dyn WorkerFacade>,
+    workers: Arc<dyn ThreadFacade>,
     slot: SessionSlot,
 ) -> forge_sdk::mcp::server::McpServer {
     let dispatcher = Arc::new(AgentDispatcher::new(peers, workers.clone()));
     let builder = forge_sdk::mcp::server::McpServerBuilder::new("forge", env!("CARGO_PKG_VERSION"));
     let builder = add_shared_tools(builder, dispatcher, slot.clone());
-    add_lead_tools(builder, workers, slot).build()
+    add_orchestrator_tools(builder, workers, slot).build()
 }
 
 /// Attach the four lead-only verbs to an existing
 /// [`McpServerBuilder`](forge_sdk::mcp::server::McpServerBuilder).
 /// Each acts on the caller's own project, so a worker has no project to
 /// act on and is not offered the surface.
-pub(crate) fn add_lead_tools(
+pub(crate) fn add_orchestrator_tools(
     builder: forge_sdk::mcp::server::McpServerBuilder,
-    facade: Arc<dyn WorkerFacade>,
+    facade: Arc<dyn ThreadFacade>,
     slot: SessionSlot,
 ) -> forge_sdk::mcp::server::McpServerBuilder {
     let spawn = Spawn { facade: facade.clone(), slot: slot.clone() };
@@ -564,38 +564,38 @@ pub(crate) fn add_lead_tools(
     builder.tool(spawn).tool(capacity).tool(despawn).tool(update)
 }
 
-fn format_spawn_error(err: &WorkerSpawnError) -> String {
+fn format_spawn_error(err: &ThreadSpawnError) -> String {
     err.message()
 }
 
-fn format_despawn_error(err: &WorkerDespawnError) -> String {
+fn format_despawn_error(err: &ThreadDespawnError) -> String {
     match err {
-        WorkerDespawnError::NotLeadCaller => {
+        ThreadDespawnError::NotOrchestratorCaller => {
             "agents__despawn is lead-only; this session is a worker. Only the project lead may despawn workers.".to_owned()
         }
-        WorkerDespawnError::EmptyLabel => "label must be non-empty after trim".to_owned(),
-        WorkerDespawnError::UnknownCallerProject => {
+        ThreadDespawnError::EmptyLabel => "label must be non-empty after trim".to_owned(),
+        ThreadDespawnError::UnknownCallerProject => {
             "could not resolve caller to a known project (forge bug)".to_owned()
         }
-        WorkerDespawnError::UnknownLabel { label, project_key } => format!(
+        ThreadDespawnError::UnknownLabel { label, project_key } => format!(
             "no live worker with label '{label}' in project '{project_key}'. Call agents__list for your project's live workers."
         ),
-        WorkerDespawnError::DispatchFailed { message } => {
+        ThreadDespawnError::DispatchFailed { message } => {
             format!("worker despawn failed: {message}")
         }
     }
 }
 
-fn format_update_error(err: &WorkerUpdateError) -> String {
+fn format_update_error(err: &ThreadUpdateError) -> String {
     match err {
-        WorkerUpdateError::UnknownCallerProject => {
+        ThreadUpdateError::UnknownCallerProject => {
             "could not resolve caller to a known project (forge bug)".to_owned()
         }
-        WorkerUpdateError::NoSuchWorker { label, project_key } => format!(
+        ThreadUpdateError::NoSuchThread { label, project_key } => format!(
             "no dynamic worker '{label}' in project '{project_key}'. agents__update revises a \
              worker created by agents__spawn, so if you meant to create one, spawn it first."
         ),
-        WorkerUpdateError::StoreFailed { message } => format!("worker update failed: {message}"),
+        ThreadUpdateError::StoreFailed { message } => format!("worker update failed: {message}"),
     }
 }
 
@@ -604,8 +604,12 @@ fn format_update_error(err: &WorkerUpdateError) -> String {
 /// addendum, then returns the assigned `session_id` and `tag`
 /// (`forge:worker:<label>`).
 pub(crate) struct Spawn {
-    pub(crate) facade: Arc<dyn WorkerFacade>,
+    pub(crate) facade: Arc<dyn ThreadFacade>,
     pub(crate) slot: SessionSlot,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(serde::Deserialize)]
@@ -616,7 +620,10 @@ struct SpawnArgs {
     kick: Option<String>,
     #[serde(default)]
     resume_kick: Option<String>,
-    #[serde(default)]
+    /// A thread keeps `AskUserQuestion` unless the caller says otherwise:
+    /// the user talks to threads directly for their own work, so the
+    /// denied-by-default surface is the exception now.
+    #[serde(default = "default_true")]
     interactive: bool,
     #[serde(default)]
     resume_session: bool,
@@ -856,7 +863,7 @@ impl Tool for Spawn {
         let label = args.label.clone();
         match self
             .facade
-            .spawn_worker(
+            .spawn_thread(
                 &self.slot,
                 args.label,
                 args.charter,
@@ -896,7 +903,7 @@ impl Tool for Spawn {
                 // flow a lead is most likely reading - stale status and a
                 // dead session id beside the fresh one above it.
                 if let Some(status) =
-                    self.facade.list_workers(&self.slot).into_iter().find(|worker| {
+                    self.facade.list_threads(&self.slot).into_iter().find(|worker| {
                         worker.label == label && worker.session_id == reply.session_id
                     })
                     && let Ok(worker) = row(&status.slot, &status)
@@ -923,7 +930,7 @@ impl Tool for Spawn {
 /// (uncommitted/untracked or unpushed commits) blocks the despawn
 /// unless `force`.
 pub(crate) struct Despawn {
-    pub(crate) facade: Arc<dyn WorkerFacade>,
+    pub(crate) facade: Arc<dyn ThreadFacade>,
     pub(crate) slot: SessionSlot,
 }
 
@@ -1012,7 +1019,7 @@ impl Tool for Despawn {
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
         };
 
-        match self.facade.despawn_worker(&self.slot, &args.label, args.force.unwrap_or(false)).await
+        match self.facade.despawn_thread(&self.slot, &args.label, args.force.unwrap_or(false)).await
         {
             Ok(DespawnOutcome::Despawned { worktree_cleanup_warning, branch_cleanup_warning }) => {
                 let mut body = serde_json::json!({ "status": "despawned" });
@@ -1046,7 +1053,7 @@ impl Tool for Despawn {
 /// project worker capacity. One JSON object rather than the per-worker
 /// snapshots `agents__list` returns.
 pub(crate) struct Capacity {
-    pub(crate) facade: Arc<dyn WorkerFacade>,
+    pub(crate) facade: Arc<dyn ThreadFacade>,
     pub(crate) slot: SessionSlot,
 }
 
@@ -1061,7 +1068,7 @@ impl Tool for Capacity {
          configured cap, how many slots are taken, and how many are free. \
          A worker between heal attempts still holds its slot until its heal \
          gives up. Use it before spawning to see whether a spawn would \
-         hit the limit. The cap is the project's max_workers in \
+         hit the limit. The cap is the project's max_threads in \
          forge.toml when set, else forge's default; cap_source names \
          which. Takes no arguments."
     }
@@ -1086,8 +1093,8 @@ impl Tool for Capacity {
             "live": capacity.live,
             "available": capacity.cap.saturating_sub(capacity.live),
             "cap_source": match capacity.cap_source {
-                WorkerCapSource::ProjectMaxWorkers => "max_workers",
-                WorkerCapSource::Default => "default",
+                ThreadCapSource::ProjectMaxThreads => "max_threads",
+                ThreadCapSource::Default => "default",
             },
         }))
     }
@@ -1101,7 +1108,7 @@ impl Tool for Capacity {
 /// the next lead connect, so creating one here would mean revising a
 /// definition silently produces a worker.
 pub(crate) struct Update {
-    pub(crate) facade: Arc<dyn WorkerFacade>,
+    pub(crate) facade: Arc<dyn ThreadFacade>,
     pub(crate) slot: SessionSlot,
 }
 
@@ -1192,7 +1199,7 @@ impl Tool for Update {
         let Some(caller_project) = self.facade.caller_project(&self.slot) else {
             return tool_error("agents__update: caller resolves to no known project".to_owned());
         };
-        if !caller_project.is_lead {
+        if !caller_project.is_orchestrator {
             return tool_error(
                 "agents__update is lead-only; this session is a worker. Workers cannot revise \
                  other workers."
@@ -1242,7 +1249,7 @@ impl Tool for Update {
             );
         }
 
-        match self.facade.update_worker(
+        match self.facade.update_thread(
             &self.slot,
             label,
             args.charter,
@@ -1260,19 +1267,19 @@ impl Tool for Update {
 mod tests {
     use super::*;
     use crate::ProjectKey;
-    use crate::mcp::agents::target::{AgentTarget, LEAD_LABEL};
+    use crate::mcp::agents::target::{AgentTarget, ORCHESTRATOR_LABEL};
     use crate::mcp::peers::facade::{MockWorkspaceFacade, WorkspaceFacade};
     use crate::mcp::peers::types::PeerLiveness;
     use crate::mcp::test_support::text_of;
-    use crate::mcp::workers::facade::{
-        CallerProject, MockWorkerFacade, WorkerCapacity, WorkerFacade,
+    use crate::mcp::threads::facade::{
+        CallerProject, MockThreadFacade, ThreadCapacity, ThreadFacade,
     };
-    use crate::protocol::WorkerSpawnReply;
-    use forge_primitives::{WorkerLiveness, WorkerStatus};
+    use crate::protocol::ThreadSpawnReply;
+    use forge_primitives::{ThreadLiveness, ThreadStatus};
 
     struct Host {
         peers: Arc<MockWorkspaceFacade>,
-        workers: Arc<MockWorkerFacade>,
+        workers: Arc<MockThreadFacade>,
         dispatcher: Arc<AgentDispatcher>,
     }
 
@@ -1291,7 +1298,7 @@ mod tests {
             configured("other", "proj"),
             PeerStatus { name: worker_caller().label().to_owned(), ..configured("acme", "core") },
         ]);
-        let workers = Arc::new(MockWorkerFacade::new());
+        let workers = Arc::new(MockThreadFacade::new());
         // `core` is the key both callers resolve to, so its own pool is
         // what `list` reads; `proj` is what a cross-project target
         // resolves against.
@@ -1300,28 +1307,28 @@ mod tests {
             vec![worker("acme", "core", "w1"), worker("acme", "core", "w2")],
         );
         workers.workers.lock().insert("proj".to_owned(), vec![worker("other", "proj", "w1")]);
-        for (slot, is_lead) in [(caller(), true), (worker_caller(), false)] {
-            workers
-                .callers
-                .lock()
-                .insert(slot, CallerProject { project_key: ProjectKey::new("core"), is_lead });
+        for (slot, is_orchestrator) in [(caller(), true), (worker_caller(), false)] {
+            workers.callers.lock().insert(
+                slot,
+                CallerProject { project_key: ProjectKey::new("core"), is_orchestrator },
+            );
         }
         let dispatcher = AgentDispatcher::new(
             Arc::clone(&peers) as Arc<dyn WorkspaceFacade>,
-            Arc::clone(&workers) as Arc<dyn WorkerFacade>,
+            Arc::clone(&workers) as Arc<dyn ThreadFacade>,
         );
         Host { peers, workers, dispatcher: Arc::new(dispatcher) }
     }
 
     fn caller() -> SessionSlot {
-        SessionSlot::lead("acme", "core")
+        SessionSlot::orchestrator("acme", "core")
     }
 
     /// A worker on the lead's own team. Every shared verb has to work for
     /// it as well as for the lead: the whole point of the merge is that a
     /// worker's reach is the same.
     fn worker_caller() -> SessionSlot {
-        SessionSlot::worker("acme", "core", "w2")
+        SessionSlot::thread("acme", "core", "w2")
     }
 
     fn configured(org: &str, name: &str) -> PeerStatus {
@@ -1334,15 +1341,15 @@ mod tests {
         }
     }
 
-    fn worker(org: &str, project: &str, label: &str) -> WorkerStatus {
-        WorkerStatus {
+    fn worker(org: &str, project: &str, label: &str) -> ThreadStatus {
+        ThreadStatus {
             label: label.to_owned(),
             charter: format!("{label}'s charter"),
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             session_id: format!("{label}-session"),
-            slot: SessionSlot::worker(org, project, label),
+            slot: SessionSlot::thread(org, project, label),
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead(org, project),
+            spawned_by: SessionSlot::orchestrator(org, project),
             diagnostic: None,
             heal_attempt: None,
             heal_next_at: None,
@@ -1358,7 +1365,7 @@ mod tests {
     fn fill_address(args: &mut serde_json::Value, to: &AgentTarget) {
         args["org"] = serde_json::json!(to.org());
         args["project"] = serde_json::json!(to.project());
-        if to.label() != LEAD_LABEL {
+        if to.label() != ORCHESTRATOR_LABEL {
             args["label"] = serde_json::json!(to.label());
         }
     }
@@ -1484,7 +1491,7 @@ mod tests {
     fn spawn_metadata_shape() {
         let host = host();
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         assert_eq!(tool.name(), "agents__spawn");
         assert!(
             tool.description().contains("no merge to wait for"),
@@ -1731,7 +1738,7 @@ mod tests {
         // `agents__update` changes the same selection, so it points at the
         // spawn argument for the purposes instead of restating them.
         let update =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let update_schema = update.input_schema();
         assert_eq!(advertised(&update_schema), enum_names, "update advertises the enum's own list");
         let update_families = update_schema["properties"]["mcp_families"]["description"]
@@ -1808,7 +1815,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{field} carries a description"));
             assert!(text.contains("all_projects"), "the {field} argument names it: {text}");
         }
-        let absent = format_despawn_error(&WorkerDespawnError::UnknownLabel {
+        let absent = format_despawn_error(&ThreadDespawnError::UnknownLabel {
             label: "w1".to_owned(),
             project_key: "core".to_owned(),
         });
@@ -1840,7 +1847,7 @@ mod tests {
     fn despawn_metadata_shape() {
         let host = host();
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         assert_eq!(tool.name(), "agents__despawn");
         assert!(
             tool.description().contains("lives until that PR merges"),
@@ -1953,7 +1960,7 @@ mod tests {
             .collect();
         assert_eq!(
             slots,
-            [("lead", "proj"), ("w1", "proj")],
+            [("orchestrator", "proj"), ("w1", "proj")],
             "the filter keeps that project's own agent and its worker"
         );
         assert!(
@@ -1988,7 +1995,8 @@ mod tests {
     #[tokio::test]
     async fn a_caller_whose_project_is_gone_lists_nothing_rather_than_every_project() {
         let host = host();
-        let rows = call_list(&host, SessionSlot::lead("acme", "removed"), None, false).await;
+        let rows =
+            call_list(&host, SessionSlot::orchestrator("acme", "removed"), None, false).await;
         assert!(rows.is_empty(), "an unconfigured caller project lists nothing: {rows:?}");
     }
 
@@ -2082,7 +2090,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["slot"]["org"], "acme");
         assert_eq!(parsed["slot"]["project"], "core");
-        assert_eq!(parsed["slot"]["label"], LEAD_LABEL);
+        assert_eq!(parsed["slot"]["label"], ORCHESTRATOR_LABEL);
     }
 
     #[tokio::test]
@@ -2122,7 +2130,7 @@ mod tests {
     async fn list_keeps_a_failed_worker_row() {
         let host = host();
         let mut failed = worker("other", "proj", "crashed");
-        failed.status = WorkerLiveness::Failed;
+        failed.status = ThreadLiveness::Failed;
         host.workers.workers.lock().entry("proj".to_owned()).or_default().push(failed);
         let rows = call_list(&host, caller(), None, true).await;
         assert!(
@@ -2138,8 +2146,8 @@ mod tests {
         host.workers.workers.lock().remove("proj");
         let rows = call_list(&host, caller(), None, true).await;
         assert!(
-            rows.iter()
-                .any(|row| row["slot"]["project"] == "proj" && row["slot"]["label"] == LEAD_LABEL),
+            rows.iter().any(|row| row["slot"]["project"] == "proj"
+                && row["slot"]["label"] == ORCHESTRATOR_LABEL),
             "its own agent stays reachable while it sleeps: {rows:?}",
         );
     }
@@ -2168,7 +2176,7 @@ mod tests {
                 value: serde_json::json!({
                     "org": "acme",
                     "project": "core",
-                    "label": LEAD_LABEL,
+                    "label": ORCHESTRATOR_LABEL,
                     "message": "done",
                 }),
             })
@@ -2183,20 +2191,20 @@ mod tests {
 
     #[tokio::test]
     async fn capacity_floors_at_zero_free_slots_when_the_cap_drops_below_the_pool() {
-        // `max_workers` can be lowered under a live pool, and the free-slot
+        // `max_threads` can be lowered under a live pool, and the free-slot
         // count is rendered to the model: subtracting without flooring
         // wraps to a 20-digit number, or panics in a debug build. The
         // assertion below is therefore the release-profile kill; in debug
         // the panic is rustc's subtract-overflow and fires first.
         let host = host();
-        *host.workers.capacity_reply.lock() = Some(WorkerCapacity {
+        *host.workers.capacity_reply.lock() = Some(ThreadCapacity {
             project: "core".to_owned(),
             cap: 1,
             live: 3,
-            cap_source: WorkerCapSource::Default,
+            cap_source: ThreadCapSource::Default,
         });
         let tool =
-            Capacity { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Capacity { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({}) }).await;
         assert!(!output.is_error, "capacity must answer: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
@@ -2211,7 +2219,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_echoes_the_worker_row_and_its_worktree() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(WorkerSpawnReply {
+        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "reviewer-session".to_owned(),
             tag: "forge:worker:reviewer".to_owned(),
             mcp_families: Some(vec!["tasks".to_owned(), "slack".to_owned()]),
@@ -2228,7 +2236,7 @@ mod tests {
             .or_default()
             .push(worker("acme", "core", "reviewer"));
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
             .call(ToolInput {
@@ -2268,7 +2276,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_echoes_the_occupant_it_landed_on_not_the_labels_previous_one() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(WorkerSpawnReply {
+        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "fresh-session".to_owned(),
             tag: "forge:worker:reviewer".to_owned(),
             mcp_families: None,
@@ -2278,14 +2286,14 @@ mod tests {
             worktree: None,
         }));
         let mut stale = worker("acme", "core", "reviewer");
-        stale.status = WorkerLiveness::Failed;
+        stale.status = ThreadLiveness::Failed;
         stale.session_id = "dead-session".to_owned();
         stale.diagnostic = Some("spawn failed".to_owned());
         let mut fresh = worker("acme", "core", "reviewer");
         fresh.session_id = "fresh-session".to_owned();
         host.workers.workers.lock().insert("core".to_owned(), vec![stale, fresh]);
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
             .call(ToolInput {
@@ -2307,7 +2315,7 @@ mod tests {
     #[tokio::test]
     async fn a_spawn_without_a_worktree_omits_the_path() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(WorkerSpawnReply {
+        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
             tag: "forge:worker:reviewer".to_owned(),
             mcp_families: None,
@@ -2317,7 +2325,7 @@ mod tests {
             worktree: None,
         }));
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
             .call(ToolInput {
@@ -2337,7 +2345,7 @@ mod tests {
     #[tokio::test]
     async fn a_resume_that_found_nothing_reports_itself_as_not_resumed() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(WorkerSpawnReply {
+        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
             tag: "forge:worker:reviewer".to_owned(),
             mcp_families: None,
@@ -2347,7 +2355,7 @@ mod tests {
             session_choice: SessionChoice::FreshWithoutPrior,
         }));
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
             .call(ToolInput {
@@ -2367,7 +2375,7 @@ mod tests {
         // defaulting either here is a worker that never starts or one
         // that can never ask its user anything.
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(WorkerSpawnReply {
+        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
             tag: "forge:worker:reviewer".to_owned(),
             mcp_families: None,
@@ -2377,7 +2385,7 @@ mod tests {
             session_choice: SessionChoice::Fresh,
         }));
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput {
                 value: serde_json::json!({
@@ -2393,6 +2401,33 @@ mod tests {
         assert_eq!(calls.len(), 1, "the facade saw the spawn");
         assert_eq!(calls[0].3.as_deref(), Some("start with the diff"), "the kick reaches it");
         assert!(calls[0].5, "the interactive flag reaches it");
+    }
+
+    #[tokio::test]
+    async fn spawn_defaults_interactive_to_true_when_the_argument_is_absent() {
+        // A thread keeps `AskUserQuestion` unless the call says otherwise:
+        // the user talks to threads directly for their own work.
+        let host = host();
+        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
+            session_id: "s-1".to_owned(),
+            tag: "forge:thread:reviewer".to_owned(),
+            mcp_families: None,
+            rate_limited_account: None,
+            durability_warning: None,
+            worktree: None,
+            session_choice: SessionChoice::Fresh,
+        }));
+        let tool =
+            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+        let output = tool
+            .call(ToolInput {
+                value: serde_json::json!({ "label": "reviewer", "charter": "review the diff" }),
+            })
+            .await;
+        assert!(!output.is_error, "the spawn must be answered: {:?}", output.blocks);
+        let calls = host.workers.spawn_calls.lock();
+        assert_eq!(calls.len(), 1, "the facade saw the spawn");
+        assert!(calls[0].5, "an absent interactive argument resolves to true");
     }
 
     #[tokio::test]
@@ -2426,7 +2461,7 @@ mod tests {
         // supplied field is named back rather than silently accepted.
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let empty = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
         assert!(empty.is_error, "an update naming no field is refused");
@@ -2458,7 +2493,7 @@ mod tests {
     fn update_description_says_the_list_is_the_spawn_time_copy() {
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         for (clause, why) in [
             (
                 "agents__list shows the running session's spawn-time copy, not this stored \
@@ -2495,7 +2530,7 @@ mod tests {
         *host.workers.despawn_outcome.lock() =
             Some(DespawnOutcome::Blocked { reason: "3 uncommitted files".to_owned() });
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
         assert!(!output.is_error, "a blocked despawn is not a tool error: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
@@ -2515,7 +2550,7 @@ mod tests {
             branch_cleanup_warning: None,
         });
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput { value: serde_json::json!({ "label": "w1", "force": true }) })
             .await;
@@ -2540,7 +2575,7 @@ mod tests {
         // blanking a text the caller never meant to touch.
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput {
                 value: serde_json::json!({
@@ -2572,12 +2607,12 @@ mod tests {
         // Update revises a row; it must never create one, because a row is
         // what re-spawns a worker at the next lead connect.
         let host = host();
-        *host.workers.update_result.lock() = Some(Err(WorkerUpdateError::NoSuchWorker {
+        *host.workers.update_result.lock() = Some(Err(ThreadUpdateError::NoSuchThread {
             label: "ghost".to_owned(),
             project_key: "core".to_owned(),
         }));
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput { value: serde_json::json!({ "label": "ghost", "charter": "c" }) })
             .await;
@@ -2593,7 +2628,7 @@ mod tests {
     async fn update_refuses_a_field_that_is_empty_after_trim() {
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput { value: serde_json::json!({ "label": "w1", "kick": "  \n " }) })
             .await;
@@ -2608,12 +2643,12 @@ mod tests {
 
     #[tokio::test]
     async fn update_refuses_a_label_that_is_empty_after_trim() {
-        // On the facade this tool runs against, `update_worker` checks no
+        // On the facade this tool runs against, `update_thread` checks no
         // label and defaults to `Ok(())`, so without this guard a blank
         // label would be reported as a successful revision.
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput { value: serde_json::json!({ "label": "   ", "charter": "c" }) })
             .await;
@@ -2627,10 +2662,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_is_lead_only() {
+    async fn update_is_orchestrator_only() {
         let host = host();
         let tool = Update {
-            facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>,
+            facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>,
             slot: worker_caller(),
         };
         let output = tool
@@ -2644,7 +2679,7 @@ mod tests {
     async fn despawn_non_lead_caller_is_error() {
         let host = host();
         let tool = Despawn {
-            facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>,
+            facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>,
             slot: worker_caller(),
         };
         let output = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
@@ -2661,7 +2696,7 @@ mod tests {
     async fn despawn_empty_label_is_error() {
         let host = host();
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({ "label": "   " }) }).await;
         assert!(output.is_error, "a blank label is refused");
         assert!(
@@ -2678,7 +2713,7 @@ mod tests {
         // keeps coming back on the next reconnect.
         let host = host();
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({ "label": "ghost" }) }).await;
         assert!(output.is_error, "a label with no live worker is refused, not reported as gone");
         assert!(
@@ -2698,7 +2733,7 @@ mod tests {
             branch_cleanup_warning: Some("branch 'worktree-w1' kept: 2 commits".to_owned()),
         });
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
         assert!(!output.is_error, "a kept branch is not an error: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
@@ -2730,11 +2765,11 @@ mod tests {
     }
 
     fn spawn_tool(host: &Host) -> Spawn {
-        Spawn { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() }
+        Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() }
     }
 
-    fn preloaded_reply(families: Option<Vec<String>>) -> WorkerSpawnReply {
-        WorkerSpawnReply {
+    fn preloaded_reply(families: Option<Vec<String>>) -> ThreadSpawnReply {
+        ThreadSpawnReply {
             session_id: "s-1".to_owned(),
             tag: "forge:worker:reviewer".to_owned(),
             mcp_families: families,
@@ -2931,7 +2966,7 @@ mod tests {
     async fn update_families_replace_reset_or_stay() {
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn WorkerFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
             .call(ToolInput { value: serde_json::json!({"label": "w1", "mcp_families": ["cron"]}) })

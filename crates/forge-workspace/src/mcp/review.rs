@@ -877,7 +877,7 @@ mod tests {
     /// the files page carries the tree scope, and `/diff` never does.
     #[test]
     fn notice_message_for_a_seat_tree_names_the_files_page() {
-        let message = notice_message(1, 1, 0, 1, "tree:Busytools/forge/lead");
+        let message = notice_message(1, 1, 0, 1, "tree:Busytools/forge/orchestrator");
         assert!(message.contains("Open the files page."), "{message}");
         assert!(!message.contains("/diff"), "{message}");
     }
@@ -1374,7 +1374,7 @@ mod tests {
             model: None,
             env: std::collections::HashMap::new(),
             env_file: None,
-            max_workers: None,
+            max_threads: None,
             permission_mode: forge_primitives::permission::PermissionMode::Auto,
             document_roots: Vec::new(),
             handoff: None,
@@ -1401,7 +1401,7 @@ mod tests {
 
         // The agent's side, through the real tools over the real store.
         let facade: Arc<dyn ReviewFacade> = ProdReviewFacade::from_arc(&ws);
-        let slot = SessionSlot::lead("TestOrg", "myproj");
+        let slot = SessionSlot::orchestrator("TestOrg", "myproj");
 
         let list = ReviewList { facade: Arc::clone(&facade), slot: slot.clone() }
             .call(ToolInput { value: serde_json::json!({ "scope": scope }) })

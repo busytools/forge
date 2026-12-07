@@ -2,7 +2,7 @@
 //! injects into user-turn text, plus the Slack mrkdwn converter.
 //!
 //! Seven header shapes: the three peer kinds the workspace produces
-//! (`Message`, `DeliveryFailure`, `WorkerSpawnFailed`), the `Gotify`, `Cron`
+//! (`Message`, `DeliveryFailure`, `ThreadSpawnFailed`), the `Gotify`, `Cron`
 //! and `Slack` external sources, and forge's own `Voice` note. Nothing here
 //! renders or holds state.
 //!
@@ -44,7 +44,7 @@ pub enum PeerInboundKind {
     /// row because it's a workspace-generated lifecycle event, not a
     /// peer comm - touching its render shape is out of scope for
     /// #189.
-    WorkerSpawnFailed { label: String, reason: String },
+    ThreadSpawnFailed { label: String, reason: String },
     /// `[Gotify - app 'X', priority N]\n<title>\n<message>` - an inbound
     /// external Gotify notification delivered as a user turn. Rendered
     /// with distinct chrome (the ◈ gotify glyph, `Gotify` source label) so it
@@ -93,7 +93,7 @@ impl PeerInboundKind {
     pub fn org(&self) -> &str {
         match self {
             Self::Message { org, .. } | Self::DeliveryFailure { org, .. } => org,
-            Self::WorkerSpawnFailed { .. }
+            Self::ThreadSpawnFailed { .. }
             | Self::Gotify { .. }
             | Self::Cron { .. }
             | Self::Voice { .. }
@@ -109,7 +109,7 @@ impl PeerInboundKind {
         match self {
             Self::Message { from, .. } => Some(from),
             Self::DeliveryFailure { target, .. } => Some(target),
-            Self::WorkerSpawnFailed { label, .. } => Some(label),
+            Self::ThreadSpawnFailed { label, .. } => Some(label),
             Self::Gotify { .. } | Self::Cron { .. } | Self::Voice { .. } | Self::Slack { .. } => {
                 None
             }
@@ -200,7 +200,7 @@ pub fn detect_inbound(text: &str) -> Option<PeerInboundKind> {
     if let Some(rest) = header.strip_prefix("Worker '") {
         let (label, rest) = take_until(rest, "' spawn failed id=")?;
         let (_id, reason) = take_until(rest, ": ")?;
-        return Some(PeerInboundKind::WorkerSpawnFailed {
+        return Some(PeerInboundKind::ThreadSpawnFailed {
             label: label.to_owned(),
             reason: reason.to_owned(),
         });
@@ -503,17 +503,17 @@ mod tests {
         let text = "[Worker 'planner' spawn failed id=plan-7f3a: spawned with --worktree but git CLI not found]\n\n";
         let kind = detect_inbound(text).expect("worker spawn failed");
         match kind {
-            PeerInboundKind::WorkerSpawnFailed { label, reason } => {
+            PeerInboundKind::ThreadSpawnFailed { label, reason } => {
                 assert_eq!(label, "planner");
                 assert!(reason.contains("git CLI not found"), "reason text: {reason}");
             }
-            other => panic!("expected WorkerSpawnFailed, got {other:?}"),
+            other => panic!("expected ThreadSpawnFailed, got {other:?}"),
         }
     }
 
     /// Every real header shape, because the id keys the messaging
     /// group's collapse level. `DeliveryFailure` and
-    /// `WorkerSpawnFailed` terminate the id with `:` rather than a
+    /// `ThreadSpawnFailed` terminate the id with `:` rather than a
     /// space, so both terminators have to be handled.
     ///
     /// The `None` rows matter as much: the caller falls back to a

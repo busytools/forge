@@ -100,12 +100,12 @@ pub mod slack;
 pub mod subagents;
 pub mod tasks;
 pub mod terminal;
+pub mod threads;
 pub mod token_usage;
 pub mod turn_error;
 pub mod usage;
 pub mod vault;
 pub mod wire;
-pub mod workers;
 
 pub use asks::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind};
 pub use call_output::CallOutput;
@@ -179,5 +179,7 @@ pub use settings::{
 };
 pub use subagents::{EffortPreset, SubagentDefinition, SubagentMcpServerRef, SubagentMemory};
 pub use tasks::{Task, TaskId, TaskStatus};
+pub use threads::{
+    FORGE_THREAD_TAG_PREFIX, ORCHESTRATOR_LABEL, ThreadLiveness, ThreadStatus, thread_tag,
+};
 pub use turn_error::TurnErrorClass;
-pub use workers::{FORGE_WORKER_TAG_PREFIX, LEAD_LABEL, WorkerLiveness, WorkerStatus, worker_tag};

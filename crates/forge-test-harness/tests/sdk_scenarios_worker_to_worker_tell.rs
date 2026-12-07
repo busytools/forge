@@ -4,7 +4,7 @@
 //! Simplified to lead-to-worker delivery because the harness spawns a
 //! single `claude` subprocess and cannot orchestrate a second worker
 //! subprocess from within the same trace. Worker-to-worker delivery
-//! exercises the same SDK-side `deliver_worker_prompt` path in
+//! exercises the same SDK-side `deliver_thread_prompt` path in
 //! production (the second worker just lives in a different process);
 //! the wire shape on the lead's stream-json is identical. Full
 //! worker-to-worker delivery is covered by `forge-workspace`
@@ -28,9 +28,9 @@ use std::time::SystemTime;
 use forge_sdk::{OptionsBuilder, PermissionMode};
 use forge_test_harness::sdk_wire::run_live_scenario;
 use forge_workspace::SessionSlot;
-use forge_workspace::protocol::WorkerSpawnReply;
+use forge_workspace::protocol::ThreadSpawnReply;
 use forge_workspace::{
-    CallerProject, MockWorkerFacade, MockWorkspaceFacade, WorkerFacade, build_agents_server,
+    CallerProject, MockThreadFacade, MockWorkspaceFacade, ThreadFacade, build_agents_server,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -39,11 +39,13 @@ async fn worker_to_worker_tell_scenario() {
     let caller = SessionSlot::from_str_for_test("lead-test-session");
     let project_key = forge_workspace::ProjectKey::new("forge");
 
-    let mock = MockWorkerFacade::new();
-    mock.callers.lock().insert(caller.clone(), CallerProject { project_key, is_lead: true });
-    *mock.spawn_reply.lock() = Some(Ok(WorkerSpawnReply {
+    let mock = MockThreadFacade::new();
+    mock.callers
+        .lock()
+        .insert(caller.clone(), CallerProject { project_key, is_orchestrator: true });
+    *mock.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
         session_id: "beta-session-uuid-stub".into(),
-        tag: forge_primitives::worker_tag("beta"),
+        tag: forge_primitives::thread_tag("beta"),
         mcp_families: None,
         rate_limited_account: None,
         durability_warning: None,
@@ -55,12 +57,12 @@ async fn worker_to_worker_tell_scenario() {
     // mutate this map on its own.
     mock.workers.lock().insert(
         "forge".to_string(),
-        vec![forge_primitives::WorkerStatus {
+        vec![forge_primitives::ThreadStatus {
             label: "beta".into(),
             charter: "You are beta. When told something, acknowledge briefly.".into(),
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             session_id: "beta-session-uuid-stub".into(),
-            slot: SessionSlot::worker("TestOrg", "forge", "beta"),
+            slot: SessionSlot::thread("TestOrg", "forge", "beta"),
             spawned_at: SystemTime::now(),
             spawned_by: SessionSlot::from_str_for_test("lead-test-session"),
             diagnostic: None,
@@ -69,7 +71,7 @@ async fn worker_to_worker_tell_scenario() {
             activity: Some(forge_primitives::SessionLifecycleState::Idle),
         }],
     );
-    let facade: Arc<dyn WorkerFacade> = Arc::new(mock);
+    let facade: Arc<dyn ThreadFacade> = Arc::new(mock);
 
     // `agents__send_message` resolves its target against the configured
     // projects, so seed the one the caller's workers live in.

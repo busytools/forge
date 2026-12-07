@@ -148,7 +148,7 @@ mod tests {
     use crate::surface::DictateOutcome;
 
     fn seat() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "proj")
+        SessionSlot::orchestrator("TestOrg", "proj")
     }
 
     fn landed(text: &str, generation: u64) -> SessionUpdate {

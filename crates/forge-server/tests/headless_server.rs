@@ -462,7 +462,10 @@ port = {gateway_port}
             &forge_workspace::store::sessions::SessionRecord {
                 org: "Default".to_owned(),
                 project: (*name).to_owned(),
-                label: forge_workspace::store::sessions::LEAD_LABEL.to_owned(),
+                // The row the previous build wrote for a project seat: the
+                // boot's reserved-label migration re-keys it, and the wave
+                // opens it.
+                label: "lead".to_owned(),
                 session_id: None,
                 charter: None,
                 kick: None,

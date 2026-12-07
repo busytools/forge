@@ -1,6 +1,6 @@
-//! Worker-session shared types: tag constants, status snapshot,
-//! and the `worker_tag()` helper used by every crate that needs
-//! to format a worker's `{"type":"tag","tag":"forge:worker:<label>"}`
+//! Thread-session shared types: tag constants, status snapshot,
+//! and the `thread_tag()` helper used by every crate that needs
+//! to format a thread's `{"type":"tag","tag":"forge:thread:<label>"}`
 //! JSONL row consistently.
 
 use std::time::SystemTime;
@@ -9,19 +9,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::runtime::SessionLifecycleState;
 
-/// Prefix shared by every worker session's tag. The full tag is
-/// formatted as `forge:worker:<label>` via [`worker_tag`].
-pub const FORGE_WORKER_TAG_PREFIX: &str = "forge:worker:";
+/// Prefix shared by every thread session's tag. The full tag is
+/// formatted as `forge:thread:<label>` via [`thread_tag`].
+pub const FORGE_THREAD_TAG_PREFIX: &str = "forge:thread:";
 
-/// Reserved label for a project's own agent, addressed as the `label`
-/// of an `agents__send_message` target. `agents__spawn`
-/// rejects it so no live worker can shadow the keyword.
-pub const LEAD_LABEL: &str = "lead";
+/// Reserved label for a project's orchestrator seat, addressed as the
+/// `label` of an `agents__send_message` target. `agents__spawn`
+/// rejects it so no live thread can shadow the keyword.
+pub const ORCHESTRATOR_LABEL: &str = "orchestrator";
 
-/// Format a worker session's tag value: `forge:worker:<label>`.
+/// Format a thread session's tag value: `forge:thread:<label>`.
 /// Used at spawn (writer side) and at scan (reader side).
-pub fn worker_tag(label: &str) -> String {
-    format!("{FORGE_WORKER_TAG_PREFIX}{label}")
+pub fn thread_tag(label: &str) -> String {
+    format!("{FORGE_THREAD_TAG_PREFIX}{label}")
 }
 
 /// Liveness of a worker session in the workspace's `live_workers`
@@ -32,10 +32,10 @@ pub fn worker_tag(label: &str) -> String {
 /// `No conversation found`), the subprocess exited non-zero, or
 /// the connection broke before `Connected` fired. The
 /// human-readable reason lives on the sibling `diagnostic` field
-/// of [`WorkerStatus`] / `WorkerEntry`; keeping it off the enum
+/// of [`ThreadStatus`] / `ThreadEntry`; keeping it off the enum
 /// preserves the `Copy` bound that every match site relies on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WorkerLiveness {
+pub enum ThreadLiveness {
     Spawning,
     Running,
     Failed,
@@ -45,12 +45,12 @@ pub enum WorkerLiveness {
 }
 
 /// Snapshot of one worker. Carried by `agents__list` and threaded
-/// through `SessionUpdate::WorkerStatusChanged` for a view to render.
+/// through `SessionUpdate::ThreadStatusChanged` for a view to render.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkerStatus {
+pub struct ThreadStatus {
     pub label: String,
     pub charter: String,
-    pub status: WorkerLiveness,
+    pub status: ThreadLiveness,
     /// The session id the worker currently runs under.
     pub session_id: String,
     /// The slot the worker fills, which is what addresses it.
@@ -85,7 +85,7 @@ pub struct WorkerStatus {
     /// `None` means **this path does not derive activity**, not that
     /// activity is unknown - do not project a state from it. The only
     /// producer that populates it is `agents__list`;
-    /// `SessionUpdate::WorkerStatusChanged` leaves it `None` because
+    /// `SessionUpdate::ThreadStatusChanged` leaves it `None` because
     /// nothing on that path reads it.
     ///
     /// `LoggedOut` has no producer anywhere in the tree. `AuthRequired`
@@ -112,37 +112,37 @@ mod tests {
 
     #[test]
     fn worker_tag_concatenates_prefix_and_label() {
-        assert_eq!(worker_tag("reviewer"), "forge:worker:reviewer");
+        assert_eq!(thread_tag("reviewer"), "forge:thread:reviewer");
     }
 
     #[test]
     fn worker_tag_allows_unicode_labels() {
-        assert_eq!(worker_tag("résumé"), "forge:worker:résumé");
+        assert_eq!(thread_tag("résumé"), "forge:thread:résumé");
     }
 
     #[test]
     fn worker_tag_empty_label_yields_bare_prefix() {
         // Empty-label validation happens at the spawn tool gate, not
         // at the format helper. The helper produces what it produces.
-        assert_eq!(worker_tag(""), "forge:worker:");
+        assert_eq!(thread_tag(""), "forge:thread:");
     }
 
     #[test]
     fn worker_prefix_constant_value() {
-        assert_eq!(FORGE_WORKER_TAG_PREFIX, "forge:worker:");
+        assert_eq!(FORGE_THREAD_TAG_PREFIX, "forge:thread:");
     }
 
     #[test]
     fn worker_liveness_failed_is_copy_unit_variant() {
         // Failed stays a unit variant so the enum keeps `Copy`. The
-        // human-readable diagnostic lives on WorkerStatus's sibling
+        // human-readable diagnostic lives on ThreadStatus's sibling
         // field, not inside the variant. The Copy bound matters
         // because every existing match site (and `matches!` invocation)
         // moves the value into the match arm; converting to a tuple
         // variant would ripple through ~10 sites.
         fn requires_copy<T: Copy>(_: T) {}
-        requires_copy(WorkerLiveness::Failed);
-        assert!(matches!(WorkerLiveness::Failed, WorkerLiveness::Failed));
+        requires_copy(ThreadLiveness::Failed);
+        assert!(matches!(ThreadLiveness::Failed, ThreadLiveness::Failed));
     }
 
     /// A restarting row carries the attempt and the instant the next one
@@ -151,14 +151,14 @@ mod tests {
     #[test]
     fn a_restarting_status_carries_its_attempt_and_next_stamp() {
         let next_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
-        let status = WorkerStatus {
+        let status = ThreadStatus {
             label: "reviewer".into(),
             charter: "be sharp".into(),
-            status: WorkerLiveness::Restarting,
+            status: ThreadLiveness::Restarting,
             session_id: "uuid-1".into(),
             slot: crate::SessionSlot::new("me", "forge", "reviewer"),
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: crate::SessionSlot::lead("me", "forge"),
+            spawned_by: crate::SessionSlot::orchestrator("me", "forge"),
             diagnostic: None,
             activity: None,
             heal_attempt: Some(2),
@@ -176,23 +176,23 @@ mod tests {
 
     #[test]
     fn worker_status_diagnostic_round_trips_through_serde() {
-        let status = WorkerStatus {
+        let status = ThreadStatus {
             label: "reviewer".into(),
             charter: "be sharp".into(),
-            status: WorkerLiveness::Failed,
+            status: ThreadLiveness::Failed,
             session_id: "uuid-1".into(),
             slot: crate::SessionSlot::new("me", "forge", "reviewer"),
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: crate::SessionSlot::lead("me", "forge"),
+            spawned_by: crate::SessionSlot::orchestrator("me", "forge"),
             diagnostic: Some("No conversation found".into()),
             activity: Some(SessionLifecycleState::Attention),
             heal_attempt: None,
             heal_next_at: None,
         };
         let json = serde_json::to_string(&status).expect("serialize");
-        let back: WorkerStatus = serde_json::from_str(&json).expect("deserialize");
+        let back: ThreadStatus = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.diagnostic.as_deref(), Some("No conversation found"));
-        assert_eq!(back.status, WorkerLiveness::Failed);
+        assert_eq!(back.status, ThreadLiveness::Failed);
         assert_eq!(back.activity, Some(SessionLifecycleState::Attention));
     }
 }

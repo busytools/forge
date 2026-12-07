@@ -54,7 +54,7 @@
   "fleet": [
     {
       "project": "proj",
-      "live_workers": 1,
+      "live_threads": 1,
       "slots": 2,
       "queue": 0,
       "waiting_on_user": 0,

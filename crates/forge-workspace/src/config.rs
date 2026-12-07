@@ -654,6 +654,17 @@ pub enum ConnectorKind {
     Github,
 }
 
+/// A stale `max_workers` key names its replacement rather than reading as
+/// an unknown key. The deserializer always refuses, whatever value was
+/// written.
+fn refuse_old_max_workers<'de, D>(deserializer: D) -> Result<Option<usize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde::de::IgnoredAny::deserialize(deserializer)?;
+    Err(serde::de::Error::custom("max_workers is now max_threads; rename the key"))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProjectEntry {
@@ -673,10 +684,14 @@ struct ProjectEntry {
     /// spawns. Absent resolves to `auto`.
     #[serde(default)]
     permission_mode: Option<String>,
-    /// Cap on this project's concurrently live dynamic workers.
+    /// Cap on this project's concurrently live dynamic threads.
     /// Absent keeps the default.
     #[serde(default)]
-    max_workers: Option<usize>,
+    max_threads: Option<usize>,
+    /// The retired spelling of `max_threads`. Present only so a stale
+    /// config names its replacement instead of failing as an unknown key.
+    #[serde(default, rename = "max_workers", deserialize_with = "refuse_old_max_workers")]
+    retired_max_workers: Option<usize>,
     /// Per-project environment entries, layered over the account's
     /// env at spawn.
     #[serde(default)]
@@ -724,7 +739,8 @@ impl std::fmt::Debug for ProjectEntry {
             .field("connector", &self.connector)
             .field("model", &self.model)
             .field("permission_mode", &self.permission_mode)
-            .field("max_workers", &self.max_workers)
+            .field("max_threads", &self.max_threads)
+            .field("max_workers", &self.retired_max_workers)
             .field("env", &env)
             .field("env_file", &self.env_file)
             .field("document_roots", &self.document_roots)
@@ -814,8 +830,8 @@ pub struct PluginSettings {
 }
 
 /// Cap on a project's concurrently live dynamic workers when its
-/// `max_workers` override is absent.
-pub(crate) const DEFAULT_MAX_WORKERS_PER_PROJECT: usize = 2;
+/// `max_threads` override is absent.
+pub(crate) const DEFAULT_MAX_THREADS_PER_PROJECT: usize = 2;
 
 /// The `[models."<name>"]` table: the parameters a model name carries to
 /// every spawn, keyed by the canonical name forge.toml already pins
@@ -1155,8 +1171,8 @@ pub(crate) struct LoadedProject {
     /// its entries are already folded into `env`.
     pub env_file: Option<String>,
     /// Cap on this project's live dynamic workers; `None` keeps the
-    /// default. See `ProjectEntry::max_workers`.
-    pub max_workers: Option<usize>,
+    /// default. See `ProjectEntry::max_threads`.
+    pub max_threads: Option<usize>,
     /// CLI permission mode stamped onto every session this project
     /// spawns. Resolved once at load; absent key resolves to `auto`.
     pub permission_mode: PermissionMode,
@@ -1199,7 +1215,7 @@ impl std::fmt::Debug for LoadedProject {
             .field("model", &self.model)
             .field("env", &env)
             .field("env_file", &self.env_file)
-            .field("max_workers", &self.max_workers)
+            .field("max_threads", &self.max_threads)
             .field("permission_mode", &self.permission_mode)
             .field("document_roots", &self.document_roots)
             .field("handoff", &self.handoff)
@@ -1819,7 +1835,7 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
                 model: project_entry.model.clone(),
                 env,
                 env_file: project_entry.env_file.clone(),
-                max_workers: project_entry.max_workers,
+                max_threads: project_entry.max_threads,
                 permission_mode,
                 document_roots,
                 handoff: project_entry.handoff,
@@ -2943,6 +2959,26 @@ browser_profile = "two words"
         }
     }
 
+    /// A renamed key is not an unknown one: the refusal names the key now
+    /// accepted, so a stale config is a one-line fix.
+    #[test]
+    fn a_retired_max_workers_key_names_its_replacement() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            &format!(
+                "{}\n[[orgs.projects]]\nname = \"notes\"\npath = \"/tmp\"\nmax_workers = 4\n",
+                minimal_config()
+            ),
+        );
+        let error = load_from_dir(dir.path()).expect_err("the retired key must not load");
+        let message = error.to_string();
+        assert!(
+            message.contains("max_workers is now max_threads; rename the key"),
+            "the refusal names both keys, got: {message}",
+        );
+    }
+
     #[test]
     fn gateway_rotation_zero_keys_are_refused_at_load() {
         // An absurd magnitude is refused with the same error: silently
@@ -3975,7 +4011,7 @@ accounts = ["Stargate"]
 [[orgs.projects]]
 name = "forge"
 path = "~/Projects/forge"
-max_workers = 2
+max_threads = 2
 [[accounts]]
 display_name = "Stargate"
 token = "t"
@@ -5205,7 +5241,7 @@ base_url = "http://localhost:18765"
     }
 
     #[test]
-    fn the_projects_max_workers_key_reaches_the_loaded_project() {
+    fn the_projects_max_threads_key_reaches_the_loaded_project() {
         let dir = tempdir().expect("tempdir");
         write_config(
             dir.path(),
@@ -5217,7 +5253,7 @@ accounts = ["Stargate"]
 [[orgs.projects]]
 name = "forge"
 path = "~/Projects/forge"
-max_workers = 4
+max_threads = 4
 
 [[accounts]]
 display_name = "Stargate"
@@ -5227,19 +5263,19 @@ provider = "anthropic"
 "#,
         );
         let config = load_from_dir(dir.path()).expect("happy path");
-        assert_eq!(config.default_project().max_workers, Some(4));
+        assert_eq!(config.default_project().max_threads, Some(4));
     }
 
     #[test]
-    fn absent_max_workers_leaves_the_project_at_the_default() {
+    fn absent_max_threads_leaves_the_project_at_the_default() {
         let dir = tempdir().expect("tempdir");
         write_config(dir.path(), minimal_config());
         let config = load_from_dir(dir.path()).expect("happy path");
-        assert_eq!(config.default_project().max_workers, None);
+        assert_eq!(config.default_project().max_threads, None);
     }
 
     #[test]
-    fn a_negative_max_workers_fails_the_load() {
+    fn a_negative_max_threads_fails_the_load() {
         let dir = tempdir().expect("tempdir");
         write_config(
             dir.path(),
@@ -5251,7 +5287,7 @@ accounts = ["Stargate"]
 [[orgs.projects]]
 name = "forge"
 path = "~/Projects/forge"
-max_workers = -1
+max_threads = -1
 
 [[accounts]]
 display_name = "Stargate"
@@ -5261,7 +5297,7 @@ provider = "anthropic"
 "#,
         );
         let error = load_from_dir(dir.path()).expect_err("a bad value must fail loudly");
-        assert!(error.to_string().contains("max_workers"), "names the key: {error}");
+        assert!(error.to_string().contains("max_threads"), "names the key: {error}");
     }
 
     #[test]

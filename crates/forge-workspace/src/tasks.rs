@@ -141,13 +141,13 @@ pub(crate) enum MoveError {
     /// the missing one.
     EvidenceClaimless,
     /// The same absence on the project lead's own move. The refusal names
-    /// `lead_verified`, shows the exact object the call must carry, and
+    /// `orchestrator_verified`, shows the exact object the call must carry, and
     /// scopes the stale-catalogue case to a resumed session whose
     /// catalogue predates the field (#3194: a fresh session always
     /// carries it, and the refusal used to say otherwise).
     EvidenceMissingLead,
     /// The same claimless object on the project lead's own move; the
-    /// block names none of the three claim forms, `lead_verified`
+    /// block names none of the three claim forms, `orchestrator_verified`
     /// included.
     EvidenceClaimlessLead,
     /// The evidence names an artifact the repository it names does not
@@ -155,18 +155,18 @@ pub(crate) enum MoveError {
     EvidenceUnverified(String),
     /// A completion moved by the project's own lead failed the artifact
     /// check. The claim arrived, so no stale-catalogue hint applies - the
-    /// refusal names `evidence.repo` and `lead_verified` and leads with
+    /// refusal names `evidence.repo` and `orchestrator_verified` and leads with
     /// the check's own reason.
     EvidenceUnverifiedLead(String),
     /// A row whose claim is the project lead's verification was moved by
     /// a session that is not the project's lead: only the lead may
     /// complete it, or the user's own approve.
-    LeadVerificationLeadOnly,
+    OrchestratorVerificationOnly,
     /// A seat that is not the project's lead would change an evidence
     /// block carrying the lead's verification: only the lead restates
     /// that claim, and the rule rides the one commit path so no door can
     /// replace it.
-    LeadVerificationRestate,
+    OrchestratorVerificationRestate,
     /// An update named a version the row is not at: another writer got
     /// there first, and the caller is reading a stale record.
     VersionMismatch { expected: u64, current: u64 },
@@ -192,10 +192,10 @@ pub(crate) enum MoveError {
     ArchiveUnreadable(String),
     /// A lead wait states no question: the ask is the whole wait, and
     /// there is nothing to answer without it.
-    LeadWaitNeedsQuestion,
+    OrchestratorWaitNeedsQuestion,
     /// A lead wait's question is longer than one screen can carry. Its
     /// length rides it, as a request's own bound does.
-    LeadWaitQuestionTooLong(usize),
+    OrchestratorWaitQuestionTooLong(usize),
     /// A question was attached to a wait that is not the lead's: only a
     /// lead wait carries its ask as data.
     QuestionNeedsALeadWait,
@@ -275,15 +275,15 @@ fn parked_on_look(task: &Task) -> bool {
 /// names are unique across orgs - `forge.toml` keys a project by the
 /// name - so the name is the whole comparison. A lead of another
 /// project is not this project's lead.
-fn moved_by_project_lead(by: &By, project_name: &str) -> bool {
-    matches!(by, By::Seat(slot) if slot.is_lead() && slot.project() == project_name)
+fn moved_by_orchestrator(by: &By, project_name: &str) -> bool {
+    matches!(by, By::Seat(slot) if slot.is_orchestrator() && slot.project() == project_name)
 }
 
 /// Whether an evidence block carries the project lead's verification,
 /// read through the one seam that defines a blank quote as no claim.
-fn carries_lead_verification(evidence: Option<&Evidence>) -> bool {
-    forge_primitives::tasks::lead_verification(
-        evidence.and_then(|evidence| evidence.lead_verified.as_deref()),
+fn carries_orchestrator_verification(evidence: Option<&Evidence>) -> bool {
+    forge_primitives::tasks::orchestrator_verification(
+        evidence.and_then(|evidence| evidence.orchestrator_verified.as_deref()),
     )
     .is_some()
 }
@@ -318,7 +318,7 @@ pub(crate) fn parked_on_user(task: &Task) -> bool {
 /// names no row; the drive's direct claim and the chase's lead rung read
 /// this one predicate, and each adds the lead's own `parked` deferral.
 pub(crate) fn parked_on_lead(task: &Task) -> bool {
-    task.waiting_on.as_ref().is_some_and(|wait| wait.kind == Some(WaitingKind::Lead))
+    task.waiting_on.as_ref().is_some_and(|wait| wait.kind == Some(WaitingKind::Orchestrator))
 }
 
 /// A lead wait's ask as a nudge renders it: the question, trimmed, or the
@@ -326,7 +326,7 @@ pub(crate) fn parked_on_lead(task: &Task) -> bool {
 /// written outside the tool door can lack one, or hold blank words - the
 /// tool refuses both - but a missing ask must read as missing, never as an
 /// empty quote.
-pub(crate) fn lead_question(wait: &Waiting) -> String {
+pub(crate) fn orchestrator_question(wait: &Waiting) -> String {
     wait.question
         .as_deref()
         .map(str::trim)
@@ -399,7 +399,7 @@ fn wait_words(wait: Option<&Waiting>) -> String {
     let Some(wait) = wait else { return "a wait".to_owned() };
     let what = match wait.kind {
         Some(WaitingKind::User) => "a question for the user",
-        Some(WaitingKind::Lead) => "a question for the lead",
+        Some(WaitingKind::Orchestrator) => "a question for the lead",
         Some(WaitingKind::Dependency) => "a dependency",
         Some(WaitingKind::Resource) => "a resource",
         None => "a wait",
@@ -620,7 +620,7 @@ impl std::fmt::Display for MoveError {
                     "this row names no evidence for its completion: the move stated no \
                      `evidence` object, so there is nothing for forge to check, and a board \
                      move cannot state one; {mover}: a `commit` the repository holds, a `path` \
-                     at that commit, or, from the project lead, `lead_verified`"
+                     at that commit, or, from the project lead, `orchestrator_verified`"
                 )
             }
             Self::EvidenceClaimless => write!(
@@ -642,7 +642,7 @@ impl std::fmt::Display for MoveError {
                 f,
                 "this row names no evidence for its completion: the move stated no `evidence` \
                  object, so there is nothing for forge to check. Move the row again stating \
-                 one - the commit (sha), the path the work left, or `lead_verified`, your own \
+                 one - the commit (sha), the path the work left, or `orchestrator_verified`, your own \
                  verification of an artifact the repository check cannot reach - for example \
                  `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \"<absolute repository \
                  path>\", \"excerpt\": \"<a line of the check's output>\"}}`. If this \
@@ -653,9 +653,9 @@ impl std::fmt::Display for MoveError {
             Self::EvidenceClaimlessLead => write!(
                 f,
                 "this row's `evidence` object named no claim: it carried no `commit`, no `path` \
-                 and no `lead_verified`, so there is nothing for forge to check. Move the row \
+                 and no `orchestrator_verified`, so there is nothing for forge to check. Move the row \
                  again with one - the commit (sha), the path the work left, or \
-                 `lead_verified`, your own verification of an artifact the repository check \
+                 `orchestrator_verified`, your own verification of an artifact the repository check \
                  cannot reach - for example `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \
                  \"<absolute repository path>\", \"excerpt\": \"<a line of the check's \
                  output>\"}}`"
@@ -664,16 +664,16 @@ impl std::fmt::Display for MoveError {
                 f,
                 "the completion's evidence did not verify: {reason}. Fix the artifact or the \
                  evidence and move the row again. If the artifact lives in another repository, \
-                 state it in `evidence.repo` as an absolute path; a lead's `lead_verified` \
+                 state it in `evidence.repo` as an absolute path; a lead's `orchestrator_verified` \
                  stands for an artifact the check cannot reach"
             ),
-            Self::LeadVerificationLeadOnly => write!(
+            Self::OrchestratorVerificationOnly => write!(
                 f,
                 "this row's claim is the project lead's verification; only the lead may \
                  complete it. Ask your lead to complete it, or to restate the claim with the \
                  artifact"
             ),
-            Self::LeadVerificationRestate => write!(
+            Self::OrchestratorVerificationRestate => write!(
                 f,
                 "this row's claim is the project lead's verification, and only the lead may \
                  restate it; ask your lead to restate the claim with the artifact"
@@ -708,12 +708,12 @@ impl std::fmt::Display for MoveError {
                  answer was not recorded and the row still waits. Retry once the store is \
                  writable"
             ),
-            Self::LeadWaitNeedsQuestion => write!(
+            Self::OrchestratorWaitNeedsQuestion => write!(
                 f,
                 "a lead wait needs `question`: the ask in one sentence, so the lead answers \
                  rather than parses"
             ),
-            Self::LeadWaitQuestionTooLong(len) => {
+            Self::OrchestratorWaitQuestionTooLong(len) => {
                 write!(f, "the question is {len} characters; keep it to {MAX_QUESTION}")
             }
             Self::QuestionNeedsALeadWait => write!(
@@ -1029,12 +1029,12 @@ impl Workspace {
             // gate stamps anything. The user's own moves are the person,
             // not a seat restating a claim, so only a non-lead seat is
             // refused.
-            if !moved_by_project_lead(&by, project_name)
+            if !moved_by_orchestrator(&by, project_name)
                 && !matches!(by, By::User)
-                && carries_lead_verification(tasks[index].evidence.as_ref())
+                && carries_orchestrator_verification(tasks[index].evidence.as_ref())
                 && next.evidence != tasks[index].evidence
             {
-                return Err(MoveError::LeadVerificationRestate);
+                return Err(MoveError::OrchestratorVerificationRestate);
             }
             // The look gate is the user's to clear: an update that would
             // clear a row's own gate is refused by name.
@@ -1269,7 +1269,7 @@ impl Workspace {
     /// that check with the repository it read. A claim naming nothing
     /// refuses, and a failed check refuses with the reason it found.
     ///
-    /// `lead_verified` is a claim form of its own: when it carries words,
+    /// `orchestrator_verified` is a claim form of its own: when it carries words,
     /// the project's lead (or the user's own approve) may land the
     /// completion and the mechanical check is skipped - the lead's word
     /// stands for an artifact the gate cannot reach, so the repository
@@ -1281,7 +1281,7 @@ impl Workspace {
         task: &mut Task,
         by: &By,
     ) -> Result<(), MoveError> {
-        let lead = moved_by_project_lead(by, project_name);
+        let lead = moved_by_orchestrator(by, project_name);
         let Some(evidence) = task.evidence.as_mut() else {
             // No block at all: nothing arrived for the gate to read. Only
             // a seat-authored move has a session behind it, so only that
@@ -1302,15 +1302,16 @@ impl Workspace {
         // a stored one reads the same here rather than failing
         // differently. The one seam reads it, the trimmed words are what
         // the block keeps.
-        evidence.lead_verified =
-            forge_primitives::tasks::lead_verification(evidence.lead_verified.as_deref())
-                .map(str::to_owned);
-        if evidence.lead_verified.is_some() {
+        evidence.orchestrator_verified = forge_primitives::tasks::orchestrator_verification(
+            evidence.orchestrator_verified.as_deref(),
+        )
+        .map(str::to_owned);
+        if evidence.orchestrator_verified.is_some() {
             // The user's own approve is the verification its gate waits
             // on, so it needs no seat; the lead's word is the seat's to
             // give.
             if !lead && !matches!(by, By::User) {
-                return Err(MoveError::LeadVerificationLeadOnly);
+                return Err(MoveError::OrchestratorVerificationOnly);
             }
             evidence.verified_at = Some(SystemTime::now());
             // The lead's word stands for the artifact; no repository was
@@ -1325,7 +1326,7 @@ impl Workspace {
                 // The block arrived and named no claim of its own - an
                 // excerpt alone, a repo alone, an empty object - so the
                 // refusal says that rather than claiming the object never
-                // came. The lead's version also names `lead_verified`,
+                // came. The lead's version also names `orchestrator_verified`,
                 // which "state the commit or the path" cannot offer for a
                 // sibling-repo artifact.
                 return Err(if lead {
@@ -1591,7 +1592,7 @@ impl Workspace {
         evidence: &str,
         expected: Option<u64>,
     ) -> Result<Option<Task>, MoveError> {
-        if slot.label() != crate::LEAD_LABEL {
+        if slot.label() != crate::ORCHESTRATOR_LABEL {
             return Err(MoveError::AttestLeadOnly);
         }
         let quote = evidence.trim();
@@ -2396,7 +2397,7 @@ impl Workspace {
             project_name,
             id,
             slot,
-            WaitingKind::Lead,
+            WaitingKind::Orchestrator,
             None,
             question.map(str::to_owned),
             None,
@@ -2502,15 +2503,15 @@ impl Workspace {
     ) -> Result<Task, MoveError> {
         // **A lead wait's ask is data.** The question is the whole wait:
         // required, trimmed and bounded, and no other kind carries one.
-        let question = if kind == WaitingKind::Lead {
+        let question = if kind == WaitingKind::Orchestrator {
             let Some(question) = question
                 .map(|question| question.trim().to_owned())
                 .filter(|question| !question.is_empty())
             else {
-                return Err(MoveError::LeadWaitNeedsQuestion);
+                return Err(MoveError::OrchestratorWaitNeedsQuestion);
             };
             if question.chars().count() > MAX_QUESTION {
-                return Err(MoveError::LeadWaitQuestionTooLong(question.chars().count()));
+                return Err(MoveError::OrchestratorWaitQuestionTooLong(question.chars().count()));
             }
             Some(question)
         } else {
@@ -2709,7 +2710,7 @@ impl Workspace {
             .find(|view| view.name == slot.project())
             .map(|view| view.key);
         let Some(key) = key else { return false };
-        self.list_live_workers(&key).iter().any(|entry| &entry.slot == slot)
+        self.list_live_threads(&key).iter().any(|entry| &entry.slot == slot)
     }
 
     /// Forget the estimate rungs recorded for a row: its end answered them,
@@ -3204,16 +3205,16 @@ mod tests {
             .expect("seeded project")
             .key
             .clone();
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: label.to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", project, label),
+                slot: SessionSlot::thread("TestOrg", project, label),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", project),
+                spawned_by: SessionSlot::orchestrator("TestOrg", project),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -3274,7 +3275,7 @@ mod tests {
             commit: Some("test-commit".to_owned()),
             repo: None,
             path: None,
-            lead_verified: None,
+            orchestrator_verified: None,
             excerpt: None,
             verified_at: None,
             verified_repo: None,
@@ -3383,7 +3384,7 @@ mod tests {
         let mut end = sample_task("t-3", "proj");
         end.status = TaskStatus::Waiting;
         end.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
             on: None,
@@ -3415,7 +3416,7 @@ mod tests {
             .update_task(
                 "forge",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "forge")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "forge")),
                 |t| {
                     t.status = TaskStatus::Completed;
                 },
@@ -3536,9 +3537,9 @@ mod tests {
                 "after {door} the rows the failed read never loaded must still be there",
             );
         };
-        let lead = SessionSlot::lead("TestOrg", "proj");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
-        let other = SessionSlot::worker("TestOrg", "proj", "w-2");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
+        let other = SessionSlot::thread("TestOrg", "proj", "w-2");
 
         ws.push_task(sample_task("created", "proj"));
         still_seeded("a create");
@@ -3682,7 +3683,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-tasks");
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
 
         // A child row: completing a ROOT would close and archive the tree,
         // which is its own test; this one is about the announcements.
@@ -3697,7 +3698,7 @@ mod tests {
             ws.update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 }
@@ -3738,7 +3739,7 @@ mod tests {
             ws.update_task(
                 "proj",
                 &TaskId::from("ghost"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 }
@@ -3804,7 +3805,7 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-attest");
         install_db(&ws, dir.path());
         row_awaiting_look(&ws, "t-1");
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
 
         let attested = ws
             .attest_task("proj", &TaskId::from("t-1"), &lead, "looks good, merge it")
@@ -3833,7 +3834,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-attest-worker");
         row_awaiting_look(&ws, "t-1");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w1");
 
         let refused = ws
             .attest_task("proj", &TaskId::from("t-1"), &worker, "looks good")
@@ -3853,7 +3854,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-attest-empty");
         row_awaiting_look(&ws, "t-1");
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
 
         let refused = ws
             .attest_task("proj", &TaskId::from("t-1"), &lead, "   ")
@@ -3887,7 +3888,7 @@ mod tests {
             }),
             ..sample_task("t-1", "proj")
         });
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
 
         let refused = ws
             .attest_task("proj", &TaskId::from("t-1"), &lead, "he said yes to something")
@@ -3917,7 +3918,7 @@ mod tests {
         })
         .expect("no refusal")
         .expect("the row is there");
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
         ws.attest_task("proj", &TaskId::from("t-1"), &lead, "looks good")
             .expect("no refusal")
             .expect("the row is there");
@@ -4059,7 +4060,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-answer");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(worker.clone()), ..sample_task("t-1", "proj") });
         ws.claim_task("proj", &worker, &TaskId::from("t-1")).expect("claim");
         ws.wait_request_task_at_version(
@@ -4150,7 +4151,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-delta-items");
         install_db(&ws, dir.path());
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         let since = SystemTime::now();
         let raise = |id: &str, kind: AskKind| {
             ws.push_task(Task { owner: Some(worker.clone()), ..sample_task(id, "proj") });
@@ -4257,7 +4258,7 @@ mod tests {
                 from: Some(TaskStatus::Pending),
                 to: TaskStatus::InProgress,
                 at: epoch(0),
-                by: By::Seat(SessionSlot::worker("TestOrg", "proj", "w-1")),
+                by: By::Seat(SessionSlot::thread("TestOrg", "proj", "w-1")),
             },
             TaskTransition {
                 task_id: TaskId::from("done-1"),
@@ -4265,7 +4266,7 @@ mod tests {
                 from: Some(TaskStatus::InProgress),
                 to: TaskStatus::Completed,
                 at: epoch(100),
-                by: By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                by: By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
             },
         ];
         let row = crate::board::detail_row(task, &history, epoch(200), false);
@@ -4281,7 +4282,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-bare-user-wait");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(worker.clone()), ..sample_task("t-1", "proj") });
         ws.claim_task("proj", &worker, &TaskId::from("t-1")).expect("claim");
         assert_eq!(
@@ -4298,7 +4299,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-decision");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(worker.clone()), ..sample_task("t-1", "proj") });
 
         let waited = ws
@@ -4342,7 +4343,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-decision-refused");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(worker.clone()), ..sample_task("t-1", "proj") });
         ws.wait_decision_task(
             "proj",
@@ -4380,7 +4381,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-answer-gate");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(worker.clone()), ..sample_task("t-1", "proj") });
         ws.wait_task(
             "proj",
@@ -4419,7 +4420,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-decision-record");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(worker.clone()), ..sample_task("t-1", "proj") });
         ws.wait_decision_task(
             "proj",
@@ -4471,7 +4472,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         install_db(&ws, dir.path());
         ws.seed_test_project("proj", "/tmp/tp-ask-kinds");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         let raise = |id: &str, request: Request| {
             ws.push_task(Task { owner: Some(worker.clone()), ..sample_task(id, "proj") });
             ws.wait_request_task_at_version(
@@ -4632,7 +4633,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         install_db(&ws, dir.path());
         ws.seed_test_project("proj", "/tmp/tp-ask-states");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(worker.clone()), ..sample_task("t-1", "proj") });
         ws.wait_request_task_at_version(
             "proj",
@@ -4803,7 +4804,7 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-claim");
         install_db(&ws, dir.path());
         ws.push_task(sample_task("t-1", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
 
         let claimed =
             ws.claim_task("proj", &worker, &TaskId::from("t-1")).expect("the row is free");
@@ -4833,7 +4834,7 @@ mod tests {
         };
         assert_eq!(version(&ws), 0, "creation is version 0");
 
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.update_task("proj", &TaskId::from("t-1"), By::Seat(worker.clone()), |task| {
             task.active_form = Some("fixing the rail".to_owned());
         })
@@ -4855,7 +4856,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-version-mismatch");
         ws.push_task(sample_task("t-1", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
 
         ws.update_task_at_version(
             "proj",
@@ -4896,9 +4897,9 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-claim-live");
         live_worker(&ws, "proj", "w-1");
         let mut task = sample_task("t-1", "proj");
-        task.owner = Some(SessionSlot::worker("TestOrg", "proj", "w-1"));
+        task.owner = Some(SessionSlot::thread("TestOrg", "proj", "w-1"));
         ws.push_task(task);
-        let other = SessionSlot::worker("TestOrg", "proj", "w-2");
+        let other = SessionSlot::thread("TestOrg", "proj", "w-2");
 
         assert_eq!(
             ws.claim_task("proj", &other, &TaskId::from("t-1")),
@@ -4915,9 +4916,9 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-claim-dead");
         let mut task = sample_task("t-1", "proj");
-        task.owner = Some(SessionSlot::worker("TestOrg", "proj", "gone"));
+        task.owner = Some(SessionSlot::thread("TestOrg", "proj", "gone"));
         ws.push_task(task);
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-2");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-2");
 
         let claimed = ws
             .claim_task("proj", &worker, &TaskId::from("t-1"))
@@ -4932,7 +4933,7 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-claim-wip");
         ws.push_task(sample_task("t-1", "proj"));
         ws.push_task(sample_task("t-2", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.claim_task("proj", &worker, &TaskId::from("t-1")).expect("first claim");
 
         assert_eq!(
@@ -4950,7 +4951,7 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-claim-reserved");
         ws.push_task(Task { reserved: Some(ReservedBy::User), ..sample_task("kept", "proj") });
         ws.push_task(sample_task("free", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
 
         assert_eq!(
             ws.claim_task("proj", &worker, &TaskId::from("kept")),
@@ -5001,7 +5002,7 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-claim-prefix");
         ws.push_task(named_task("7ed0aaaa-0000-4000-8000-000000000001", "fix the rail", "proj"));
         ws.push_task(named_task("7ed0bbbb-0000-4000-8000-000000000002", "add tests", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
 
         let refused = ws
             .claim_task("proj", &worker, &TaskId::from("7ed0"))
@@ -5043,7 +5044,7 @@ mod tests {
             parent: Some(TaskId::from("epic")),
             ..named_task("7ed0bbbb-0000-4000-8000-000000000002", "add tests", "proj")
         });
-        let seat = By::Seat(SessionSlot::lead("TestOrg", "proj"));
+        let seat = By::Seat(SessionSlot::orchestrator("TestOrg", "proj"));
 
         let refused = ws
             .update_task("proj", &TaskId::from("7ed0"), seat.clone(), |task| {
@@ -5074,7 +5075,7 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-wait-prefix");
         ws.push_task(named_task("7ed0aaaa-0000-4000-8000-000000000001", "fix the rail", "proj"));
         ws.push_task(named_task("7ed0bbbb-0000-4000-8000-000000000002", "add tests", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.claim_task("proj", &worker, &TaskId::from("7ed0bb")).expect("claim by prefix");
 
         // The blocker resolves the same way, and the full id is what
@@ -5113,10 +5114,10 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-wait-owner-first");
         ws.push_task(sample_task("t-1", "proj"));
-        let holder = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let holder = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.claim_task("proj", &holder, &TaskId::from("t-1")).expect("claim");
 
-        let other = SessionSlot::worker("TestOrg", "proj", "w-2");
+        let other = SessionSlot::thread("TestOrg", "proj", "w-2");
         assert_eq!(
             ws.wait_task(
                 "proj",
@@ -5140,7 +5141,7 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-exact-wins");
         ws.push_task(named_task("7ed0", "the exact row", "proj"));
         ws.push_task(named_task("7ed0bbbb-0000-4000-8000-000000000002", "the longer row", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
 
         let claimed = ws
             .claim_task("proj", &worker, &TaskId::from("7ed0"))
@@ -5155,7 +5156,7 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-claim-wait");
         ws.push_task(sample_task("blocker", "proj"));
         ws.push_task(sample_task("t-2", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.claim_task("proj", &worker, &TaskId::from("t-2"))
             .expect("claim the row before waiting it");
         ws.wait_task(
@@ -5177,7 +5178,7 @@ mod tests {
         ws.update_task(
             "proj",
             &TaskId::from("blocker"),
-            By::Seat(SessionSlot::lead("TestOrg", "proj")),
+            By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
             |task| task.status = TaskStatus::Canceled,
         )
         .expect("no refusal")
@@ -5199,7 +5200,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-complete-parked");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(worker.clone()), ..sample_task("t-1", "proj") });
         ws.claim_task("proj", &worker, &TaskId::from("t-1")).expect("claim");
         ws.wait_request_task_at_version(
@@ -5223,7 +5224,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -5250,7 +5251,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -5277,7 +5278,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-complete-waiting");
         ws.push_task(sample_task("blocker", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task {
             verify: Some(Verify::User),
             owner: Some(worker.clone()),
@@ -5298,7 +5299,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -5340,7 +5341,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-move-then-complete");
         ws.push_task(sample_task("blocker", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task {
             verify: Some(Verify::User),
             owner: Some(worker.clone()),
@@ -5356,7 +5357,7 @@ mod tests {
             Some(&TaskId::from("blocker")),
         )
         .expect("the owner may wait its own row");
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
 
         let moved = ws
             .update_task("proj", &TaskId::from("t-1"), By::Seat(lead.clone()), |task| {
@@ -5470,7 +5471,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-repeat-wait");
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
 
         let ask = || Request {
@@ -5519,7 +5520,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-legacy-since");
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         let created = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(500);
         let ask = || Request {
             kind: AskKind::Clarification,
@@ -5577,7 +5578,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-repeat-seen");
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         let seen_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(400);
         let snooze = forge_primitives::tasks::Snooze {
             until: forge_primitives::tasks::SnoozeUntil::Activity,
@@ -5653,7 +5654,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-expired-restate");
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         let ask = || Request {
             kind: AskKind::Clarification,
             question: "sign this off".to_owned(),
@@ -5807,7 +5808,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-reworked-wait");
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
         let decision = |options: &[&str]| Request {
             kind: AskKind::Decision,
@@ -5912,7 +5913,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-repeat-due");
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         let request = || Request {
             kind: AskKind::Decision,
             question: "which shape".to_owned(),
@@ -6089,7 +6090,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-parked-due");
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         let request = || Request {
             kind: AskKind::Decision,
             question: "which shape".to_owned(),
@@ -6178,7 +6179,7 @@ mod tests {
             "the wait on the person a row can be parked on",
         );
         assert_eq!(
-            wait_words(Some(&wait(Some(WaitingKind::Lead), None))),
+            wait_words(Some(&wait(Some(WaitingKind::Orchestrator), None))),
             "a question for the lead",
             "the wait on the lead's answer names no row",
         );
@@ -6195,9 +6196,9 @@ mod tests {
     /// the drive and the chase both render it through this one helper, so
     /// the two passes cannot word the absence differently.
     #[test]
-    fn a_missing_lead_question_reads_as_the_absence() {
+    fn a_missing_orchestrator_question_reads_as_the_absence() {
         let with_question = |question: Option<&str>| Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             on: None,
             verification: false,
@@ -6210,10 +6211,10 @@ mod tests {
             expired_at: None,
             since: None,
         };
-        assert_eq!(lead_question(&with_question(None)), "no question stated");
-        assert_eq!(lead_question(&with_question(Some(""))), "no question stated");
-        assert_eq!(lead_question(&with_question(Some("   "))), "no question stated");
-        assert_eq!(lead_question(&with_question(Some("  ship it?  "))), "ship it?");
+        assert_eq!(orchestrator_question(&with_question(None)), "no question stated");
+        assert_eq!(orchestrator_question(&with_question(Some(""))), "no question stated");
+        assert_eq!(orchestrator_question(&with_question(Some("   "))), "no question stated");
+        assert_eq!(orchestrator_question(&with_question(Some("  ship it?  "))), "ship it?");
     }
 
     /// A lead wait's ask is data, not prose: the question is required,
@@ -6223,24 +6224,24 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-lead-wait");
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
         let id = TaskId::from("t-1");
 
         assert_eq!(
             ws.wait_lead_task("proj", &id, &seat, None, None),
-            Err(MoveError::LeadWaitNeedsQuestion),
+            Err(MoveError::OrchestratorWaitNeedsQuestion),
             "a lead wait with no question is refused by name",
         );
         assert_eq!(
             ws.wait_lead_task("proj", &id, &seat, Some("   "), None),
-            Err(MoveError::LeadWaitNeedsQuestion),
+            Err(MoveError::OrchestratorWaitNeedsQuestion),
             "blank words are no question",
         );
         let over = "q".repeat(MAX_QUESTION + 1);
         assert_eq!(
             ws.wait_lead_task("proj", &id, &seat, Some(&over), None),
-            Err(MoveError::LeadWaitQuestionTooLong(MAX_QUESTION + 1)),
+            Err(MoveError::OrchestratorWaitQuestionTooLong(MAX_QUESTION + 1)),
             "a question longer than one screen is refused with its length",
         );
         let at_bound = "q".repeat(MAX_QUESTION);
@@ -6253,7 +6254,7 @@ mod tests {
             .wait_lead_task("proj", &id, &seat, Some("  ship the additive shape?  "), None)
             .expect("the owner may wait its own row");
         let wait = waited.waiting_on.as_ref().expect("the wait it holds");
-        assert_eq!(wait.kind, Some(WaitingKind::Lead), "the kind is the lead's");
+        assert_eq!(wait.kind, Some(WaitingKind::Orchestrator), "the kind is the lead's");
         assert_eq!(
             wait.question.as_deref(),
             Some("ship the additive shape?"),
@@ -6284,11 +6285,11 @@ mod tests {
     /// of the identity, so the same sentence keeps the wait's start and a
     /// different one is a new wait.
     #[test]
-    fn a_restated_lead_question_keeps_the_waits_start() {
+    fn a_restated_orchestrator_question_keeps_the_waits_start() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-lead-restate");
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
         let id = TaskId::from("t-1");
 
@@ -6335,7 +6336,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Canceled;
                     task.detail = Some("moot: landed via #2296".to_owned());
@@ -6365,7 +6366,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Canceled;
                 },
@@ -6387,7 +6388,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-withdraw-question");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(Task { owner: Some(worker.clone()), ..sample_task("t-1", "proj") });
         ws.claim_task("proj", &worker, &TaskId::from("t-1")).expect("claim");
         ws.wait_request_task_at_version(
@@ -6407,7 +6408,7 @@ mod tests {
         )
         .expect("the owner may wait its own row");
 
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
         assert_eq!(
             ws.update_task("proj", &TaskId::from("t-1"), By::Seat(lead.clone()), |task| {
                 task.status = TaskStatus::Canceled;
@@ -6440,7 +6441,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-cancel-ordinary");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(sample_task("blocker", "proj"));
         ws.push_task(Task { owner: Some(worker.clone()), ..sample_task("t-1", "proj") });
         ws.claim_task("proj", &worker, &TaskId::from("t-1")).expect("claim");
@@ -6454,7 +6455,7 @@ mod tests {
         )
         .expect("the owner may wait its own row");
 
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
         let cancelled = ws
             .update_task("proj", &TaskId::from("t-1"), By::Seat(lead.clone()), |task| {
                 task.status = TaskStatus::Canceled;
@@ -6501,7 +6502,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-child-gate");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w1");
         ws.push_task(Task { verify: Some(Verify::User), ..sample_task("epic", "proj") });
         ws.push_task(sample_task_with_parent("t-1", Some("epic"), "proj"));
 
@@ -6523,7 +6524,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-epic-gate");
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
         ws.push_task(Task { verify: Some(Verify::User), ..sample_task("epic", "proj") });
 
         let parked = ws
@@ -6554,7 +6555,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-stale-park");
-        let worker = SessionSlot::worker("TestOrg", "proj", "w1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w1");
         ws.push_task(Task { verify: Some(Verify::User), ..sample_task("epic", "proj") });
         ws.push_task(Task {
             status: TaskStatus::Waiting,
@@ -6594,7 +6595,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-verify-clear");
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
         ws.push_task(Task { verify: Some(Verify::User), ..sample_task("t-1", "proj") });
         ws.push_task(sample_task("t-2", "proj"));
 
@@ -6630,7 +6631,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-verify-reparent");
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
         ws.push_task(Task { verify: Some(Verify::User), ..sample_task("gated", "proj") });
         ws.push_task(Task { ..sample_task("free", "proj") });
         ws.push_task(Task { parent: Some(TaskId::from("gated")), ..sample_task("t-2", "proj") });
@@ -6702,7 +6703,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-delete-question");
         ws.push_task(sample_task("epic", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(sample_task_with_parent("t-1", Some("epic"), "proj"));
         ws.claim_task("proj", &worker, &TaskId::from("t-1")).expect("claim");
         ws.wait_request_task_at_version(
@@ -6743,7 +6744,7 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-close-question");
         ws.push_task(sample_task("root", "proj"));
         ws.push_task(sample_task_with_parent("branch", Some("root"), "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.push_task(sample_task_with_parent("asked", Some("branch"), "proj"));
         ws.claim_task("proj", &worker, &TaskId::from("asked")).expect("claim");
         ws.wait_request_task_at_version(
@@ -6762,7 +6763,7 @@ mod tests {
             None,
         )
         .expect("the owner may wait its own row");
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
         ws.update_task("proj", &TaskId::from("branch"), By::Seat(lead.clone()), |task| {
             task.status = TaskStatus::Canceled;
         })
@@ -6943,7 +6944,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("root"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -6976,7 +6977,7 @@ mod tests {
             verify: Some(Verify::User),
             ..sample_task("gated", "proj")
         });
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
         // The grandchild reaches the look and is parked on it.
         ws.update_task("proj", &TaskId::from("gated"), By::System, |task| {
             task.status = TaskStatus::Completed;
@@ -7008,7 +7009,7 @@ mod tests {
             verify: Some(forge_primitives::tasks::Verify::User),
             ..sample_task("t-1", "proj")
         });
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
 
         let moved = ws
             .update_task("proj", &TaskId::from("t-1"), By::Seat(lead), |task| {
@@ -7037,7 +7038,7 @@ mod tests {
             status: TaskStatus::Completed,
             ..sample_task_with_parent("child", Some("epic"), "proj")
         });
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
 
         // A child completing on its own archives nothing.
         ws.update_task("proj", &TaskId::from("child"), By::Seat(lead.clone()), |task| {
@@ -7164,7 +7165,7 @@ mod tests {
             status: TaskStatus::Completed,
             ..sample_task_with_parent("child", Some("epic"), "proj")
         });
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
         ws.update_task("proj", &TaskId::from("epic"), By::Seat(lead), |task| {
             task.status = TaskStatus::Completed;
         })
@@ -7212,7 +7213,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-gate-board");
         ws.push_task(Task {
-            owner: Some(SessionSlot::worker("TestOrg", "proj", "w-1")),
+            owner: Some(SessionSlot::thread("TestOrg", "proj", "w-1")),
             evidence: None,
             ..sample_task("t-1", "proj")
         });
@@ -7261,7 +7262,7 @@ mod tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-gate-missing");
         ws.push_task(Task { evidence: None, ..sample_task("t-1", "proj") });
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
 
         assert_eq!(
             ws.update_task("proj", &TaskId::from("t-1"), By::Seat(worker), |task| {
@@ -7290,7 +7291,7 @@ mod tests {
                 commit: None,
                 repo: None,
                 path: None,
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: Some("looks fine to me".to_owned()),
                 verified_at: None,
                 verified_repo: None,
@@ -7664,7 +7665,7 @@ mod tests {
     /// one seat that can vouch for it. A real repository backs both
     /// halves: the commit exists, just not in the project's own repo.
     ///
-    /// Mutant: accept `lead_verified` from any seat - the worker test
+    /// Mutant: accept `orchestrator_verified` from any seat - the worker test
     /// beside this one is what catches it - or keep the mechanical check
     /// running when the lead has vouched, which fails here because the
     /// project repo does not hold the sibling's commit.
@@ -7699,7 +7700,7 @@ mod tests {
                 commit: Some(sibling_commit),
                 repo: None,
                 path: None,
-                lead_verified: Some(quote.to_owned()),
+                orchestrator_verified: Some(quote.to_owned()),
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -7714,7 +7715,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -7725,7 +7726,11 @@ mod tests {
         let evidence = done.evidence.expect("the claim rides the row");
         assert!(evidence.verified_at.is_some(), "the lead's check is stamped like any other");
         assert_eq!(evidence.problem, None, "the lead's word clears the last refusal");
-        assert_eq!(evidence.lead_verified.as_deref(), Some(quote), "the quote stays on the block");
+        assert_eq!(
+            evidence.orchestrator_verified.as_deref(),
+            Some(quote),
+            "the quote stays on the block"
+        );
     }
 
     /// A deliverable that lives in another git repository is checked
@@ -7767,7 +7772,7 @@ mod tests {
                 commit: Some(foreign_commit),
                 repo: Some(foreign_path.clone()),
                 path: None,
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -7780,7 +7785,7 @@ mod tests {
                 commit: None,
                 repo: Some(foreign_path.clone()),
                 path: Some("done.txt".to_owned()),
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -7833,7 +7838,7 @@ mod tests {
                 commit: Some("deadbeefdeadbeef".to_owned()),
                 repo: Some(foreign_path.clone()),
                 path: None,
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -7873,7 +7878,7 @@ mod tests {
                 commit: Some("test-commit".to_owned()),
                 repo: None,
                 path: None,
-                lead_verified: Some("I read the report; it holds".to_owned()),
+                orchestrator_verified: Some("I read the report; it holds".to_owned()),
                 excerpt: None,
                 verified_at: Some(SystemTime::UNIX_EPOCH),
                 verified_repo: Some("/tmp/tp-prior".to_owned()),
@@ -7886,7 +7891,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -7917,7 +7922,7 @@ mod tests {
                 commit: Some(project_commit),
                 repo: None,
                 path: None,
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -7956,7 +7961,7 @@ mod tests {
                 commit: Some("deadbeef".to_owned()),
                 repo: Some("port".to_owned()),
                 path: None,
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -7984,7 +7989,7 @@ mod tests {
         );
     }
 
-    /// Vouching is the lead's own act: a worker stating `lead_verified` is
+    /// Vouching is the lead's own act: a worker stating `orchestrator_verified` is
     /// refused, and so is another project's lead. The refusal names the
     /// rule, and the row does not move. The artifact named here EXISTS in
     /// the project repo, so a guard that ran after the mechanical check
@@ -8002,30 +8007,30 @@ mod tests {
             evidence: Some(Evidence {
                 commit: Some(project_head),
                 path: None,
-                lead_verified: Some(quote.to_owned()),
+                orchestrator_verified: Some(quote.to_owned()),
                 ..passing_evidence().expect("a sample claim")
             }),
             ..sample_task("t-1", "proj")
         });
 
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         let refused = ws
             .update_task("proj", &TaskId::from("t-1"), By::Seat(worker), |task| {
                 task.status = TaskStatus::Completed;
             })
             .expect_err("a worker cannot vouch for its own artifact");
-        assert_eq!(refused, MoveError::LeadVerificationLeadOnly);
+        assert_eq!(refused, MoveError::OrchestratorVerificationOnly);
         assert!(
             refused.to_string().contains("only the lead may complete it"),
             "the refusal says whose completion it is: {refused}",
         );
 
-        let foreign_lead = SessionSlot::lead("TestOrg", "other");
+        let foreign_lead = SessionSlot::orchestrator("TestOrg", "other");
         assert_eq!(
             ws.update_task("proj", &TaskId::from("t-1"), By::Seat(foreign_lead), |task| {
                 task.status = TaskStatus::Completed;
             }),
-            Err(MoveError::LeadVerificationLeadOnly),
+            Err(MoveError::OrchestratorVerificationOnly),
             "a lead of another project is not this project's lead",
         );
         assert_eq!(
@@ -8050,7 +8055,7 @@ mod tests {
                 commit: None,
                 repo: None,
                 path: None,
-                lead_verified: Some(quote.to_owned()),
+                orchestrator_verified: Some(quote.to_owned()),
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -8063,28 +8068,31 @@ mod tests {
                 commit: Some("test-commit".to_owned()),
                 repo: None,
                 path: None,
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
                 problem: None,
             });
         };
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
 
         assert_eq!(
             ws.update_task("proj", &TaskId::from("t-1"), By::Seat(worker.clone()), restated),
-            Err(MoveError::LeadVerificationRestate),
+            Err(MoveError::OrchestratorVerificationRestate),
             "a worker cannot draw the lead's word away",
         );
         assert_eq!(
             ws.update_task("proj", &TaskId::from("t-"), By::Seat(worker), restated),
-            Err(MoveError::LeadVerificationRestate),
+            Err(MoveError::OrchestratorVerificationRestate),
             "a stated prefix resolves to the same row before the rule reads it",
         );
         let stored = ws.tasks_for_project("proj");
         assert_eq!(
-            stored[0].evidence.as_ref().and_then(|evidence| evidence.lead_verified.as_deref()),
+            stored[0]
+                .evidence
+                .as_ref()
+                .and_then(|evidence| evidence.orchestrator_verified.as_deref()),
             Some(quote),
             "the claim the row carried is still there",
         );
@@ -8092,7 +8100,7 @@ mod tests {
         ws.update_task(
             "proj",
             &TaskId::from("t-1"),
-            By::Seat(SessionSlot::lead("TestOrg", "proj")),
+            By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
             restated,
         )
         .expect("the lead restates freely");
@@ -8101,7 +8109,7 @@ mod tests {
     /// The lead's word is a claim form of its own: no commit and no path,
     /// and the mechanical check - which would find nothing - never runs.
     #[test]
-    fn the_lead_verification_alone_completes_a_row() {
+    fn the_orchestrator_verification_alone_completes_a_row() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         let project_repo = dir.path().join("project");
@@ -8113,7 +8121,7 @@ mod tests {
                 commit: None,
                 repo: None,
                 path: None,
-                lead_verified: Some("I read the report; it holds".to_owned()),
+                orchestrator_verified: Some("I read the report; it holds".to_owned()),
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -8126,7 +8134,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -8160,7 +8168,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -8192,7 +8200,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::worker("TestOrg", "proj", "w-1")),
+                By::Seat(SessionSlot::thread("TestOrg", "proj", "w-1")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -8204,7 +8212,7 @@ mod tests {
         );
         let worker_said = worker_refused.to_string();
         assert!(
-            !worker_said.contains("lead_verified"),
+            !worker_said.contains("orchestrator_verified"),
             "a worker's refusal does not carry the hint: {worker_said}",
         );
         assert!(
@@ -8219,7 +8227,7 @@ mod tests {
     /// block naming nothing and a block whose quote is blank (the write
     /// seams drop blank words, so a stored one reads the same) carry the
     /// claimless one - the object arrived, so the refusal must not say it
-    /// never did. The lead's refusals name `lead_verified` - "state the
+    /// never did. The lead's refusals name `orchestrator_verified` - "state the
     /// commit or the path" cannot work for a sibling-repo artifact - and
     /// all of them show the exact shape to send, since a model that read
     /// the schema and still omitted the object has nothing else to copy
@@ -8235,7 +8243,7 @@ mod tests {
                 commit: None,
                 repo: None,
                 path: None,
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -8248,7 +8256,7 @@ mod tests {
                 commit: None,
                 repo: None,
                 path: None,
-                lead_verified: Some("   ".to_owned()),
+                orchestrator_verified: Some("   ".to_owned()),
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -8262,7 +8270,7 @@ mod tests {
                 .update_task(
                     "proj",
                     &TaskId::from(id),
-                    By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                    By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                     |task| {
                         task.status = TaskStatus::Completed;
                     },
@@ -8275,7 +8283,7 @@ mod tests {
             }
             let said = refused.to_string();
             assert!(
-                said.contains("`lead_verified`") && said.contains("\"evidence\": {"),
+                said.contains("`orchestrator_verified`") && said.contains("\"evidence\": {"),
                 "the lead hears every claim form and the shape to send on {id}: {said}",
             );
             assert!(
@@ -8321,7 +8329,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-empty"),
-                By::Seat(SessionSlot::worker("TestOrg", "proj", "w-1")),
+                By::Seat(SessionSlot::thread("TestOrg", "proj", "w-1")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -8334,7 +8342,8 @@ mod tests {
         );
         let worker_said = worker_refused.to_string();
         assert!(
-            worker_said.contains("\"evidence\": {") && !worker_said.contains("lead_verified"),
+            worker_said.contains("\"evidence\": {")
+                && !worker_said.contains("orchestrator_verified"),
             "a worker hears the shape and not the lead's hint: {worker_said}",
         );
         assert!(
@@ -8367,7 +8376,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::worker("TestOrg", "proj", "w-1")),
+                By::Seat(SessionSlot::thread("TestOrg", "proj", "w-1")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -8405,7 +8414,7 @@ mod tests {
             commit: None,
             repo: None,
             path: None,
-            lead_verified: Some("read the sibling repo; the port rows pass".to_owned()),
+            orchestrator_verified: Some("read the sibling repo; the port rows pass".to_owned()),
             excerpt: None,
             verified_at: None,
             verified_repo: None,
@@ -8417,7 +8426,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -8450,7 +8459,7 @@ mod tests {
                 commit: None,
                 repo: None,
                 path: None,
-                lead_verified: Some(quote.to_owned()),
+                orchestrator_verified: Some(quote.to_owned()),
                 excerpt: None,
                 verified_at: Some(SystemTime::now()),
                 verified_repo: None,
@@ -8463,7 +8472,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::worker("TestOrg", "proj", "w-1")),
+                By::Seat(SessionSlot::thread("TestOrg", "proj", "w-1")),
                 |task| {
                     task.detail = Some("the port rows, annotated".to_owned());
                 },
@@ -8473,7 +8482,7 @@ mod tests {
         assert_eq!(edited.status, TaskStatus::Completed);
         assert_eq!(edited.detail.as_deref(), Some("the port rows, annotated"));
         assert_eq!(
-            edited.evidence.as_ref().and_then(|evidence| evidence.lead_verified.as_deref()),
+            edited.evidence.as_ref().and_then(|evidence| evidence.orchestrator_verified.as_deref()),
             Some(quote),
             "the claim the row carried is untouched",
         );
@@ -8493,7 +8502,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::worker("TestOrg", "proj", "w-1")),
+                By::Seat(SessionSlot::thread("TestOrg", "proj", "w-1")),
                 |task| {
                     task.detail = Some("annotated".to_owned());
                 },
@@ -8518,7 +8527,7 @@ mod tests {
             commit: None,
             repo: None,
             path: None,
-            lead_verified: Some(quote.to_owned()),
+            orchestrator_verified: Some(quote.to_owned()),
             excerpt: None,
             verified_at: None,
             verified_repo: None,
@@ -8530,7 +8539,7 @@ mod tests {
             .update_task(
                 "proj",
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", "proj")),
+                By::Seat(SessionSlot::orchestrator("TestOrg", "proj")),
                 |task| {
                     task.status = TaskStatus::Completed;
                 },
@@ -8549,7 +8558,7 @@ mod tests {
             .expect("the row is there");
         assert_eq!(approved.status, TaskStatus::Completed, "the approve completes it");
         let evidence = approved.evidence.expect("the claim rides the row");
-        assert_eq!(evidence.lead_verified.as_deref(), Some(quote), "the quote stays");
+        assert_eq!(evidence.orchestrator_verified.as_deref(), Some(quote), "the quote stays");
         assert!(evidence.verified_at.is_some(), "the approve re-stamps the check");
     }
 
@@ -8578,7 +8587,7 @@ mod tests {
         install_db(&ws, dir.path());
         ws.push_task(sample_task_with_parent("epic", None, "proj"));
         ws.push_task(sample_task_with_parent("child", Some("epic"), "proj"));
-        let lead = SessionSlot::lead("TestOrg", "proj");
+        let lead = SessionSlot::orchestrator("TestOrg", "proj");
 
         assert_eq!(
             ws.update_task("proj", &TaskId::from("epic"), By::Seat(lead), |task| {
@@ -8616,7 +8625,7 @@ mod tests {
         ws.seed_test_project("proj", "/tmp/tp-history");
         install_db(&ws, dir.path());
         ws.push_task(sample_task("t-1", "proj"));
-        let worker = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "proj", "w-1");
         ws.claim_task("proj", &worker, &TaskId::from("t-1")).expect("claim");
         ws.update_task("proj", &TaskId::from("t-1"), By::Seat(worker.clone()), |task| {
             task.status = TaskStatus::Completed;

@@ -156,7 +156,7 @@ pub use workspace::{
 pub use forge_tools::cron::schedule::next_fire_after;
 pub use mcp::gotify::types::GotifyNotification;
 pub use mcp::peers::types::{MessageId, WrappedKind, WrappedPrompt};
-pub use mcp::workers::types::{LiveWorkerState, WorkerEntry};
+pub use mcp::threads::types::{LiveThreadState, ThreadEntry};
 
 // Re-export forge-agent types that public surface returns, so
 // callers can write `use forge_workspace::AgentHandle` if they
@@ -235,6 +235,6 @@ pub use mcp::agents::build_server as build_agents_server;
 pub use mcp::peers::facade::MockWorkspaceFacade;
 #[cfg(feature = "testing")]
 pub use mcp::peers::types::{PeerLiveness, PeerStatus};
-pub use mcp::workers::facade::LEAD_LABEL;
+pub use mcp::threads::facade::ORCHESTRATOR_LABEL;
 #[cfg(feature = "testing")]
-pub use mcp::workers::facade::{CallerProject, MockWorkerFacade, WorkerFacade};
+pub use mcp::threads::facade::{CallerProject, MockThreadFacade, ThreadFacade};

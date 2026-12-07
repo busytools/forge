@@ -356,7 +356,7 @@ mod tests {
                            or edit of the config is the wrong door even when it works";
 
     fn slot() -> SessionSlot {
-        SessionSlot::lead("Default", "forge")
+        SessionSlot::orchestrator("Default", "forge")
     }
 
     fn server(facade: Arc<dyn SettingsFacade>) -> forge_sdk::mcp::server::McpServer {
@@ -644,7 +644,7 @@ mod tests {
             "settings__set",
             serde_json::json!({
                 "edits": [
-                    { "key": "orgs.Personal.projects.playground.max_workers", "value": 8 },
+                    { "key": "orgs.Personal.projects.playground.max_threads", "value": 8 },
                 ],
             }),
         )

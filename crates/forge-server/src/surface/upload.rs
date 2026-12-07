@@ -886,7 +886,7 @@ mod tests {
     use super::*;
 
     fn seat() -> SessionSlot {
-        SessionSlot::lead("Busytools", "forge")
+        SessionSlot::orchestrator("Busytools", "forge")
     }
 
     fn decl(name: &str, size: u64) -> FileDecl {
@@ -1024,7 +1024,7 @@ mod tests {
         chunk(&uploads, began.upload_id, 0, 0, b"ab").expect("half of the first");
         let resumed = uploads.resume(&seat(), began.upload_id, 1).expect("the seat that began it");
         assert_eq!(resumed.received, vec![2, 0]);
-        let other = SessionSlot::worker("Busytools", "forge", "w1");
+        let other = SessionSlot::thread("Busytools", "forge", "w1");
         assert!(uploads.resume(&other, began.upload_id, 1).is_err(), "another seat is refused");
         assert!(uploads.end(&other, 1, began.upload_id).is_err(), "and cannot end it");
     }
@@ -1331,7 +1331,7 @@ mod tests {
             ("Busy\u{7}tools", "forge"),
             ("Busytools", &"p".repeat(COMPONENT_CAP + 1)),
         ] {
-            let odd = SessionSlot::lead(org, project);
+            let odd = SessionSlot::orchestrator(org, project);
             assert!(uploads.begin(&odd, &[decl("a.bin", 1)], 1).is_err(), "{org}/{project}");
         }
     }

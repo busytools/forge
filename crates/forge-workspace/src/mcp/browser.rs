@@ -97,7 +97,7 @@ impl Tool for BrowserTool {
 
     async fn call(&self, input: ToolInput) -> ToolOutput {
         let started = std::time::Instant::now();
-        let outcome = match (self.spec.name, self.slot.is_lead()) {
+        let outcome = match (self.spec.name, self.slot.is_orchestrator()) {
             // **The end-host door is the lead's**: it takes every session's
             // tabs on the profile, so a worker asks its lead rather than
             // ending a host other sessions are using. The refusal is an
@@ -424,7 +424,7 @@ mod tests {
         let lead = BrowserTool {
             spec: spec_named("browser_end_host"),
             facade: Arc::clone(&mock) as Arc<dyn BrowserFacade>,
-            slot: SessionSlot::lead("TestOrg", "test-project"),
+            slot: SessionSlot::orchestrator("TestOrg", "test-project"),
         };
 
         let out = lead.call(ToolInput { value: json!({}) }).await;
@@ -540,7 +540,7 @@ mod tests {
         use crate::mcp::peers::facade::MockWorkspaceFacade;
         use crate::mcp::review::facade::MockReviewFacade;
         use crate::mcp::tasks::facade::MockTasksFacade;
-        use crate::mcp::workers::facade::MockWorkerFacade;
+        use crate::mcp::threads::facade::MockThreadFacade;
         use forge_tools::cron::facade::MockCronFacade;
         use forge_tools::slack::SlackTools;
         use forge_tools::slack::facade::MockSlackFacade;
@@ -554,7 +554,7 @@ mod tests {
         let server = crate::mcp::build_forge_server(
             crate::mcp::ForgeServerFacades {
                 workspace: MockWorkspaceFacade::new().into_arc(),
-                worker: MockWorkerFacade::new().into_arc(),
+                worker: MockThreadFacade::new().into_arc(),
                 // The exact composition the spawn uses.
                 browser: ProdBrowserFacade::from_workspace(&workspace),
                 terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),
@@ -576,7 +576,7 @@ mod tests {
             },
             &crate::mcp::McpFamily::all(),
             &seat(),
-            crate::mcp::SessionKind::Worker,
+            crate::mcp::SessionKind::Thread,
         );
 
         let answer = server

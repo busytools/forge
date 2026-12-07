@@ -3,15 +3,15 @@
 use std::sync::Arc;
 
 use forge_primitives::SessionSlot;
-use forge_workspace::{ProjectKey, WorkerEntry, Workspace};
+use forge_workspace::{ProjectKey, ThreadEntry, Workspace};
 
 /// The live workers a view draws under their projects.
-pub struct Workers {
+pub struct Threads {
     workspace: Arc<Workspace>,
 }
 
 /// One live worker as a view reads it, named rather than a tuple.
-pub struct WorkerRef {
+pub struct ThreadRef {
     /// The project the worker belongs to.
     pub project: ProjectKey,
     /// The worker's label, which is also its slot's label.
@@ -23,22 +23,22 @@ pub struct WorkerRef {
     pub needs_tag: bool,
 }
 
-impl Workers {
+impl Threads {
     pub(super) fn collect(workspace: Arc<Workspace>) -> Self {
         Self { workspace }
     }
 
     /// The live workers registered under `project`, empty when it has
     /// none.
-    pub fn for_project(&self, project: &ProjectKey) -> Vec<WorkerEntry> {
-        self.workspace.list_live_workers(project)
+    pub fn for_project(&self, project: &ProjectKey) -> Vec<ThreadEntry> {
+        self.workspace.list_live_threads(project)
     }
 
     /// `slot`'s worker registration, or `None` when the slot is not a
     /// live worker - a project lead, or a closed worker.
-    pub fn lookup(&self, slot: &SessionSlot) -> Option<WorkerRef> {
-        self.workspace.worker_lookup_for_session(slot).map(
-            |(project, label, is_git_repo_at_spawn, needs_tag, _)| WorkerRef {
+    pub fn lookup(&self, slot: &SessionSlot) -> Option<ThreadRef> {
+        self.workspace.thread_lookup_for_session(slot).map(
+            |(project, label, is_git_repo_at_spawn, needs_tag, _)| ThreadRef {
                 project,
                 label,
                 is_git_repo_at_spawn,
@@ -49,7 +49,7 @@ impl Workers {
 
     /// Every live worker's slot, across every project.
     pub fn all_keys(&self) -> Vec<SessionSlot> {
-        self.workspace.all_live_worker_session_keys()
+        self.workspace.all_live_thread_session_keys()
     }
 }
 
@@ -57,8 +57,8 @@ impl Workers {
 mod tests {
     use std::sync::Arc;
 
-    use forge_primitives::{SessionSlot, WorkerLiveness};
-    use forge_workspace::{WorkerEntry, Workspace};
+    use forge_primitives::{SessionSlot, ThreadLiveness};
+    use forge_workspace::{ThreadEntry, Workspace};
 
     use crate::surface::ViewSurface;
 
@@ -67,15 +67,15 @@ mod tests {
         workspace
     }
 
-    fn worker_row(project: &str, label: &str) -> WorkerEntry {
-        WorkerEntry {
+    fn worker_row(project: &str, label: &str) -> ThreadEntry {
+        ThreadEntry {
             label: label.to_owned(),
             charter: format!("charter for {label}"),
-            slot: SessionSlot::worker("TestOrg", project, label),
+            slot: SessionSlot::thread("TestOrg", project, label),
             session_id: None,
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", project),
+            spawned_by: SessionSlot::orchestrator("TestOrg", project),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -96,13 +96,13 @@ mod tests {
         let roster = surface.roster();
         let project = roster.project_named("forge").expect("seeded project").key.clone();
         let elsewhere = roster.project_named("other").expect("seeded project").key.clone();
-        workspace.insert_live_worker(&project, worker_row("forge", "probe-a"));
+        workspace.insert_live_thread(&project, worker_row("forge", "probe-a"));
 
-        let workers = surface.workers();
+        let workers = surface.threads();
 
         assert_eq!(
             workers.for_project(&project).len(),
-            workspace.list_live_workers(&project).len(),
+            workspace.list_live_threads(&project).len(),
             "for_project must return the project's own live workers"
         );
         assert_eq!(
@@ -115,17 +115,17 @@ mod tests {
             "a project with no workers must list none"
         );
 
-        let seeded = workspace.list_live_workers(&project).first().cloned().expect("seeded row");
+        let seeded = workspace.list_live_threads(&project).first().cloned().expect("seeded row");
         let lookup = workers.lookup(&seeded.slot).expect("a live worker is found by its slot");
         assert_eq!(lookup.label, seeded.label, "lookup must answer with the worker's own label");
         assert_eq!(lookup.project, project, "lookup must answer with the worker's own project");
         assert!(
-            workers.lookup(&SessionSlot::lead("TestOrg", "forge")).is_none(),
+            workers.lookup(&SessionSlot::orchestrator("TestOrg", "forge")).is_none(),
             "a lead slot must not resolve as a worker"
         );
         assert_eq!(
             workers.all_keys(),
-            workspace.all_live_worker_session_keys(),
+            workspace.all_live_thread_session_keys(),
             "all_keys must be the registry's own key set"
         );
         assert!(

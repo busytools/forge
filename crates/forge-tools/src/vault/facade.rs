@@ -4092,7 +4092,7 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, rx) = test_host(dir.path());
-        let caller = SessionSlot::worker("TestOrg", "proj", "vault-test");
+        let caller = SessionSlot::thread("TestOrg", "proj", "vault-test");
         let config = VaultConfig {
             url: format!("http://{address}"),
             email: "vault@example.com".to_owned(),
@@ -4203,7 +4203,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "store").expect("a session"));
         *workspace.vault.write() = Some(session);
         let facade = facade_for(&workspace);
-        (workspace, facade, SessionSlot::lead("Default", "forge"), rx)
+        (workspace, facade, SessionSlot::orchestrator("Default", "forge"), rx)
     }
 
     async fn parked_draft(
@@ -4247,7 +4247,7 @@ mod tests {
     ) {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, rx) = test_host(dir.path());
-        let caller = SessionSlot::worker("TestOrg", "proj", "vault-test");
+        let caller = SessionSlot::thread("TestOrg", "proj", "vault-test");
         let config = VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
             email: "vault@example.com".to_owned(),
@@ -4414,7 +4414,7 @@ mod tests {
                 failed_orgs: Vec::new(),
                 user_key_fingerprint: String::new(),
             }),
-            caller: SessionSlot::lead("Default", "forge"),
+            caller: SessionSlot::orchestrator("Default", "forge"),
             tool: VaultTool::Get,
             item_id: None,
             item_name: None,
@@ -4454,7 +4454,7 @@ mod tests {
                 failed_orgs: Vec::new(),
                 user_key_fingerprint: String::new(),
             }),
-            caller: SessionSlot::lead("Default", "forge"),
+            caller: SessionSlot::orchestrator("Default", "forge"),
             tool: VaultTool::Get,
             item_id: Some("cipher-id".to_owned()),
             item_name: Some("bank".to_owned()),
@@ -5368,7 +5368,7 @@ mod tests {
             asks: Arc::clone(&host.asks),
             session,
             keys,
-            caller: SessionSlot::lead("Default", "forge"),
+            caller: SessionSlot::orchestrator("Default", "forge"),
             tool: VaultTool::Get,
             item_id: cipher.get("id").and_then(Value::as_str).map(str::to_owned),
             item_name: Some("bank".to_owned()),
@@ -6255,7 +6255,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
         *workspace.vault.write() = Some(session);
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let first_facade = Arc::clone(&facade);
         let first_caller = caller.clone();
@@ -6379,7 +6379,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
         *workspace.vault.write() = Some(Arc::clone(&session));
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
@@ -6482,7 +6482,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
         *workspace.vault.write() = Some(session);
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
@@ -6597,7 +6597,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
         *workspace.vault.write() = Some(session);
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
@@ -6713,7 +6713,7 @@ mod tests {
         );
         *workspace.vault.write() = Some(Arc::clone(&session));
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
@@ -6812,7 +6812,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
         *workspace.vault.write() = Some(Arc::clone(&session));
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
@@ -7071,7 +7071,7 @@ mod tests {
         .await;
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, mut rx) = test_host(dir.path());
-        let caller = SessionSlot::worker("TestOrg", "proj", "vault-test");
+        let caller = SessionSlot::thread("TestOrg", "proj", "vault-test");
         let config = VaultConfig {
             url: format!("http://{address}"),
             email: "vault@example.com".to_owned(),
@@ -7243,7 +7243,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
         *workspace.vault.write() = Some(session);
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let caller_for_call = caller.clone();
         let deleter = Arc::clone(&facade);
@@ -7306,7 +7306,7 @@ mod tests {
         let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
         *workspace.vault.write() = Some(Arc::clone(&session));
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
@@ -7405,7 +7405,7 @@ mod tests {
         let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
         *workspace.vault.write() = Some(Arc::clone(&session));
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let reader = Arc::clone(&facade);
         let reader_caller = caller.clone();
@@ -7548,7 +7548,7 @@ mod tests {
         let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
         *workspace.vault.write() = Some(session);
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let asked = caller.clone();
         let call = {
@@ -7655,7 +7655,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
         *workspace.vault.write() = Some(session);
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let asked = caller.clone();
         let call = {
@@ -7724,7 +7724,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
         *workspace.vault.write() = Some(session);
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let asked = caller.clone();
         let call = {
@@ -7924,7 +7924,7 @@ mod tests {
         let session = Arc::new(test_session(&config, Some(dir.path()), "store").expect("session"));
         *workspace.vault.write() = Some(session);
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let asked = caller.clone();
         let call = {
@@ -8023,7 +8023,7 @@ mod tests {
         let session = Arc::new(test_session(&config, None, "store").expect("session"));
         *workspace.vault.write() = Some(session);
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let asked = caller.clone();
         let call = {
@@ -8509,7 +8509,7 @@ mod tests {
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         *workspace.vault.write() = Some(Arc::clone(&old));
         let facade = facade_for(&workspace);
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
 
         let asked = caller.clone();
         let call = {
@@ -10506,7 +10506,7 @@ mod tests {
         );
         let (workspace, mut rx) = test_host(Path::new("/tmp"));
         *workspace.vault.write() = Some(Arc::clone(&session));
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
         let (other, _held) = workspace.asks.register(
             &caller,
             VaultDraft::new(VaultTool::Search, "another call"),

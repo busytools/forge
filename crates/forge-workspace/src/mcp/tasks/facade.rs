@@ -85,16 +85,16 @@ pub(crate) struct EvidenceDraft {
     /// excerpt it stands in for: trimmed, with blank words read as no
     /// claim at all.
     #[serde(default)]
-    pub lead_verified: Option<String>,
+    pub orchestrator_verified: Option<String>,
     #[serde(default)]
     pub excerpt: Option<String>,
 }
 
 /// Whether an evidence draft states the lead's verification, read through
 /// the one seam that defines a blank quote as no claim.
-fn states_lead_verification(evidence: Option<&EvidenceDraft>) -> bool {
-    forge_primitives::tasks::lead_verification(
-        evidence.and_then(|evidence| evidence.lead_verified.as_deref()),
+fn states_orchestrator_verification(evidence: Option<&EvidenceDraft>) -> bool {
+    forge_primitives::tasks::orchestrator_verification(
+        evidence.and_then(|evidence| evidence.orchestrator_verified.as_deref()),
     )
     .is_some()
 }
@@ -108,7 +108,7 @@ impl EvidenceDraft {
             commit: named(&self.commit),
             repo: named(&self.repo),
             path: named(&self.path),
-            lead_verified: named(&self.lead_verified)
+            orchestrator_verified: named(&self.orchestrator_verified)
                 .map(|words| Evidence::bounded_excerpt(&words)),
             excerpt: self
                 .excerpt
@@ -547,7 +547,7 @@ impl TasksFacade for ProdTasksFacade {
         let links = draft.links.iter().map(|draft| draft.to_link(now)).collect();
         // **Only the lead mints a user gate.** The tool descriptions say
         // so; creation is where a worker would otherwise route around it.
-        if draft.verify == Some(Verify::User) && caller.label() != crate::LEAD_LABEL {
+        if draft.verify == Some(Verify::User) && caller.label() != crate::ORCHESTRATOR_LABEL {
             return Err(TasksError::Refused(
                 "only the project lead mints a user gate; hand the ask to your lead, and it \
                  creates or gates the row"
@@ -558,10 +558,11 @@ impl TasksFacade for ProdTasksFacade {
         // worker's completion on the quote, but a worker that plants one on
         // a row it never completes leaves a later lead move stamping the
         // worker's words as its own - so the write doors refuse it too.
-        if states_lead_verification(draft.evidence.as_ref()) && caller.label() != crate::LEAD_LABEL
+        if states_orchestrator_verification(draft.evidence.as_ref())
+            && caller.label() != crate::ORCHESTRATOR_LABEL
         {
             return Err(TasksError::Refused(
-                "only the project lead states `lead_verified` when it creates a row: it is the \
+                "only the project lead states `orchestrator_verified` when it creates a row: it is the \
                  lead's own word for an artifact the gate cannot check, and a worker cannot \
                  vouch for its own work"
                     .to_owned(),
@@ -782,7 +783,7 @@ impl TasksFacade for ProdTasksFacade {
         }
         // The gate is the lead's to mint here as well: an update is the
         // other door creation has, and the descriptions promise one rule.
-        if patch.verify == Some(Verify::User) && caller.label() != crate::LEAD_LABEL {
+        if patch.verify == Some(Verify::User) && caller.label() != crate::ORCHESTRATOR_LABEL {
             return Err(TasksError::Refused(
                 "only the project lead mints a user gate; hand the ask to your lead, and it \
                  gates the row"
@@ -792,10 +793,11 @@ impl TasksFacade for ProdTasksFacade {
         // The write door refuses the field for the same reason the gate
         // refuses the completion: the quote is the lead's own word, and an
         // update is the other way to plant one.
-        if states_lead_verification(patch.evidence.as_ref()) && caller.label() != crate::LEAD_LABEL
+        if states_orchestrator_verification(patch.evidence.as_ref())
+            && caller.label() != crate::ORCHESTRATOR_LABEL
         {
             return Err(TasksError::Refused(
-                "only the project lead states `lead_verified` on an update: it is the lead's \
+                "only the project lead states `orchestrator_verified` on an update: it is the lead's \
                  own word for an artifact the gate cannot check, and a worker cannot vouch \
                  for its own work"
                     .to_owned(),
@@ -806,7 +808,7 @@ impl TasksFacade for ProdTasksFacade {
         // the quote above: a worker parking a teammate's - or its own - wait
         // would silence the drive, the chase and the overdue mark on a wait
         // nobody deferred.
-        if patch.parked.is_some() && caller.label() != crate::LEAD_LABEL {
+        if patch.parked.is_some() && caller.label() != crate::ORCHESTRATOR_LABEL {
             return Err(TasksError::Refused(
                 "only the project lead parks a wait: `parked` records the user's own deferral, \
                  and the lead is the one who heard it"
@@ -877,7 +879,7 @@ impl TasksFacade for ProdTasksFacade {
                     // own, wherever it stands.
                     match wait.kind {
                         Some(WaitingKind::User) => {}
-                        Some(WaitingKind::Lead) => return Err(MoveError::TimerOnLeadWait),
+                        Some(WaitingKind::Orchestrator) => return Err(MoveError::TimerOnLeadWait),
                         Some(WaitingKind::Dependency) => {
                             return Err(MoveError::TimerOnDependencyWait);
                         }
@@ -1002,8 +1004,8 @@ impl TasksFacade for ProdTasksFacade {
         // **A lead wait is a worker's block on its lead.** The lead cannot
         // park a row on itself, and the kind names no row and carries no
         // timer: it is answered, not waited out.
-        if kind == WaitingKind::Lead {
-            if caller.label() == crate::LEAD_LABEL {
+        if kind == WaitingKind::Orchestrator {
+            if caller.label() == crate::ORCHESTRATOR_LABEL {
                 return Err(TasksError::Refused(
                     "a lead cannot wait on itself; a worker's block goes to its lead, and a \
                      block on the person is a user wait"
@@ -1022,7 +1024,9 @@ impl TasksFacade for ProdTasksFacade {
         // **An ask on the person is the lead's to raise.** The
         // instructions and the wait description both say so; a worker's
         // ask goes through its lead, which owns what the user is shown.
-        if (kind == WaitingKind::User || ask.is_some()) && caller.label() != crate::LEAD_LABEL {
+        if (kind == WaitingKind::User || ask.is_some())
+            && caller.label() != crate::ORCHESTRATOR_LABEL
+        {
             return Err(TasksError::Refused(
                 "only the project lead raises an ask on the user; report the question to \
                  your lead and let it put the row to them"
@@ -1282,7 +1286,7 @@ impl TasksFacade for ProdTasksFacade {
         // refuse a policy write that would succeed. The write's own failure
         // (the store unavailable, or the write refused) is what this door
         // reports, below.
-        if caller.label() != crate::LEAD_LABEL {
+        if caller.label() != crate::ORCHESTRATOR_LABEL {
             return Err(TasksError::Refused(
                 "only the project lead writes a policy note; hand the lesson to your lead"
                     .to_owned(),
@@ -1302,11 +1306,14 @@ impl TasksFacade for ProdTasksFacade {
         }
         // The lead's own write records its source as any row carrying the
         // class, or the lead's seat when none does.
-        ws.settle_policy(&cx.project_name, class, text, &TaskId::from("lead")).ok_or_else(|| {
-            TasksError::Refused(
-                "the policy note could not be written; this run's store is unavailable".to_owned(),
-            )
-        })
+        ws.settle_policy(&cx.project_name, class, text, &TaskId::from("orchestrator")).ok_or_else(
+            || {
+                TasksError::Refused(
+                    "the policy note could not be written; this run's store is unavailable"
+                        .to_owned(),
+                )
+            },
+        )
     }
 
     fn attest_task(
@@ -1626,18 +1633,18 @@ impl TasksFacade for MockTasksFacade {
 #[cfg(test)]
 mod prod_facade_tests {
     use super::*;
-    use crate::WorkerEntry;
-    use forge_primitives::WorkerLiveness;
+    use crate::ThreadEntry;
+    use forge_primitives::ThreadLiveness;
 
-    fn worker_entry(project: &str, label: &str) -> WorkerEntry {
-        WorkerEntry {
+    fn worker_entry(project: &str, label: &str) -> ThreadEntry {
+        ThreadEntry {
             label: label.to_owned(),
             charter: "review".to_owned(),
-            slot: SessionSlot::worker("TestOrg", project, label),
+            slot: SessionSlot::thread("TestOrg", project, label),
             session_id: None,
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", project),
+            spawned_by: SessionSlot::orchestrator("TestOrg", project),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -1670,7 +1677,7 @@ mod prod_facade_tests {
                 commit: Some("test-commit".to_owned()),
                 repo: None,
                 path: None,
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -1705,7 +1712,7 @@ mod prod_facade_tests {
                 commit: Some("test-commit".to_owned()),
                 repo: None,
                 path: None,
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: None,
             }),
         }
@@ -1718,13 +1725,13 @@ mod prod_facade_tests {
         let key =
             ws.list_projects().into_iter().find(|v| v.name == "myproj").expect("seeded view").key;
         ws.record_connected_session("/tmp/b2-myproj", "lead-uuid", None);
-        ws.insert_live_worker(&key, worker_entry("myproj", "reviewer"));
+        ws.insert_live_thread(&key, worker_entry("myproj", "reviewer"));
         let facade = ProdTasksFacade::from_arc(&ws);
         (
             ws,
             facade,
-            SessionSlot::lead("TestOrg", "myproj"),
-            SessionSlot::worker("TestOrg", "myproj", "reviewer"),
+            SessionSlot::orchestrator("TestOrg", "myproj"),
+            SessionSlot::thread("TestOrg", "myproj", "reviewer"),
         )
     }
 
@@ -1749,7 +1756,7 @@ mod prod_facade_tests {
                         commit: Some("df654b7a".to_owned()),
                         repo: Some(repo.to_owned()),
                         path: None,
-                        lead_verified: None,
+                        orchestrator_verified: None,
                         excerpt: None,
                     }),
                     ..TaskPatch::default()
@@ -1774,7 +1781,7 @@ mod prod_facade_tests {
                         commit: Some("df654b7a".to_owned()),
                         repo: Some("   ".to_owned()),
                         path: None,
-                        lead_verified: None,
+                        orchestrator_verified: None,
                         excerpt: None,
                     }),
                     ..TaskPatch::default()
@@ -1957,12 +1964,12 @@ mod prod_facade_tests {
             (
                 "owner",
                 Box::new(|_facade, _lead, row| TaskPatch {
-                    owner: Some("lead".to_owned()),
+                    owner: Some("orchestrator".to_owned()),
                     version: Some(row.version),
                     ..TaskPatch::default()
                 }),
                 Box::new(|task| {
-                    assert_eq!(task.owner.as_ref().map(SessionSlot::label), Some("lead"));
+                    assert_eq!(task.owner.as_ref().map(SessionSlot::label), Some("orchestrator"));
                 }),
             ),
             (
@@ -2015,7 +2022,7 @@ mod prod_facade_tests {
                             lead,
                             &row.id,
                             TaskPatch {
-                                owner: Some("lead".to_owned()),
+                                owner: Some("orchestrator".to_owned()),
                                 version: Some(row.version),
                                 ..TaskPatch::default()
                             },
@@ -2098,7 +2105,7 @@ mod prod_facade_tests {
                         commit: Some("df654b7a".to_owned()),
                         repo: None,
                         path: None,
-                        lead_verified: None,
+                        orchestrator_verified: None,
                         excerpt: Some("the gate's sample".to_owned()),
                     }),
                     version: Some(row.version),
@@ -2118,7 +2125,7 @@ mod prod_facade_tests {
                             lead,
                             &row.id,
                             TaskPatch {
-                                owner: Some("lead".to_owned()),
+                                owner: Some("orchestrator".to_owned()),
                                 version: Some(row.version),
                                 ..TaskPatch::default()
                             },
@@ -2235,7 +2242,7 @@ mod prod_facade_tests {
     /// **A lead wait is a worker's block on its lead.** The lead cannot park
     /// a row on itself, and the kind names no row and carries no timer.
     #[test]
-    fn a_lead_wait_is_the_workers_and_carries_no_row_or_timer() {
+    fn a_orchestrator_wait_is_the_workers_and_carries_no_row_or_timer() {
         let (_ws, facade, lead, worker) = fixture();
 
         let own = facade.create_task(&lead, draft("the lead's own", None, None)).expect("create");
@@ -2243,7 +2250,7 @@ mod prod_facade_tests {
             .wait_task(
                 &lead,
                 &own.id,
-                WaitingKind::Lead,
+                WaitingKind::Orchestrator,
                 None,
                 Some("should I?".to_owned()),
                 None,
@@ -2264,7 +2271,7 @@ mod prod_facade_tests {
             .wait_task(
                 &worker,
                 &row.id,
-                WaitingKind::Lead,
+                WaitingKind::Orchestrator,
                 None,
                 Some("should I?".to_owned()),
                 Some(&own.id),
@@ -2281,7 +2288,7 @@ mod prod_facade_tests {
             .wait_task(
                 &worker,
                 &row.id,
-                WaitingKind::Lead,
+                WaitingKind::Orchestrator,
                 None,
                 Some("should I?".to_owned()),
                 None,
@@ -2298,7 +2305,7 @@ mod prod_facade_tests {
             .wait_task(
                 &worker,
                 &row.id,
-                WaitingKind::Lead,
+                WaitingKind::Orchestrator,
                 None,
                 Some("ship it?".to_owned()),
                 None,
@@ -2307,7 +2314,7 @@ mod prod_facade_tests {
             )
             .expect("a worker parks its block on the lead");
         let wait = waited.waiting_on.as_ref().expect("the wait");
-        assert_eq!(wait.kind, Some(WaitingKind::Lead), "the kind is the lead's");
+        assert_eq!(wait.kind, Some(WaitingKind::Orchestrator), "the kind is the lead's");
         assert_eq!(wait.question.as_deref(), Some("ship it?"), "and the ask rides as data");
     }
 
@@ -2317,8 +2324,9 @@ mod prod_facade_tests {
     #[test]
     fn a_user_wait_takes_the_timer_pair_and_refuses_half_of_it() {
         let (ws, facade, lead, _worker) = fixture();
-        let row =
-            facade.create_task(&lead, draft("the lead's ask", Some("lead"), None)).expect("create");
+        let row = facade
+            .create_task(&lead, draft("the lead's ask", Some("orchestrator"), None))
+            .expect("create");
         let stored = |id: &TaskId| {
             ws.tasks_for_project("myproj")
                 .into_iter()
@@ -2408,7 +2416,9 @@ mod prod_facade_tests {
     #[test]
     fn an_ask_that_arrives_without_its_question_names_the_drop() {
         let (_ws, facade, lead, _worker) = fixture();
-        let row = facade.create_task(&lead, draft("the ask", Some("lead"), None)).expect("create");
+        let row = facade
+            .create_task(&lead, draft("the ask", Some("orchestrator"), None))
+            .expect("create");
         let refused = facade
             .wait_task(
                 &lead,
@@ -2500,11 +2510,11 @@ mod prod_facade_tests {
         );
         assert_eq!(stored(&blocker.id), before, "and the refusal moved nothing");
 
-        let lead_wait = facade
+        let orchestrator_wait = facade
             .wait_task(
                 &worker,
                 &row.id,
-                WaitingKind::Lead,
+                WaitingKind::Orchestrator,
                 None,
                 Some("ship it?".to_owned()),
                 None,
@@ -2514,7 +2524,11 @@ mod prod_facade_tests {
             .expect("the worker blocks on its lead");
         let before = stored(&row.id);
         let refused = facade
-            .update_task(&lead, &row.id, TaskPatch { version: Some(lead_wait.version), ..timer() })
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch { version: Some(orchestrator_wait.version), ..timer() },
+            )
             .expect_err("a lead wait carries no timer");
         assert_eq!(
             refused,
@@ -2532,7 +2546,7 @@ mod prod_facade_tests {
                 None,
                 Some(&blocker.id),
                 None,
-                lead_wait.version,
+                orchestrator_wait.version,
             )
             .expect("the worker waits on the blocker");
         let before = stored(&row.id);
@@ -2663,7 +2677,7 @@ mod prod_facade_tests {
         // user wait is pre-minted with an escalate deadline, so the write
         // is proved by the default it states and the instant it stamps.
         let own = facade
-            .create_task(&lead, draft("the lead's own ask", Some("lead"), None))
+            .create_task(&lead, draft("the lead's own ask", Some("orchestrator"), None))
             .expect("create");
         let asked = facade
             .wait_task(
@@ -2881,7 +2895,9 @@ mod prod_facade_tests {
                 .find(|task| task.id == *id)
                 .expect("the row is stored")
         };
-        let row = facade.create_task(&lead, draft("the ask", Some("lead"), None)).expect("create");
+        let row = facade
+            .create_task(&lead, draft("the ask", Some("orchestrator"), None))
+            .expect("create");
         let asked = facade
             .wait_task(
                 &lead,
@@ -2962,7 +2978,9 @@ mod prod_facade_tests {
                 .find(|task| task.id == *id)
                 .expect("the row is stored")
         };
-        let row = facade.create_task(&lead, draft("the ask", Some("lead"), None)).expect("create");
+        let row = facade
+            .create_task(&lead, draft("the ask", Some("orchestrator"), None))
+            .expect("create");
         facade
             .wait_task(
                 &lead,
@@ -3055,8 +3073,9 @@ mod prod_facade_tests {
         // not ride it.** The drive fires any waiting, unparked user wait
         // whose deadline passed, so a past `due` left on the revived wait
         // would re-decide the ask within one pass and undo the revive.
-        let second =
-            facade.create_task(&lead, draft("the second ask", Some("lead"), None)).expect("create");
+        let second = facade
+            .create_task(&lead, draft("the second ask", Some("orchestrator"), None))
+            .expect("create");
         facade
             .wait_task(
                 &lead,
@@ -3104,7 +3123,9 @@ mod prod_facade_tests {
     #[test]
     fn a_re_raised_ask_after_expiry_starts_a_fresh_wait() {
         let (ws, facade, lead, _worker) = fixture();
-        let row = facade.create_task(&lead, draft("the ask", Some("lead"), None)).expect("create");
+        let row = facade
+            .create_task(&lead, draft("the ask", Some("orchestrator"), None))
+            .expect("create");
         let ask = decision_ask("Which way?", &["this", "that"]);
         facade
             .wait_task(
@@ -3152,7 +3173,7 @@ mod prod_facade_tests {
     /// move stamping the worker's words as its own, so both write doors
     /// refuse it.
     #[test]
-    fn a_worker_cannot_write_a_lead_verification() {
+    fn a_worker_cannot_write_a_orchestrator_verification() {
         let (ws, facade, lead, worker) = fixture();
         let row = facade
             .create_task(&lead, draft("plain", Some("reviewer"), None))
@@ -3167,7 +3188,7 @@ mod prod_facade_tests {
                         commit: None,
                         repo: None,
                         path: None,
-                        lead_verified: Some("the port rows pass, trust me".to_owned()),
+                        orchestrator_verified: Some("the port rows pass, trust me".to_owned()),
                         excerpt: None,
                     }),
                     ..TaskPatch::default()
@@ -3184,7 +3205,7 @@ mod prod_facade_tests {
                 .iter()
                 .find(|task| task.id == row.id)
                 .and_then(|task| task.evidence.as_ref())
-                .and_then(|evidence| evidence.lead_verified.as_ref())
+                .and_then(|evidence| evidence.orchestrator_verified.as_ref())
                 .is_none(),
             "the worker's words never landed",
         );
@@ -3199,7 +3220,7 @@ mod prod_facade_tests {
                         commit: None,
                         repo: None,
                         path: None,
-                        lead_verified: Some("the port rows pass".to_owned()),
+                        orchestrator_verified: Some("the port rows pass".to_owned()),
                         excerpt: None,
                     }),
                     ..draft("done", None, None)
@@ -3227,7 +3248,7 @@ mod prod_facade_tests {
                         commit: None,
                         repo: None,
                         path: None,
-                        lead_verified: Some(long),
+                        orchestrator_verified: Some(long),
                         excerpt: None,
                     }),
                     ..draft("done by the lead's word", None, None)
@@ -3242,7 +3263,7 @@ mod prod_facade_tests {
         let quote = row
             .evidence
             .as_ref()
-            .and_then(|evidence| evidence.lead_verified.as_deref())
+            .and_then(|evidence| evidence.orchestrator_verified.as_deref())
             .expect("the quote lands on the block");
         assert!(!quote.starts_with(' ') && !quote.ends_with(' '), "the words are trimmed");
         assert_eq!(
@@ -3273,7 +3294,7 @@ mod prod_facade_tests {
                         commit: None,
                         repo: None,
                         path: None,
-                        lead_verified: Some(quote.to_owned()),
+                        orchestrator_verified: Some(quote.to_owned()),
                         excerpt: None,
                     }),
                     ..TaskPatch::default()
@@ -3282,7 +3303,7 @@ mod prod_facade_tests {
             .expect("the lead's own move is admitted");
         assert_eq!(done.status, TaskStatus::Completed);
         assert_eq!(
-            done.evidence.as_ref().and_then(|evidence| evidence.lead_verified.as_deref()),
+            done.evidence.as_ref().and_then(|evidence| evidence.orchestrator_verified.as_deref()),
             Some(quote),
             "the quote lands where the lead stated it",
         );
@@ -3303,7 +3324,7 @@ mod prod_facade_tests {
                         commit: Some("test-commit".to_owned()),
                         repo: None,
                         path: None,
-                        lead_verified: None,
+                        orchestrator_verified: None,
                         excerpt: None,
                     }),
                     ..TaskPatch::default()
@@ -3321,7 +3342,7 @@ mod prod_facade_tests {
     /// replacing the evidence block is refused, and the lead restates
     /// freely.
     #[test]
-    fn a_worker_cannot_clear_a_lead_verification() {
+    fn a_worker_cannot_clear_a_orchestrator_verification() {
         let (ws, facade, lead, worker) = fixture();
         let quote = "read the sibling repo; it holds";
         let row = facade
@@ -3332,7 +3353,7 @@ mod prod_facade_tests {
                         commit: None,
                         repo: None,
                         path: None,
-                        lead_verified: Some(quote.to_owned()),
+                        orchestrator_verified: Some(quote.to_owned()),
                         excerpt: None,
                     }),
                     ..draft("a vouched row", None, None)
@@ -3349,7 +3370,7 @@ mod prod_facade_tests {
                         commit: Some("test-commit".to_owned()),
                         repo: None,
                         path: None,
-                        lead_verified: None,
+                        orchestrator_verified: None,
                         excerpt: None,
                     }),
                     ..TaskPatch::default()
@@ -3367,7 +3388,7 @@ mod prod_facade_tests {
                 .iter()
                 .find(|task| task.id == row.id)
                 .and_then(|task| task.evidence.as_ref())
-                .and_then(|evidence| evidence.lead_verified.as_deref()),
+                .and_then(|evidence| evidence.orchestrator_verified.as_deref()),
             Some(quote),
             "the worker's replacement never landed",
         );
@@ -3384,7 +3405,7 @@ mod prod_facade_tests {
                         commit: Some("test-commit".to_owned()),
                         repo: None,
                         path: None,
-                        lead_verified: None,
+                        orchestrator_verified: None,
                         excerpt: None,
                     }),
                     ..TaskPatch::default()
@@ -3406,7 +3427,7 @@ mod prod_facade_tests {
                         commit: Some("test-commit".to_owned()),
                         repo: None,
                         path: None,
-                        lead_verified: None,
+                        orchestrator_verified: None,
                         excerpt: None,
                     }),
                     ..TaskPatch::default()
@@ -3432,7 +3453,7 @@ mod prod_facade_tests {
                         commit: Some("test-commit".to_owned()),
                         repo: None,
                         path: None,
-                        lead_verified: Some("   ".to_owned()),
+                        orchestrator_verified: Some("   ".to_owned()),
                         excerpt: None,
                     }),
                     ..draft("blank at creation", None, None)
@@ -3440,7 +3461,10 @@ mod prod_facade_tests {
             )
             .expect("a blank quote is no claim, even from a worker");
         assert!(
-            row.evidence.as_ref().and_then(|evidence| evidence.lead_verified.as_ref()).is_none(),
+            row.evidence
+                .as_ref()
+                .and_then(|evidence| evidence.orchestrator_verified.as_ref())
+                .is_none(),
             "nothing was stored at creation",
         );
 
@@ -3454,7 +3478,7 @@ mod prod_facade_tests {
                         commit: Some("test-commit".to_owned()),
                         repo: None,
                         path: None,
-                        lead_verified: Some("  \t ".to_owned()),
+                        orchestrator_verified: Some("  \t ".to_owned()),
                         excerpt: None,
                     }),
                     ..TaskPatch::default()
@@ -3467,7 +3491,7 @@ mod prod_facade_tests {
                 .iter()
                 .find(|task| task.id == row.id)
                 .and_then(|task| task.evidence.as_ref())
-                .and_then(|evidence| evidence.lead_verified.as_ref())
+                .and_then(|evidence| evidence.orchestrator_verified.as_ref())
                 .is_none(),
             "nothing was stored by the update",
         );
@@ -3817,7 +3841,7 @@ mod prod_facade_tests {
     fn policy_notes_refuses_a_vanished_workspace_and_an_unresolvable_caller() {
         let (ws, facade, lead, _worker) = fixture();
         assert_eq!(
-            facade.policy_notes(&SessionSlot::lead("OtherOrg", "otherproj")),
+            facade.policy_notes(&SessionSlot::orchestrator("OtherOrg", "otherproj")),
             Err(TasksError::UnknownCallerProject),
             "an unresolvable caller is not an empty policy set",
         );
@@ -3838,7 +3862,7 @@ mod prod_facade_tests {
         let (ws, facade, lead, _worker) = fixture();
         assert_eq!(
             facade.list_tasks(
-                &SessionSlot::lead("OtherOrg", "otherproj"),
+                &SessionSlot::orchestrator("OtherOrg", "otherproj"),
                 None,
                 None,
                 None,
@@ -3961,7 +3985,7 @@ mod prod_facade_tests {
         elsewhere.project_name = "otherproj".to_owned();
         ws.seed_test_task(elsewhere);
         let own = facade
-            .create_task(&lead, draft("the waiting row", Some("lead"), None))
+            .create_task(&lead, draft("the waiting row", Some("orchestrator"), None))
             .expect("create");
 
         let foreign = || TasksError::TaskInAnotherProject {
@@ -4112,7 +4136,7 @@ mod prod_facade_tests {
             .wait_task(
                 &worker,
                 &row.id,
-                WaitingKind::Lead,
+                WaitingKind::Orchestrator,
                 None,
                 Some("ship it?".to_owned()),
                 None,
@@ -4375,7 +4399,7 @@ mod prod_facade_tests {
                 TaskDraft {
                     status: Some(TaskStatus::Completed),
                     evidence: None,
-                    ..draft("a finished row", Some("lead"), None)
+                    ..draft("a finished row", Some("orchestrator"), None)
                 },
             )
             .expect_err("a completion with no evidence is refused");
@@ -4472,7 +4496,7 @@ mod prod_facade_tests {
                         commit: Some("test-commit".to_owned()),
                         repo: None,
                         path: None,
-                        lead_verified: None,
+                        orchestrator_verified: None,
                         excerpt: None,
                     }),
                     ..draft("the parked row", Some("reviewer"), Some("epic"))
@@ -4496,7 +4520,7 @@ mod prod_facade_tests {
             &lead,
             &task.id,
             TaskPatch {
-                owner: Some("lead".to_owned()),
+                owner: Some("orchestrator".to_owned()),
                 status: Some(TaskStatus::Completed),
                 ..TaskPatch::default()
             },
@@ -4528,7 +4552,7 @@ mod prod_facade_tests {
                         commit: Some("test-commit".to_owned()),
                         repo: None,
                         path: None,
-                        lead_verified: None,
+                        orchestrator_verified: None,
                         excerpt: None,
                     }),
                     ..draft("the parked row", Some("reviewer"), Some("epic"))
@@ -4661,7 +4685,7 @@ mod prod_facade_tests {
     fn ready_narrows_out_rows_something_holds() {
         let (ws, facade, lead, _worker) = fixture();
         let mut held = seeded_task("t-1", "held");
-        held.owner = Some(SessionSlot::lead("TestOrg", "myproj"));
+        held.owner = Some(SessionSlot::orchestrator("TestOrg", "myproj"));
         held.status = TaskStatus::InProgress;
         ws.seed_test_task(held);
         ws.seed_test_task(seeded_task("t-2", "free"));
@@ -4688,7 +4712,7 @@ mod prod_facade_tests {
                     active_form: Some("doing".to_owned()),
                     detail: Some("why".to_owned()),
                     status: Some(TaskStatus::Waiting),
-                    owner: Some("lead".to_owned()),
+                    owner: Some("orchestrator".to_owned()),
                     parent: Some("epic".to_owned()),
                     links_add: vec![TaskLinkDraft {
                         kind: None,
@@ -4707,7 +4731,7 @@ mod prod_facade_tests {
         assert_eq!(stored.active_form.as_deref(), Some("doing"));
         assert_eq!(stored.detail.as_deref(), Some("why"));
         assert_eq!(stored.status, TaskStatus::Waiting);
-        assert_eq!(stored.owner.as_ref().map(SessionSlot::label), Some("lead"));
+        assert_eq!(stored.owner.as_ref().map(SessionSlot::label), Some("orchestrator"));
         assert_eq!(stored.parent.as_ref().map(TaskId::as_str), Some("epic"));
         assert_eq!(
             stored.links.first().map(|l| l.target.as_str()),
@@ -4768,7 +4792,7 @@ mod prod_facade_tests {
                 &task.id,
                 TaskPatch {
                     status: Some(TaskStatus::Completed),
-                    owner: Some("lead".to_owned()),
+                    owner: Some("orchestrator".to_owned()),
                     ..TaskPatch::default()
                 },
             )
@@ -4777,7 +4801,7 @@ mod prod_facade_tests {
         assert_eq!(stored[0].status, TaskStatus::Completed, "the status moved");
         assert_eq!(
             stored[0].owner.as_ref().map(SessionSlot::label),
-            Some("lead"),
+            Some("orchestrator"),
             "the owner moved to the lead's label",
         );
     }

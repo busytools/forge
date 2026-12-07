@@ -136,9 +136,9 @@ fn carried_seat(command: &Command) -> Option<&crate::SessionSlot> {
         | Command::DictateStream { key, .. }
         | Command::DictateStop { key, .. } => Some(key),
         Command::DeliverPeerPrompt { caller, .. }
-        | Command::DeliverWorkerPrompt { caller, .. }
-        | Command::DeliverWorkerPromptToLead { caller, .. } => Some(caller),
-        Command::SpawnWorker { spawned_by, .. } => Some(spawned_by),
+        | Command::DeliverThreadPrompt { caller, .. }
+        | Command::DeliverThreadPromptToOrchestrator { caller, .. } => Some(caller),
+        Command::SpawnThread { spawned_by, .. } => Some(spawned_by),
         Command::CloseSession { session_key } => Some(session_key),
         Command::SubmitReview { origin, .. } => Some(origin),
         Command::UpsertReviewThread { origin, .. } => origin.as_ref(),
@@ -197,8 +197,8 @@ fn carried_seat(command: &Command) -> Option<&crate::SessionSlot> {
         | Command::TaskReserve { .. }
         | Command::TaskRestore { .. }
         | Command::TaskDetail { .. }
-        | Command::CloseWorker { .. }
-        | Command::DespawnWorker { .. }
+        | Command::CloseThread { .. }
+        | Command::DespawnThread { .. }
         | Command::DeliverGotifyMessage { .. }
         | Command::SetReviewThreadStatus { .. }
         | Command::DeleteReviewThread { .. }
@@ -286,12 +286,12 @@ mod tests {
             watch.sample().stamp_ms,
         );
 
-        watch.record_op("Busytools/forge/lead: Cancel");
+        watch.record_op("Busytools/forge/orchestrator: Cancel");
 
         let after = watch.now_ms();
         let recorded =
             watch.sample().subject.expect("the last recorded op is what a sample carries");
-        assert_eq!(recorded.text, "Busytools/forge/lead: Cancel");
+        assert_eq!(recorded.text, "Busytools/forge/orchestrator: Cancel");
         assert!(
             recorded.at_ms >= before && recorded.at_ms <= after,
             "the record carries when, so a report can age it: {} not in {before}..={after}",
@@ -305,11 +305,11 @@ mod tests {
     /// name the seat they act for or on.
     #[test]
     fn every_seat_carrying_command_names_its_seat() {
-        let seat = || SessionSlot::new("Busytools", "forge", "lead");
+        let seat = || SessionSlot::new("Busytools", "forge", "orchestrator");
         let wrapped = crate::mcp::peers::types::WrappedPrompt {
             id: crate::mcp::peers::types::MessageId("m-1".to_owned()),
             kind: crate::mcp::peers::types::WrappedKind::Message,
-            sender_name: "lead".to_owned(),
+            sender_name: "orchestrator".to_owned(),
             sender_org: "Busytools".to_owned(),
             body: "a message".to_owned(),
         };
@@ -365,8 +365,8 @@ mod tests {
                 },
             ),
             (
-                "DeliverWorkerPrompt",
-                Command::DeliverWorkerPrompt {
+                "DeliverThreadPrompt",
+                Command::DeliverThreadPrompt {
                     caller: seat(),
                     project_key: crate::ProjectKey::new("forge"),
                     target_label: "worker".to_owned(),
@@ -375,8 +375,8 @@ mod tests {
                 },
             ),
             (
-                "DeliverWorkerPromptToLead",
-                Command::DeliverWorkerPromptToLead {
+                "DeliverThreadPromptToOrchestrator",
+                Command::DeliverThreadPromptToOrchestrator {
                     caller: seat(),
                     // A distinct recipient, so naming the wrong field reds.
                     target_lead_key: SessionSlot::new("Busytools", "forge", "someone-else"),
@@ -385,8 +385,8 @@ mod tests {
                 },
             ),
             (
-                "SpawnWorker",
-                Command::SpawnWorker {
+                "SpawnThread",
+                Command::SpawnThread {
                     project_key: crate::ProjectKey::new("forge"),
                     label: "worker".to_owned(),
                     charter: "a charter".to_owned(),
@@ -467,7 +467,7 @@ mod tests {
     #[test]
     fn a_held_prompt_records_its_op() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let key = SessionSlot::new("Busytools", "forge", "lead");
+        let key = SessionSlot::new("Busytools", "forge", "orchestrator");
         workspace.begin_swap(&key);
 
         workspace
@@ -481,7 +481,10 @@ mod tests {
 
         let subject =
             workspace.progress_watch().sample().subject.expect("a held prompt names its op").text;
-        assert!(subject.contains("Busytools/forge/lead"), "the subject names the seat: {subject}");
+        assert!(
+            subject.contains("Busytools/forge/orchestrator"),
+            "the subject names the seat: {subject}"
+        );
         assert!(subject.contains("PromptUnder"), "and the op: {subject}");
     }
 
@@ -491,7 +494,7 @@ mod tests {
     #[test]
     fn the_subject_names_the_op_without_its_payload() {
         let command = Command::RespondSlackPost {
-            key: SessionSlot::new("Busytools", "forge", "lead"),
+            key: SessionSlot::new("Busytools", "forge", "orchestrator"),
             id: uuid::Uuid::nil(),
             answer: forge_primitives::slack::SlackDraftAnswer::SendBack {
                 note: "the reader's own words".to_owned(),
@@ -501,15 +504,15 @@ mod tests {
         let subject = super::subject_for(&command);
 
         assert_eq!(
-            subject, "Busytools/forge/lead: RespondSlackPost",
+            subject, "Busytools/forge/orchestrator: RespondSlackPost",
             "an app-level answer still names the seat it is about",
         );
         assert!(!subject.contains("own words"), "the payload stays out of the log: {subject}");
         assert_eq!(
             super::subject_for(&Command::Cancel {
-                key: SessionSlot::new("Busytools", "forge", "lead")
+                key: SessionSlot::new("Busytools", "forge", "orchestrator")
             }),
-            "Busytools/forge/lead: Cancel",
+            "Busytools/forge/orchestrator: Cancel",
             "a routed op names its seat",
         );
         assert_eq!(
@@ -526,7 +529,7 @@ mod tests {
     #[test]
     fn dispatch_records_the_command_it_was_asked_to_run() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let key = SessionSlot::new("Busytools", "forge", "lead");
+        let key = SessionSlot::new("Busytools", "forge", "orchestrator");
 
         let refused = workspace
             .dispatch(Command::Cancel { key })
@@ -542,7 +545,10 @@ mod tests {
             .subject
             .expect("dispatch names the command it was asked to run")
             .text;
-        assert!(subject.contains("Busytools/forge/lead"), "the subject names the seat: {subject}");
+        assert!(
+            subject.contains("Busytools/forge/orchestrator"),
+            "the subject names the seat: {subject}"
+        );
         assert!(subject.contains("Cancel"), "and the op: {subject}");
     }
 
@@ -553,7 +559,7 @@ mod tests {
     #[test]
     fn a_machinery_delivery_records_its_op() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let key = SessionSlot::new("Busytools", "forge", "lead");
+        let key = SessionSlot::new("Busytools", "forge", "orchestrator");
 
         let refused = workspace
             .dispatch_workspace_prompt_under(
@@ -574,7 +580,10 @@ mod tests {
             .subject
             .expect("a delivery names the op it handed over")
             .text;
-        assert!(subject.contains("Busytools/forge/lead"), "the subject names the seat: {subject}");
+        assert!(
+            subject.contains("Busytools/forge/orchestrator"),
+            "the subject names the seat: {subject}"
+        );
         assert!(subject.contains("PromptUnder"), "and the op: {subject}");
     }
 

@@ -30,7 +30,7 @@ type Client =
 
 /// The seat the fixture fleet declares.
 fn lead_seat() -> SessionSlot {
-    SessionSlot::lead("TestOrg", "proj")
+    SessionSlot::orchestrator("TestOrg", "proj")
 }
 
 /// A server over a fresh fixture fleet, the URL to reach it, and the fleet
@@ -651,7 +651,7 @@ async fn showing_a_seat_that_spent_a_mark_patches_the_home_the_connection_holds(
     let (url, fleet) = a_server().await;
     // A mark is drawn on a row, so the seat has to have one: the home lists a
     // project's agents, and a seat nothing has started is not among them.
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let mut socket = connect(&url).await;
     send(
         &mut socket,
@@ -782,7 +782,7 @@ async fn showing_a_seat_that_spent_a_death_patches_the_home() {
         snapshot_until(&mut socket, Subject::Home, |data| {
             data.get("agents")
                 .and_then(|held| held.as_array())
-                .and_then(|held| held.iter().find(|row| row["slot"]["label"] == "lead"))
+                .and_then(|held| held.iter().find(|row| row["slot"]["label"] == "orchestrator"))
                 .and_then(|row| row.get("died"))
                 .and_then(serde_json::Value::as_bool)
                 .is_some_and(|died| died)
@@ -823,7 +823,7 @@ async fn showing_a_seat_that_spent_a_death_patches_the_home() {
         snapshot_until(&mut socket, Subject::Home, |data| {
             data.get("agents")
                 .and_then(|held| held.as_array())
-                .and_then(|held| held.iter().find(|row| row["slot"]["label"] == "lead"))
+                .and_then(|held| held.iter().find(|row| row["slot"]["label"] == "orchestrator"))
                 .is_some_and(|row| row["died"] == false)
         })
         .await,
@@ -923,7 +923,7 @@ fn a_prompt_for(org: &str, project: &str, label: &str) -> Command {
 #[tokio::test]
 async fn a_dictate_subscription_answers_null_and_hears_only_its_own_connections_take() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
 
     // The take's owner holds the dictate subscription and nothing else, so
@@ -1040,7 +1040,7 @@ fn a_take_update(update: &SessionUpdate) -> bool {
 #[tokio::test]
 async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
     let (url, fleet, state) = a_server_with_state().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
     // A heavy seat: one assistant row of about a megabyte, which the seat's
     // snapshot carries.
@@ -1049,9 +1049,11 @@ async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
         r#"{{"type":"assistant","uuid":"a-heavy","message":{{"id":"m-heavy","role":"assistant","model":"claude-opus-5","content":[{{"type":"text","text":"{represented}"}}]}}}}"#
     );
     fleet
-        .seed_transcript("TestOrg", "proj", "lead", &[row.as_str()])
+        .seed_transcript("TestOrg", "proj", "orchestrator", &[row.as_str()])
         .expect("the heavy transcript");
-    fleet.hold_conversation(&state, "TestOrg", "proj", "lead").expect("the seat's window is held");
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
+        .expect("the seat's window is held");
 
     let mut client = connect(&url).await;
     // The eager dictate subscription a client takes at open.
@@ -1193,7 +1195,7 @@ fn says(msg: &forge_primitives::Message, want: &str) -> bool {
 #[tokio::test]
 async fn a_take_frame_never_overtakes_the_seal_queued_before_it() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
 
     let mut client = connect(&url).await;
@@ -1278,7 +1280,7 @@ async fn a_take_frame_never_overtakes_the_seal_queued_before_it() {
 #[tokio::test]
 async fn a_seal_does_not_overtake_the_seat_frames_queued_before_it() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
 
     let mut client = connect(&url).await;
     send(
@@ -1340,7 +1342,7 @@ async fn a_seal_does_not_overtake_the_seat_frames_queued_before_it() {
 #[tokio::test]
 async fn a_take_is_heard_by_its_own_connection_and_no_other() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
 
     let mut owner = connect(&url).await;
@@ -1443,7 +1445,7 @@ impl forge_tts::Engine for RecordingVoice {
 #[tokio::test]
 async fn a_voice_switch_is_answered_and_its_clips_reach_the_subscriber() {
     let (url, fleet) = a_server_with_tts().await;
-    let _agent = fleet.install_agent("TestOrg", "proj", "lead");
+    let _agent = fleet.install_agent("TestOrg", "proj", "orchestrator");
     let requests = Arc::new(Mutex::new(Vec::new()));
     fleet.workspace().install_voice_engine_for_test(Arc::new(RecordingVoice {
         requests: Arc::clone(&requests),
@@ -1517,7 +1519,7 @@ async fn a_voice_switch_is_answered_and_its_clips_reach_the_subscriber() {
 #[tokio::test]
 async fn a_dropped_listener_leaves_the_seats_count() {
     let (url, fleet) = a_server_with_tts().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.workspace().install_voice_engine_for_test(Arc::new(RecordingVoice {
         requests: Arc::new(Mutex::new(Vec::new())),
     }));
@@ -1585,7 +1587,7 @@ async fn a_dropped_listener_leaves_the_seats_count() {
 #[tokio::test]
 async fn a_takes_surface_crosses_the_socket_into_its_end() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
 
     let mut owner = connect(&url).await;
@@ -1648,10 +1650,10 @@ async fn a_takes_surface_crosses_the_socket_into_its_end() {
 #[tokio::test]
 async fn a_second_take_on_another_seat_is_refused_for_one_connection() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.add_worker("TestOrg", "proj", "worker").expect("a worker seat");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
-    let other_seat = SessionSlot::worker("TestOrg", "proj", "worker");
+    let other_seat = SessionSlot::thread("TestOrg", "proj", "worker");
 
     let mut owner = connect(&url).await;
     for seat in [lead_seat(), other_seat.clone()] {
@@ -1776,7 +1778,7 @@ async fn a_second_take_on_another_seat_is_refused_for_one_connection() {
 #[tokio::test]
 async fn a_refused_clients_frames_never_land_in_the_holders_take() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
 
     let mut holder = connect(&url).await;
@@ -1889,7 +1891,7 @@ async fn a_refused_clients_frames_never_land_in_the_holders_take() {
 #[tokio::test]
 async fn a_clients_frames_feed_the_take_it_started() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
     let mut socket = connect(&url).await;
     send(
@@ -1944,7 +1946,7 @@ async fn a_clients_frames_feed_the_take_it_started() {
 #[tokio::test]
 async fn a_frame_lands_in_the_read_aloud_recording() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
     let mut socket = connect(&url).await;
     for what in [Subject::Session(lead_seat()), Subject::DictateModels] {
@@ -2000,7 +2002,7 @@ async fn a_frame_lands_in_the_read_aloud_recording() {
 #[tokio::test]
 async fn a_dropped_connection_frees_the_seat_for_the_next_take() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
 
     let mut first = connect(&url).await;
@@ -2082,7 +2084,7 @@ async fn a_dropped_connection_frees_the_seat_for_the_next_take() {
 #[tokio::test]
 async fn a_refused_restart_leaves_the_live_take_to_the_disconnect() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
 
     let mut first = connect(&url).await;
@@ -2182,7 +2184,7 @@ async fn a_refused_restart_leaves_the_live_take_to_the_disconnect() {
 #[tokio::test]
 async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
 
     let mut client = connect(&url).await;
@@ -2290,7 +2292,7 @@ async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
 #[tokio::test]
 async fn take_after_take_on_one_seat_leaves_it_free_for_the_next_client() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
 
     let mut client = connect(&url).await;
@@ -2895,7 +2897,7 @@ fn a_permission_mode_change() -> forge_primitives::Message {
 /// The reading is the state the tests below have in common: a number the seat
 /// already holds, which a turn makes stale.
 fn a_reporting_seat(fleet: &Fleet, reading: ContextUsage) -> mpsc::UnboundedReceiver<AgentCommand> {
-    let asked = fleet.install_agent("TestOrg", "proj", "lead");
+    let asked = fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.seed_view_facts(
         &lead_seat(),
         ViewFacts {
@@ -2949,7 +2951,7 @@ async fn a_page_on(url: &str, what: Subject) -> (Client, serde_json::Value) {
 #[tokio::test]
 async fn a_seat_a_client_opens_with_no_usage_asks_the_core_for_one() {
     let (url, fleet) = a_server().await;
-    let mut asked = fleet.install_agent("TestOrg", "proj", "lead");
+    let mut asked = fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.seed_view_facts(
         &lead_seat(),
         ViewFacts { session_id: Some(SessionId::new("no-usage-yet")), ..ViewFacts::default() },
@@ -2983,7 +2985,7 @@ async fn a_seat_a_client_opens_with_no_usage_asks_the_core_for_one() {
 #[tokio::test]
 async fn a_seat_that_already_reports_usage_is_not_asked_again() {
     let (url, fleet) = a_server().await;
-    let mut asked = fleet.install_agent("TestOrg", "proj", "lead");
+    let mut asked = fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.seed_view_facts(
         &lead_seat(),
         ViewFacts {
@@ -3025,7 +3027,7 @@ async fn a_seat_that_already_reports_usage_is_not_asked_again() {
 #[tokio::test]
 async fn a_seat_a_client_opens_with_no_mcp_snapshot_asks_the_core_for_one() {
     let (url, fleet) = a_server().await;
-    let mut asked = fleet.install_agent("TestOrg", "proj", "lead");
+    let mut asked = fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.seed_view_facts(
         &lead_seat(),
         ViewFacts {
@@ -3063,7 +3065,7 @@ async fn a_seat_a_client_opens_with_no_mcp_snapshot_asks_the_core_for_one() {
 #[tokio::test]
 async fn a_seat_that_already_reports_an_mcp_snapshot_is_not_asked_again() {
     let (url, fleet) = a_server().await;
-    let mut asked = fleet.install_agent("TestOrg", "proj", "lead");
+    let mut asked = fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.seed_view_facts(
         &lead_seat(),
         ViewFacts {
@@ -3409,7 +3411,7 @@ async fn a_seat_with_no_agent_has_the_refused_ask_recorded() {
         panic!("the ask is issued for a seat with no agent and the refusal is recorded: {records}")
     };
     assert!(
-        refusal.contains("TestOrg/proj/lead"),
+        refusal.contains("TestOrg/proj/orchestrator"),
         "and the refusal names the seat it was for: {refusal}",
     );
 }
@@ -3486,7 +3488,7 @@ async fn a_client_declares_answering_on_a_subscribe_and_not_on_its_first_word() 
 #[tokio::test]
 async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
 
     let attached = {
         let mut leaving = connect(&url).await;
@@ -3540,9 +3542,9 @@ async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
         // completion armed is gone from the home it re-sends.
         assert!(
             snapshot_until(&mut leaving, Subject::Home, |data| {
-                data.get("unseen")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|unseen| !unseen.iter().any(|held| held["label"] == "lead"))
+                data.get("unseen").and_then(serde_json::Value::as_array).is_some_and(|unseen| {
+                    !unseen.iter().any(|held| held["label"] == "orchestrator")
+                })
             })
             .await,
             "the showing's home answer: the seat was attached and its diamond spent before the drop",
@@ -3591,7 +3593,7 @@ async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
         .await;
         let (_, data, _) = snapshot_answering(&mut fresh).await;
         let unseen = data["unseen"].as_array().expect("the home carries the marks");
-        if unseen.iter().any(|slot| slot["label"] == "lead" && slot["project"] == "proj") {
+        if unseen.iter().any(|slot| slot["label"] == "orchestrator" && slot["project"] == "proj") {
             marked = true;
             break;
         }
@@ -3614,7 +3616,7 @@ async fn a_turn_that_finished_unwatched_marks_its_row() {
     let (url, fleet) = a_server().await;
     // A mark is drawn on a row, so the seat has to have one: the home lists a
     // project's agents, and a seat nothing has started is not among them.
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let mut socket = connect(&url).await;
     send(
         &mut socket,
@@ -3652,7 +3654,7 @@ async fn a_turn_that_finished_unwatched_marks_its_row() {
     let mut fresh = connect(&url).await;
     let marked = snapshot_until(&mut fresh, Subject::Home, |data| {
         data["unseen"].as_array().is_some_and(|slots| {
-            slots.iter().any(|slot| slot["label"] == "lead" && slot["project"] == "proj")
+            slots.iter().any(|slot| slot["label"] == "orchestrator" && slot["project"] == "proj")
         })
     })
     .await;
@@ -3670,7 +3672,7 @@ async fn a_command_that_answers_through_a_reply_requires_reply_to() {
     send(
         &mut socket,
         ClientMessage::Command {
-            command: Box::new(Command::DespawnWorker {
+            command: Box::new(Command::DespawnThread {
                 project_key: forge_workspace::ProjectKey::new("whatever"),
                 label: "w1".to_owned(),
                 force: false,
@@ -3739,7 +3741,7 @@ async fn a_pending_reply_does_not_hold_the_connections_read_loop() {
     send(
         &mut socket,
         ClientMessage::Command {
-            command: Box::new(Command::DespawnWorker {
+            command: Box::new(Command::DespawnThread {
                 project_key: forge_workspace::ProjectKey::new("proj"),
                 label: "w1".to_owned(),
                 force: false,
@@ -3780,7 +3782,7 @@ async fn an_answer_off_the_read_loop_carries_its_reply_to() {
     send(
         &mut socket,
         ClientMessage::Command {
-            command: Box::new(Command::DespawnWorker {
+            command: Box::new(Command::DespawnThread {
                 project_key: key,
                 label: "w1".to_owned(),
                 force: false,
@@ -3966,7 +3968,7 @@ async fn an_answer_to_a_prompt_that_is_gone_is_refused() {
     };
     assert_eq!(what, "dispatch", "the refusal is the core's own: {why}");
     assert!(why.contains("nothing-is-waiting"), "and it names the prompt: {why}");
-    assert!(why.contains("TestOrg/proj/lead"), "and the seat in its own words: {why}");
+    assert!(why.contains("TestOrg/proj/orchestrator"), "and the seat in its own words: {why}");
     assert!(!why.contains("SessionSlot {"), "the sentence is not a Debug dump: {why}");
 }
 
@@ -3979,12 +3981,12 @@ async fn an_answer_to_a_prompt_that_is_gone_is_refused() {
 #[tokio::test]
 async fn a_command_to_a_closed_session_task_names_the_seat_in_words() {
     let (url, fleet) = a_server().await;
-    drop(fleet.install_agent("TestOrg", "proj", "lead"));
+    drop(fleet.install_agent("TestOrg", "proj", "orchestrator"));
     let mut socket = connect(&url).await;
     send(
         &mut socket,
         ClientMessage::Command {
-            command: Box::new(a_prompt_for("TestOrg", "proj", "lead")),
+            command: Box::new(a_prompt_for("TestOrg", "proj", "orchestrator")),
             reply_to: None,
         },
     )
@@ -3994,7 +3996,7 @@ async fn a_command_to_a_closed_session_task_names_the_seat_in_words() {
         panic!("expected an error")
     };
     assert_eq!(what, "dispatch", "the refusal is the core's own: {why}");
-    assert!(why.contains("TestOrg/proj/lead"), "the seat is named in its own words: {why}");
+    assert!(why.contains("TestOrg/proj/orchestrator"), "the seat is named in its own words: {why}");
     assert!(!why.contains("SessionSlot {"), "the sentence is not a Debug dump: {why}");
 }
 
@@ -4228,7 +4230,7 @@ async fn a_command_for_a_seat_that_is_not_there_answers_with_an_error() {
     send(
         &mut socket,
         ClientMessage::Command {
-            command: Box::new(a_prompt_for("Nowhere", "nothing", "lead")),
+            command: Box::new(a_prompt_for("Nowhere", "nothing", "orchestrator")),
             reply_to: None,
         },
     )
@@ -4249,7 +4251,7 @@ async fn a_command_for_a_seat_that_is_not_there_answers_with_an_error() {
     // carries no seat at all. If these assertions fail on the seat's name, the question is
     // which variant came back - not whether the error reached the client, because the
     // `let else` above already proved that.
-    assert!(why.contains("Nowhere/nothing/lead"), "the error names the seat: {why}");
+    assert!(why.contains("Nowhere/nothing/orchestrator"), "the error names the seat: {why}");
     assert!(!why.contains("SessionSlot {"), "the sentence is not a Debug dump: {why}");
 }
 
@@ -4268,7 +4270,11 @@ async fn a_subscribe_for_a_seat_that_is_not_there_names_it_in_words() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(SessionSlot::for_label("Nowhere", "nothing", Some("lead"))),
+            what: Subject::Session(SessionSlot::for_label(
+                "Nowhere",
+                "nothing",
+                Some("orchestrator"),
+            )),
             answering: true,
             review: false,
         },
@@ -4279,14 +4285,17 @@ async fn a_subscribe_for_a_seat_that_is_not_there_names_it_in_words() {
         panic!("expected an error")
     };
     assert_eq!(what, "subscribe", "the refusal comes from the subscribe arm: {why}");
-    assert!(why.contains("Nowhere/nothing/lead"), "the seat is named in its own words: {why}");
+    assert!(
+        why.contains("Nowhere/nothing/orchestrator"),
+        "the seat is named in its own words: {why}"
+    );
     assert!(!why.contains("SessionSlot {"), "the sentence is not a Debug dump: {why}");
     // **The error names the seat it refused** (#2420): a client holding
     // several seats cannot tell its own refused read from another's without
     // the field, and the `more` refusal has always carried it.
     assert_eq!(
         seat,
-        Some(SessionSlot::for_label("Nowhere", "nothing", Some("lead"))),
+        Some(SessionSlot::for_label("Nowhere", "nothing", Some("orchestrator"))),
         "the refusal names the seat it belongs to",
     );
 }
@@ -4299,7 +4308,7 @@ async fn a_more_for_a_seat_that_is_not_there_names_it_in_words() {
     send(
         &mut socket,
         ClientMessage::More {
-            conversation: SessionSlot::for_label("Nowhere", "nothing", Some("lead")),
+            conversation: SessionSlot::for_label("Nowhere", "nothing", Some("orchestrator")),
             before: None,
             turns: 5,
         },
@@ -4310,7 +4319,10 @@ async fn a_more_for_a_seat_that_is_not_there_names_it_in_words() {
         panic!("expected an error")
     };
     assert_eq!(what, "more", "the refusal comes from the paging arm: {why}");
-    assert!(why.contains("Nowhere/nothing/lead"), "the seat is named in its own words: {why}");
+    assert!(
+        why.contains("Nowhere/nothing/orchestrator"),
+        "the seat is named in its own words: {why}"
+    );
     assert!(!why.contains("SessionSlot {"), "the sentence is not a Debug dump: {why}");
 }
 
@@ -4332,7 +4344,7 @@ async fn a_more_for_a_seat_nothing_holds_names_it_in_words() {
         panic!("expected an error")
     };
     assert_eq!(what, "more", "the refusal comes from the paging arm: {why}");
-    assert!(why.contains("TestOrg/proj/lead"), "the seat is named in its own words: {why}");
+    assert!(why.contains("TestOrg/proj/orchestrator"), "the seat is named in its own words: {why}");
     assert!(!why.contains("SessionSlot {"), "the sentence is not a Debug dump: {why}");
 }
 
@@ -4405,11 +4417,13 @@ async fn a_dropped_turn_is_not_logged_as_capped() {
     let (url, state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let rows: Vec<String> = (0..4).map(|turn| a_big_result_rows(turn, 20_000)).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "capped", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "capped", "lead")
+        .seed_transcript("TestOrg", "capped", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "capped", "orchestrator")
         .expect("the seat's conversation is held");
-    let seat = SessionSlot::lead("TestOrg", "capped");
+    let seat = SessionSlot::orchestrator("TestOrg", "capped");
 
     let mut socket = connect(&url).await;
     send(
@@ -4425,7 +4439,9 @@ async fn a_dropped_turn_is_not_logged_as_capped() {
 
     let logged = captured()
         .lines()
-        .filter(|line| line.contains("tool_record_capped") && line.contains("TestOrg/capped/lead"))
+        .filter(|line| {
+            line.contains("tool_record_capped") && line.contains("TestOrg/capped/orchestrator")
+        })
         .count();
     assert_eq!(logged, kept, "one line per served turn, none for a turn the cut dropped");
 }
@@ -4438,9 +4454,11 @@ async fn a_more_is_answered_with_a_page_of_whole_turns() {
     let (url, fleet, state) = a_server_with_state().await;
     let rows: Vec<String> = (0..20).map(a_turns_rows).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "proj", "lead")
+        .seed_transcript("TestOrg", "proj", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
         .expect("the seat's conversation is held");
 
     let mut socket = connect(&url).await;
@@ -4496,12 +4514,12 @@ async fn a_more_above_the_floor_caps_the_record_it_serves() {
         .seed_transcript(
             "TestOrg",
             "proj",
-            "lead",
+            "orchestrator",
             &rows.iter().map(String::as_str).collect::<Vec<_>>(),
         )
         .expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "proj", "lead")
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
         .expect("the seat's conversation is held");
 
     let mut socket = connect(&url).await;
@@ -4562,9 +4580,11 @@ async fn the_records_cursor_carries_the_windows_floor() {
         );
     }
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "proj", "lead")
+        .seed_transcript("TestOrg", "proj", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
         .expect("the seat's conversation is held");
 
     let mut socket = connect(&url).await;
@@ -4615,10 +4635,10 @@ async fn the_configured_record_cap_reaches_the_served_page() {
         })
         .to_string();
         fleet
-            .seed_transcript("TestOrg", "proj", "lead", &[row.as_str()])
+            .seed_transcript("TestOrg", "proj", "orchestrator", &[row.as_str()])
             .expect("the transcript seeds");
         fleet
-            .hold_conversation(&state, "TestOrg", "proj", "lead")
+            .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
             .expect("the seat's conversation is held");
 
         let (_socket, data) = a_page_on(&url, Subject::Session(lead_seat())).await;
@@ -4662,9 +4682,11 @@ async fn the_configured_first_frame_budget_is_completed_by_the_walk_above_it() {
     let (url, state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let rows: Vec<String> = (0..20).map(a_turns_rows).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "proj", "lead")
+        .seed_transcript("TestOrg", "proj", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
         .expect("the seat's conversation is held");
 
     let mut socket = connect(&url).await;
@@ -4750,9 +4772,11 @@ async fn a_newest_turn_over_the_budget_is_paged_within() {
         .map(|turn| if turn == 5 { a_turns_rows_padded(turn, 4_000) } else { a_turns_rows(turn) })
         .collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "proj", "lead")
+        .seed_transcript("TestOrg", "proj", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
         .expect("the seat's conversation is held");
 
     let mut socket = connect(&url).await;
@@ -4881,7 +4905,9 @@ async fn a_long_turns_page_is_bounded_and_its_walk_reaches_every_row() {
 
     let rows_json: Vec<String> = rows.iter().map(serde_json::Value::to_string).collect();
     let lines: Vec<&str> = rows_json.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &lines).expect("the session's transcript");
+    fleet
+        .seed_transcript("TestOrg", "proj", "orchestrator", &lines)
+        .expect("the session's transcript");
     state.conversations.insert(
         &lead_seat(),
         forge_server::transport::conversation::Conversation::new(history, 0, 0),
@@ -5013,11 +5039,13 @@ async fn a_zero_first_frame_cap_serves_the_twenty_turn_page() {
     let mut rows: Vec<String> = (0..19).map(a_turns_rows).collect();
     rows.push(a_big_result_rows(19, 20_000));
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "zero", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "zero", "lead")
+        .seed_transcript("TestOrg", "zero", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "zero", "orchestrator")
         .expect("the seat's conversation is held");
-    let seat = SessionSlot::lead("TestOrg", "zero");
+    let seat = SessionSlot::orchestrator("TestOrg", "zero");
 
     let mut socket = connect(&url).await;
     send(
@@ -5058,11 +5086,13 @@ async fn a_fitting_first_frame_is_not_logged_as_cut() {
     let (url, state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let rows: Vec<String> = (0..5).map(a_turns_rows).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "fit", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "fit", "lead")
+        .seed_transcript("TestOrg", "fit", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "fit", "orchestrator")
         .expect("the seat's conversation is held");
-    let seat = SessionSlot::lead("TestOrg", "fit");
+    let seat = SessionSlot::orchestrator("TestOrg", "fit");
 
     let mut socket = connect(&url).await;
     send(
@@ -5081,7 +5111,8 @@ async fn a_fitting_first_frame_is_not_logged_as_cut() {
     assert!(
         !captured()
             .lines()
-            .any(|line| line.contains("page_cut_by_budget") && line.contains("TestOrg/fit/lead")),
+            .any(|line| line.contains("page_cut_by_budget")
+                && line.contains("TestOrg/fit/orchestrator")),
         "a page the budget never cut was logged as cut: {}",
         captured(),
     );
@@ -5102,12 +5133,14 @@ async fn a_more_page_is_held_to_the_more_page_budget() {
     let fleet = Fleet::in_dir_with_server(dir.path(), &[("TestOrg", &["morecap"])], "")
         .expect("the fleet builds");
     let (url, state) = serve_fleet(&fleet, Heartbeat::default()).await;
-    let seat = SessionSlot::lead("TestOrg", "morecap");
+    let seat = SessionSlot::orchestrator("TestOrg", "morecap");
     let rows: Vec<String> = (0..8).map(|turn| a_turns_rows_padded(turn, 250_000)).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "morecap", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "morecap", "lead")
+        .seed_transcript("TestOrg", "morecap", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "morecap", "orchestrator")
         .expect("the seat's conversation is held");
 
     let mut socket = connect(&url).await;
@@ -5159,7 +5192,7 @@ async fn a_more_page_is_held_to_the_more_page_budget() {
         .lines()
         .filter(|line| {
             line.contains("page_cut_by_budget")
-                && line.contains("TestOrg/morecap/lead")
+                && line.contains("TestOrg/morecap/orchestrator")
                 && line.contains("more_page_cap_kb")
         })
         .count();
@@ -5190,9 +5223,11 @@ async fn a_zero_more_page_cap_serves_the_asked_turns() {
     let mut rows: Vec<String> = (0..8).map(|turn| a_turns_rows_padded(turn, 250_000)).collect();
     rows.push(a_big_result_rows(8, 20_000));
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "proj", "lead")
+        .seed_transcript("TestOrg", "proj", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
         .expect("the seat's conversation is held");
 
     let mut socket = connect(&url).await;
@@ -5255,9 +5290,11 @@ async fn a_large_frame_crosses_compressed_only_for_a_declaring_client() {
     let (url, fleet, state) = a_server_with_state().await;
     let rows: Vec<String> = (0..8).map(|turn| a_turns_rows_padded(turn, 100_000)).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "proj", "lead")
+        .seed_transcript("TestOrg", "proj", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
         .expect("the seat's conversation is held");
     let seat = lead_seat();
 
@@ -5386,7 +5423,7 @@ async fn a_sleeping_seats_history_answers_from_its_own_transcript() {
     let rows: Vec<String> = (0..20).map(a_turns_rows).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
     fleet
-        .seed_asleep_transcript("TestOrg", "proj", "lead", &borrowed)
+        .seed_asleep_transcript("TestOrg", "proj", "orchestrator", &borrowed)
         .expect("the transcript seeds");
 
     let mut socket = connect(&url).await;
@@ -5409,7 +5446,7 @@ async fn a_sleeping_seats_snapshot_carries_its_transcripts_turns() {
     let rows: Vec<String> = (0..20).map(a_turns_rows).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
     fleet
-        .seed_asleep_transcript("TestOrg", "proj", "lead", &borrowed)
+        .seed_asleep_transcript("TestOrg", "proj", "orchestrator", &borrowed)
         .expect("the transcript seeds");
 
     let mut socket = connect(&url).await;
@@ -5552,9 +5589,9 @@ async fn a_seats_reconnect_answer_carries_the_running_turn() {
     let (url, fleet, state) = a_server_with_state().await;
     let seat = lead_seat();
     let rows = [r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"go"}}"#];
-    fleet.seed_transcript("TestOrg", "proj", "lead", &rows).expect("the transcript seeds");
+    fleet.seed_transcript("TestOrg", "proj", "orchestrator", &rows).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "proj", "lead")
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
         .expect("the seat's conversation is held");
     // The running turn's own frames, as the task emits them: the window a
     // client reads is the transport's copy of exactly these.
@@ -5645,7 +5682,7 @@ async fn a_seats_answer_carries_its_epoch_and_the_number_the_next_frame_will_bea
 
     // Another seat's traffic must not move this one's number, and this one's
     // own frame must: the counter is the seat's.
-    let other = SessionSlot::worker("TestOrg", "proj", "reviewer");
+    let other = SessionSlot::thread("TestOrg", "proj", "reviewer");
     fleet.emit(SessionUpdate::TurnComplete { key: other.clone(), terminal_reason: None });
     assert_eq!(
         next_frame_number(&mut socket, &seat).await,
@@ -6560,7 +6597,7 @@ async fn a_connect_during_the_transcript_read_is_the_copy_answered() {
         .seed_asleep_transcript(
             "TestOrg",
             "proj",
-            "lead",
+            "orchestrator",
             &[r#"{"type":"user","uuid":"u-file","message":{"role":"user","content":"the file's row"}}"#],
         )
         .expect("the transcript seeds");
@@ -6745,7 +6782,7 @@ async fn a_seal_over_a_transcripts_copy_is_not_answered_with_the_previous_runs_r
     let rows: Vec<String> = (0..20).map(a_turns_rows).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
     fleet
-        .seed_asleep_transcript("TestOrg", "proj", "lead", &borrowed)
+        .seed_asleep_transcript("TestOrg", "proj", "orchestrator", &borrowed)
         .expect("the transcript seeds");
     // First read: the sleeping seat's snapshot seeds the copy from its own
     // transcript, occupant and all.
@@ -6927,7 +6964,7 @@ async fn a_read_in_the_seal_window_does_not_answer_the_previous_runs_transcript(
         .seed_transcript(
             "TestOrg",
             "proj",
-            "lead",
+            "orchestrator",
             &[
                 r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"the previous run's row"}}"#,
                 r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"the previous run's reply"}]}}"#,
@@ -7081,7 +7118,7 @@ async fn a_burst_of_range_asks_parses_the_transcript_once() {
         .seed_asleep_transcript(
             "TestOrg",
             "proj",
-            "lead",
+            "orchestrator",
             &[
                 r#"{"type":"user","uuid":"u-file","message":{"role":"user","content":"the file's row"}}"#,
                 r#"{"type":"assistant","uuid":"a-file","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"done"}]}}"#,
@@ -7239,7 +7276,9 @@ async fn a_range_older_than_the_window_falls_back_to_the_transcript() {
         })
         .collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &borrowed).expect("the transcript seeds");
+    fleet
+        .seed_transcript("TestOrg", "proj", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
     // The window has already shed all but its newest frame, which is what
     // makes the ask below reach past it.
     forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
@@ -7331,7 +7370,7 @@ async fn a_more_that_cannot_be_answered_is_refused() {
     let (url, fleet) = a_server().await;
     // A seat with a session, so the refusal below is about the CONVERSATION
     // and not about the seat being absent.
-    fleet.seed_transcript("TestOrg", "proj", "lead", &[]).expect("the transcript seeds");
+    fleet.seed_transcript("TestOrg", "proj", "orchestrator", &[]).expect("the transcript seeds");
 
     let mut socket = connect(&url).await;
     send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 5 })
@@ -7525,7 +7564,7 @@ async fn a_refused_subscribe_leaves_another_connections_hold_alone() {
     .await;
     let (_, data, _) = snapshot_answering(&mut b).await;
     assert_eq!(
-        data["slot"]["label"], "lead",
+        data["slot"]["label"], "orchestrator",
         "a seat with no session is ANSWERED rather than refused outright: {data}",
     );
     // B leaves the way a page leaving does: unsubscribing, which is the path
@@ -8436,7 +8475,7 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
             base_ref: "main".to_owned(),
         },
         comments: vec![ReviewComment {
-            author: ReviewAuthor::Agent { label: "lead".to_owned() },
+            author: ReviewAuthor::Agent { label: "orchestrator".to_owned() },
             text: "answered".to_owned(),
             at: "2026-11-28T00:00:00Z".to_owned(),
             review_id: None,
@@ -8590,7 +8629,7 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
             base_ref: "main".to_owned(),
         },
         comments: vec![ReviewComment {
-            author: ReviewAuthor::Agent { label: "lead".to_owned() },
+            author: ReviewAuthor::Agent { label: "orchestrator".to_owned() },
             text: "answered".to_owned(),
             at: "2026-11-28T00:00:00Z".to_owned(),
             review_id: None,
@@ -8737,7 +8776,7 @@ async fn another_seats_connect_patches_the_resume_list_without_a_whole_read() {
     workspace.set_settings_version("test-build");
     workspace.seed_test_user_preferences(serde_json::json!({}));
     workspace.register_domain_session(lead_seat(), None);
-    let other = SessionSlot::lead("OtherOrg", "other");
+    let other = SessionSlot::orchestrator("OtherOrg", "other");
     workspace.register_domain_session(other.clone(), None);
     let state = Arc::new(TransportState::for_workspace(&workspace));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -8896,7 +8935,7 @@ async fn another_seats_tree_scope_write_does_not_patch_this_seat() {
     let _ = snapshot_answering(&mut conn).await;
 
     let other_scope =
-        forge_primitives::review::tree_scope_ref(&SessionSlot::worker("TestOrg", "proj", "w"));
+        forge_primitives::review::tree_scope_ref(&SessionSlot::thread("TestOrg", "proj", "w"));
     let mut thread = a_review_thread("t-other", forge_primitives::ReviewStatus::Open);
     thread.anchor.base_ref = other_scope.clone();
     let _writer = written_by_a_second_client(
@@ -9184,7 +9223,7 @@ async fn a_sessions_review_reply_patches_the_held_seat() {
 
     // The agent's answer, as `review__reply` writes it: no turn-end notice
     // is involved.
-    let caller = SessionSlot::worker("TestOrg", "proj", "w");
+    let caller = SessionSlot::thread("TestOrg", "proj", "w");
     fleet
         .workspace()
         .review_reply(&caller, "proj", "feature", "t-reply", "w", "done", "2026-12-01T00:00:00Z")
@@ -9231,7 +9270,7 @@ async fn a_sessions_review_resolve_patches_the_held_seat() {
         "precondition: the thread is open: {plain}",
     );
 
-    let caller = SessionSlot::worker("TestOrg", "proj", "w");
+    let caller = SessionSlot::thread("TestOrg", "proj", "w");
     fleet
         .workspace()
         .review_resolve(&caller, "proj", "feature", "t-resolve")
@@ -10713,9 +10752,11 @@ async fn one_unsubscribe_leaves_the_seats_other_subscription() {
     // `cursor: null` and a client reads that as the end of the history.
     let rows: Vec<String> = (0..2).map(a_turns_rows).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &borrowed).expect("the transcript seeds");
     fleet
-        .hold_conversation(&state, "TestOrg", "proj", "lead")
+        .seed_transcript("TestOrg", "proj", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
         .expect("the seat's conversation is held");
     let mut socket = connect(&url).await;
 
@@ -10964,7 +11005,7 @@ fn user_text(msg: &forge_primitives::Message) -> Option<String> {
 #[tokio::test]
 async fn a_prompt_a_client_sends_draws_no_row_at_dispatch() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.intercept_dispatch();
 
     let mut sender = connect(&url).await;
@@ -11044,7 +11085,7 @@ async fn a_prompt_a_client_sends_draws_no_row_at_dispatch() {
 #[tokio::test]
 async fn a_started_prompts_row_reaches_every_client_with_its_attachments() {
     let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
 
     let mut sender = connect(&url).await;
     let mut watcher = connect(&url).await;
@@ -11396,7 +11437,7 @@ async fn a_prompt_the_core_refuses_draws_nothing() {
     let (url, fleet) = a_server().await;
     // A seat with a session behind it, so the subscribe is answered - but no
     // dispatch intercept, so the prompt itself is refused.
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let mut sender = connect(&url).await;
     send(
         &mut sender,
@@ -11503,11 +11544,11 @@ async fn a_more_below_the_floor_is_answered_from_the_transcript() {
         .seed_transcript(
             "TestOrg",
             "proj",
-            "lead",
+            "orchestrator",
             &rows.iter().map(String::as_str).collect::<Vec<_>>(),
         )
         .expect("the session's transcript");
-    fleet.hold_conversation(&state, "TestOrg", "proj", "lead").expect("the seat's window");
+    fleet.hold_conversation(&state, "TestOrg", "proj", "orchestrator").expect("the seat's window");
     let held = state.conversations.get(&lead_seat()).expect("the seat is held");
     let dropped = held.lock().dropped();
     assert_eq!(dropped, 5_200 - 4_000, "precondition: the window dropped its oldest rows");
@@ -11716,7 +11757,7 @@ async fn a_more_below_a_floor_whose_front_frame_has_no_row_walks_on() {
         .seed_transcript(
             "TestOrg",
             "proj",
-            "lead",
+            "orchestrator",
             &rows.iter().map(String::as_str).collect::<Vec<_>>(),
         )
         .expect("the session's transcript");
@@ -11897,7 +11938,9 @@ async fn a_walk_pages_back_through_a_running_turn_to_its_first_message() {
     // a busy seat's own frames leaves.
     let rows_json: Vec<String> = rows.iter().map(serde_json::Value::to_string).collect();
     let lines: Vec<&str> = rows_json.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &lines).expect("the session's transcript");
+    fleet
+        .seed_transcript("TestOrg", "proj", "orchestrator", &lines)
+        .expect("the session's transcript");
     state.conversations.insert(
         &lead_seat(),
         forge_server::transport::conversation::Conversation::new(history, 0, 0),
@@ -12438,7 +12481,9 @@ async fn a_windowed_connect_still_gives_the_walk_its_floor() {
         })
         .collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
-    fleet.seed_transcript("TestOrg", "proj", "lead", &borrowed).expect("the transcript seeds");
+    fleet
+        .seed_transcript("TestOrg", "proj", "orchestrator", &borrowed)
+        .expect("the transcript seeds");
 
     let dropped = 60;
     let window: Vec<forge_primitives::Message> = rows[dropped..]
@@ -12617,14 +12662,16 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
         .seed_transcript(
             "TestOrg",
             "proj",
-            "lead",
+            "orchestrator",
             &[r#"{"type":"user","uuid":"u-row","message":{"role":"user","content":"a row"}}"#],
         )
         .expect("the transcript seeds");
     // **No `fleet.start`**: a sessionless seat's review read waits for its own
     // base check, which is what puts the fetch inside the read.
     let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-    fleet.hold_conversation(&state, "TestOrg", "proj", "lead").expect("the seat's window is held");
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
+        .expect("the seat's window is held");
     // **A tested hold in the page read's window.** A healthy blocking pool is
     // immediate, so without it a `page_wait_ms` wired to a constant would pass
     // every assertion below.
@@ -12684,7 +12731,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
         parsed["level"], "DEBUG",
         "a session's own work is information, not a warning: {line}",
     );
-    assert_eq!(parsed["slot"], "TestOrg/proj/lead", "the line names its slot: {line}");
+    assert_eq!(parsed["slot"], "TestOrg/proj/orchestrator", "the line names its slot: {line}");
     // **Every slice the open can spend time in is named.** The line
     // exists to place a slow switch, and a read it does not carry is a second
     // nobody can attribute - which is how 1.1 s sat in an unnamed remainder.
@@ -12749,7 +12796,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
     let write: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
     assert_eq!(write["event_name"], "frame_write");
     assert_eq!(write["level"], "DEBUG", "a frame's own cost is information: {line}");
-    assert_eq!(write["slot"], "TestOrg/proj/lead", "the line names its slot: {line}");
+    assert_eq!(write["slot"], "TestOrg/proj/orchestrator", "the line names its slot: {line}");
     for field in ["bytes", "prep_ms", "write_ms", "waited", "peer"] {
         assert!(write.get(field).is_some(), "the line carries {field}: {line}");
     }
@@ -12861,7 +12908,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
     );
     let review = &opens[1];
     assert_eq!(
-        review["slot"], "TestOrg/proj/lead",
+        review["slot"], "TestOrg/proj/orchestrator",
         "the second line is the review read's: {caught}"
     );
     // **The review read's two empty-on-an-ordinary-read slices carry its
@@ -12885,7 +12932,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
     let subscribed: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
     assert_eq!(subscribed["event_name"], "client_subscribed");
     assert_eq!(subscribed["level"], "DEBUG", "an attach's own address is information: {line}");
-    assert_eq!(subscribed["slot"], "TestOrg/proj/lead", "the line names its slot: {line}");
+    assert_eq!(subscribed["slot"], "TestOrg/proj/orchestrator", "the line names its slot: {line}");
     assert_eq!(
         subscribed["peer"], parsed["peer"],
         "the attach and the open name the same client: {subscribed} beside {parsed}",
@@ -14716,7 +14763,7 @@ async fn a_terminal_opens_types_and_closes_over_the_socket() {
     std::fs::create_dir_all(dir.path().join("proj")).expect("the project's directory");
     let fleet = Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
     // A live session, because a seat with none holds no terminal.
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let seat = lead_seat();
     let mut socket = connect(&url).await;
@@ -14905,7 +14952,7 @@ async fn a_parked_handoff_takes_an_explicit_take() {
     let dir = tempfile::tempdir().expect("a config dir");
     std::fs::create_dir_all(dir.path().join("proj")).expect("the project's directory");
     let fleet = Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
-    fleet.install_agent("TestOrg", "proj", "lead");
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let seat = lead_seat();
 

@@ -420,7 +420,7 @@ mod tests {
     }
 
     fn caller_slot() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "forge")
+        SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     /// Every name the family advertises is one its dispatcher answers, and a

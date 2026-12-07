@@ -359,7 +359,7 @@ mod tests {
     }
 
     fn caller() -> SessionSlot {
-        SessionSlot::lead("Default", "forge")
+        SessionSlot::orchestrator("Default", "forge")
     }
 
     fn a_draft() -> VaultDraft {
@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn a_call_is_addressed_to_the_session_that_asked() {
         let (asks, emit, sink) = harness();
-        let asked = SessionSlot::worker("Default", "forge", "vault-worker");
+        let asked = SessionSlot::thread("Default", "forge", "vault-worker");
         let _held = asks.register(&asked, a_draft(), false);
 
         let announced = emit.take();
@@ -542,7 +542,7 @@ mod tests {
             }),
             "the live session state wins over the park-time stamp",
         );
-        assert!(asks.asks(&SessionSlot::lead("Other", "project")).is_empty());
+        assert!(asks.asks(&SessionSlot::orchestrator("Other", "project")).is_empty());
     }
 
     /// The record read a client takes on reconnect carries the held vault
@@ -558,7 +558,7 @@ mod tests {
                 .any(|ask| matches!(&ask.payload, PendingAsk::Vault(draft) if draft.id == id)),
             "the record read carries the held vault call",
         );
-        assert!(asks.asks(&SessionSlot::lead("Other", "project")).is_empty());
+        assert!(asks.asks(&SessionSlot::orchestrator("Other", "project")).is_empty());
     }
 
     /// Two calls parked on a locked session: when the first unlocks it, the
@@ -688,7 +688,7 @@ mod tests {
     fn another_seat_cannot_answer_this_call() {
         let (asks, _emit, _sink) = harness();
         let (id, _held) = asks.register(&caller(), a_draft(), false);
-        let elsewhere = SessionSlot::worker("Default", "forge", "someone-else");
+        let elsewhere = SessionSlot::thread("Default", "forge", "someone-else");
 
         assert!(!asks.resolve(
             id,
@@ -900,7 +900,7 @@ pub mod testing {
     pub fn emit_a_parked_and_resolved_call() {
         let asks =
             VaultAsks::new(Arc::new(RwLock::new(None)), Arc::new(SilentEmit), Arc::new(SilentSink));
-        let seat = SessionSlot::lead("Busytools", "forge");
+        let seat = SessionSlot::orchestrator("Busytools", "forge");
         let (id, _held) =
             asks.register(&seat, VaultDraft::new(VaultTool::Get, "read a password"), false);
         let _ = asks.resolve(

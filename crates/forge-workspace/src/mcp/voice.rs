@@ -90,7 +90,7 @@ mod tests {
     use crate::voice::{AudioSink, NoteDispatch, VoiceService, VoiceSettings};
 
     fn slot() -> SessionSlot {
-        SessionSlot::new("Org", "project", "lead")
+        SessionSlot::new("Org", "project", "orchestrator")
     }
 
     struct SilentSink;

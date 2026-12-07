@@ -550,7 +550,7 @@ mod resolve_scope_tests {
             model: None,
             env: std::collections::HashMap::new(),
             env_file: None,
-            max_workers: None,
+            max_threads: None,
             permission_mode: forge_primitives::permission::PermissionMode::Auto,
             document_roots: Vec::new(),
             handoff: None,
@@ -564,7 +564,7 @@ mod resolve_scope_tests {
             config,
         )
         .expect("the stub config's [[slack]] entries are well-formed");
-        (ws, SessionSlot::lead("TestOrg", "myproj"))
+        (ws, SessionSlot::orchestrator("TestOrg", "myproj"))
     }
 
     /// Register `label` as a live worker of the project rooted at
@@ -585,17 +585,17 @@ mod resolve_scope_tests {
             .find(|v| v.name == "myproj")
             .map(|v| v.key)
             .expect("seeded project");
-        let caller = SessionSlot::worker("TestOrg", "myproj", label);
-        ws.insert_live_worker(
+        let caller = SessionSlot::thread("TestOrg", "myproj", label);
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: label.to_owned(),
                 charter: "build".to_owned(),
                 slot: caller.clone(),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "myproj"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "myproj"),
                 needs_tag: false,
                 is_git_repo_at_spawn,
                 cwd: None,

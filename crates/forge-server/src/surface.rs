@@ -19,11 +19,11 @@ pub mod plugins;
 pub mod reviews;
 pub mod roster;
 pub mod session;
+pub mod threads;
 pub mod upload;
 pub mod usage;
 pub mod vault;
 pub mod voice;
-pub mod workers;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,7 +44,7 @@ pub use forge_workspace::protocol::PendingAsk;
 pub use forge_workspace::{DictateFailure, DictateModelState, DictateOutcome, LoadingState};
 pub use roster::Roster;
 pub use session::{SessionState, machine_turn};
-pub use workers::{WorkerRef, Workers};
+pub use threads::{ThreadRef, Threads};
 
 /// How long one whole-conversation read answers asks, while the transcript's
 /// own bytes have not moved.
@@ -640,8 +640,8 @@ impl ViewSurface {
     }
 
     /// The live workers, per project.
-    pub fn workers(&self) -> Workers {
-        Workers::collect(Arc::clone(&self.workspace))
+    pub fn threads(&self) -> Threads {
+        Threads::collect(Arc::clone(&self.workspace))
     }
 
     /// The installed and npm-published `claude` CLI versions. The same
@@ -1247,7 +1247,7 @@ mod tests {
         std::fs::create_dir_all(&project_root).expect("project dir");
         workspace.seed_test_project("forge", &project_root.to_string_lossy());
 
-        let worker = SessionSlot::worker("TestOrg", "forge", "probe-a");
+        let worker = SessionSlot::thread("TestOrg", "forge", "probe-a");
         let worktree = project_root.join(".claude/worktrees/probe-a");
         std::fs::create_dir_all(&worktree).expect("worktree");
         workspace.seed_test_running_session_id(&worker, SESSION_A);
@@ -1257,16 +1257,16 @@ mod tests {
             .expect("seeded project")
             .key
             .clone();
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project,
-            forge_workspace::WorkerEntry {
+            forge_workspace::ThreadEntry {
                 label: "probe-a".to_owned(),
                 charter: "charter".to_owned(),
                 slot: worker.clone(),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: true,
                 cwd: None,
@@ -1297,7 +1297,7 @@ mod tests {
     #[test]
     fn conversation_places_an_empty_cwd_from_the_session_record() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
 
         // The fixture's one project lives at `/tmp`; the transcript lands
@@ -1323,7 +1323,7 @@ mod tests {
     #[test]
     fn a_conversation_burst_reads_the_transcript_once_until_a_file_moves() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
 
         let projects = workspace.config_dir().join("projects").join(
@@ -1368,7 +1368,7 @@ mod tests {
     #[test]
     fn a_backdated_read_past_the_window_is_read_again() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -1403,7 +1403,7 @@ mod tests {
     #[test]
     fn a_delivered_prompt_between_two_asks_takes_a_fresh_read() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -1434,7 +1434,7 @@ mod tests {
     #[test]
     fn an_empty_read_is_not_cached() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -1458,7 +1458,7 @@ mod tests {
     #[test]
     fn a_read_past_the_cache_bound_is_not_kept() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -1490,7 +1490,7 @@ mod tests {
         let now = Instant::now();
         let held = |name: &str, age: u64, charge: u64| {
             (
-                SessionSlot::lead("TestOrg", name),
+                SessionSlot::orchestrator("TestOrg", name),
                 now.checked_sub(Duration::from_secs(age)).expect("the test clock has time to give"),
                 charge,
             )
@@ -1541,7 +1541,7 @@ mod tests {
     #[test]
     fn two_asks_that_miss_together_parse_once() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -1599,7 +1599,7 @@ mod tests {
     #[test]
     fn a_read_re_resolves_its_key_after_waiting() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -1672,7 +1672,7 @@ mod tests {
     #[test]
     fn a_read_from_another_directory_is_not_served_the_first_ones_rows() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let write = |cwd: &str, text: &str| -> std::path::PathBuf {
             let key =
@@ -1728,7 +1728,7 @@ mod tests {
     #[test]
     fn a_replaced_read_is_logged_with_its_miss() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -1782,9 +1782,9 @@ mod tests {
     #[test]
     fn the_cache_drops_the_seat_it_evicts() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        let one = SessionSlot::worker("TestOrg", "forge", "one");
-        let two = SessionSlot::worker("TestOrg", "forge", "two");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
+        let one = SessionSlot::thread("TestOrg", "forge", "one");
+        let two = SessionSlot::thread("TestOrg", "forge", "two");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         workspace.seed_test_running_session_id(&one, SESSION_B);
         workspace.seed_test_running_session_id(&two, SESSION_C);
@@ -1862,10 +1862,10 @@ mod tests {
     #[test]
     fn the_cache_record_lists_every_seat_it_sheds() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
-        let one = SessionSlot::worker("TestOrg", "forge", "one");
-        let two = SessionSlot::worker("TestOrg", "forge", "two");
-        let four = SessionSlot::worker("TestOrg", "forge", "four");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
+        let one = SessionSlot::thread("TestOrg", "forge", "one");
+        let two = SessionSlot::thread("TestOrg", "forge", "two");
+        let four = SessionSlot::thread("TestOrg", "forge", "four");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         workspace.seed_test_running_session_id(&one, SESSION_B);
         workspace.seed_test_running_session_id(&two, SESSION_C);
@@ -1931,7 +1931,7 @@ mod tests {
     #[test]
     fn the_cache_charge_includes_the_message_overhead() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -1986,7 +1986,7 @@ mod tests {
     #[test]
     fn the_cache_charge_counts_the_sidecar_body_bytes() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -2054,7 +2054,7 @@ mod tests {
     #[test]
     fn the_cache_records_what_it_held_and_what_it_refused() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -2161,7 +2161,7 @@ mod tests {
     #[test]
     fn a_vanished_transcript_drops_its_held_read() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -2231,7 +2231,7 @@ mod tests {
     #[test]
     fn conversation_puts_the_delivery_id_back_on_a_delivered_row() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         workspace.seed_test_delivered_prompts(&lead, &[("forge_prompt_9", "steer there")]);
 
@@ -2265,7 +2265,7 @@ mod tests {
     #[test]
     fn conversation_carries_subagent_frames() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -2319,7 +2319,7 @@ mod tests {
     #[test]
     fn conversation_carries_a_subagents_denied_result() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead, SESSION_A);
         let projects = workspace.config_dir().join("projects").join(
             forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
@@ -2385,7 +2385,7 @@ mod tests {
         std::fs::create_dir_all(&stranger).expect("projects dir");
         seed_transcript(&stranger, SESSION_A, 2);
 
-        let unplaced = SessionSlot::lead("TestOrg", "not-a-project");
+        let unplaced = SessionSlot::orchestrator("TestOrg", "not-a-project");
         workspace.seed_test_running_session_id(&unplaced, SESSION_A);
 
         let read = ViewSurface::new(Arc::clone(&workspace)).conversation(&unplaced, Path::new(""));
@@ -2413,9 +2413,9 @@ mod tests {
         // One project, three seats: the neighbours differ by label rather
         // than by project, so a read that resolves the wrong seat is the
         // one this catches.
-        let a = SessionSlot::lead("TestOrg", "forge");
-        let b = SessionSlot::worker("TestOrg", "forge", "probe-a");
-        let idle = SessionSlot::worker("TestOrg", "forge", "asleep");
+        let a = SessionSlot::orchestrator("TestOrg", "forge");
+        let b = SessionSlot::thread("TestOrg", "forge", "probe-a");
+        let idle = SessionSlot::thread("TestOrg", "forge", "asleep");
         workspace.seed_test_running_session_id(&a, SESSION_A);
         workspace.seed_test_running_session_id(&b, SESSION_B);
 
@@ -2451,7 +2451,7 @@ mod tests {
             })
         };
 
-        let idle = SessionSlot::lead("TestOrg", "forge");
+        let idle = SessionSlot::orchestrator("TestOrg", "forge");
         let no_session = logged(|| {
             let read = surface.conversation(&idle, Path::new("/tmp"));
             assert!(read.messages.is_empty(), "a slot with no session still reads as empty");
@@ -2462,7 +2462,7 @@ mod tests {
              {no_session:?}",
         );
 
-        let unplaced = SessionSlot::lead("TestOrg", "not-a-project");
+        let unplaced = SessionSlot::orchestrator("TestOrg", "not-a-project");
         workspace.seed_test_running_session_id(&unplaced, SESSION_A);
         let no_cwd = logged(|| {
             let read = surface.conversation(&unplaced, Path::new(""));
@@ -2493,7 +2493,7 @@ mod tests {
         let (workspace, _dir) =
             crate::surface::testing::workspace_with_document_roots(tree.path(), documents.path());
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let seat = SessionSlot::lead("TestOrg", "forge");
+        let seat = SessionSlot::orchestrator("TestOrg", "forge");
 
         let plan = documents.path().join("plan.md");
         let document = surface

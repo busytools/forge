@@ -20,8 +20,8 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use forge_primitives::{
-    FORGE_WORKER_TAG_PREFIX, SDKSessionInfo, SessionHistory, SessionMessage, SessionMessageKind,
-    worker_tag,
+    FORGE_THREAD_TAG_PREFIX, SDKSessionInfo, SessionHistory, SessionMessage, SessionMessageKind,
+    thread_tag,
 };
 use forge_sdk::projects_dir_for;
 
@@ -786,19 +786,23 @@ fn project_dir_for(config_dir: &Path, project_path: &str) -> PathBuf {
 /// at 16 keeps fd pressure low while still saturating an SSD.
 const LIST_SESSIONS_MAX_CONCURRENT: usize = 16;
 
-/// True when `info` represents a worker session: one whose transcript
-/// carries a `forge:worker:<label>` tag.
-pub fn should_exclude_worker_tag(info: &SDKSessionInfo) -> bool {
-    info.tag.as_deref().is_some_and(|t| t.starts_with(FORGE_WORKER_TAG_PREFIX))
+/// True when `info` represents a forge seat session: one whose transcript
+/// carries a `forge:thread:<label>` tag. The pre-cut `forge:worker:` prefix
+/// is still a seat tag and is read as one - historical transcripts must not
+/// reappear as a project seat's own sessions.
+pub fn should_exclude_thread_tag(info: &SDKSessionInfo) -> bool {
+    info.tag
+        .as_deref()
+        .is_some_and(|t| t.starts_with(FORGE_THREAD_TAG_PREFIX) || t.starts_with("forge:worker:"))
 }
 
-/// Which worker sessions a listing may carry.
+/// Which thread sessions a listing may carry.
 ///
-/// The seat decides, not the directory: a non-git worker runs in the
+/// The seat decides, not the directory: a non-git thread runs in the
 /// project root, so its own sessions sit in the same directory as its
-/// lead's.
+/// orchestrator's.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Workers {
+pub enum Threads {
     /// None. A lead's listing is the project's own sessions and never
     /// its workers', and the boot catalog wants the same.
     Hidden,
@@ -832,7 +836,7 @@ pub async fn list_sessions(
     directory: Option<&str>,
     limit: Option<usize>,
     offset: usize,
-    workers: Workers,
+    threads: Threads,
     tag_cache: Option<&std::sync::Arc<SessionTagCache>>,
 ) -> Vec<SDKSessionInfo> {
     let search_dirs: Vec<PathBuf> = if let Some(dir) = directory {
@@ -870,8 +874,8 @@ pub async fn list_sessions(
     // the project root with its lead; an unchanged file the cache tags for
     // another seat (or for none) is dropped here instead. The answer is the
     // same rows either way, so the skip names itself on the log.
-    if let (Workers::Only(label), Some(cache)) = (&workers, tag_cache) {
-        let wanted = worker_tag(label);
+    if let (Threads::Only(label), Some(cache)) = (&threads, tag_cache) {
+        let wanted = thread_tag(label);
         let before = candidates.len();
         // `None` is a tag this cache cannot vouch for, and that file is read.
         candidates.retain(|path| cache.carries_tag(path, &wanted).unwrap_or(true));
@@ -908,13 +912,13 @@ pub async fn list_sessions(
         .collect();
     ordered.sort_by_key(|(path, mtime)| (std::cmp::Reverse(*mtime), path.clone()));
 
-    let wanted_tag = match &workers {
-        Workers::Only(label) => Some(worker_tag(label)),
-        Workers::Hidden => None,
+    let wanted_tag = match &threads {
+        Threads::Only(label) => Some(thread_tag(label)),
+        Threads::Hidden => None,
     };
     let matches = |info: &SDKSessionInfo| match &wanted_tag {
         Some(wanted) => info.tag.as_deref() == Some(wanted.as_str()),
-        None => !should_exclude_worker_tag(info),
+        None => !should_exclude_thread_tag(info),
     };
     // `None` is no cap: the boot scan reads the whole tree, which is what
     // its catalog is.
@@ -3471,33 +3475,42 @@ mod tests {
 
     #[test]
     fn parse_session_info_filter_excludes_worker_tag_by_default() {
-        let content = "{\"type\":\"user\",\"timestamp\":\"2026-04-22T00:00:00.000Z\",\"message\":{\"content\":\"hi\"}}\n{\"type\":\"tag\",\"tag\":\"forge:worker:reviewer\"}\n".to_string();
+        let content = "{\"type\":\"user\",\"timestamp\":\"2026-04-22T00:00:00.000Z\",\"message\":{\"content\":\"hi\"}}\n{\"type\":\"tag\",\"tag\":\"forge:thread:reviewer\"}\n".to_string();
         let lite = LiteSessionFile {
             mtime: 0,
             size: content.len() as u64,
             head: content.clone(),
             tail: content,
-            tag: Some("forge:worker:reviewer".to_string()),
+            tag: Some("forge:thread:reviewer".to_string()),
         };
         let info = parse_session_info_from_lite("abc", &lite, None).expect("some");
-        assert_eq!(info.tag.as_deref(), Some("forge:worker:reviewer"));
+        assert_eq!(info.tag.as_deref(), Some("forge:thread:reviewer"));
         // The session is still parseable - filtering happens at the
         // list_sessions caller layer, not here.
-        assert!(should_exclude_worker_tag(&info));
+        assert!(should_exclude_thread_tag(&info));
     }
 
     #[test]
-    fn should_exclude_worker_tag_recognises_prefix() {
+    fn should_exclude_thread_tag_recognises_prefix() {
+        let info = session_info_with_tag("s1", Some("forge:thread:reviewer"));
+        assert!(should_exclude_thread_tag(&info));
+    }
+
+    /// The pre-cut worker prefix is a seat tag too. Without this a
+    /// historical thread transcript reappears as the project seat's own
+    /// session in its `/resume` list.
+    #[test]
+    fn should_exclude_thread_tag_also_excludes_the_old_worker_prefix() {
         let info = session_info_with_tag("s1", Some("forge:worker:reviewer"));
-        assert!(should_exclude_worker_tag(&info));
+        assert!(should_exclude_thread_tag(&info));
     }
 
     #[test]
-    fn should_exclude_worker_tag_passes_lead_and_untagged() {
-        let lead = session_info_with_tag("s1", Some("forge:lead"));
+    fn should_exclude_thread_tag_passes_orchestrator_and_untagged() {
+        let other = session_info_with_tag("s1", Some("not-a-seat-tag"));
         let untagged = session_info_with_tag("s2", None);
-        assert!(!should_exclude_worker_tag(&lead));
-        assert!(!should_exclude_worker_tag(&untagged));
+        assert!(!should_exclude_thread_tag(&other));
+        assert!(!should_exclude_thread_tag(&untagged));
     }
 
     /// A one-row transcript, tagged when `tag` is given.
@@ -3550,24 +3563,27 @@ mod tests {
         let dir = dir_for(tmp.path(), &cwd);
         fs::create_dir_all(&dir).unwrap();
         write_session_jsonl(&dir, "lead-own", &transcript(None));
-        write_session_jsonl(&dir, "alpha-own", &transcript(Some("forge:worker:alpha")));
-        write_session_jsonl(&dir, "alpha-2-own", &transcript(Some("forge:worker:alpha-2")));
-        write_session_jsonl(&dir, "beta-own", &transcript(Some("forge:worker:beta")));
+        write_session_jsonl(&dir, "alpha-own", &transcript(Some("forge:thread:alpha")));
+        write_session_jsonl(&dir, "alpha-2-own", &transcript(Some("forge:thread:alpha-2")));
+        write_session_jsonl(&dir, "beta-own", &transcript(Some("forge:thread:beta")));
+        // A pre-cut transcript still carries the old prefix: it is a seat's
+        // history, never the project seat's own resumable session.
+        write_session_jsonl(&dir, "alpha-legacy", &transcript(Some("forge:worker:alpha")));
 
-        let lead = list_sessions(tmp.path(), Some(&cwd), None, 0, Workers::Hidden, None).await;
+        let lead = list_sessions(tmp.path(), Some(&cwd), None, 0, Threads::Hidden, None).await;
         assert_eq!(
             session_ids(&lead),
             vec!["lead-own"],
-            "a lead's listing is the project's own sessions, never its workers'"
+            "a lead's listing is the project's own sessions, never its threads'"
         );
 
         let worker =
-            list_sessions(tmp.path(), Some(&cwd), None, 0, Workers::Only("alpha".to_owned()), None)
+            list_sessions(tmp.path(), Some(&cwd), None, 0, Threads::Only("alpha".to_owned()), None)
                 .await;
         assert_eq!(
             session_ids(&worker),
             vec!["alpha-own"],
-            "a worker's listing is the sessions its own label ran, not its prefix kin's"
+            "a thread's listing is the sessions its own label ran, not its prefix kin's, and never a pre-cut transcript's"
         );
     }
 
@@ -3593,13 +3609,13 @@ mod tests {
         let dir = dir_for(tmp.path(), &cwd);
         fs::create_dir_all(&dir).unwrap();
         write_session_jsonl(&dir, "lead-own", &transcript(None));
-        write_session_jsonl(&dir, "beta-own", &transcript(Some("forge:worker:beta")));
-        write_session_jsonl(&dir, "alpha-own", &transcript(Some("forge:worker:alpha")));
+        write_session_jsonl(&dir, "beta-own", &transcript(Some("forge:thread:beta")));
+        write_session_jsonl(&dir, "alpha-own", &transcript(Some("forge:thread:alpha")));
 
         // A boot scan's cache: one full pass, then exactly what it learned.
         let first = std::sync::Arc::new(SessionTagCache::new(std::collections::HashMap::new()));
         let read =
-            list_sessions(tmp.path(), Some(&cwd), None, 0, Workers::Hidden, Some(&first)).await;
+            list_sessions(tmp.path(), Some(&cwd), None, 0, Threads::Hidden, Some(&first)).await;
         assert_eq!(read.len(), 1, "precondition: a lead's listing hides its workers");
         let prior: std::collections::HashMap<String, SessionTagScan> =
             first.updates().into_iter().collect();
@@ -3611,7 +3627,7 @@ mod tests {
             Some(&cwd),
             None,
             0,
-            Workers::Only("alpha".to_owned()),
+            Threads::Only("alpha".to_owned()),
             Some(&warm),
         )
         .await;
@@ -3630,15 +3646,15 @@ mod tests {
         // last scan can carry a `/new` re-tag, so a cache entry behind its
         // file proves nothing - and here the new tag makes the file the
         // worker's own.
-        let mut retagged = transcript(Some("forge:worker:beta"));
-        retagged.push_str("{\"type\":\"tag\",\"tag\":\"forge:worker:alpha\"}\n");
+        let mut retagged = transcript(Some("forge:thread:beta"));
+        retagged.push_str("{\"type\":\"tag\",\"tag\":\"forge:thread:alpha\"}\n");
         write_session_jsonl(&dir, "beta-own", &retagged);
         let again = list_sessions(
             tmp.path(),
             Some(&cwd),
             None,
             0,
-            Workers::Only("alpha".to_owned()),
+            Threads::Only("alpha".to_owned()),
             Some(&warm),
         )
         .await;
@@ -3654,13 +3670,13 @@ mod tests {
 
         // **A path the cache has never seen is read, not skipped.** The cache
         // cannot vouch for a transcript created after its scan.
-        write_session_jsonl(&dir, "gamma-own", &transcript(Some("forge:worker:alpha")));
+        write_session_jsonl(&dir, "gamma-own", &transcript(Some("forge:thread:alpha")));
         let fresh = list_sessions(
             tmp.path(),
             Some(&cwd),
             None,
             0,
-            Workers::Only("alpha".to_owned()),
+            Threads::Only("alpha".to_owned()),
             Some(&warm),
         )
         .await;
@@ -3699,7 +3715,7 @@ mod tests {
             let path = write_session_jsonl(
                 &dir,
                 &format!("run-{at}"),
-                &transcript(Some("forge:worker:alpha")),
+                &transcript(Some("forge:thread:alpha")),
             );
             // run-0 is the newest, run-7 the oldest.
             set_age(&path, at + 1);
@@ -3710,7 +3726,7 @@ mod tests {
             Some(&cwd),
             Some(2),
             0,
-            Workers::Only("alpha".to_owned()),
+            Threads::Only("alpha".to_owned()),
             None,
         )
         .await;
@@ -3724,7 +3740,7 @@ mod tests {
 
         // The control: no cap still reads the whole directory.
         let all =
-            list_sessions(tmp.path(), Some(&cwd), None, 0, Workers::Only("alpha".to_owned()), None)
+            list_sessions(tmp.path(), Some(&cwd), None, 0, Threads::Only("alpha".to_owned()), None)
                 .await;
         assert_eq!(all.len(), 8, "an uncapped listing reads every transcript");
     }
@@ -3745,11 +3761,11 @@ mod tests {
         // The worker's row is the newest, so a cap spent before the filter
         // lands on it and the listing comes back empty.
         let newest =
-            write_session_jsonl(&dir, "alpha-own", &transcript(Some("forge:worker:alpha")));
+            write_session_jsonl(&dir, "alpha-own", &transcript(Some("forge:thread:alpha")));
         set_age(&held, 600);
         set_age(&newest, 60);
 
-        let capped = list_sessions(tmp.path(), Some(&cwd), Some(1), 0, Workers::Hidden, None).await;
+        let capped = list_sessions(tmp.path(), Some(&cwd), Some(1), 0, Threads::Hidden, None).await;
         assert_eq!(
             session_ids(&capped),
             vec!["lead-own"],
@@ -3787,7 +3803,7 @@ mod tests {
         body.push_str(
             "{\"type\":\"user\",\"timestamp\":\"2026-04-22T00:00:00.000Z\",\"message\":{\"content\":\"hello\"}}\n",
         );
-        body.push_str("{\"type\":\"tag\",\"tag\":\"forge:worker:reviewer\"}\n");
+        body.push_str("{\"type\":\"tag\",\"tag\":\"forge:thread:reviewer\"}\n");
         let filler = "{\"type\":\"assistant\",\"message\":{\"content\":\"x\"}}\n";
         while body.len() < window * 3 {
             body.push_str(filler);
@@ -3795,7 +3811,7 @@ mod tests {
         let path = write_session_jsonl(tmp.path(), "abc", &body);
 
         let info = read_session_info(&path, None).expect("session info parsed");
-        assert_eq!(info.tag.as_deref(), Some("forge:worker:reviewer"));
+        assert_eq!(info.tag.as_deref(), Some("forge:thread:reviewer"));
     }
 
     #[test]
@@ -4894,7 +4910,7 @@ mod tests {
     }
 
     /// A resumed git worker anchors its history read at the worktree run
-    /// dir (`claude --resume` receives that cwd via `worker_tag_dir`), so
+    /// dir (`claude --resume` receives that cwd via `thread_tag_dir`), so
     /// the JSONL is read from the worktree project key, not the repo-root
     /// key. The same session id under the repo-root key is invisible -
     /// which is why the resume-map must pick a worktree-scoped session.

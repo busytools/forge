@@ -102,8 +102,8 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use forge_primitives::{SessionSlot, WorkerLiveness};
-    use forge_workspace::{WorkerEntry, Workspace};
+    use forge_primitives::{SessionSlot, ThreadLiveness};
+    use forge_workspace::{ThreadEntry, Workspace};
 
     use forge_primitives::runtime::MachineTurn;
 
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn the_read_queue_carries_no_attachment_payloads() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let seat = SessionSlot::lead("TestOrg", "forge");
+        let seat = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.register_domain_session(seat.clone(), None);
         workspace.domain_session_for(&seat).expect("the domain").lock().prompt_queue.push(
             forge_workspace::protocol::QueuedPrompt {
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn the_read_carries_the_last_ending() {
         let (workspace, _dir) = crate::surface::testing::workspace();
-        let seat = SessionSlot::lead("TestOrg", "forge");
+        let seat = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.register_domain_session(seat.clone(), None);
         let ending = forge_workspace::protocol::QueueEnding {
             text: "cancelled words".to_owned(),
@@ -200,7 +200,7 @@ mod tests {
     fn the_machine_turn_is_a_handoff_until_the_swap_and_a_compaction_until_it_settles() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(std::sync::Arc::clone(&workspace));
-        let seat = SessionSlot::lead("TestOrg", "forge");
+        let seat = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.register_domain_session(seat.clone(), None);
         let mut composer = crate::composer::Composer::default();
 
@@ -244,15 +244,15 @@ mod tests {
         assert_eq!(turn(&surface, &composer), None, "the swap and the settle clear both");
     }
 
-    fn git_worker(slot: SessionSlot) -> WorkerEntry {
-        WorkerEntry {
+    fn git_worker(slot: SessionSlot) -> ThreadEntry {
+        ThreadEntry {
             label: slot.label().to_owned(),
             charter: "charter".to_owned(),
             slot,
             session_id: None,
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", "forge"),
+            spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
             needs_tag: false,
             is_git_repo_at_spawn: true,
             cwd: None,
@@ -270,8 +270,8 @@ mod tests {
         workspace.seed_test_project("forge", "/tmp/forge-session");
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let project = surface.roster().project_named("forge").expect("seeded project").key.clone();
-        let worker = SessionSlot::worker("TestOrg", "forge", "probe-a");
-        workspace.insert_live_worker(&project, git_worker(worker.clone()));
+        let worker = SessionSlot::thread("TestOrg", "forge", "probe-a");
+        workspace.insert_live_thread(&project, git_worker(worker.clone()));
 
         // Both lifecycle cwds - the project root a fresh spawn reports,
         // and the worktree path a resumed one reports - must converge on
@@ -290,7 +290,7 @@ mod tests {
             );
         }
 
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         let cwd = Path::new("/tmp/elsewhere");
         let state = surface.session(&lead, cwd);
         assert_eq!(

@@ -3952,7 +3952,7 @@ mod tests {
     }
 
     fn caller() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "forge")
+        SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     /// One interleaved follow: the thread row it lands on and the owner it
@@ -5078,7 +5078,7 @@ mod tests {
     #[test]
     fn a_draft_is_addressed_to_the_session_that_asked() {
         let h = harness();
-        let asked = SessionSlot::worker("TestOrg", "forge", "worker");
+        let asked = SessionSlot::thread("TestOrg", "forge", "worker");
         let _held = h.slack.register_slack_draft(&asked, draft("acme", "C1"));
 
         let mut announced = Vec::new();
@@ -5218,8 +5218,8 @@ mod tests {
     #[test]
     fn another_session_cannot_answer_a_draft_it_was_not_addressed() {
         let h = harness();
-        let asker = SessionSlot::worker("TestOrg", "forge", "worker");
-        let other = SessionSlot::lead("TestOrg", "forge");
+        let asker = SessionSlot::thread("TestOrg", "forge", "worker");
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
         let (id, _decision) = h.slack.register_slack_draft(&asker, draft("acme", "C1"));
 
         assert!(
@@ -5242,7 +5242,7 @@ mod tests {
     #[test]
     fn the_ask_source_reports_the_held_draft() {
         let h = harness();
-        let seat = SessionSlot::worker("TestOrg", "forge", "worker");
+        let seat = SessionSlot::thread("TestOrg", "forge", "worker");
         let draft = draft("acme", "C1");
         let id = draft.id;
         let (_held, _receiver) = h.slack.register_slack_draft(&seat, draft);

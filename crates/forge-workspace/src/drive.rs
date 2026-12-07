@@ -100,8 +100,8 @@ struct Claims {
     owned_running: Vec<String>,
     ready: Vec<String>,
     blocked_on_lead: Vec<BlockedOnLead>,
-    stopped_workers: Vec<String>,
-    stalled_workers: Vec<crate::board::StalledWorker>,
+    stopped_threads: Vec<String>,
+    stalled_threads: Vec<crate::board::StalledThread>,
 }
 
 impl Claims {
@@ -109,8 +109,8 @@ impl Claims {
         self.owned_running.is_empty()
             && self.ready.is_empty()
             && self.blocked_on_lead.is_empty()
-            && self.stopped_workers.is_empty()
-            && self.stalled_workers.is_empty()
+            && self.stopped_threads.is_empty()
+            && self.stalled_threads.is_empty()
     }
 
     /// The claim set's identity: what the nudge names, without the ages the
@@ -135,10 +135,10 @@ impl Claims {
                 }
             });
         }
-        for label in &self.stopped_workers {
+        for label in &self.stopped_threads {
             parts.push(format!("stopped:{label}"));
         }
-        for worker in &self.stalled_workers {
+        for worker in &self.stalled_threads {
             parts.push(format!("stalled:{}:{}", worker.label, worker.subject));
         }
         parts.join("\n")
@@ -191,21 +191,21 @@ impl Claims {
                 pairs.join(", ")
             ));
         }
-        if !self.stopped_workers.is_empty() {
+        if !self.stopped_threads.is_empty() {
             let labels: Vec<String> =
-                self.stopped_workers.iter().take(DRIVE_NAMES).cloned().collect();
-            let rest = self.stopped_workers.len().saturating_sub(DRIVE_NAMES);
+                self.stopped_threads.iter().take(DRIVE_NAMES).cloned().collect();
+            let rest = self.stopped_threads.len().saturating_sub(DRIVE_NAMES);
             let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
             facts.push(format!(
                 "{} live worker{} holding no row ({}{more})",
-                self.stopped_workers.len(),
-                if self.stopped_workers.len() == 1 { "" } else { "s" },
+                self.stopped_threads.len(),
+                if self.stopped_threads.len() == 1 { "" } else { "s" },
                 labels.join(", "),
             ));
         }
-        if !self.stalled_workers.is_empty() {
+        if !self.stalled_threads.is_empty() {
             let shown: Vec<String> = self
-                .stalled_workers
+                .stalled_threads
                 .iter()
                 .take(DRIVE_NAMES)
                 .map(|worker| {
@@ -217,12 +217,12 @@ impl Claims {
                     )
                 })
                 .collect();
-            let rest = self.stalled_workers.len().saturating_sub(DRIVE_NAMES);
+            let rest = self.stalled_threads.len().saturating_sub(DRIVE_NAMES);
             let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
             facts.push(format!(
                 "{} worker{} idle with a row that has not moved ({}{more})",
-                self.stalled_workers.len(),
-                if self.stalled_workers.len() == 1 { "" } else { "s" },
+                self.stalled_threads.len(),
+                if self.stalled_threads.len() == 1 { "" } else { "s" },
                 shown.join(", "),
             ));
         }
@@ -268,7 +268,7 @@ impl Workspace {
             {
                 claims.blocked_on_lead.push(BlockedOnLead::Answer {
                     waiting: task.subject.clone(),
-                    question: crate::tasks::lead_question(wait),
+                    question: crate::tasks::orchestrator_question(wait),
                 });
             }
             if task.status == TaskStatus::Waiting
@@ -289,9 +289,9 @@ impl Workspace {
                 });
             }
         }
-        claims.stopped_workers = self.unaccounted(lead.project());
-        claims.stalled_workers =
-            self.stalled_workers(lead.project(), now, crate::board::STALLED_WORKER_SECS);
+        claims.stopped_threads = self.unaccounted(lead.project());
+        claims.stalled_threads =
+            self.stalled_threads(lead.project(), now, crate::board::STALLED_WORKER_SECS);
         claims
     }
 
@@ -307,7 +307,7 @@ impl Workspace {
         view: &crate::views::ProjectView,
         now: SystemTime,
     ) -> usize {
-        let lead = SessionSlot::lead(&view.org, &view.name);
+        let lead = SessionSlot::orchestrator(&view.org, &view.name);
         let mut delivered = 0;
         for task in self.tasks_for_project(&view.name) {
             if task.status != TaskStatus::Waiting {
@@ -465,7 +465,7 @@ impl Workspace {
         });
         let mut delivered = 0;
         for view in views {
-            let lead = SessionSlot::lead(&view.org, &view.name);
+            let lead = SessionSlot::orchestrator(&view.org, &view.name);
             // The asks' own clocks run whatever the lead is doing: a
             // deadline default is the item's contract, not the lead's.
             delivered += self.run_ask_lifecycle(deliver, &view, now);
@@ -529,8 +529,8 @@ impl Workspace {
                         owned_running = claims.owned_running.len(),
                         ready = claims.ready.len(),
                         blocked_on_lead = claims.blocked_on_lead.len(),
-                        stopped_workers = claims.stopped_workers.len(),
-                        stalled_workers = claims.stalled_workers.len(),
+                        stopped_threads = claims.stopped_threads.len(),
+                        stalled_threads = claims.stalled_threads.len(),
                         "nudged a stopped lead",
                     );
                     if recovered {
@@ -622,22 +622,22 @@ mod tests {
     }
 
     fn lead() -> SessionSlot {
-        SessionSlot::lead("TestOrg", PROJECT)
+        SessionSlot::orchestrator("TestOrg", PROJECT)
     }
 
     /// `project`'s lead seat behind a live session. The receiver must be
     /// held for the stub to stay.
-    fn live_lead_for(
+    fn live_orchestrator_for(
         ws: &Workspace,
         project: &str,
     ) -> tokio::sync::mpsc::UnboundedReceiver<forge_primitives::AgentCommand> {
-        ws.install_testing_stub(&SessionSlot::lead("TestOrg", project))
+        ws.install_testing_stub(&SessionSlot::orchestrator("TestOrg", project))
     }
 
     fn live_lead(
         ws: &Workspace,
     ) -> tokio::sync::mpsc::UnboundedReceiver<forge_primitives::AgentCommand> {
-        live_lead_for(ws, PROJECT)
+        live_orchestrator_for(ws, PROJECT)
     }
 
     /// Drop the seat's session, leaving the slot as a sleeping one.
@@ -681,14 +681,14 @@ mod tests {
             .expect("view")
             .key
             .clone();
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: label.to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", PROJECT, label),
+                slot: SessionSlot::thread("TestOrg", PROJECT, label),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: epoch(0),
                 spawned_by: lead(),
                 needs_tag: false,
@@ -883,7 +883,7 @@ mod tests {
         let ws = fixture(dir.path());
         let _rx = live_lead(&ws);
         live_worker(&ws, "w-1");
-        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _wrx = ws.install_testing_stub(&worker);
         let mut held = task("t-1", TaskStatus::Pending, Some(worker));
         held.updated_at = epoch(1_000);
@@ -907,7 +907,7 @@ mod tests {
         let ws = fixture(dir.path());
         let _rx = live_lead(&ws);
         live_worker(&ws, "w-1");
-        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _wrx = ws.install_testing_stub(&worker);
         let mut held = task("t-1", TaskStatus::Pending, Some(worker));
         held.updated_at = epoch(1_000);
@@ -934,7 +934,7 @@ mod tests {
         let ws = fixture(dir.path());
         let _rx = live_lead(&ws);
         live_worker(&ws, "w-1");
-        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _wrx = ws.install_testing_stub(&worker);
         let mut held = task("t-1", TaskStatus::Pending, Some(worker.clone()));
         held.updated_at = epoch(1_000);
@@ -954,7 +954,7 @@ mod tests {
         let ws = fixture(dir.path());
         let _rx = live_lead(&ws);
         live_worker(&ws, "w-1");
-        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _wrx = ws.install_testing_stub(&worker);
         let now = 1_000 + crate::board::STALLED_WORKER_SECS + 60;
         let mut held = task("t-1", TaskStatus::InProgress, Some(worker));
@@ -973,9 +973,9 @@ mod tests {
         let ws = fixture(dir.path());
         let _rx = live_lead(&ws);
         let mut row =
-            task("t-1", TaskStatus::Waiting, Some(SessionSlot::worker("TestOrg", PROJECT, "w-1")));
+            task("t-1", TaskStatus::Waiting, Some(SessionSlot::thread("TestOrg", PROJECT, "w-1")));
         row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship the additive shape?".to_owned()),
             on: None,
@@ -1006,9 +1006,9 @@ mod tests {
         let ws = fixture(dir.path());
         let _rx = live_lead(&ws);
         let mut row =
-            task("t-1", TaskStatus::Waiting, Some(SessionSlot::worker("TestOrg", PROJECT, "w-1")));
+            task("t-1", TaskStatus::Waiting, Some(SessionSlot::thread("TestOrg", PROJECT, "w-1")));
         row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::Lead),
+            kind: Some(WaitingKind::Orchestrator),
             detail: None,
             question: Some("ship it?".to_owned()),
             on: None,
@@ -1185,7 +1185,7 @@ mod tests {
         let epic = task(
             "t-epic",
             TaskStatus::InProgress,
-            Some(SessionSlot::worker("TestOrg", PROJECT, "w-1")),
+            Some(SessionSlot::thread("TestOrg", PROJECT, "w-1")),
         );
         ws.seed_test_task(epic);
         waiting_on_user(&ws, "t-user", false, Some("t-epic"));

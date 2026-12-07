@@ -2,7 +2,7 @@
 //!
 //! One row per `(org, project, label)`, holding the `claude` session id
 //! forge spawns or resumes that session under. The label carries the
-//! role: [`LEAD_LABEL`] for a project's lead, the worker's own label
+//! role: [`ORCHESTRATOR_LABEL`] for a project's lead, the worker's own label
 //! otherwise, so no separate kind column is needed. The value is stored
 //! as serde-json and the worker-only fields are absent on a lead's row.
 //!
@@ -22,7 +22,7 @@ const SESSIONS: TableDefinition<(&str, &str, &str), &[u8]> = TableDefinition::ne
 
 /// The label a project's lead is stored under. A worker stores its own
 /// label, so the label alone says which role holds the row.
-pub const LEAD_LABEL: &str = "lead";
+pub const ORCHESTRATOR_LABEL: &str = "orchestrator";
 
 /// What a seat was doing when forge last had a say: whether it is open at
 /// all, and whether a turn was in flight. The boot wave reads it to reopen
@@ -83,7 +83,7 @@ pub struct SessionRecord {
     #[serde(default)]
     pub seat_state: Option<SeatState>,
     /// Whether the worker runs in a worktree, which fixes the directory
-    /// its session starts in: `worker_tag_dir` reads it to compose the
+    /// its session starts in: `thread_tag_dir` reads it to compose the
     /// path. Absent on a row written before the field existed, and the
     /// spawn probes for it then - the row is what lets the launchpad and
     /// the boot wave ask the same question without a git probe of their
@@ -357,7 +357,7 @@ pub fn list_for_project(db: &Db, org: &str, project: &str) -> anyhow::Result<Vec
 
 /// One persisted row, without its body: what a caller needs to decide
 /// whether that row's worker can still start.
-pub struct WorkerRowIndex {
+pub struct ThreadRowIndex {
     pub org: String,
     pub project: String,
     pub label: String,
@@ -370,7 +370,7 @@ pub struct WorkerRowIndex {
     pub cwd: Option<String>,
 }
 
-/// What [`WorkerRowIndex`] reads out of a row's body. Deserialising into
+/// What [`ThreadRowIndex`] reads out of a row's body. Deserialising into
 /// this rather than [`SessionRecord`] is the point: serde skips what it is
 /// not asked for, so the charter - kilobytes on a project's lead row - is
 /// never allocated. The identity is not here because it is not in the
@@ -396,7 +396,7 @@ struct RowStart {
 /// the launchpad decides a row is still real from its recorded gitness
 /// and its stored id, and it needs [`list_all`] rather than this only if
 /// it also wants the charter.
-pub fn worker_row_index(db: &Db) -> anyhow::Result<Vec<WorkerRowIndex>> {
+pub fn worker_row_index(db: &Db) -> anyhow::Result<Vec<ThreadRowIndex>> {
     let txn = db.database().begin_read()?;
     let table = match txn.open_table(SESSIONS) {
         Ok(t) => t,
@@ -414,7 +414,7 @@ pub fn worker_row_index(db: &Db) -> anyhow::Result<Vec<WorkerRowIndex>> {
             continue;
         };
         let (org, project, label) = key.value();
-        out.push(WorkerRowIndex {
+        out.push(ThreadRowIndex {
             org: org.to_owned(),
             project: project.to_owned(),
             label: label.to_owned(),
@@ -622,8 +622,8 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn worker(project: &str, label: &str, interactive: bool) -> dynamic_workers::DynamicWorker {
-        dynamic_workers::DynamicWorker {
+    fn worker(project: &str, label: &str, interactive: bool) -> dynamic_workers::DynamicThread {
+        dynamic_workers::DynamicThread {
             project_key: project.to_owned(),
             label: label.to_owned(),
             charter: format!("charter for {label}"),
@@ -890,15 +890,16 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
 
-        let mut row = record("Personal", "forge", "lead", Some("id-1"));
+        let mut row = record("Personal", "forge", "orchestrator", Some("id-1"));
         row.seat_state = Some(SeatState::InTurn);
         put(&db, &row).expect("write");
 
-        let read = get(&db, "Personal", "forge", "lead").expect("read").expect("row");
+        let read = get(&db, "Personal", "forge", "orchestrator").expect("read").expect("row");
         assert_eq!(read.seat_state, Some(SeatState::InTurn), "the stored state reads back whole");
-        let body: serde_json::Value =
-            serde_json::from_slice(&raw_for_test(&db, "Personal", "forge", "lead").expect("raw"))
-                .expect("the body is json");
+        let body: serde_json::Value = serde_json::from_slice(
+            &raw_for_test(&db, "Personal", "forge", "orchestrator").expect("raw"),
+        )
+        .expect("the body is json");
         assert_eq!(
             body.get("seat_state").and_then(serde_json::Value::as_str),
             Some("in_turn"),
@@ -952,29 +953,33 @@ mod tests {
     fn a_closed_row_moves_only_for_an_explicit_reopen() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        let mut row = record("Personal", "forge", "lead", Some("id-1"));
+        let mut row = record("Personal", "forge", "orchestrator", Some("id-1"));
         row.seat_state = Some(SeatState::Closed);
         put(&db, &row).expect("write");
 
         for state in [SeatState::Idle, SeatState::InTurn, SeatState::Closed] {
             assert!(
-                set_seat_state(&db, "Personal", "forge", "lead", state, false).expect("write"),
+                set_seat_state(&db, "Personal", "forge", "orchestrator", state, false)
+                    .expect("write"),
                 "the row is there to write",
             );
             assert_eq!(
-                get(&db, "Personal", "forge", "lead").expect("read").expect("row").seat_state,
+                get(&db, "Personal", "forge", "orchestrator")
+                    .expect("read")
+                    .expect("row")
+                    .seat_state,
                 Some(SeatState::Closed),
                 "a non-reopening write leaves {state:?} off a closed row",
             );
         }
 
         assert!(
-            set_seat_state(&db, "Personal", "forge", "lead", SeatState::Idle, true)
+            set_seat_state(&db, "Personal", "forge", "orchestrator", SeatState::Idle, true)
                 .expect("reopen"),
             "the row is there to reopen",
         );
         assert_eq!(
-            get(&db, "Personal", "forge", "lead").expect("read").expect("row").seat_state,
+            get(&db, "Personal", "forge", "orchestrator").expect("read").expect("row").seat_state,
             Some(SeatState::Idle),
             "an opening door reopens it",
         );
@@ -988,7 +993,7 @@ mod tests {
     fn the_seat_state_migration_seeds_old_rows_once() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        put_raw_for_test(&db, "Personal", "forge", "lead", br#"{"session_id":"id-1"}"#)
+        put_raw_for_test(&db, "Personal", "forge", "orchestrator", br#"{"session_id":"id-1"}"#)
             .expect("plant a row of the shape the previous build wrote");
         let mut explicit = record("Personal", "forge", "steward", Some("id-2"));
         explicit.seat_state = Some(SeatState::InTurn);
@@ -1000,7 +1005,7 @@ mod tests {
             "only the row without a state is seeded",
         );
         assert_eq!(
-            get(&db, "Personal", "forge", "lead").expect("read").expect("row").seat_state,
+            get(&db, "Personal", "forge", "orchestrator").expect("read").expect("row").seat_state,
             Some(SeatState::Idle),
             "an old row reads as an open seat",
         );
@@ -1105,11 +1110,13 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
 
-        put(&db, &record("Personal", "forge", "lead", Some("id-1"))).expect("put lead");
+        put(&db, &record("Personal", "forge", "orchestrator", Some("id-1"))).expect("put lead");
         put(&db, &record("Personal", "forge", "steward", None)).expect("put worker");
 
         assert_eq!(
-            get(&db, "Personal", "forge", "lead").expect("get").and_then(|row| row.session_id),
+            get(&db, "Personal", "forge", "orchestrator")
+                .expect("get")
+                .and_then(|row| row.session_id),
             Some("id-1".to_owned()),
         );
         assert_eq!(
@@ -1129,7 +1136,7 @@ mod tests {
         let mut steward = record("Personal", "forge", "steward", Some("id-1"));
         steward.charter = Some("charter".to_owned());
         put(&db, &steward).expect("put steward");
-        put(&db, &record("Personal", "forge", "lead", Some("id-2"))).expect("put lead");
+        put(&db, &record("Personal", "forge", "orchestrator", Some("id-2"))).expect("put lead");
         put(&db, &record("Personal", "other", "steward", None)).expect("put elsewhere");
 
         assert_eq!(
@@ -1178,13 +1185,13 @@ mod tests {
     fn list_all_skips_an_undecodable_row() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        put(&db, &record("Personal", "forge", "lead", Some("id-1"))).expect("put");
+        put(&db, &record("Personal", "forge", "orchestrator", Some("id-1"))).expect("put");
         put_raw_for_test(&db, "Personal", "forge", "corrupt", b"not a record")
             .expect("plant the undecodable row");
 
         let rows = list_all(&db).expect("list tolerates the corrupt blob");
         assert_eq!(rows.len(), 1, "the good row survives a corrupt sibling");
-        assert_eq!(rows[0].label, "lead");
+        assert_eq!(rows[0].label, "orchestrator");
     }
 
     /// An entry whose value will not decode cannot be moved, so the sweep
@@ -1222,7 +1229,7 @@ mod tests {
     fn worker_row_index_reports_what_the_wave_reads_without_the_row_body() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        put(&db, &record("Personal", "forge", "lead", Some("id-1"))).expect("put");
+        put(&db, &record("Personal", "forge", "orchestrator", Some("id-1"))).expect("put");
         let mut listed = record("Personal", "forge", "worker", Some("id-2"));
         listed.is_git_repo = Some(true);
         put(&db, &listed).expect("put");
@@ -1234,7 +1241,7 @@ mod tests {
         let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
         assert_eq!(
             labels,
-            vec!["blank", "lead", "worker"],
+            vec!["blank", "orchestrator", "worker"],
             "an undecodable body is skipped, exactly as `list_all` skips it - offering it \
              would draw a worker the boot wave never starts",
         );
@@ -1287,9 +1294,11 @@ mod tests {
     fn an_empty_session_id_is_absent() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        put(&db, &record("Personal", "forge", "lead", Some(""))).expect("put");
+        put(&db, &record("Personal", "forge", "orchestrator", Some(""))).expect("put");
         assert_eq!(
-            get(&db, "Personal", "forge", "lead").expect("get").and_then(|row| row.session_id),
+            get(&db, "Personal", "forge", "orchestrator")
+                .expect("get")
+                .and_then(|row| row.session_id),
             None,
         );
     }

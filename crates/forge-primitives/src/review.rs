@@ -247,11 +247,11 @@ mod tests {
     /// without its colon.
     #[test]
     fn a_tree_scope_ref_is_recognised_and_carries_its_seat() {
-        let lead = SessionSlot::lead("Busytools", "forge");
-        assert_eq!(tree_scope_ref(&lead), "tree:Busytools/forge/lead");
+        let lead = SessionSlot::orchestrator("Busytools", "forge");
+        assert_eq!(tree_scope_ref(&lead), "tree:Busytools/forge/orchestrator");
         assert!(is_tree_scope(&tree_scope_ref(&lead)));
 
-        let worker = SessionSlot::worker("Busytools", "forge", "tree-review-survey");
+        let worker = SessionSlot::thread("Busytools", "forge", "tree-review-survey");
         assert_eq!(tree_scope_ref(&worker), "tree:Busytools/forge/tree-review-survey");
 
         assert!(!is_tree_scope("trees/rewrite"), "a branch is not a tree scope");

@@ -15,11 +15,11 @@ use forge_tools::slack::SlackDelivery;
 use crate::mcp::gotify::types::GotifyNotification;
 use crate::mcp::peers::types::WrappedPrompt;
 use crate::protocol::{
-    Command, PromptSource, SessionUpdate, WorkerSpawnReply, WorkerStatusAction, WorktreeDisposition,
+    Command, PromptSource, SessionUpdate, ThreadSpawnReply, ThreadStatusAction, WorktreeDisposition,
 };
 use crate::target::ProjectKey;
 use crate::workspace::DespawnCleanupPending;
-use crate::workspace::LiveWorkerRefusal;
+use crate::workspace::LiveThreadRefusal;
 use crate::workspace::Workspace;
 use crate::{SessionSlot, SessionTarget};
 use std::fmt::Write as _;
@@ -74,7 +74,7 @@ const REPLACED_CLI_TOOLS: [&str; 11] = [
 /// kind.
 fn blocked_tools_for(kind: crate::mcp::SessionKind, interactive: bool) -> String {
     let mut blocked: Vec<&str> = REPLACED_CLI_TOOLS.to_vec();
-    if matches!(kind, crate::mcp::SessionKind::Worker) {
+    if matches!(kind, crate::mcp::SessionKind::Thread) {
         blocked.extend(["EnterWorktree", "ExitWorktree"]);
     }
     if !interactive {
@@ -143,7 +143,7 @@ pub(crate) fn apply_blocked_tools(
 ///
 /// The `is_git_repo` boolean is passed in (already-computed by the
 /// caller) so the git-repo probe runs at most once per spawn even
-/// when the same answer is needed for both the `WorkerEntry.is_git_repo_at_spawn`
+/// when the same answer is needed for both the `ThreadEntry.is_git_repo_at_spawn`
 /// field and this argument list.
 fn build_worker_extra_args(
     is_git_repo: bool,
@@ -154,7 +154,7 @@ fn build_worker_extra_args(
     if is_git_repo {
         args.push(("worktree".to_owned(), Some(label.to_owned())));
     }
-    let blocked = blocked_tools_for(crate::mcp::SessionKind::Worker, interactive);
+    let blocked = blocked_tools_for(crate::mcp::SessionKind::Thread, interactive);
     args.push(("disallowedTools".to_owned(), Some(blocked)));
     args
 }
@@ -165,7 +165,7 @@ const DEFAULT_LEAD_CHARTER: &str = include_str!("spawn/lead_charter.md");
 /// Stamp [`DEFAULT_LEAD_CHARTER`] onto the launch settings so every lead
 /// session carries one. No-op when a charter is already set - worker
 /// spawns supply their own and we never overwrite it.
-pub(crate) fn apply_lead_charter(settings: &mut SessionLaunchSettings) {
+pub(crate) fn apply_orchestrator_charter(settings: &mut SessionLaunchSettings) {
     if settings.charter.is_some() {
         return;
     }
@@ -292,7 +292,7 @@ fn spawn_project_inner(
         return Err(format!("Unknown project: {project_name}"));
     };
 
-    apply_lead_charter(&mut launch_settings);
+    apply_orchestrator_charter(&mut launch_settings);
     // **A failed policy read does not stop the spawn.** The lead still needs
     // its charter and delegation rules; the notes are additive, so a read
     // failure logs and the lead starts without them rather than not at all.
@@ -322,7 +322,7 @@ fn spawn_project_inner(
             // has parked rather than leaving it for a connect that never
             // comes.
             workspace.expire_parked_for_slot(
-                &crate::SessionSlot::lead(&project.org, &project.name),
+                &crate::SessionSlot::orchestrator(&project.org, &project.name),
                 crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
             );
             let message = format!("agent spawn failed: {err}");
@@ -330,7 +330,7 @@ fn spawn_project_inner(
                 workspace,
                 "spawn_project::ConnectionFailed",
                 SessionUpdate::ConnectionFailed {
-                    key: SessionSlot::lead(&project.org, &project.name),
+                    key: SessionSlot::orchestrator(&project.org, &project.name),
                     message: message.clone(),
                     fatal: false,
                 },
@@ -353,7 +353,7 @@ fn spawn_project_inner(
         SessionTarget::Named(project_name.to_owned()),
         launch_settings,
         Some(session_key.clone()),
-        &crate::protocol::SpawnRole::Lead,
+        &crate::protocol::SpawnRole::Orchestrator,
         reopen,
     ) {
         Ok(_handle) => {
@@ -399,7 +399,7 @@ fn spawn_project_inner(
             // otherwise the caller's LLM waits on a spawn that never
             // happened, and a committed delivery is lost unannounced.
             workspace.expire_parked_for_slot(
-                &crate::SessionSlot::lead(&project.org, &project.name),
+                &crate::SessionSlot::orchestrator(&project.org, &project.name),
                 crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
             );
             // The only record of the failure for the same reason: a view
@@ -450,7 +450,7 @@ pub(crate) fn handle_deliver_peer_prompt(
     // subtract.
     let target_running_key =
         workspace.list_projects().into_iter().find(|v| v.name == target_project).and_then(|v| {
-            let slot = SessionSlot::lead(&v.org, &v.name);
+            let slot = SessionSlot::orchestrator(&v.org, &v.name);
             workspace.session_is_pooled(&slot).then_some(slot)
         });
 
@@ -493,7 +493,7 @@ pub(crate) fn handle_deliver_peer_prompt(
     // The lead's own first `Connected` drains the bucket, so the park
     // must land BEFORE the spawn. The sender rides beside the payload so a
     // spawn that never connects can acknowledge the message back to it.
-    let target_key = crate::SessionSlot::lead(&target.org, &target.name);
+    let target_key = crate::SessionSlot::orchestrator(&target.org, &target.name);
     let message_id = wrapped.id.clone();
     workspace.park_peer_prompt(&target_key, caller, wrapped);
 
@@ -677,16 +677,16 @@ fn live_cron_slot(
     view: &crate::views::ProjectView,
     team_role: Option<&str>,
 ) -> Option<SessionSlot> {
-    let live = workspace.list_live_workers(&view.key);
+    let live = workspace.list_live_threads(&view.key);
     let candidate = if let Some(label) = team_role {
-        // **`live_worker_with_label`, not a bare label match**: a `Failed`
+        // **`live_thread_with_label`, not a bare label match**: a `Failed`
         // entry is kept by design and is NOT live, so a bare match picks a
         // slot whose session failed and drops the prompt into it.
         // `cron_slot_exists` beside this applies the same rule (#1208's
         // class, one resolver over).
-        crate::mcp::workers::types::live_worker_with_label(&live, label).map(|w| w.slot.clone())
+        crate::mcp::threads::types::live_thread_with_label(&live, label).map(|w| w.slot.clone())
     } else {
-        let slot = SessionSlot::lead(&view.org, &view.name);
+        let slot = SessionSlot::orchestrator(&view.org, &view.name);
         workspace.session_is_pooled(&slot).then_some(slot)
     };
     // Only treat the owner as a live dispatch target once it has stamped
@@ -732,13 +732,13 @@ fn cron_slot_exists(
     // connect. Its directory is being created along with it, so it is not
     // unwakeable: the fire parks and the worker's own Connected drains it.
     //
-    // `live_worker_with_label`, not a bare label match: a `Failed` entry
+    // `live_thread_with_label`, not a bare label match: a `Failed` entry
     // is kept by design and is NOT live, so counting one would answer
     // "wakeable" for a worker the wave will never start - parking the fire
     // in the bucket this path exists to keep empty, with nothing left to
     // drain it.
-    if crate::mcp::workers::types::live_worker_with_label(
-        &workspace.list_live_workers(&view.key),
+    if crate::mcp::threads::types::live_thread_with_label(
+        &workspace.list_live_threads(&view.key),
         label,
     )
     .is_some()
@@ -752,12 +752,12 @@ fn cron_slot_exists(
             // ROW records: a worker pointed at another directory starts
             // there, so its worktree (and its absence) is read there.
             let root = row.cwd.as_deref().map_or(view.path.as_path(), std::path::Path::new);
-            let directory = crate::mcp::workers::types::worker_tag_dir(
+            let directory = crate::mcp::threads::types::thread_tag_dir(
                 root,
                 &row.label,
                 matches!(row.is_git_repo, Some(true)),
             );
-            let can_start = crate::mcp::workers::types::worker_row_can_start(
+            let can_start = crate::mcp::threads::types::worker_row_can_start(
                 root,
                 &row.label,
                 row.is_git_repo,
@@ -832,7 +832,7 @@ pub(crate) fn deliver_gotify_message(
 
     let running_lead =
         workspace.list_projects().into_iter().find(|v| v.name == project).and_then(|v| {
-            let slot = SessionSlot::lead(&v.org, &v.name);
+            let slot = SessionSlot::orchestrator(&v.org, &v.name);
             workspace.session_is_pooled(&slot).then_some(slot)
         });
 
@@ -867,7 +867,7 @@ pub(crate) fn deliver_gotify_message(
         return;
     };
 
-    workspace.park_gotify(&crate::SessionSlot::lead(&view.org, &view.name), notification);
+    workspace.park_gotify(&crate::SessionSlot::orchestrator(&view.org, &view.name), notification);
 
     if let Err(err) = workspace.dispatch(Command::SpawnProject {
         project_name: project.to_owned(),
@@ -1127,7 +1127,7 @@ pub(crate) fn deliver_slack_block(
 
     let running_lead =
         workspace.list_projects().into_iter().find(|v| v.name == project).and_then(|v| {
-            let slot = SessionSlot::lead(&v.org, &v.name);
+            let slot = SessionSlot::orchestrator(&v.org, &v.name);
             workspace.session_is_pooled(&slot).then_some(slot)
         });
 
@@ -1173,7 +1173,7 @@ pub(crate) fn deliver_slack_block(
     };
 
     workspace.slack.slack_delivery_commit(project, team_role, &pending);
-    workspace.park_slack(&crate::SessionSlot::lead(&view.org, &view.name), pending);
+    workspace.park_slack(&crate::SessionSlot::orchestrator(&view.org, &view.name), pending);
 
     if let Err(err) = workspace.dispatch(Command::SpawnProject {
         project_name: project.to_owned(),
@@ -1200,8 +1200,8 @@ pub(crate) fn deliver_slack_block(
 /// contents land as fresh turns whenever the worker is next opened.
 fn team_worker_key(workspace: &Arc<Workspace>, project: &str, label: &str) -> Option<SessionSlot> {
     let view = workspace.list_projects().into_iter().find(|v| v.name == project)?;
-    crate::mcp::workers::types::live_worker_with_label(
-        &workspace.list_live_workers(&view.key),
+    crate::mcp::threads::types::live_thread_with_label(
+        &workspace.list_live_threads(&view.key),
         label,
     )
     .map(|w| w.slot.clone())
@@ -1261,8 +1261,8 @@ pub(crate) fn push_slack_message_into_chat(
 pub(crate) fn worker_limit_reached_message(project: &str, live: usize, cap: usize) -> String {
     let workers = if live == 1 { "worker" } else { "workers" };
     format!(
-        "worker limit reached: project '{project}' has {live} {workers} live and its cap is {cap} (the project's max_workers in forge.toml, default {}); despawn one first, or raise/remove max_workers",
-        crate::config::DEFAULT_MAX_WORKERS_PER_PROJECT
+        "worker limit reached: project '{project}' has {live} {workers} live and its cap is {cap} (the project's max_threads in forge.toml, default {}); despawn one first, or raise/remove max_threads",
+        crate::config::DEFAULT_MAX_THREADS_PER_PROJECT
     )
 }
 
@@ -1294,7 +1294,7 @@ pub(crate) fn known_project_refusal(known: &str, own: &str) -> String {
 /// The per-worker half of a spawn request, bundled so a caller cannot
 /// transpose `kick` with `resume_kick` - both are `Option<String>` and
 /// the mistake is silent.
-pub(crate) struct WorkerSpawnArgs {
+pub(crate) struct ThreadSpawnArgs {
     pub label: String,
     pub charter: String,
     pub kick: Option<String>,
@@ -1373,7 +1373,7 @@ fn granted_families(stored: Option<&[String]>) -> Option<Vec<String>> {
     Some(resolved.into_iter().map(|family| family.as_str().to_owned()).collect())
 }
 
-/// Handle a `Command::SpawnWorker`: insert a `Spawning` worker entry
+/// Handle a `Command::SpawnThread`: insert a `Spawning` worker entry
 /// in `live_workers[project_key]`, dispatch a spawn for the id the
 /// worker will run under (or the id being resumed) with the charter
 /// threaded onto `SessionLaunchSettings`, then reply on `return_to`
@@ -1385,16 +1385,16 @@ fn granted_families(stored: Option<&[String]>) -> Option<Vec<String>> {
 /// The reply's session id is informational: the LLM's `agents__spawn`
 /// caller addresses the worker by label, not by id, and logs the id to
 /// have a stable handle on the row.
-pub(crate) fn handle_spawn_worker(
+pub(crate) fn handle_spawn_thread(
     workspace: &Arc<Workspace>,
     project_key: ProjectKey,
-    args: WorkerSpawnArgs,
+    args: ThreadSpawnArgs,
     spawned_by: SessionSlot,
     resume_existing: Option<&str>,
     from_boot_respawn: bool,
-    return_to: tokio::sync::oneshot::Sender<Result<WorkerSpawnReply, String>>,
+    return_to: tokio::sync::oneshot::Sender<Result<ThreadSpawnReply, String>>,
 ) {
-    let WorkerSpawnArgs {
+    let ThreadSpawnArgs {
         label,
         charter,
         kick,
@@ -1412,7 +1412,7 @@ pub(crate) fn handle_spawn_worker(
     // lead's slot while a slash desynchronises forge's worktree path and
     // branch from claude's rewritten pair (#1682, #1603). Nothing is minted
     // or probed before this refusal.
-    if let Err(refusal) = crate::mcp::workers::facade::validate_worker_label(label) {
+    if let Err(refusal) = crate::mcp::threads::facade::validate_thread_label(label) {
         let _ = return_to.send(Err(refusal.message()));
         return;
     }
@@ -1424,7 +1424,7 @@ pub(crate) fn handle_spawn_worker(
     // first spawn probes the project path - a blocking FS call,
     // deliberately BEFORE the live_workers critical section below so it
     // never widens the dedup window. Either way the result feeds both the
-    // WorkerEntry flag and the `--worktree` extra-arg threading below.
+    // ThreadEntry flag and the `--worktree` extra-arg threading below.
     let projects = workspace.list_projects();
     let Some(view) = projects.iter().find(|v| v.key == project_key) else {
         let _ = return_to.send(Err(format!("project not found: {}", project_key.as_str())));
@@ -1483,7 +1483,7 @@ pub(crate) fn handle_spawn_worker(
     // The tree this worker runs in: the CLI's location under the base
     // checkout.
     let worktree_path =
-        is_git.then(|| crate::mcp::workers::types::worker_tag_dir(&root, label, true));
+        is_git.then(|| crate::mcp::threads::types::thread_tag_dir(&root, label, true));
 
     // Hold the composed path for the whole spawn, so the claim taken and
     // the registry insert cannot be separated by another project's spawn
@@ -1549,16 +1549,16 @@ pub(crate) fn handle_spawn_worker(
     // and records the id here; a resume adopts the one being resumed, so
     // the row names the occupant the child will actually run as.
     let is_resume = resume_existing.is_some();
-    let slot = SessionSlot::worker(&view.org, &view.name, label);
+    let slot = SessionSlot::thread(&view.org, &view.name, label);
     let session_id = match resume_existing {
         Some(resuming) => forge_primitives::SessionId::new(resuming),
         None => forge_primitives::SessionId::new(uuid::Uuid::new_v4().to_string()),
     };
-    let tag = forge_primitives::worker_tag(label);
+    let tag = forge_primitives::thread_tag(label);
 
-    // Insert WorkerEntry as Spawning BEFORE the agent spawn so the
-    // Connected handler can find the entry via worker_lookup_for_session
-    // when it fires (worker_lookup_for_session reads live_workers).
+    // Insert ThreadEntry as Spawning BEFORE the agent spawn so the
+    // Connected handler can find the entry via thread_lookup_for_session
+    // when it fires (thread_lookup_for_session reads live_workers).
     //
     // On the resume path `needs_tag` is false - the tag is already on
     // disk in the JSONL (the lead Connected hook only resumes sessions
@@ -1570,12 +1570,12 @@ pub(crate) fn handle_spawn_worker(
     // the guard admits the spawn, so the pool, the registry and the
     // child's `--session-id` agree from the first instant and `Connected`
     // has nothing to move.
-    let entry = crate::mcp::workers::types::WorkerEntry {
+    let entry = crate::mcp::threads::types::ThreadEntry {
         label: label.to_owned(),
         charter: charter.clone(),
         slot: slot.clone(),
         session_id: Some(session_id.clone()),
-        status: forge_primitives::WorkerLiveness::Spawning,
+        status: forge_primitives::ThreadLiveness::Spawning,
         spawned_at: std::time::SystemTime::now(),
         spawned_by,
         needs_tag: !is_resume,
@@ -1589,39 +1589,39 @@ pub(crate) fn handle_spawn_worker(
     // re-spawn or an MCP `agents__spawn` - can double-insert and fork
     // two subprocesses onto one worktree, or overshoot the cap on
     // genuinely-concurrent dispatches. The cap is per project: the
-    // project's `max_workers` override, else the
+    // project's `max_threads` override, else the
     // default. Boot re-spawns pass no cap: they restore persisted
     // workers the user already had, and their spawn reply is dropped,
     // so a refusal there could never reach a caller.
     let cap = (!from_boot_respawn).then(|| {
         workspace
             .project_for_key(&project_key)
-            .and_then(|project| project.max_workers)
-            .unwrap_or(crate::config::DEFAULT_MAX_WORKERS_PER_PROJECT)
+            .and_then(|project| project.max_threads)
+            .unwrap_or(crate::config::DEFAULT_MAX_THREADS_PER_PROJECT)
     });
     if let Err(refusal) =
-        workspace.insert_live_worker_if_label_absent(&project_key, entry.clone(), cap)
+        workspace.insert_live_thread_if_label_absent(&project_key, entry.clone(), cap)
     {
         match refusal {
-            LiveWorkerRefusal::LabelLive(existing) => {
+            LiveThreadRefusal::LabelLive(existing) => {
                 let existing_session = existing.display();
                 tracing::debug!(
                     target: "forge_workspace::spawn",
                     project = %project_key.as_str(),
                     label = %label,
                     %existing_session,
-                    "spawn_worker: label already live; skipping duplicate spawn",
+                    "spawn_thread: label already live; skipping duplicate spawn",
                 );
                 let _ = return_to.send(Err(format!(
                     "a worker labeled '{label}' is already live (session {existing_session}); message it with agents__send_message or close it first (one live worker per label)"
                 )));
             }
-            LiveWorkerRefusal::CleanupPending => {
+            LiveThreadRefusal::CleanupPending => {
                 tracing::info!(
                     target: "forge_workspace::spawn",
                     project = %project_key.as_str(),
                     label = %label,
-                    "spawn_worker: refused, the label's previous despawn is still cleaning up",
+                    "spawn_thread: refused, the label's previous despawn is still cleaning up",
                 );
                 // No "worktree" in this sentence, and no interpolated
                 // label either (a label may carry the word): the facade's
@@ -1632,14 +1632,14 @@ pub(crate) fn handle_spawn_worker(
                         .to_owned(),
                 ));
             }
-            LiveWorkerRefusal::AtCap { live, cap } => {
+            LiveThreadRefusal::AtCap { live, cap } => {
                 tracing::info!(
                     target: "forge_workspace::spawn",
                     project = %project_key.as_str(),
                     label = %label,
                     live,
                     cap,
-                    "spawn_worker: refused, at the concurrent worker cap",
+                    "spawn_thread: refused, at the concurrent worker cap",
                 );
                 let _ = return_to.send(Err(worker_limit_reached_message(
                     project_key.as_str(),
@@ -1663,7 +1663,7 @@ pub(crate) fn handle_spawn_worker(
         && let Some(obstacle) = forge_agent::env::worktree::worktree_creation_obstacle(
             &root,
             label,
-            &crate::mcp::workers::types::worker_tag_dir(&root, label, true),
+            &crate::mcp::threads::types::thread_tag_dir(&root, label, true),
         )
     {
         tracing::warn!(
@@ -1757,7 +1757,7 @@ pub(crate) fn handle_spawn_worker(
         kick_field,
         resume_kick,
         interactive,
-        crate::mcp::workers::types::WorkerTree {
+        crate::mcp::threads::types::ThreadTree {
             is_git_repo: is_git,
             // What the spawn resolved, written verbatim: a stated tree is
             // the row's durable handle to where the JSONL lives, and a
@@ -1783,10 +1783,10 @@ pub(crate) fn handle_spawn_worker(
     };
     try_emit(
         workspace,
-        "spawn_worker::WorkerStatusChanged::Added",
-        SessionUpdate::WorkerStatusChanged {
+        "spawn_thread::ThreadStatusChanged::Added",
+        SessionUpdate::ThreadStatusChanged {
             project_key: project_key.clone(),
-            action: WorkerStatusAction::Added,
+            action: ThreadStatusAction::Added,
             status: entry.to_status(),
             worktree: WorktreeDisposition::untouched(entry.is_git_repo_at_spawn),
         },
@@ -1854,7 +1854,7 @@ pub(crate) fn handle_spawn_worker(
         target,
         settings,
         None,
-        &crate::protocol::SpawnRole::Worker {
+        &crate::protocol::SpawnRole::Thread {
             label: label.to_owned(),
             // The same predicate the synchronous rollback below deletes
             // under: a resume and a boot re-spawn adopt a row that was
@@ -1892,7 +1892,7 @@ pub(crate) fn handle_spawn_worker(
             // LLM addresses subsequent calls by label; the session_id
             // field is informational, and it is no longer a placeholder
             // the rekey machinery has to correct.
-            let _ = return_to.send(Ok(WorkerSpawnReply {
+            let _ = return_to.send(Ok(ThreadSpawnReply {
                 session_id: session_id.as_str().to_owned(),
                 tag,
                 mcp_families: granted_families(families.as_deref()),
@@ -1924,7 +1924,7 @@ pub(crate) fn handle_spawn_worker(
                 project = %project_key.as_str(),
                 label = %label,
                 error = %err,
-                "spawn_worker: get_agent_handle failed"
+                "spawn_thread: get_agent_handle failed"
             );
             // **The reason a view reads.** The lead's arm records the same
             // failure for its slot, and without this one the rollback's
@@ -1951,10 +1951,10 @@ pub(crate) fn handle_spawn_worker(
                 rolled.diagnostic = Some(message.clone());
                 try_emit(
                     workspace,
-                    "spawn_worker::WorkerStatusChanged::Removed",
-                    SessionUpdate::WorkerStatusChanged {
+                    "spawn_thread::ThreadStatusChanged::Removed",
+                    SessionUpdate::ThreadStatusChanged {
                         project_key,
-                        action: WorkerStatusAction::Removed,
+                        action: ThreadStatusAction::Removed,
                         status: rolled.to_status(),
                         // The rollback beat the subprocess, so
                         // `--worktree <label>` never reached one and
@@ -1970,12 +1970,12 @@ pub(crate) fn handle_spawn_worker(
     }
 }
 
-/// Shared worker teardown used by both `handle_close_worker` (a view's
-/// X-button) and `handle_despawn_worker` (the `agents__despawn` MCP
+/// Shared worker teardown used by both `handle_close_thread` (a view's
+/// X-button) and `handle_despawn_thread` (the `agents__despawn` MCP
 /// tool): remove the latest-spawned worker matching `label` from
 /// `live_workers[project_key]` and release its session (terminates the
 /// claude subprocess on drop). Returns
-/// the removed `WorkerEntry`, or `None` when no live worker matched.
+/// the removed `ThreadEntry`, or `None` when no live worker matched.
 /// JSONL on disk is NOT deleted - teardown only removes the in-memory
 /// live state.
 ///
@@ -1986,7 +1986,7 @@ fn teardown_worker(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     label: &str,
-) -> Option<crate::mcp::workers::types::WorkerEntry> {
+) -> Option<crate::mcp::threads::types::ThreadEntry> {
     let entry = workspace.remove_latest_worker(project_key, label)?;
     // Both entry points into this routine (the Projects-pane close and
     // the `agents__despawn` MCP tool) delete the persisted worker row so
@@ -2022,22 +2022,22 @@ fn teardown_worker(
 fn emit_worker_removed(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
-    entry: &crate::mcp::workers::types::WorkerEntry,
+    entry: &crate::mcp::threads::types::ThreadEntry,
     worktree: WorktreeDisposition,
 ) {
-    let _ = workspace.update_tx().send(SessionUpdate::WorkerStatusChanged {
+    let _ = workspace.update_tx().send(SessionUpdate::ThreadStatusChanged {
         project_key: project_key.clone(),
-        action: WorkerStatusAction::Removed,
+        action: ThreadStatusAction::Removed,
         status: entry.to_status(),
         worktree,
     });
 }
 
-/// Handle a `Command::CloseWorker` (a view's per-row X-button): tear
+/// Handle a `Command::CloseThread` (a view's per-row X-button): tear
 /// the worker down via [`teardown_worker`]. Does NOT touch the git
 /// worktree - that's the `agents__despawn` path's job; the X-button's
 /// behavior is intentionally unchanged.
-pub(crate) fn handle_close_worker(
+pub(crate) fn handle_close_thread(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     label: &str,
@@ -2049,7 +2049,7 @@ pub(crate) fn handle_close_worker(
     // single-threaded command loop means nothing moves between it and the
     // teardown below.
     let live = workspace
-        .list_live_workers(project_key)
+        .list_live_threads(project_key)
         .into_iter()
         .rev()
         .find(|worker| worker.label == label);
@@ -2059,7 +2059,7 @@ pub(crate) fn handle_close_worker(
     // again - [`teardown_worker`] would delete it.
     if live
         .as_ref()
-        .is_some_and(|entry| matches!(entry.status, forge_primitives::WorkerLiveness::Failed))
+        .is_some_and(|entry| matches!(entry.status, forge_primitives::ThreadLiveness::Failed))
     {
         dismiss_failed_worker(workspace, project_key, label, live.as_ref());
         return;
@@ -2078,7 +2078,7 @@ pub(crate) fn handle_close_worker(
             target: "forge_workspace::spawn",
             project = %project_key.as_str(),
             label = %label,
-            "handle_close_worker: no matching live worker"
+            "handle_close_thread: no matching live worker"
         );
         return;
     };
@@ -2099,7 +2099,7 @@ fn dismiss_failed_worker(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     label: &str,
-    entry: Option<&crate::mcp::workers::types::WorkerEntry>,
+    entry: Option<&crate::mcp::threads::types::ThreadEntry>,
 ) -> bool {
     let slot = if let Some(entry) = entry {
         entry.slot.clone()
@@ -2111,7 +2111,7 @@ fn dismiss_failed_worker(
         else {
             return false;
         };
-        SessionSlot::worker(&view.org, &view.name, label)
+        SessionSlot::thread(&view.org, &view.name, label)
     };
     if entry.is_none() && workspace.spawn_failure(&slot).is_none() {
         return false;
@@ -2154,8 +2154,8 @@ fn warm_browser_seat(workspace: &Arc<Workspace>, seat: &forge_primitives::Sessio
     tokio::spawn(async move { host.warm(&seat).await });
 }
 
-/// Handle a `Command::DespawnWorker` (the `agents__despawn` MCP
-/// tool): the lead's clean-close gesture. Unlike `handle_close_worker`
+/// Handle a `Command::DespawnThread` (the `agents__despawn` MCP
+/// tool): the lead's clean-close gesture. Unlike `handle_close_thread`
 /// it also cleans up the worker's git worktree.
 ///
 /// Order matters: the worktree dirty-check runs BEFORE any teardown,
@@ -2174,14 +2174,14 @@ fn warm_browser_seat(workspace: &Arc<Workspace>, seat: &forge_primitives::Sessio
 /// warning in the
 /// [`DespawnResult`](crate::protocol::DespawnResult) but never rolls back
 /// the kill - teardown and worktree cleanup are independent.
-pub(crate) fn handle_despawn_worker(
+pub(crate) fn handle_despawn_thread(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     label: &str,
     force: bool,
     respond: tokio::sync::oneshot::Sender<crate::protocol::DespawnResult>,
 ) {
-    handle_despawn_worker_within(workspace, project_key, label, force, TEARDOWN_WAIT, respond);
+    handle_despawn_thread_within(workspace, project_key, label, force, TEARDOWN_WAIT, respond);
 }
 
 /// How long the despawn holds its worktree removal for the session task's
@@ -2192,9 +2192,9 @@ pub(crate) fn handle_despawn_worker(
 pub(crate) const TEARDOWN_WAIT: std::time::Duration =
     forge_sdk::CLOSE_WAIT_TIMEOUT.saturating_add(std::time::Duration::from_secs(5));
 
-/// [`handle_despawn_worker`] with the teardown wait injected, so a case
+/// [`handle_despawn_thread`] with the teardown wait injected, so a case
 /// can drive the expiry without sitting out the production budget.
-pub(crate) fn handle_despawn_worker_within(
+pub(crate) fn handle_despawn_thread_within(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     label: &str,
@@ -2208,7 +2208,7 @@ pub(crate) fn handle_despawn_worker_within(
     // stored id an ordinary boot resumes the lead from, and the spawn path
     // reserves the label so no worker can hold it. Clearing that row and
     // reporting a despawn would orphan the lead's conversation.
-    if label == crate::store::sessions::LEAD_LABEL {
+    if label == crate::store::sessions::ORCHESTRATOR_LABEL {
         let _ = respond.send(DespawnResult::NotFound);
         return;
     }
@@ -2216,13 +2216,13 @@ pub(crate) fn handle_despawn_worker_within(
     // Peek the latest-spawned matching worker WITHOUT removing it, so a
     // blocked despawn leaves it live.
     let live =
-        workspace.list_live_workers(project_key).into_iter().rev().find(|w| w.label == label);
+        workspace.list_live_threads(project_key).into_iter().rev().find(|w| w.label == label);
 
     // The gitness this despawn acts on, and whether there is a worker here
     // at all. A live entry stamped its gitness at spawn; with no entry the
     // durable row answers both, and the two questions are separate: a row
     // whose `is_git_repo` is absent has a worker but no known worktree,
-    // which is how `worker_tag_dir` and the boot wave read the same field.
+    // which is how `thread_tag_dir` and the boot wave read the same field.
     // Asking one question for both is what makes a row the migration wrote
     // - it records no gitness before the first spawn - look like no row,
     // and that row is exactly the one #1142 exists to reach.
@@ -2267,7 +2267,7 @@ pub(crate) fn handle_despawn_worker_within(
     let worktree_path = if is_git_repo {
         spawn_root
             .as_ref()
-            .map(|root| crate::mcp::workers::types::worker_tag_dir(root, label, true))
+            .map(|root| crate::mcp::threads::types::thread_tag_dir(root, label, true))
     } else {
         None
     };
@@ -2391,7 +2391,7 @@ pub(crate) fn handle_despawn_worker_within(
     if is_git_repo && let Some(entry) = live.as_ref() {
         teardown_done = workspace.session_teardown(&entry.slot);
         if teardown_done.is_none()
-            && matches!(entry.status, forge_primitives::WorkerLiveness::Spawning)
+            && matches!(entry.status, forge_primitives::ThreadLiveness::Spawning)
         {
             let _ = respond.send(DespawnResult::Blocked {
                 reason: format!(
@@ -2464,7 +2464,7 @@ pub(crate) fn handle_despawn_worker_within(
         workspace.delete_crons_for_worker(project_key, label);
         if let Some(view) = project_view.as_ref() {
             workspace.expire_parked_for_slot(
-                &SessionSlot::worker(&view.org, &view.name, label),
+                &SessionSlot::thread(&view.org, &view.name, label),
                 crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
             );
         }
@@ -2597,7 +2597,7 @@ fn worktree_dirty_verdict(path: &std::path::Path) -> Option<String> {
 
 /// The despawn's filesystem half, handed to the blocking pool.
 ///
-/// Split out of [`handle_despawn_worker`] so the peek, the dirty verdict's
+/// Split out of [`handle_despawn_thread`] so the peek, the dirty verdict's
 /// ordering and the teardown stay on the calling task, while the probe and the
 /// cleanup's own `git` calls - the `git worktree remove` above all - run off
 /// the runtime.
@@ -2619,7 +2619,7 @@ struct DespawnCleanup {
     /// own.
     worktree_root: Option<std::path::PathBuf>,
     project_view: Option<crate::views::ProjectView>,
-    live: Option<crate::mcp::workers::types::WorkerEntry>,
+    live: Option<crate::mcp::threads::types::ThreadEntry>,
     is_git_repo: bool,
     respond: tokio::sync::oneshot::Sender<crate::protocol::DespawnResult>,
 }
@@ -2966,7 +2966,7 @@ fn reap_worker_branch(repo: &std::path::Path, label: &str) -> Option<String> {
     warning
 }
 
-/// Handle a `Command::DeliverWorkerPrompt`: route a wrapped peer-style
+/// Handle a `Command::DeliverThreadPrompt`: route a wrapped peer-style
 /// envelope to the worker matching `target_label` in the caller's
 /// project. Latest-spawned-wins on duplicate labels. The typed
 /// PeerEnvelopeAppended update follows the same pattern as
@@ -3002,7 +3002,7 @@ fn buffer_prompt_until_connected(
     None
 }
 
-pub(crate) fn handle_deliver_worker_prompt(
+pub(crate) fn handle_deliver_thread_prompt(
     workspace: &Arc<Workspace>,
     caller: &SessionSlot,
     project_key: &ProjectKey,
@@ -3015,7 +3015,7 @@ pub(crate) fn handle_deliver_worker_prompt(
     // the spawn gate applies: a crashed worker keeps its row for the label
     // to be respawnable, and a prompt addressed there would go nowhere.
     let Some(entry) = workspace
-        .list_live_workers(project_key)
+        .list_live_threads(project_key)
         .into_iter()
         .rev()
         .find(|w| w.label == target_label && w.is_live())
@@ -3024,7 +3024,7 @@ pub(crate) fn handle_deliver_worker_prompt(
             target: "forge_workspace::spawn",
             project = %project_key.as_str(),
             label = %target_label,
-            "deliver_worker_prompt: no matching live worker (target gone since dispatch)"
+            "deliver_thread_prompt: no matching live worker (target gone since dispatch)"
         );
         answer_delivery(
             respond,
@@ -3077,7 +3077,7 @@ pub(crate) fn handle_deliver_worker_prompt(
                 .map(|view| view.path)
         });
         if let Some(root) = root {
-            workspace.retry_worker_tag_opportunistic(
+            workspace.retry_thread_tag_opportunistic(
                 project_key,
                 &target_key,
                 session_id.as_str(),
@@ -3090,7 +3090,7 @@ pub(crate) fn handle_deliver_worker_prompt(
                 target: "forge_workspace::spawn",
                 project = %project_key.as_str(),
                 label = %target_label,
-                "deliver_worker_prompt: project view missing; skipping tag retry"
+                "deliver_thread_prompt: project view missing; skipping tag retry"
             );
         }
     }
@@ -3113,7 +3113,7 @@ pub(crate) fn handle_deliver_worker_prompt(
             project = %project_key.as_str(),
             label = %target_label,
             error = ?err,
-            "DeliverWorkerPrompt dispatch to worker failed"
+            "DeliverThreadPrompt dispatch to worker failed"
         );
         send_dispatch_turn_error(workspace, target_key, &err);
         answer_delivery(respond, Err(format!("the worker's session did not take it ({err:?})")));
@@ -3136,11 +3136,11 @@ fn answer_delivery(
     }
 }
 
-/// Handle a `Command::DeliverWorkerPromptToLead`: route a wrapped
+/// Handle a `Command::DeliverThreadPromptToOrchestrator`: route a wrapped
 /// peer-style prompt from a worker back to its lead, addressed by
 /// the lead's `SessionSlot` (resolved at Tool dispatch from the
 /// worker's `spawned_by_session_id`). Same wire shape as
-/// `DeliverWorkerPrompt` - PeerEnvelopeAppended update + Command::PromptUnder
+/// `DeliverThreadPrompt` - PeerEnvelopeAppended update + Command::PromptUnder
 /// dispatch - so a view renders the lead's message identically to
 /// a sibling-worker delivery.
 ///
@@ -3149,7 +3149,7 @@ fn answer_delivery(
 /// `spawned_by_session_id`). The lead can't be auto-respawned from
 /// this path: that's a project-level decision the worker isn't
 /// authorized to make.
-pub(crate) fn handle_deliver_worker_prompt_to_lead(
+pub(crate) fn handle_deliver_thread_prompt_to_orchestrator(
     workspace: &Arc<Workspace>,
     caller: &SessionSlot,
     target_lead_key: &SessionSlot,
@@ -3158,13 +3158,13 @@ pub(crate) fn handle_deliver_worker_prompt_to_lead(
 ) {
     // Defensive: confirm the lead session is still in the pool. If it
     // closed since the worker captured its `spawned_by_session_id`,
-    // drop the prompt with a warn - same shape as `DeliverWorkerPrompt`
+    // drop the prompt with a warn - same shape as `DeliverThreadPrompt`
     // does for a worker that vanished between dispatch and handler.
     if !workspace.pool.lock().contains_key(target_lead_key) {
         tracing::warn!(
             target: "forge_workspace::spawn",
             slot = %target_lead_key.display(),
-            "deliver_worker_prompt_to_lead: lead session not in pool (closed since dispatch)"
+            "deliver_thread_prompt_to_orchestrator: lead session not in pool (closed since dispatch)"
         );
         answer_delivery(respond, Err("the lead's session is no longer running".to_owned()));
         return;
@@ -3193,7 +3193,7 @@ pub(crate) fn handle_deliver_worker_prompt_to_lead(
             target: "forge_workspace::spawn",
             slot = %target_lead_key.display(),
             error = ?err,
-            "DeliverWorkerPromptToLead dispatch to lead failed"
+            "DeliverThreadPromptToOrchestrator dispatch to lead failed"
         );
         send_dispatch_turn_error(workspace, target_lead_key.clone(), &err);
         answer_delivery(respond, Err(format!("the lead's session did not take it ({err:?})")));
@@ -3371,7 +3371,7 @@ provider = "anthropic"
             SessionUpdate::Spawning { key, project_name, .. } => {
                 assert_eq!(
                     key,
-                    SessionSlot::lead("Default", "forge"),
+                    SessionSlot::orchestrator("Default", "forge"),
                     "the announced key is the project's lead slot",
                 );
                 assert_eq!(project_name, "forge");
@@ -3411,7 +3411,7 @@ provider = "anthropic"
             SessionUpdate::ConnectionFailed { key, .. } => key,
             other => panic!("expected ConnectionFailed; got {other:?}"),
         };
-        assert_eq!(key, SessionSlot::lead("Default", "forge"));
+        assert_eq!(key, SessionSlot::orchestrator("Default", "forge"));
         let record = workspace
             .spawn_failure(&key)
             .expect("the announced failure is recorded against the key the envelope carried");
@@ -3439,10 +3439,10 @@ provider = "anthropic"
         let mut rx = workspace.subscribe_answerer();
         let (tx, reply) = tokio::sync::oneshot::channel();
 
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project,
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "builder".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -3452,7 +3452,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -3463,7 +3463,7 @@ provider = "anthropic"
             reason.contains("agent spawn failed") && reason.contains("boot gate is shut"),
             "the caller is told the cause, not just that it failed: {reason}",
         );
-        let slot = SessionSlot::worker("Default", "forge", "builder");
+        let slot = SessionSlot::thread("Default", "forge", "builder");
         let record = workspace.spawn_failure(&slot).expect("the failure is recorded on the slot");
         assert!(
             record.contains("boot gate is shut"),
@@ -3472,8 +3472,8 @@ provider = "anthropic"
 
         let mut removed_diagnostic = None;
         while let Ok(frame) = rx.try_recv() {
-            if let SessionUpdate::WorkerStatusChanged {
-                action: WorkerStatusAction::Removed,
+            if let SessionUpdate::ThreadStatusChanged {
+                action: ThreadStatusAction::Removed,
                 status,
                 ..
             } = &*frame.update
@@ -3505,12 +3505,12 @@ provider = "anthropic"
             .expect("seeded project")
             .key;
 
-        for (label, expected) in [("lead", "reserved"), ("a/b", "slash")] {
+        for (label, expected) in [("orchestrator", "reserved"), ("a/b", "slash")] {
             let (tx, reply) = tokio::sync::oneshot::channel();
-            handle_spawn_worker(
+            handle_spawn_thread(
                 &workspace,
                 project.clone(),
-                WorkerSpawnArgs {
+                ThreadSpawnArgs {
                     label: label.to_owned(),
                     charter: "charter".to_owned(),
                     kick: None,
@@ -3520,7 +3520,7 @@ provider = "anthropic"
                     cwd: None,
                     engine: None,
                 },
-                SessionSlot::from_str_for_test("lead"),
+                SessionSlot::from_str_for_test("orchestrator"),
                 None,
                 false,
                 tx,
@@ -3532,7 +3532,7 @@ provider = "anthropic"
             );
         }
         assert!(
-            workspace.list_live_workers(&project).is_empty(),
+            workspace.list_live_threads(&project).is_empty(),
             "a refused label mints no worker entry",
         );
     }
@@ -3548,7 +3548,7 @@ provider = "anthropic"
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
         workspace.seed_test_ready_account("Stargate");
         let view = workspace.list_projects().into_iter().next().expect("fixture project");
-        let key = SessionSlot::lead(&view.org, &view.name);
+        let key = SessionSlot::orchestrator(&view.org, &view.name);
         // The poison is the shape a dropped task leaves: an ANSWERED
         // teardown signal (a presence check passes it) and a command sender
         // whose task has gone.
@@ -3577,7 +3577,7 @@ provider = "anthropic"
                 crate::target::SessionTarget::Named(view.name.clone()),
                 SessionLaunchSettings::default(),
                 Some(key.clone()),
-                &crate::protocol::SpawnRole::Lead,
+                &crate::protocol::SpawnRole::Orchestrator,
                 true,
             )
             .expect("the spawn rebuilds rather than handing back a dead handle");
@@ -3652,7 +3652,7 @@ provider = "anthropic"
         let caller = SessionSlot::from_str_for_test("caller-wake");
         let wrapped = fixture_wrapped();
         let message_id = wrapped.id.clone();
-        let lead = SessionSlot::lead("Default", "forge");
+        let lead = SessionSlot::orchestrator("Default", "forge");
 
         let outcome = handle_deliver_peer_prompt(&workspace, &caller, "forge".to_owned(), wrapped);
 
@@ -3675,7 +3675,7 @@ provider = "anthropic"
     async fn a_delivery_a_running_lead_takes_is_ok() {
         let (workspace, _updates) = Workspace::testing_stub();
         workspace.seed_test_project("forge", "/tmp/forge");
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         // The two facts the running branch resolves on: a pooled handle and
         // a live command sender behind it.
         let (handle, _commands) = Workspace::testing_stub_handle();
@@ -3758,7 +3758,7 @@ provider = "anthropic"
         // parking cannot pass by parking twice.
         let parked = workspace.parked_by_slot.lock();
         let bucket = parked
-            .get(&crate::SessionSlot::lead("Default", "gateway-backend"))
+            .get(&crate::SessionSlot::orchestrator("Default", "gateway-backend"))
             .expect("the project's lead bucket");
         assert_eq!(bucket.peer.len(), 1, "the project's lead bucket holds the wrapped prompt");
         assert_eq!(
@@ -3773,13 +3773,13 @@ provider = "anthropic"
         );
     }
 
-    fn fake_worker_entry(label: &str, key: &str) -> crate::mcp::workers::types::WorkerEntry {
-        crate::mcp::workers::types::WorkerEntry {
+    fn fake_worker_entry(label: &str, key: &str) -> crate::mcp::threads::types::ThreadEntry {
+        crate::mcp::threads::types::ThreadEntry {
             label: label.into(),
             charter: "c".into(),
             slot: SessionSlot::from_str_for_test(key),
             session_id: None,
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             spawned_by: SessionSlot::from_str_for_test("lead-uuid"),
             needs_tag: false,
@@ -3830,10 +3830,10 @@ provider = "anthropic"
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
         // Delivery routes by the live entry's slot, so the fixture carries
         // the one production derives for this worker.
-        let worker_key = crate::SessionSlot::worker("TestOrg", "forge", "tester");
+        let worker_key = crate::SessionSlot::thread("TestOrg", "forge", "tester");
         let mut entry = fake_worker_entry("tester", "worker-uuid");
         entry.slot = worker_key.clone();
-        ws.insert_live_worker(&key, entry);
+        ws.insert_live_thread(&key, entry);
 
         deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
 
@@ -3843,7 +3843,7 @@ provider = "anthropic"
         assert_eq!(
             ws.parked_by_slot
                 .lock()
-                .get(&crate::SessionSlot::lead("TestOrg", "forge"))
+                .get(&crate::SessionSlot::orchestrator("TestOrg", "forge"))
                 .map_or(0, |parked| parked.slack.len()),
             0,
             "a worker-owned subscription never falls through to the lead",
@@ -3866,12 +3866,12 @@ provider = "anthropic"
             ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
         // Delivery resolves the target through the live entry's slot, so the
         // fixture carries the one production derives for this worker.
-        let worker_key = crate::SessionSlot::worker("TestOrg", "forge", "tester");
+        let worker_key = crate::SessionSlot::thread("TestOrg", "forge", "tester");
         let mut failed = fake_worker_entry("tester", "worker-uuid");
         failed.slot = worker_key.clone();
-        failed.status = forge_primitives::WorkerLiveness::Failed;
+        failed.status = forge_primitives::ThreadLiveness::Failed;
         failed.diagnostic = Some("connection closed".to_owned());
-        ws.insert_live_worker(&project_key, failed);
+        ws.insert_live_thread(&project_key, failed);
         ws.enable_test_dispatch_intercept();
 
         deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
@@ -3894,7 +3894,7 @@ provider = "anthropic"
         assert_eq!(
             ws.parked_by_slot
                 .lock()
-                .get(&crate::SessionSlot::lead("TestOrg", "forge"))
+                .get(&crate::SessionSlot::orchestrator("TestOrg", "forge"))
                 .map_or(0, |parked| parked.slack.len()),
             1,
             "and waits for the lead the spawn brings up",
@@ -3933,7 +3933,7 @@ provider = "anthropic"
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/slack-half-held");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        ws.insert_live_thread(&key, fake_worker_entry("tester", "worker-uuid"));
         let worker_key = SessionSlot::from_str_for_test("worker-uuid");
         ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
         ws.enable_test_dispatch_intercept();
@@ -3974,7 +3974,7 @@ provider = "anthropic"
     fn a_partially_held_block_for_a_running_lead_answers_held() {
         let (workspace, _updates) = Workspace::testing_stub();
         workspace.seed_test_project("forge", "/tmp/forge-held-lead");
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         // The pooled handle is what the running-lead branch resolves on.
         let (handle, _commands) = Workspace::testing_stub_handle();
         workspace.pool.lock().insert(
@@ -4027,7 +4027,7 @@ provider = "anthropic"
         let (ws, mut update_rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/slack-worker-echo");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        ws.insert_live_thread(&key, fake_worker_entry("tester", "worker-uuid"));
         let worker_key = SessionSlot::from_str_for_test("worker-uuid");
         ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
         ws.enable_test_dispatch_intercept();
@@ -4071,7 +4071,7 @@ provider = "anthropic"
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/slack-worker-doomed");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        ws.insert_live_thread(&key, fake_worker_entry("tester", "worker-uuid"));
         let worker_key = SessionSlot::from_str_for_test("worker-uuid");
         ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<crate::protocol::Command>();
@@ -4132,7 +4132,7 @@ provider = "anthropic"
                 .expect("the stub config's [[slack]] entries are well-formed");
         ws.seed_test_project("forge", "/tmp/slack-stale-threshold");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        ws.insert_live_thread(&key, fake_worker_entry("tester", "worker-uuid"));
         let worker_key = SessionSlot::from_str_for_test("worker-uuid");
         ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
         ws.enable_test_dispatch_intercept();
@@ -4211,10 +4211,10 @@ provider = "anthropic"
             .key;
         let (tx, rx) = tokio::sync::oneshot::channel();
 
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key,
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -4224,7 +4224,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -4260,11 +4260,11 @@ provider = "anthropic"
             .list_projects()
             .into_iter()
             .find(|v| v.name == "forge")
-            .and_then(|view| ws.list_live_workers(&view.key).into_iter().next())
+            .and_then(|view| ws.list_live_threads(&view.key).into_iter().next())
             .expect("the worker is registered");
         assert_eq!(
             entry.slot,
-            SessionSlot::worker("Default", "forge", "tester"),
+            SessionSlot::thread("Default", "forge", "tester"),
             "the registry entry is keyed by the worker's slot",
         );
         assert!(ws.pool.lock().contains_key(&entry.slot), "and so is the pool");
@@ -4324,10 +4324,10 @@ provider = "anthropic"
             .expect("seed the row the spawn will write");
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -4337,7 +4337,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             resume_existing,
             from_boot_respawn,
             tx,
@@ -4345,7 +4345,7 @@ provider = "anthropic"
 
         assert!(matches!(rx.await, Ok(Err(_))), "the spawn reports the failure to its caller");
         assert!(
-            ws.list_live_workers(&key).is_empty(),
+            ws.list_live_threads(&key).is_empty(),
             "and the placeholder entry is rolled back, not left live",
         );
         let db = ws.db.lock();
@@ -4424,17 +4424,17 @@ provider = "anthropic"
             Some("original kick"),
             None,
             false,
-            crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+            crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
             None,
             None,
         )
         .expect("seed the row the resume re-writes");
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
                 // What `dispatch_worker_respawns` hands a resuming worker.
@@ -4445,7 +4445,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             Some("tester-id"),
             true,
             tx,
@@ -4454,7 +4454,7 @@ provider = "anthropic"
         assert!(reply.is_ok(), "the resume spawn succeeds: {reply:?}");
 
         assert_eq!(
-            ws.list_live_workers(&key).into_iter().next().and_then(|entry| entry.kick).as_deref(),
+            ws.list_live_threads(&key).into_iter().next().and_then(|entry| entry.kick).as_deref(),
             Some("This session was restarted by forge; continue."),
             "the resuming connection is kicked with the resume text",
         );
@@ -4506,10 +4506,10 @@ provider = "anthropic"
         std::fs::create_dir_all(&inside).expect("create the nested dir");
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "trespasser".to_owned(),
                 charter: "c".to_owned(),
                 kick: None,
@@ -4519,7 +4519,7 @@ provider = "anthropic"
                 cwd: Some(inside.to_string_lossy().into_owned()),
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -4541,7 +4541,7 @@ provider = "anthropic"
              which this is not: {error}",
         );
         assert!(
-            workspace.list_live_workers(&project).is_empty(),
+            workspace.list_live_threads(&project).is_empty(),
             "a refused spawn leaves no live worker",
         );
         assert!(
@@ -4601,7 +4601,7 @@ provider = "anthropic"
                 None,
                 None,
                 false,
-                crate::mcp::workers::types::WorkerTree {
+                crate::mcp::threads::types::ThreadTree {
                     is_git_repo: true,
                     cwd: Some(sibling_root.to_string_lossy().into_owned()),
                 },
@@ -4612,13 +4612,13 @@ provider = "anthropic"
         workspace.remove_latest_worker(&project_key, "traveller");
         let mut entry = fake_git_worker_entry("traveller", "worker-1");
         entry.cwd = Some(sibling_root.clone());
-        workspace.insert_live_worker(&project_key, entry);
+        workspace.insert_live_thread(&project_key, entry);
 
         // Dirty in the WORKER's tree, clean in the project's: the probe
         // must block on the worker's.
         std::fs::write(worker_wt.join("dirty.txt"), "uncommitted").expect("write dirty file");
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "traveller", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "traveller", false, tx);
         let blocked = rx.await.expect("despawn result");
         let crate::protocol::DespawnResult::Blocked { reason } = blocked else {
             panic!("a dirty worktree in the worker's own tree must block the despawn: {blocked:?}");
@@ -4632,7 +4632,7 @@ provider = "anthropic"
         // tree, not one under the project.
         std::fs::remove_file(worker_wt.join("dirty.txt")).expect("clean the worktree");
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "traveller", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "traveller", false, tx);
         let result = rx.await.expect("despawn result");
         assert!(
             matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
@@ -4743,7 +4743,7 @@ provider = "anthropic"
             Some(created.to_string_lossy().as_ref()),
             "the recorded worktree must be the directory the CLI creates",
         );
-        let slot = SessionSlot::worker("Default", "forge", "labourer");
+        let slot = SessionSlot::thread("Default", "forge", "labourer");
         let mut warmed = None;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         while tokio::time::Instant::now() < deadline {
@@ -4783,7 +4783,7 @@ provider = "anthropic"
         // block for the worktree's own reason, not "could not determine".
         fs::write(created.join("dirty.txt"), "uncommitted").expect("write dirty file");
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&ws, &key, "labourer", false, tx);
+        handle_despawn_thread(&ws, &key, "labourer", false, tx);
         let blocked = rx.await.expect("despawn result");
         let crate::protocol::DespawnResult::Blocked { reason } = blocked else {
             panic!("the dirty probe must find the worktree the CLI created: {blocked:?}");
@@ -4795,7 +4795,7 @@ provider = "anthropic"
 
         fs::remove_file(created.join("dirty.txt")).expect("clean the worktree");
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&ws, &key, "labourer", false, tx);
+        handle_despawn_thread(&ws, &key, "labourer", false, tx);
         let result = rx.await.expect("despawn result");
         assert!(
             matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
@@ -4873,7 +4873,7 @@ provider = "anthropic"
         let key_of = |name: &str| {
             ws.list_projects().into_iter().find(|v| v.name == name).expect("declared project").key
         };
-        ws.insert_live_worker(&key_of("proj-a"), fake_git_worker_entry("shared", "worker-1"));
+        ws.insert_live_thread(&key_of("proj-a"), fake_git_worker_entry("shared", "worker-1"));
 
         let err = spawn_reply(&ws, &key_of("proj-b"), "shared", false)
             .await
@@ -4882,15 +4882,15 @@ provider = "anthropic"
         assert!(err.contains("worker 'shared'"), "the refusal names the holder: {err}");
         assert!(err.contains("proj-a"), "and the project it belongs to: {err}");
         assert!(
-            ws.list_live_workers(&key_of("proj-b")).is_empty(),
+            ws.list_live_threads(&key_of("proj-b")).is_empty(),
             "the refused spawn mints nothing",
         );
 
         // A crashed worker's row still claims its path until the row is
         // closed: refusing is the safe direction.
         let mut failed = fake_git_worker_entry("ghost", "worker-2");
-        failed.status = forge_primitives::WorkerLiveness::Failed;
-        ws.insert_live_worker(&key_of("proj-b"), failed);
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        ws.insert_live_thread(&key_of("proj-b"), failed);
         let err = spawn_reply(&ws, &key_of("proj-a"), "ghost", false)
             .await
             .expect("reply channel")
@@ -4903,8 +4903,8 @@ provider = "anthropic"
         // A seat still spawning holds its tree too: every state counts,
         // not only Running.
         let mut spawning = fake_git_worker_entry("launching", "worker-3");
-        spawning.status = forge_primitives::WorkerLiveness::Spawning;
-        ws.insert_live_worker(&key_of("proj-b"), spawning);
+        spawning.status = forge_primitives::ThreadLiveness::Spawning;
+        ws.insert_live_thread(&key_of("proj-b"), spawning);
         let err = spawn_reply(&ws, &key_of("proj-a"), "launching", false)
             .await
             .expect("reply channel")
@@ -4924,7 +4924,7 @@ provider = "anthropic"
             None,
             None,
             false,
-            crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
+            crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
             None,
             None,
         )
@@ -4941,7 +4941,7 @@ provider = "anthropic"
         // An in-flight claim in another project refuses the spawn even
         // with no entry or row yet: the check and the insert are one step.
         let owner = ws.project_root_for_key(&key_of("proj-a")).expect("proj-a root");
-        let claimed = crate::mcp::workers::types::worker_tag_dir(&owner, "held", true);
+        let claimed = crate::mcp::threads::types::thread_tag_dir(&owner, "held", true);
         let claim = ws
             .claim_worktree(
                 &claimed,
@@ -5023,7 +5023,7 @@ provider = "anthropic"
             &main,
             &["worktree", "add", "-q", "-b", "worktree-shared", shared.to_str().expect("utf8")],
         );
-        ws.insert_live_worker(&key_of("proj-a"), fake_git_worker_entry("shared", "worker-1"));
+        ws.insert_live_thread(&key_of("proj-a"), fake_git_worker_entry("shared", "worker-1"));
         let holder = tempdir().expect("alias holder");
         let alias = holder.path().join("shared-alias");
         std::os::unix::fs::symlink(&shared, &alias).expect("symlink");
@@ -5056,11 +5056,11 @@ provider = "anthropic"
             &main,
             &["worktree", "add", "-q", "-b", "worktree-shared", shared.to_str().expect("utf8")],
         );
-        ws.insert_live_worker(&key_of("proj-a"), fake_git_worker_entry("shared", "a-worker"));
-        ws.insert_live_worker(&key_of("proj-b"), fake_git_worker_entry("shared", "b-worker"));
+        ws.insert_live_thread(&key_of("proj-a"), fake_git_worker_entry("shared", "a-worker"));
+        ws.insert_live_thread(&key_of("proj-b"), fake_git_worker_entry("shared", "b-worker"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&ws, &key_of("proj-a"), "shared", true, tx);
+        handle_despawn_thread(&ws, &key_of("proj-a"), "shared", true, tx);
         let result = rx.await.expect("despawn result");
         let crate::protocol::DespawnResult::Failed { reason } = result else {
             panic!("a shared worktree must refuse the despawn even when forced: {result:?}");
@@ -5068,7 +5068,7 @@ provider = "anthropic"
         assert!(reason.contains("worker 'shared'"), "the reason names the holder: {reason}");
         assert!(reason.contains("proj-b"), "and its project: {reason}");
         assert!(shared.exists(), "the shared tree was not removed");
-        assert_eq!(ws.list_live_workers(&key_of("proj-a")).len(), 1, "and the worker stays live");
+        assert_eq!(ws.list_live_threads(&key_of("proj-a")).len(), 1, "and the worker stays live");
     }
 
     /// A despawn consults the same repository-wide claims: while another
@@ -5085,7 +5085,7 @@ provider = "anthropic"
             &main,
             &["worktree", "add", "-q", "-b", "worktree-shared", shared.to_str().expect("utf8")],
         );
-        ws.insert_live_worker(&key_of("proj-b"), fake_git_worker_entry("shared", "b-worker"));
+        ws.insert_live_thread(&key_of("proj-b"), fake_git_worker_entry("shared", "b-worker"));
         let claim = ws
             .claim_worktree(
                 &shared,
@@ -5096,7 +5096,7 @@ provider = "anthropic"
             .expect("proj-a holds the path");
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&ws, &key_of("proj-b"), "shared", true, tx);
+        handle_despawn_thread(&ws, &key_of("proj-b"), "shared", true, tx);
         let result = rx.await.expect("despawn result");
         let crate::protocol::DespawnResult::Failed { reason } = result else {
             panic!("a claimed worktree refuses the despawn: {result:?}");
@@ -5136,10 +5136,10 @@ provider = "anthropic"
             !refused.status.success(),
             "fixture precondition: git refuses the deregistered leftover outright"
         );
-        ws.insert_live_worker(&key, fake_git_worker_entry("leftover", "worker-1"));
+        ws.insert_live_thread(&key, fake_git_worker_entry("leftover", "worker-1"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&ws, &key, "leftover", true, tx);
+        handle_despawn_thread(&ws, &key, "leftover", true, tx);
         let result = rx.await.expect("despawn result");
         assert!(
             matches!(
@@ -5263,10 +5263,10 @@ provider = "anthropic"
 
         let mut updates = ws.subscribe_mirror();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "dying".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -5276,7 +5276,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -5286,7 +5286,7 @@ provider = "anthropic"
         // and holding its stdin; Connected is that moment. A stream that
         // ends first is a failure too - the wait must not read as settled
         // on a closed channel.
-        let slot = SessionSlot::worker("Default", "forge", "dying");
+        let slot = SessionSlot::thread("Default", "forge", "dying");
         tokio::time::timeout(spawn_wait(), async {
             while let Some(seat) = updates.recv().await {
                 if matches!(&*seat.update, SessionUpdate::Connected { key, .. } if *key == slot) {
@@ -5300,7 +5300,7 @@ provider = "anthropic"
 
         let started = std::time::Instant::now();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&ws, &key, "dying", false, tx);
+        handle_despawn_thread(&ws, &key, "dying", false, tx);
         let result = rx.await.expect("despawn result");
         let elapsed = started.elapsed();
 
@@ -5470,8 +5470,8 @@ heal_stable = "30s"
         // Run 1 is the lead; runs 2..=5 are the worker's four deaths.
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 2, 5)));
         let mut updates = ws.subscribe_mirror();
-        let lead = start_lead(&ws, &mut updates).await;
-        let slot = SessionSlot::worker("Default", "forge", "probe-heal");
+        let lead = start_orchestrator(&ws, &mut updates).await;
+        let slot = SessionSlot::thread("Default", "forge", "probe-heal");
         spawn_mock_worker(&ws, &lead, "probe-heal").await;
 
         let seen = await_updates(&mut updates, "the escalation", |seen| {
@@ -5518,9 +5518,9 @@ heal_stable = "30s"
         let (dir, _project, ws) = heal_fixture();
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 2, 2)));
         let mut updates = ws.subscribe_mirror();
-        let lead = start_lead(&ws, &mut updates).await;
+        let lead = start_orchestrator(&ws, &mut updates).await;
         let key = forge_key(&ws);
-        let slot = SessionSlot::worker("Default", "forge", "probe-heal");
+        let slot = SessionSlot::thread("Default", "forge", "probe-heal");
         spawn_mock_worker(&ws, &lead, "probe-heal").await;
         await_update(
             &mut updates,
@@ -5530,7 +5530,7 @@ heal_stable = "30s"
         .await;
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&ws, &key, "probe-heal", false, tx);
+        handle_despawn_thread(&ws, &key, "probe-heal", false, tx);
         rx.await.expect("despawn result");
 
         // The child dies 0.6 s in; a heal that wrongly fired would start a
@@ -5550,9 +5550,9 @@ heal_stable = "30s"
         let (dir, _project, ws) = heal_fixture();
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 2, 2)));
         let mut updates = ws.subscribe_mirror();
-        let lead = start_lead(&ws, &mut updates).await;
+        let lead = start_orchestrator(&ws, &mut updates).await;
         let key = forge_key(&ws);
-        let slot = SessionSlot::worker("Default", "forge", "probe-heal");
+        let slot = SessionSlot::thread("Default", "forge", "probe-heal");
         spawn_mock_worker(&ws, &lead, "probe-heal").await;
         await_update(
             &mut updates,
@@ -5593,7 +5593,7 @@ heal_stable = "30s"
         // Run 1 is the lead, which then dies; its resumes never start.
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 1, 1)));
         let mut updates = ws.subscribe_mirror();
-        let lead = start_lead(&ws, &mut updates).await;
+        let lead = start_orchestrator(&ws, &mut updates).await;
         let root = std::fs::canonicalize(project.path()).expect("canonical tree");
         fs::remove_dir_all(&root).expect("remove the tree");
 
@@ -5662,8 +5662,8 @@ heal_stable = "30s"
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 2, 2)));
 
         let mut updates = ws.subscribe_mirror();
-        let lead = start_lead(&ws, &mut updates).await;
-        let slot = SessionSlot::worker("Default", "forge", "probe-heal");
+        let lead = start_orchestrator(&ws, &mut updates).await;
+        let slot = SessionSlot::thread("Default", "forge", "probe-heal");
         spawn_mock_worker(&ws, &lead, "probe-heal").await;
         await_update(
             &mut updates,
@@ -5748,11 +5748,11 @@ heal_stable = "30s"
     /// Start the project's lead over the mock and wait for it, so a worker's
     /// notice lands in a running chat rather than spawning the lead in the
     /// middle of the case.
-    async fn start_lead(
+    async fn start_orchestrator(
         ws: &Arc<Workspace>,
         updates: &mut tokio::sync::mpsc::UnboundedReceiver<crate::update_fanout::SeatUpdate>,
     ) -> SessionSlot {
-        let lead = SessionSlot::lead("Default", "forge");
+        let lead = SessionSlot::orchestrator("Default", "forge");
         crate::spawn::handle_spawn_project(
             ws,
             "forge",
@@ -5781,10 +5781,10 @@ heal_stable = "30s"
     async fn spawn_mock_worker(ws: &Arc<Workspace>, lead: &SessionSlot, label: &str) {
         let key = forge_key(ws);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             ws,
             key,
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: label.to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -5814,8 +5814,8 @@ heal_stable = "30s"
         forge_agent::set_test_sdk_binary(Some(heal_mock(dir.path(), 2, 2)));
 
         let mut updates = ws.subscribe_mirror();
-        let lead = start_lead(&ws, &mut updates).await;
-        let slot = SessionSlot::worker("Default", "forge", "probe-heal");
+        let lead = start_orchestrator(&ws, &mut updates).await;
+        let slot = SessionSlot::thread("Default", "forge", "probe-heal");
         spawn_mock_worker(&ws, &lead, "probe-heal").await;
         // The worker is mid-work when its child dies, which is the state
         // that earns the heal's restart note; a worker found parked comes
@@ -5868,12 +5868,12 @@ heal_stable = "30s"
         let (workspace, _rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
         let mut entry = fake_git_worker_entry("mid-spawn", "worker-1");
-        entry.status = forge_primitives::WorkerLiveness::Spawning;
-        workspace.insert_live_worker(&project, entry);
+        entry.status = forge_primitives::ThreadLiveness::Spawning;
+        workspace.insert_live_thread(&project, entry);
         // No teardown signal registered: the spawn has not minted it yet.
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "mid-spawn", false, tx);
+        handle_despawn_thread(&workspace, &project, "mid-spawn", false, tx);
         let result = rx.await.expect("despawn result");
 
         let crate::protocol::DespawnResult::Blocked { reason } = result else {
@@ -5881,7 +5881,7 @@ heal_stable = "30s"
         };
         assert!(reason.contains("still spawning"), "the reason says what to wait for: {reason}");
         assert_eq!(
-            workspace.list_live_workers(&project).len(),
+            workspace.list_live_threads(&project).len(),
             1,
             "the worker is left alone for the caller's retry",
         );
@@ -5900,11 +5900,11 @@ heal_stable = "30s"
         // The previous occupant finished: its entry is still there, answered.
         let previous = workspace.mint_session_teardown(&slot).expect("a mint before shutdown");
         let _ = previous.send_replace(true);
-        entry.status = forge_primitives::WorkerLiveness::Spawning;
-        workspace.insert_live_worker(&project, entry);
+        entry.status = forge_primitives::ThreadLiveness::Spawning;
+        workspace.insert_live_thread(&project, entry);
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "mid-spawn", false, tx);
+        handle_despawn_thread(&workspace, &project, "mid-spawn", false, tx);
         let result = rx.await.expect("despawn result");
 
         let crate::protocol::DespawnResult::Blocked { reason } = result else {
@@ -5925,7 +5925,7 @@ heal_stable = "30s"
         let _mute = workspace.mint_session_teardown(&SessionSlot::from_str_for_test("worker-1"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker_within(
+        handle_despawn_thread_within(
             &workspace,
             &project_key,
             "mute",
@@ -5950,14 +5950,14 @@ heal_stable = "30s"
     async fn a_non_git_worker_despawn_waits_on_no_teardown_signal() {
         let (workspace, _rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        workspace.insert_live_worker(&project, fake_worker_entry("plain", "worker-1"));
+        workspace.insert_live_thread(&project, fake_worker_entry("plain", "worker-1"));
         // A session that never dies: if the despawn waited for it, the
         // reply would arrive only when the budget below expired.
         let _mute = workspace.mint_session_teardown(&SessionSlot::from_str_for_test("worker-1"));
 
         let started = std::time::Instant::now();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker_within(
+        handle_despawn_thread_within(
             &workspace,
             &project,
             "plain",
@@ -6003,7 +6003,7 @@ heal_stable = "30s"
         ws.enable_test_dispatch_intercept();
 
         ws.dispatch_worker_respawns(
-            &SessionSlot::lead("Default", "forge"),
+            &SessionSlot::orchestrator("Default", "forge"),
             &key,
             &ws.worker_rows_for_project(&key),
             false,
@@ -6013,7 +6013,7 @@ heal_stable = "30s"
         let spawn = dispatched
             .iter()
             .find_map(|cmd| match cmd {
-                crate::protocol::Command::SpawnWorker { cwd, .. } => Some(cwd.clone()),
+                crate::protocol::Command::SpawnThread { cwd, .. } => Some(cwd.clone()),
                 _ => None,
             })
             .expect("the wave dispatches the persisted row");
@@ -6038,17 +6038,17 @@ heal_stable = "30s"
             None,
             None,
             false,
-            crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+            crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
             Some(&["cron".to_owned()]),
             None,
         )
         .expect("seed a stale selection");
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -6058,7 +6058,7 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -6093,10 +6093,10 @@ heal_stable = "30s"
         let root = std::fs::canonicalize(tree.path()).expect("canonical tree");
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "traveller".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -6106,7 +6106,7 @@ heal_stable = "30s"
                 cwd: Some(root.to_string_lossy().into_owned()),
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -6125,7 +6125,7 @@ heal_stable = "30s"
             "the row records the tree the spawn resolved",
         );
         let entry = ws
-            .list_live_workers(&key)
+            .list_live_threads(&key)
             .into_iter()
             .find(|entry| entry.label == "traveller")
             .expect("the live entry the spawn inserted");
@@ -6148,10 +6148,10 @@ heal_stable = "30s"
         ws.seed_test_worker_row_at(&key, "tester", &root.to_string_lossy(), true);
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -6161,7 +6161,7 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -6195,7 +6195,7 @@ heal_stable = "30s"
             None,
             None,
             false,
-            crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+            crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
             Some(&["cron".to_owned()]),
             None,
         )
@@ -6203,10 +6203,10 @@ heal_stable = "30s"
 
         // Adopt: no argument, boot re-spawn reads the row.
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -6216,7 +6216,7 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             true,
             tx,
@@ -6233,10 +6233,10 @@ heal_stable = "30s"
         // refuses this second spawn for a reason unrelated to families.
         ws.remove_latest_worker(&key, "tester");
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -6246,7 +6246,7 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             true,
             tx,
@@ -6283,10 +6283,10 @@ heal_stable = "30s"
             .key;
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -6296,7 +6296,7 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -6338,10 +6338,10 @@ heal_stable = "30s"
             .key;
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key,
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "narrowed".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -6351,7 +6351,7 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -6456,10 +6456,10 @@ heal_stable = "30s"
             .key;
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
                 kick: Some("opening turn".to_owned()),
@@ -6469,7 +6469,7 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -6537,10 +6537,10 @@ heal_stable = "30s"
         // Deliberately no row: this is the label's first spawn.
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key,
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "tester".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -6550,7 +6550,7 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -6582,18 +6582,18 @@ heal_stable = "30s"
         let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
         ws.seed_test_ready_account("Stargate");
         ws.park_slack(
-            &crate::SessionSlot::lead("Default", "missing"),
+            &crate::SessionSlot::orchestrator("Default", "missing"),
             vec![slack_msg("parked while asleep")],
         );
 
         let result = ws.get_agent_handle_at_key(
             crate::target::SessionTarget::FreshInProject {
-                slot: SessionSlot::worker("TestOrg", "not-in-config", "minted-worker-id"),
+                slot: SessionSlot::thread("TestOrg", "not-in-config", "minted-worker-id"),
                 cwd: None,
             },
             forge_agent::client::SessionLaunchSettings::default(),
             None,
-            &crate::protocol::SpawnRole::Worker {
+            &crate::protocol::SpawnRole::Thread {
                 label: "reviewer".to_owned(),
                 wrote_row: false,
                 mcp_families: None,
@@ -6603,7 +6603,7 @@ heal_stable = "30s"
         );
 
         assert!(result.is_err(), "a target mapping to no project is refused");
-        let owner = crate::SessionSlot::lead("Default", "missing");
+        let owner = crate::SessionSlot::orchestrator("Default", "missing");
         assert_eq!(
             ws.parked_by_slot.lock().get(&owner).map_or(0, |parked| parked.slack.len()),
             1,
@@ -6631,7 +6631,7 @@ heal_stable = "30s"
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("overlayonly", "/tmp/slack-overlay-only");
         ws.park_slack(
-            &crate::SessionSlot::lead("TestOrg", "overlayonly"),
+            &crate::SessionSlot::orchestrator("TestOrg", "overlayonly"),
             vec![slack_msg("parked while asleep")],
         );
 
@@ -6644,7 +6644,7 @@ heal_stable = "30s"
         assert_eq!(
             ws.parked_by_slot
                 .lock()
-                .get(&crate::SessionSlot::lead("TestOrg", "overlayonly"))
+                .get(&crate::SessionSlot::orchestrator("TestOrg", "overlayonly"))
                 .map_or(0, |parked| parked.slack.len()),
             0,
             "the failed spawn records the messages parked for that project's lead",
@@ -6659,7 +6659,7 @@ heal_stable = "30s"
         let (ws, mut update_rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/slack-worker-doomed");
         let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
-        ws.insert_live_worker(&key, fake_worker_entry("tester", "worker-uuid"));
+        ws.insert_live_thread(&key, fake_worker_entry("tester", "worker-uuid"));
         let worker_key = SessionSlot::from_str_for_test("worker-uuid");
         // Connected, but with no pooled handle and no conn: the dispatch fails.
         ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
@@ -6912,12 +6912,12 @@ heal_stable = "30s"
     }
 
     /// #1: the at-most-one-live-per-label guard lives in the shared
-    /// `handle_spawn_worker` core, so a second dispatch for an
+    /// `handle_spawn_thread` core, so a second dispatch for an
     /// already-live label - a boot re-spawn racing an MCP spawn for the
     /// same label - inserts no duplicate entry and never reaches the
     /// subprocess spawn.
     #[tokio::test]
-    async fn handle_spawn_worker_dedups_already_live_label() {
+    async fn handle_spawn_thread_dedups_already_live_label() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("forge", "/tmp/forge");
         let project = workspace
@@ -6927,15 +6927,15 @@ heal_stable = "30s"
             .expect("seeded project present")
             .key;
         // Simulate the first (e.g. static) reviewer already live.
-        workspace.insert_live_worker(&project, fake_worker_entry("reviewer", "reviewer-1"));
+        workspace.insert_live_thread(&project, fake_worker_entry("reviewer", "reviewer-1"));
 
         // A second dispatch for the same label (e.g. the dynamic reviewer)
         // hits the guard before any insert or spawn.
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "reviewer".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -6945,14 +6945,14 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
         );
 
         assert_eq!(
-            workspace.list_live_workers(&project).len(),
+            workspace.list_live_threads(&project).len(),
             1,
             "the duplicate spawn must not add a second live worker",
         );
@@ -6986,10 +6986,10 @@ heal_stable = "30s"
             .key;
         let spawn = |charter: &str| {
             let (tx, rx) = tokio::sync::oneshot::channel();
-            handle_spawn_worker(
+            handle_spawn_thread(
                 &ws,
                 key.clone(),
-                WorkerSpawnArgs {
+                ThreadSpawnArgs {
                     label: "steward".to_owned(),
                     charter: charter.to_owned(),
                     kick: None,
@@ -6999,7 +6999,7 @@ heal_stable = "30s"
                     cwd: None,
                     engine: None,
                 },
-                SessionSlot::from_str_for_test("lead"),
+                SessionSlot::from_str_for_test("orchestrator"),
                 None,
                 false,
                 tx,
@@ -7076,12 +7076,12 @@ heal_stable = "30s"
         key: &ProjectKey,
         label: &str,
         from_boot_respawn: bool,
-    ) -> tokio::sync::oneshot::Receiver<Result<WorkerSpawnReply, String>> {
+    ) -> tokio::sync::oneshot::Receiver<Result<ThreadSpawnReply, String>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             workspace,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: label.to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7091,7 +7091,7 @@ heal_stable = "30s"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             from_boot_respawn,
             tx,
@@ -7129,7 +7129,7 @@ heal_stable = "30s"
         assert!(err.contains("already checked out"), "the refusal names the obstacle: {err}");
         assert!(err.contains("worktree-reviewer"), "and the branch it is about: {err}");
         assert!(
-            workspace.list_live_workers(&key).is_empty(),
+            workspace.list_live_threads(&key).is_empty(),
             "and no worker reads live off the refused spawn"
         );
         assert!(
@@ -7164,13 +7164,13 @@ heal_stable = "30s"
             .expect_err("the boot re-spawn is refused");
 
         let entry = workspace
-            .list_live_workers(&key)
+            .list_live_threads(&key)
             .into_iter()
             .next()
             .expect("the entry stays, so the row reads as failed rather than vanishing");
         assert_eq!(
             entry.status,
-            forge_primitives::WorkerLiveness::Failed,
+            forge_primitives::ThreadLiveness::Failed,
             "the refused boot re-spawn is not live"
         );
         assert!(
@@ -7216,7 +7216,7 @@ heal_stable = "30s"
     }
 
     /// Stub whose `forge.toml` caps the `forge` project at the given
-    /// override via the entry's `max_workers`, loaded through the
+    /// override via the entry's `max_threads`, loaded through the
     /// real config path because the full spawn below reads
     /// `config.projects`. The `notes` project stays at the default.
     /// Projects point at throwaway dirs: a real repo path would make
@@ -7242,7 +7242,7 @@ accounts = ["Stargate"]
 [[orgs.projects]]
 name = "forge"
 path = "{forge_path}"
-max_workers = {limit}
+max_threads = {limit}
 model = "claude-sonnet-5"
 
 [[orgs.projects]]
@@ -7277,17 +7277,17 @@ provider = "anthropic"
     /// #976: a lead-driven spawn at the project's worker cap
     /// replies a clean error naming the limit and inserts no entry.
     #[tokio::test]
-    async fn spawn_worker_over_limit_refuses_and_creates_nothing() {
+    async fn spawn_thread_over_limit_refuses_and_creates_nothing() {
         let (workspace, _config_dir) = stub_with_project_cap(2);
         let project = seeded_project(&workspace);
-        workspace.insert_live_worker(&project, fake_worker_entry("w1", "w1"));
-        workspace.insert_live_worker(&project, fake_worker_entry("w2", "w2"));
+        workspace.insert_live_thread(&project, fake_worker_entry("w1", "w1"));
+        workspace.insert_live_thread(&project, fake_worker_entry("w2", "w2"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "w3".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7297,7 +7297,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -7307,7 +7307,7 @@ provider = "anthropic"
         assert!(err.contains("worker limit reached"), "names the refusal: {err}");
         assert!(err.contains("cap is 2"), "names the cap: {err}");
         assert_eq!(
-            workspace.list_live_workers(&project).len(),
+            workspace.list_live_threads(&project).len(),
             2,
             "the refused spawn creates no worker"
         );
@@ -7316,10 +7316,10 @@ provider = "anthropic"
         // collision, not the cap - the lead is pointed at the remedy
         // that matches the actual problem.
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "w1".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7329,7 +7329,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -7343,7 +7343,7 @@ provider = "anthropic"
 
     /// The cap is PER PROJECT: the gate counts only the spawning
     /// project's live workers, against that project's own
-    /// `max_workers` override, else the default of
+    /// `max_threads` override, else the default of
     /// 2. Workers live in other projects neither consume the budget
     /// nor raise it.
     #[tokio::test]
@@ -7358,13 +7358,13 @@ provider = "anthropic"
             .key;
         // forge sits at its own cap (override 1); notes still has its
         // full default budget of 2.
-        workspace.insert_live_worker(&forge_project, fake_worker_entry("w1", "w1"));
+        workspace.insert_live_thread(&forge_project, fake_worker_entry("w1", "w1"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             notes_project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "w2".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7374,7 +7374,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -7390,12 +7390,12 @@ provider = "anthropic"
         }
 
         // notes fills to its own default cap of 2 and refuses past it.
-        workspace.insert_live_worker(&notes_project, fake_worker_entry("w3", "w3"));
+        workspace.insert_live_thread(&notes_project, fake_worker_entry("w3", "w3"));
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             notes_project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "w4".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7405,7 +7405,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -7420,10 +7420,10 @@ provider = "anthropic"
 
         // forge's override still governs forge.
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             forge_project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "w5".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7433,7 +7433,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -7454,14 +7454,14 @@ provider = "anthropic"
     async fn a_cap_above_the_default_admits_past_two() {
         let (workspace, _config_dir) = stub_with_project_cap(3);
         let project = seeded_project(&workspace);
-        workspace.insert_live_worker(&project, fake_worker_entry("w1", "w1"));
-        workspace.insert_live_worker(&project, fake_worker_entry("w2", "w2"));
+        workspace.insert_live_thread(&project, fake_worker_entry("w1", "w1"));
+        workspace.insert_live_thread(&project, fake_worker_entry("w2", "w2"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "w3".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7471,7 +7471,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -7483,7 +7483,7 @@ provider = "anthropic"
             reply.err()
         );
         assert_eq!(
-            workspace.list_live_workers(&project).len(),
+            workspace.list_live_threads(&project).len(),
             3,
             "the admitted spawn creates its worker"
         );
@@ -7508,10 +7508,10 @@ provider = "anthropic"
         );
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "w1".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7521,7 +7521,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -7540,7 +7540,7 @@ provider = "anthropic"
     }
 
     /// The atomicity pin, at the layer it lives: concurrent
-    /// `insert_live_worker_if_label_absent` calls at cap 1 admit
+    /// `insert_live_thread_if_label_absent` calls at cap 1 admit
     /// exactly one and refuse the rest, whatever order the lock grants.
     /// Direct inserts, so no spawn machinery can retire an entry
     /// mid-race. A barrier releases all callers at once; the count only
@@ -7559,7 +7559,7 @@ provider = "anthropic"
             handles.push(tokio::spawn(async move {
                 barrier.wait().await;
                 let entry = fake_worker_entry(&format!("w{n}"), &format!("w{n}-session"));
-                workspace.insert_live_worker_if_label_absent(&project, entry, Some(1))
+                workspace.insert_live_thread_if_label_absent(&project, entry, Some(1))
             }));
         }
 
@@ -7568,7 +7568,7 @@ provider = "anthropic"
         for handle in handles {
             match handle.await.expect("insert task joins") {
                 Ok(()) => admitted += 1,
-                Err(LiveWorkerRefusal::AtCap { live, cap }) => {
+                Err(LiveThreadRefusal::AtCap { live, cap }) => {
                     refused += 1;
                     assert_eq!((live, cap), (1, 1), "the refusal names the count and the cap");
                 }
@@ -7578,7 +7578,7 @@ provider = "anthropic"
         assert_eq!(admitted, 1, "exactly one insert wins the cap");
         assert_eq!(refused, 31, "every other insert is refused by the cap");
         assert_eq!(
-            workspace.list_live_workers(&project).len(),
+            workspace.list_live_threads(&project).len(),
             1,
             "the pool holds exactly the one admitted entry"
         );
@@ -7614,10 +7614,10 @@ provider = "anthropic"
             handles.push(tokio::spawn(async move {
                 let project = seeded_project(&workspace);
                 let (tx, rx) = tokio::sync::oneshot::channel();
-                handle_spawn_worker(
+                handle_spawn_thread(
                     &workspace,
                     project,
-                    WorkerSpawnArgs {
+                    ThreadSpawnArgs {
                         label: format!("w{n}"),
                         charter: "charter".to_owned(),
                         kick: None,
@@ -7627,7 +7627,7 @@ provider = "anthropic"
                         cwd: None,
                         engine: None,
                     },
-                    SessionSlot::from_str_for_test("lead"),
+                    SessionSlot::from_str_for_test("orchestrator"),
                     None,
                     false,
                     tx,
@@ -7654,7 +7654,7 @@ provider = "anthropic"
         }
         assert_eq!(winners, 1, "the cap admits the first arrival and refuses the other seven");
         let project = seeded_project(&workspace);
-        let live = workspace.list_live_workers(&project).iter().filter(|w| w.is_live()).count();
+        let live = workspace.list_live_threads(&project).iter().filter(|w| w.is_live()).count();
         assert!(live <= 1, "no overshoot past the cap; got {live} live workers");
         // Release closes each winner's Command channel, so the
         // SessionTask's disconnect() reaps the client; kill_on_drop is
@@ -7673,14 +7673,14 @@ provider = "anthropic"
     async fn boot_respawn_spawn_is_exempt_from_the_limit() {
         let (workspace, _config_dir) = stub_with_project_cap(2);
         let project = seeded_project(&workspace);
-        workspace.insert_live_worker(&project, fake_worker_entry("w1", "w1"));
-        workspace.insert_live_worker(&project, fake_worker_entry("w2", "w2"));
+        workspace.insert_live_thread(&project, fake_worker_entry("w1", "w1"));
+        workspace.insert_live_thread(&project, fake_worker_entry("w2", "w2"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "w3".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7690,7 +7690,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             true,
             tx,
@@ -7699,7 +7699,7 @@ provider = "anthropic"
         let reply = rx.await.expect("reply");
         assert!(reply.is_ok(), "boot respawn must not be refused by the cap: {:?}", reply.err());
         assert_eq!(
-            workspace.list_live_workers(&project).len(),
+            workspace.list_live_threads(&project).len(),
             3,
             "the exempt spawn creates its worker"
         );
@@ -7714,13 +7714,13 @@ provider = "anthropic"
     async fn despawn_frees_a_spawn_slot() {
         let (workspace, _config_dir) = stub_with_project_cap(1);
         let project = seeded_project(&workspace);
-        workspace.insert_live_worker(&project, fake_worker_entry("w1", "w1"));
+        workspace.insert_live_thread(&project, fake_worker_entry("w1", "w1"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "w2".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7730,7 +7730,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -7739,7 +7739,7 @@ provider = "anthropic"
         assert!(err.contains("worker limit reached"), "names the refusal: {err}");
 
         let (despawn_tx, despawn_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "w1", false, despawn_tx);
+        handle_despawn_thread(&workspace, &project, "w1", false, despawn_tx);
         let outcome = despawn_rx.await.expect("despawn reply");
         assert!(
             matches!(outcome, crate::protocol::DespawnResult::Despawned { .. }),
@@ -7747,10 +7747,10 @@ provider = "anthropic"
         );
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "w2".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7760,7 +7760,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -7780,14 +7780,14 @@ provider = "anthropic"
         let (workspace, _config_dir) = stub_with_project_cap(1);
         let project = seeded_project(&workspace);
         let mut failed = fake_worker_entry("dead", "dead-1");
-        failed.status = forge_primitives::WorkerLiveness::Failed;
-        workspace.insert_live_worker(&project, failed);
+        failed.status = forge_primitives::ThreadLiveness::Failed;
+        workspace.insert_live_thread(&project, failed);
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project,
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "fresh".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -7797,7 +7797,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::from_str_for_test("lead"),
+            SessionSlot::from_str_for_test("orchestrator"),
             None,
             false,
             tx,
@@ -7809,24 +7809,24 @@ provider = "anthropic"
         }
     }
 
-    /// `handle_close_worker` removes the worker entry, releases the
-    /// session, and emits `WorkerStatusChanged { Removed }`. The
+    /// `handle_close_thread` removes the worker entry, releases the
+    /// session, and emits `ThreadStatusChanged { Removed }`. The
     /// label-targeting picks the latest-spawned duplicate.
     #[tokio::test]
     async fn close_worker_removes_entry_and_emits_removed() {
         let (workspace, mut rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        workspace.insert_live_worker(&project, fake_worker_entry("r1", "worker-1"));
+        workspace.insert_live_thread(&project, fake_worker_entry("r1", "worker-1"));
 
-        handle_close_worker(&workspace, &project, "r1");
+        handle_close_thread(&workspace, &project, "r1");
 
-        assert!(workspace.list_live_workers(&project).is_empty());
+        assert!(workspace.list_live_threads(&project).is_empty());
         let mut frames: Vec<(&str, SessionSlot)> = Vec::new();
         while let Ok(frame) = rx.try_recv() {
             match std::sync::Arc::unwrap_or_clone(frame.update) {
                 SessionUpdate::Releasing { key } => frames.push(("releasing", key)),
-                SessionUpdate::WorkerStatusChanged {
-                    action: WorkerStatusAction::Removed,
+                SessionUpdate::ThreadStatusChanged {
+                    action: ThreadStatusAction::Removed,
                     status,
                     ..
                 } => {
@@ -7853,18 +7853,18 @@ provider = "anthropic"
     async fn a_live_despawn_announces_the_release_before_its_removal() {
         let (workspace, mut rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        workspace.insert_live_worker(&project, fake_worker_entry("r1", "worker-1"));
+        workspace.insert_live_thread(&project, fake_worker_entry("r1", "worker-1"));
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "r1", false, tx);
+        handle_despawn_thread(&workspace, &project, "r1", false, tx);
         let _ = resp_rx.await.expect("despawn result");
 
         let mut frames: Vec<(&str, SessionSlot)> = Vec::new();
         while let Ok(frame) = rx.try_recv() {
             match std::sync::Arc::unwrap_or_clone(frame.update) {
                 SessionUpdate::Releasing { key } => frames.push(("releasing", key)),
-                SessionUpdate::WorkerStatusChanged {
-                    action: WorkerStatusAction::Removed,
+                SessionUpdate::ThreadStatusChanged {
+                    action: ThreadStatusAction::Removed,
                     status,
                     ..
                 } => {
@@ -7928,7 +7928,7 @@ provider = "anthropic"
         assert_eq!(what, "warm", "the spawn path is what asks the fleet");
         assert_eq!(
             args,
-            serde_json::json!(SessionSlot::lead("Default", "forge")),
+            serde_json::json!(SessionSlot::orchestrator("Default", "forge")),
             "the lead's own seat is warmed",
         );
         forge_agent::set_test_sdk_binary(None);
@@ -7945,13 +7945,13 @@ provider = "anthropic"
         let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("the store");
         workspace.attach_store_for_test(db);
         workspace.seed_test_project("forge", "/tmp/forge-seat-sweep-test");
-        workspace.insert_live_worker(&project, fake_worker_entry("gone", "session-gone"));
+        workspace.insert_live_thread(&project, fake_worker_entry("gone", "session-gone"));
 
         let (calls, mut heard) = tokio::sync::mpsc::unbounded_channel();
         workspace.install_browser_host(Arc::new(crate::browser::testing::StubHost { calls }));
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "gone", false, tx);
+        handle_despawn_thread(&workspace, &project, "gone", false, tx);
         let _ = resp_rx.await.expect("despawn result");
 
         // **The close's own signals come first**: the seat is ended and its
@@ -7978,7 +7978,7 @@ provider = "anthropic"
             .iter()
             .filter_map(|seat| seat.get("label").and_then(serde_json::Value::as_str))
             .collect();
-        assert_eq!(labels, vec!["lead"], "the seat that went is not in the set");
+        assert_eq!(labels, vec!["orchestrator"], "the seat that went is not in the set");
         assert!(
             sweep["generation"].as_u64().is_some_and(|generation| generation >= 1),
             "a capture generation travels with the set, and zero is the fleet's floor: {sweep}",
@@ -7986,7 +7986,7 @@ provider = "anthropic"
     }
 
     /// Regression: closing ONE worker must NOT cascade to the others.
-    /// Before the fix, `handle_close_worker` called the cascading
+    /// Before the fix, `handle_close_thread` called the cascading
     /// `release_session` AFTER `remove_latest_worker`. The cascade-
     /// detection (`in_catalog && !is_worker`) saw the orphaned
     /// session_key as a lead (because it was already gone from
@@ -7996,14 +7996,14 @@ provider = "anthropic"
     async fn close_one_worker_leaves_other_workers_intact() {
         let (workspace, mut rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        workspace.insert_live_worker(&project, fake_worker_entry("worker-a", "session-a"));
-        workspace.insert_live_worker(&project, fake_worker_entry("worker-b", "session-b"));
-        workspace.insert_live_worker(&project, fake_worker_entry("worker-c", "session-c"));
-        assert_eq!(workspace.list_live_workers(&project).len(), 3);
+        workspace.insert_live_thread(&project, fake_worker_entry("worker-a", "session-a"));
+        workspace.insert_live_thread(&project, fake_worker_entry("worker-b", "session-b"));
+        workspace.insert_live_thread(&project, fake_worker_entry("worker-c", "session-c"));
+        assert_eq!(workspace.list_live_threads(&project).len(), 3);
 
-        handle_close_worker(&workspace, &project, "worker-b");
+        handle_close_thread(&workspace, &project, "worker-b");
 
-        let remaining = workspace.list_live_workers(&project);
+        let remaining = workspace.list_live_threads(&project);
         assert_eq!(
             remaining.len(),
             2,
@@ -8016,9 +8016,9 @@ provider = "anthropic"
         // Exactly one Removed event for worker-b.
         let mut removed_labels: Vec<String> = Vec::new();
         while let Ok(frame) = rx.try_recv() {
-            if let SessionUpdate::WorkerStatusChanged { action, status, .. } =
+            if let SessionUpdate::ThreadStatusChanged { action, status, .. } =
                 std::sync::Arc::unwrap_or_clone(frame.update)
-                && action == WorkerStatusAction::Removed
+                && action == ThreadStatusAction::Removed
             {
                 removed_labels.push(status.label);
             }
@@ -8030,7 +8030,7 @@ provider = "anthropic"
         );
     }
 
-    /// `handle_close_worker` for an unknown label logs but does not
+    /// `handle_close_thread` for an unknown label logs but does not
     /// panic and emits no events. Defensive branch when a view's
     /// click races a lead-cascade or a concurrent close.
     #[tokio::test]
@@ -8038,7 +8038,7 @@ provider = "anthropic"
         let (workspace, mut rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
 
-        handle_close_worker(&workspace, &project, "missing");
+        handle_close_thread(&workspace, &project, "missing");
 
         assert!(rx.try_recv().is_err(), "no events emitted for unknown label");
     }
@@ -8076,7 +8076,7 @@ provider = "anthropic"
         }
     }
 
-    fn fake_git_worker_entry(label: &str, key: &str) -> crate::mcp::workers::types::WorkerEntry {
+    fn fake_git_worker_entry(label: &str, key: &str) -> crate::mcp::threads::types::ThreadEntry {
         let mut entry = fake_worker_entry(label, key);
         entry.is_git_repo_at_spawn = true;
         entry
@@ -8113,7 +8113,7 @@ provider = "anthropic"
 
         let rows = workspace.worker_rows_for_project(&proj_x);
         workspace.dispatch_worker_respawns(
-            &SessionSlot::lead("TestOrg", "proj-x"),
+            &SessionSlot::orchestrator("TestOrg", "proj-x"),
             &proj_x,
             &rows,
             false,
@@ -8123,8 +8123,8 @@ provider = "anthropic"
             .drain_test_dispatch_buffer()
             .into_iter()
             .map(|cmd| match cmd {
-                Command::SpawnWorker { label, .. } => label,
-                other => panic!("expected SpawnWorker, got {other:?}"),
+                Command::SpawnThread { label, .. } => label,
+                other => panic!("expected SpawnThread, got {other:?}"),
             })
             .collect();
         assert!(
@@ -8144,10 +8144,10 @@ provider = "anthropic"
     async fn despawn_non_git_worker_tears_down_without_worktree_step() {
         let (workspace, mut rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
-        workspace.insert_live_worker(&project, fake_worker_entry("r1", "worker-1"));
+        workspace.insert_live_thread(&project, fake_worker_entry("r1", "worker-1"));
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "r1", false, tx);
+        handle_despawn_thread(&workspace, &project, "r1", false, tx);
         let result = resp_rx.await.expect("despawn result");
 
         assert!(
@@ -8160,7 +8160,7 @@ provider = "anthropic"
             ),
             "non-git worker despawns cleanly: {result:?}"
         );
-        assert!(workspace.list_live_workers(&project).is_empty(), "worker removed");
+        assert!(workspace.list_live_threads(&project).is_empty(), "worker removed");
         assert_eq!(
             drain_removed_dispositions(&mut rx),
             vec![WorktreeDisposition::Absent],
@@ -8210,14 +8210,14 @@ provider = "anthropic"
                 Some("kick"),
                 None,
                 false,
-                crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
             .expect("seed the row whose live worker is gone");
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "stranded", false, tx);
+        handle_despawn_thread(&workspace, &project, "stranded", false, tx);
         let result = resp_rx.await.expect("despawn result");
 
         assert!(
@@ -8252,7 +8252,7 @@ provider = "anthropic"
                 None,
                 None,
                 false,
-                crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -8280,7 +8280,7 @@ provider = "anthropic"
         });
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "stranded", false, tx);
+        handle_despawn_thread(&workspace, &project, "stranded", false, tx);
         assert!(
             matches!(
                 resp_rx.await.expect("result"),
@@ -8309,20 +8309,26 @@ provider = "anthropic"
         workspace
             .record_worker_row(
                 &project,
-                crate::store::sessions::LEAD_LABEL,
+                crate::store::sessions::ORCHESTRATOR_LABEL,
                 "lead-uuid",
                 "the lead's charter",
                 None,
                 None,
                 false,
-                crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
             .expect("seed the lead's row");
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, crate::store::sessions::LEAD_LABEL, false, tx);
+        handle_despawn_thread(
+            &workspace,
+            &project,
+            crate::store::sessions::ORCHESTRATOR_LABEL,
+            false,
+            tx,
+        );
 
         assert!(
             matches!(resp_rx.await.expect("result"), crate::protocol::DespawnResult::NotFound),
@@ -8336,7 +8342,7 @@ provider = "anthropic"
                 db.as_ref().expect("db"),
                 "TestOrg",
                 "proj-x",
-                crate::store::sessions::LEAD_LABEL,
+                crate::store::sessions::ORCHESTRATOR_LABEL,
             )
             .expect("read")
         };
@@ -8365,14 +8371,14 @@ provider = "anthropic"
                 None,
                 None,
                 false,
-                crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
             .expect("seed a row the despawn must leave alone");
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "missing", false, tx);
+        handle_despawn_thread(&workspace, &project, "missing", false, tx);
 
         assert!(matches!(resp_rx.await.expect("result"), crate::protocol::DespawnResult::NotFound));
         assert_eq!(
@@ -8397,7 +8403,7 @@ provider = "anthropic"
         );
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "stranded", false, tx);
+        handle_despawn_thread(&workspace, &project, "stranded", false, tx);
 
         let result = resp_rx.await.expect("result");
         let crate::protocol::DespawnResult::Failed { reason } = result else {
@@ -8422,15 +8428,15 @@ provider = "anthropic"
         // store, where whether a row exists cannot be answered at all.
         let (workspace, _rx) = Workspace::testing_stub_with_config(dir.path().to_owned(), config)
             .expect("stub over the fixture config");
-        let facade = crate::mcp::workers::facade::ProdWorkerFacade::from_arc(&workspace);
+        let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&workspace);
 
         let error = facade
-            .despawn_worker(&SessionSlot::lead("Default", "forge"), "stranded", false)
+            .despawn_thread(&SessionSlot::orchestrator("Default", "forge"), "stranded", false)
             .await
             .expect_err("a store that cannot be read is not a despawn of an absent worker");
 
         assert!(
-            matches!(error, crate::mcp::workers::facade::WorkerDespawnError::DispatchFailed { .. }),
+            matches!(error, crate::mcp::threads::facade::ThreadDespawnError::DispatchFailed { .. }),
             "the caller must hear a failed despawn rather than an unknown label: {error:?}",
         );
     }
@@ -8439,7 +8445,7 @@ provider = "anthropic"
     /// repo, add a worktree at `<project>/.claude/worktrees/<label>`,
     /// and register a live git-worker under it. The worktree is built
     /// from the project path `list_projects` reports so the handler's
-    /// `worker_tag_dir` resolves to the exact on-disk worktree (avoids
+    /// `thread_tag_dir` resolves to the exact on-disk worktree (avoids
     /// the macOS /tmp symlink mismatch). Returns the pieces the test
     /// asserts on plus the tempdir guards (which must outlive the test).
     fn git_despawn_fixture(
@@ -8488,7 +8494,7 @@ provider = "anthropic"
             ],
         );
 
-        workspace.insert_live_worker(&project_key, fake_git_worker_entry(label, "worker-1"));
+        workspace.insert_live_thread(&project_key, fake_git_worker_entry(label, "worker-1"));
         (workspace, project_key, wt, repo, config)
     }
 
@@ -8569,7 +8575,7 @@ provider = "anthropic"
         let mut rx = workspace.subscribe_answerer();
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let result = resp_rx.await.expect("result");
 
         assert!(
@@ -8635,7 +8641,7 @@ provider = "anthropic"
         let mut rx = workspace.subscribe_answerer();
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "leftover", true, tx);
+        handle_despawn_thread(&workspace, &project_key, "leftover", true, tx);
         let result = resp_rx.await.expect("result");
 
         assert!(
@@ -8721,10 +8727,10 @@ provider = "anthropic"
         workspace.remove_latest_worker(&project_key, "traveller");
         let mut entry = fake_git_worker_entry("traveller", "worker-1");
         entry.cwd = Some(root.clone());
-        workspace.insert_live_worker(&project_key, entry);
+        workspace.insert_live_thread(&project_key, entry);
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "traveller", true, tx);
+        handle_despawn_thread(&workspace, &project_key, "traveller", true, tx);
         let result = resp_rx.await.expect("result");
 
         assert!(
@@ -8761,7 +8767,7 @@ provider = "anthropic"
             std::fs::write(target.join(format!("obj{i}.o")), b"x").expect("filler");
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "slow", true, tx);
+        handle_despawn_thread(&workspace, &project_key, "slow", true, tx);
         assert!(
             wt.exists(),
             "the despawn ran its cleanup on the caller: the worktree is already gone by the \
@@ -8826,7 +8832,7 @@ provider = "anthropic"
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         let despawn = tokio::spawn(async move {
-            handle_despawn_worker(&workspace, &project_key, "probe", false, tx);
+            handle_despawn_thread(&workspace, &project_key, "probe", false, tx);
         });
         despawn.await.expect("the despawn task ran");
         assert!(started.exists(), "fixture precondition: git ran the fsmonitor hook");
@@ -8861,17 +8867,17 @@ provider = "anthropic"
             std::fs::write(target.join(format!("obj{i}.o")), b"x").expect("filler");
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reserved", true, tx);
+        handle_despawn_thread(&workspace, &project_key, "reserved", true, tx);
         assert!(
             workspace.despawn_cleanup_pending(&project_key, "reserved"),
             "the label is reserved from the handoff, before the cleanup ends",
         );
 
         let (spawn_tx, spawn_rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project_key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "reserved".to_owned(),
                 charter: "c".to_owned(),
                 kick: None,
@@ -8881,7 +8887,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::lead("Default", "forge"),
+            SessionSlot::orchestrator("Default", "forge"),
             None,
             false,
             spawn_tx,
@@ -8923,10 +8929,10 @@ provider = "anthropic"
         let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("resumed");
         std::fs::remove_dir_all(&wt).expect("clear the worktree directory");
         let held = workspace.mark_despawn_cleanup_pending(&project_key, "resumed");
-        let facade = crate::mcp::workers::facade::ProdWorkerFacade::from_arc(&workspace);
+        let facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(&workspace);
         let refusal = facade
-            .spawn_worker(
-                &SessionSlot::lead("Default", "forge"),
+            .spawn_thread(
+                &SessionSlot::orchestrator("Default", "forge"),
                 "resumed".to_owned(),
                 "c".to_owned(),
                 None,
@@ -8939,7 +8945,7 @@ provider = "anthropic"
             )
             .await
             .expect_err("a spawn for a label mid-cleanup is refused");
-        let crate::mcp::workers::facade::WorkerSpawnError::DispatchFailed { message } = refusal
+        let crate::mcp::threads::facade::ThreadSpawnError::DispatchFailed { message } = refusal
         else {
             panic!("the refusal names the cleanup, not a worktree failure: {refusal:?}");
         };
@@ -8954,7 +8960,7 @@ provider = "anthropic"
         let (workspace, project_key, wt, repo, _config) = git_despawn_fixture("reviewer");
         assert!(wt.exists(), "worktree exists before despawn");
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let result = rx.await.expect("result");
         assert!(
             matches!(
@@ -8966,7 +8972,7 @@ provider = "anthropic"
             ),
             "clean git worktree despawns + removes: {result:?}"
         );
-        assert!(workspace.list_live_workers(&project_key).is_empty(), "worker removed");
+        assert!(workspace.list_live_threads(&project_key).is_empty(), "worker removed");
         assert!(!wt.exists(), "clean worktree removed");
         assert!(
             !branch_exists(repo.path(), "worktree-reviewer"),
@@ -9003,7 +9009,7 @@ provider = "anthropic"
                 false,
                 // The row is what says this worker runs in a worktree, so
                 // it is what the despawn has to read the gitness from.
-                crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
+                crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
                 None,
                 None,
             )
@@ -9022,7 +9028,7 @@ provider = "anthropic"
         assert!(wt.exists(), "the worktree exists before the despawn");
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let result = resp_rx.await.expect("result");
 
         assert!(
@@ -9078,7 +9084,7 @@ provider = "anthropic"
         }
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project, "migrated", false, tx);
+        handle_despawn_thread(&workspace, &project, "migrated", false, tx);
 
         assert!(
             matches!(
@@ -9109,7 +9115,7 @@ provider = "anthropic"
         assert!(!wt.exists(), "nothing on disk before the despawn");
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let result = resp_rx.await.expect("result");
 
         assert!(
@@ -9153,7 +9159,7 @@ provider = "anthropic"
         std::fs::write(wt.join("uncommitted.txt"), "work in progress").expect("dirty the worktree");
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
 
         assert!(
             matches!(
@@ -9177,9 +9183,9 @@ provider = "anthropic"
     ) -> Vec<WorktreeDisposition> {
         let mut seen = Vec::new();
         while let Ok(frame) = rx.try_recv() {
-            if let SessionUpdate::WorkerStatusChanged { action, worktree, .. } =
+            if let SessionUpdate::ThreadStatusChanged { action, worktree, .. } =
                 std::sync::Arc::unwrap_or_clone(frame.update)
-                && action == WorkerStatusAction::Removed
+                && action == ThreadStatusAction::Removed
             {
                 seen.push(worktree);
             }
@@ -9194,7 +9200,7 @@ provider = "anthropic"
         let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("reviewer");
         let mut rx = workspace.subscribe_answerer();
 
-        handle_close_worker(&workspace, &project_key, "reviewer");
+        handle_close_thread(&workspace, &project_key, "reviewer");
 
         assert_eq!(drain_removed_dispositions(&mut rx), vec![WorktreeDisposition::Intact]);
         assert!(wt.exists(), "the x button does not touch the worktree");
@@ -9208,7 +9214,7 @@ provider = "anthropic"
         let mut rx = workspace.subscribe_answerer();
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let _ = resp_rx.await.expect("result");
 
         assert_eq!(drain_removed_dispositions(&mut rx), vec![WorktreeDisposition::Removed]);
@@ -9238,7 +9244,7 @@ provider = "anthropic"
         let mut rx = workspace.subscribe_answerer();
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", true, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", true, tx);
         let result = resp_rx.await.expect("result");
 
         assert!(
@@ -9265,7 +9271,7 @@ provider = "anthropic"
         let mut rx = workspace.subscribe_answerer();
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", true, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", true, tx);
         let result = resp_rx.await.expect("result");
 
         assert!(
@@ -9303,10 +9309,10 @@ provider = "anthropic"
         let mut rx = workspace.subscribe_answerer();
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &workspace,
             project.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "reviewer".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -9330,7 +9336,7 @@ provider = "anthropic"
             "the rollback path must be the one taken: {err}"
         );
 
-        assert!(workspace.list_live_workers(&project).is_empty(), "the entry rolled back");
+        assert!(workspace.list_live_threads(&project).is_empty(), "the entry rolled back");
         assert_eq!(
             drain_removed_dispositions(&mut rx),
             vec![WorktreeDisposition::Absent],
@@ -9348,7 +9354,7 @@ provider = "anthropic"
         run_git(&wt, &["commit", "-q", "-m", "real work"]);
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let result = rx.await.expect("result");
         let crate::protocol::DespawnResult::Despawned {
             worktree_cleanup_warning: None,
@@ -9399,7 +9405,7 @@ provider = "anthropic"
         run_git(&wt, &["commit", "-q", "-m", "real work"]);
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let result = rx.await.expect("result");
         assert!(
             matches!(
@@ -9467,7 +9473,7 @@ provider = "anthropic"
             .expect("seal a review on the feature branch");
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let _ = rx.await.expect("result");
 
         assert!(branch_exists(repo.path(), "feature-x"), "the branch the threads key on is live");
@@ -9499,7 +9505,7 @@ provider = "anthropic"
         workspace.upsert_review_thread("forge", "worktree-reviewer", review_thread("a"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let _ = rx.await.expect("result");
 
         assert!(
@@ -9534,7 +9540,7 @@ provider = "anthropic"
             .expect("seal survivor review");
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let _ = rx.await.expect("result");
 
         assert!(!branch_exists(repo.path(), &branch), "the branch the threads key on is gone");
@@ -9568,7 +9574,7 @@ provider = "anthropic"
         workspace.upsert_review_thread("forge", "survivor", review_thread("a"));
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let _ = rx.await.expect("result");
 
         assert_eq!(
@@ -9585,14 +9591,14 @@ provider = "anthropic"
         let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("reviewer");
         std::fs::write(wt.join("scratch.txt"), "uncommitted").expect("write scratch");
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", false, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
         let result = rx.await.expect("result");
         assert!(
             matches!(result, crate::protocol::DespawnResult::Blocked { .. }),
             "dirty worktree blocks without force: {result:?}"
         );
         assert_eq!(
-            workspace.list_live_workers(&project_key).len(),
+            workspace.list_live_threads(&project_key).len(),
             1,
             "worker stays live when blocked"
         );
@@ -9609,13 +9615,13 @@ provider = "anthropic"
         let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("reviewer");
         std::fs::write(wt.join("scratch.txt"), "uncommitted").expect("write scratch");
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_despawn_worker(&workspace, &project_key, "reviewer", true, tx);
+        handle_despawn_thread(&workspace, &project_key, "reviewer", true, tx);
         let result = rx.await.expect("result");
         assert!(
             matches!(result, crate::protocol::DespawnResult::Despawned { .. }),
             "force despawns a dirty worktree: {result:?}"
         );
-        assert!(workspace.list_live_workers(&project_key).is_empty(), "worker removed under force");
+        assert!(workspace.list_live_threads(&project_key).is_empty(), "worker removed under force");
         assert!(!wt.exists(), "worktree discarded under force");
     }
 
@@ -9636,11 +9642,11 @@ provider = "anthropic"
             .find(|v| v.name == "forge")
             .expect("seeded project")
             .key;
-        let worker_key = SessionSlot::worker("TestOrg", "forge", "builder");
+        let worker_key = SessionSlot::thread("TestOrg", "forge", "builder");
         workspace
-            .insert_live_worker(&project, connected_worker_entry(&worker_key, "builder-session"));
+            .insert_live_thread(&project, connected_worker_entry(&worker_key, "builder-session"));
         workspace.mark_session_connected_for_test(&worker_key, "builder-session");
-        let lead_key = SessionSlot::lead("TestOrg", "forge");
+        let lead_key = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead_key, "lead-session");
         workspace.mark_session_connected_for_test(&lead_key, "lead-session");
         // Both seats are mid-turn: a prompt is in flight at the CLI.
@@ -9654,7 +9660,7 @@ provider = "anthropic"
         workspace.enable_test_dispatch_intercept();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_deliver_worker_prompt(
+        handle_deliver_thread_prompt(
             &workspace,
             &lead_key,
             &project,
@@ -9665,7 +9671,7 @@ provider = "anthropic"
         rx.await
             .expect("the handler answers")
             .expect("a mid-turn delivery is accepted: the CLI queues it");
-        handle_deliver_worker_prompt_to_lead(
+        handle_deliver_thread_prompt_to_orchestrator(
             &workspace,
             &worker_key,
             &lead_key,
@@ -9715,7 +9721,7 @@ provider = "anthropic"
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
         workspace.seed_test_project("forge", "/tmp/forge");
-        let lead_key = SessionSlot::lead("TestOrg", "forge");
+        let lead_key = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&lead_key, "lead-session");
         workspace.mark_session_connected_for_test(&lead_key, "lead-session");
         workspace
@@ -9796,9 +9802,9 @@ provider = "anthropic"
             .find(|v| v.name == "forge")
             .expect("seeded project")
             .key;
-        let worker_key = SessionSlot::worker("TestOrg", "forge", "builder");
+        let worker_key = SessionSlot::thread("TestOrg", "forge", "builder");
         workspace
-            .insert_live_worker(&project, connected_worker_entry(&worker_key, "builder-session"));
+            .insert_live_thread(&project, connected_worker_entry(&worker_key, "builder-session"));
         workspace.mark_session_connected_for_test(&worker_key, "builder-session");
         // No turn pending and no turn open - the Result-clearable signals
         // are both down - but the sticky mirror reads Running.
@@ -9810,9 +9816,9 @@ provider = "anthropic"
         workspace.enable_test_dispatch_intercept();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_deliver_worker_prompt(
+        handle_deliver_thread_prompt(
             &workspace,
-            &SessionSlot::lead("TestOrg", "forge"),
+            &SessionSlot::orchestrator("TestOrg", "forge"),
             &project,
             "builder",
             fixture_wrapped(),
@@ -9829,7 +9835,7 @@ provider = "anthropic"
         );
     }
 
-    /// `handle_deliver_worker_prompt` refuses a target label with no
+    /// `handle_deliver_thread_prompt` refuses a target label with no
     /// live worker, and says so down the reply channel. Mirrors the
     /// close_worker_unknown branch - the upstream Tool gate
     /// (agents__send_message facade) rejects synchronously; the spawn
@@ -9837,13 +9843,13 @@ provider = "anthropic"
     /// the sender's ack is built from this answer, so a drop nobody
     /// hears is a delivery claimed that never happened.
     #[tokio::test]
-    async fn deliver_worker_prompt_unknown_label_is_refused_down_the_reply_channel() {
+    async fn deliver_thread_prompt_unknown_label_is_refused_down_the_reply_channel() {
         let (workspace, _rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
         let caller = SessionSlot::from_str_for_test("caller-1");
         let (tx, rx) = tokio::sync::oneshot::channel();
 
-        handle_deliver_worker_prompt(
+        handle_deliver_thread_prompt(
             &workspace,
             &caller,
             &project,
@@ -9875,17 +9881,17 @@ provider = "anthropic"
             .expect("seeded project")
             .key;
         // The slot production derives for the seeded project's worker.
-        let worker_key = SessionSlot::worker("TestOrg", "forge", "builder");
-        workspace.insert_live_worker(
+        let worker_key = SessionSlot::thread("TestOrg", "forge", "builder");
+        workspace.insert_live_thread(
             &project,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: "builder".into(),
                 charter: "c".into(),
                 slot: worker_key.clone(),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Spawning,
+                status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -9900,9 +9906,9 @@ provider = "anthropic"
         workspace.domain_handles.lock().insert(worker_key.clone(), domain.clone());
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_deliver_worker_prompt(
+        handle_deliver_thread_prompt(
             &workspace,
-            &SessionSlot::lead("TestOrg", "forge"),
+            &SessionSlot::orchestrator("TestOrg", "forge"),
             &project,
             "builder",
             fixture_wrapped(),
@@ -9914,7 +9920,7 @@ provider = "anthropic"
             workspace
                 .parked_by_slot
                 .lock()
-                .get(&crate::SessionSlot::worker("TestOrg", "forge", "builder"))
+                .get(&crate::SessionSlot::thread("TestOrg", "forge", "builder"))
                 .map_or(0, |parked| parked.peer.len()),
             1,
             "prompt parked for the worker's Connected drain, not dropped"
@@ -9940,15 +9946,15 @@ provider = "anthropic"
     fn connected_worker_entry(
         slot: &SessionSlot,
         session_id: &str,
-    ) -> crate::mcp::workers::types::WorkerEntry {
-        crate::mcp::workers::types::WorkerEntry {
+    ) -> crate::mcp::threads::types::ThreadEntry {
+        crate::mcp::threads::types::ThreadEntry {
             label: slot.label().to_owned(),
             charter: "c".into(),
             slot: slot.clone(),
             session_id: Some(forge_primitives::SessionId::new(session_id)),
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", "forge"),
+            spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -9970,15 +9976,15 @@ provider = "anthropic"
             .find(|v| v.name == "forge")
             .expect("seeded project")
             .key;
-        let worker_key = SessionSlot::worker("TestOrg", "forge", "builder");
+        let worker_key = SessionSlot::thread("TestOrg", "forge", "builder");
         workspace
-            .insert_live_worker(&project, connected_worker_entry(&worker_key, "builder-session"));
+            .insert_live_thread(&project, connected_worker_entry(&worker_key, "builder-session"));
         workspace.mark_session_connected_for_test(&worker_key, "builder-session");
         workspace.enable_test_dispatch_intercept();
 
-        handle_deliver_worker_prompt(
+        handle_deliver_thread_prompt(
             &workspace,
-            &SessionSlot::lead("TestOrg", "forge"),
+            &SessionSlot::orchestrator("TestOrg", "forge"),
             &project,
             "builder",
             fixture_wrapped(),
@@ -9999,16 +10005,16 @@ provider = "anthropic"
     #[tokio::test]
     async fn deliver_to_the_lead_records_the_peer_source() {
         let (workspace, _rx) = Workspace::testing_stub();
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let lead = SessionSlot::orchestrator("TestOrg", "forge");
         // The handler drops a lead that is not pooled, and a connected
         // domain keeps the delivery a dispatch rather than a park.
         workspace.seed_test_running_session_id(&lead, "lead-session");
         workspace.mark_session_connected_for_test(&lead, "lead-session");
         workspace.enable_test_dispatch_intercept();
 
-        handle_deliver_worker_prompt_to_lead(
+        handle_deliver_thread_prompt_to_orchestrator(
             &workspace,
-            &SessionSlot::worker("TestOrg", "forge", "builder"),
+            &SessionSlot::thread("TestOrg", "forge", "builder"),
             &lead,
             fixture_wrapped(),
             None,
@@ -10023,7 +10029,7 @@ provider = "anthropic"
         assert!(text.contains("[Message id="), "the dispatched text is the peer envelope: {text}");
     }
 
-    /// `handle_deliver_worker_prompt` for a worker carrying
+    /// `handle_deliver_thread_prompt` for a worker carrying
     /// `needs_tag = true` must kick off an opportunistic tag-write
     /// retry. The worker was spawned idle (no initial_prompt), claude
     /// only writes the JSONL once the first turn arrives, and this
@@ -10033,7 +10039,7 @@ provider = "anthropic"
     /// with `needs_tag = true`, install the testing-stub agent (its
     /// `config_dir` resolves to `/tmp/forge-testing-stub`), seed the
     /// JSONL at the path `tag_session` expects, and assert that after
-    /// `handle_deliver_worker_prompt` fires the entry's `needs_tag`
+    /// `handle_deliver_thread_prompt` fires the entry's `needs_tag`
     /// flips to `false` (the retry succeeded). Uses a unique session_id
     /// to avoid collision with other parallel tests that hit the
     /// shared stub config_dir.
@@ -10081,14 +10087,14 @@ provider = "anthropic"
         // since `tag_session` rejects non-UUID with `MessageParse`.
         let session_id = uuid::Uuid::new_v4().hyphenated().to_string();
         // The slot production derives for the worker under this project.
-        let session_key = SessionSlot::worker(&project_view.org, &project_view.name, "idle");
+        let session_key = SessionSlot::thread(&project_view.org, &project_view.name, "idle");
 
         // Install the testing stub so config_dir_for resolves (to
         // /tmp/forge-testing-stub via the bridge's default config_dir).
         let _agent_rx = workspace.install_testing_stub(&session_key);
         // A Running worker has completed its Connected handshake, so
         // stamp session_id - otherwise the pre-Connect buffer guard in
-        // handle_deliver_worker_prompt would park the prompt and the
+        // handle_deliver_thread_prompt would park the prompt and the
         // tag retry (asserted below) would never fire.
         if let Some(domain) = workspace.domain_session_for(&session_key) {
             domain.lock().session_id = Some(forge_primitives::SessionId::new(&session_id));
@@ -10096,19 +10102,19 @@ provider = "anthropic"
 
         // Pre-seed the worker entry: Running but needs_tag = true,
         // matching the post-deferred-NotFound state from the
-        // `apply_worker_tag_or_rollback` deferred branch.
-        workspace.insert_live_worker(
+        // `apply_thread_tag_or_rollback` deferred branch.
+        workspace.insert_live_thread(
             &project_key,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: "idle".into(),
                 charter: "c".into(),
                 slot: session_key.clone(),
                 // The entry carries the id the worker runs under: the
                 // opportunistic tag retry reads it from here.
                 session_id: Some(forge_primitives::SessionId::new(&session_id)),
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead(&project_view.org, &project_view.name),
+                spawned_by: SessionSlot::orchestrator(&project_view.org, &project_view.name),
                 needs_tag: true,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -10132,7 +10138,7 @@ provider = "anthropic"
         // It also dispatches Command::Prompt which the stub agent
         // accepts (the side-effect we don't assert on here).
         let caller = SessionSlot::from_str_for_test("caller-1");
-        handle_deliver_worker_prompt(
+        handle_deliver_thread_prompt(
             &workspace,
             &caller,
             &project_key,
@@ -10146,7 +10152,7 @@ provider = "anthropic"
         // because the JSONL exists.
         let needs_tag = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
-                let entries = workspace.list_live_workers(&project_key);
+                let entries = workspace.list_live_threads(&project_key);
                 let entry = entries.iter().find(|e| e.slot == session_key);
                 if let Some(entry) = entry
                     && !entry.needs_tag
@@ -10163,7 +10169,7 @@ provider = "anthropic"
         // Confirm the tag actually landed on disk.
         let body = fs::read_to_string(&jsonl_path).expect("read jsonl");
         assert!(
-            body.contains("\"tag\":\"forge:worker:idle\""),
+            body.contains("\"tag\":\"forge:thread:idle\""),
             "tag row appended on opportunistic retry: {body:?}"
         );
 
@@ -10219,21 +10225,21 @@ provider = "anthropic"
         let worker_wt = sibling_root.join(".claude").join("worktrees").join("idle");
 
         let session_id = uuid::Uuid::new_v4().hyphenated().to_string();
-        let session_key = SessionSlot::worker(&project_view.org, &project_view.name, "idle");
+        let session_key = SessionSlot::thread(&project_view.org, &project_view.name, "idle");
         let _agent_rx = workspace.install_testing_stub(&session_key);
         if let Some(domain) = workspace.domain_session_for(&session_key) {
             domain.lock().session_id = Some(forge_primitives::SessionId::new(&session_id));
         }
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project_key,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: "idle".into(),
                 charter: "c".into(),
                 slot: session_key.clone(),
                 session_id: Some(forge_primitives::SessionId::new(&session_id)),
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead(&project_view.org, &project_view.name),
+                spawned_by: SessionSlot::orchestrator(&project_view.org, &project_view.name),
                 needs_tag: true,
                 is_git_repo_at_spawn: true,
                 cwd: Some(sibling_root.clone()),
@@ -10254,7 +10260,7 @@ provider = "anthropic"
         fs::write(&jsonl_path, "").expect("seed jsonl");
 
         let caller = SessionSlot::from_str_for_test("caller-1");
-        handle_deliver_worker_prompt(
+        handle_deliver_thread_prompt(
             &workspace,
             &caller,
             &project_key,
@@ -10265,7 +10271,7 @@ provider = "anthropic"
 
         let cleared = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
-                let entries = workspace.list_live_workers(&project_key);
+                let entries = workspace.list_live_threads(&project_key);
                 let tagged = entries
                     .iter()
                     .find(|e| e.slot == session_key)
@@ -10282,7 +10288,7 @@ provider = "anthropic"
 
         let body = fs::read_to_string(&jsonl_path).expect("read jsonl");
         assert!(
-            body.contains("\"tag\":\"forge:worker:idle\""),
+            body.contains("\"tag\":\"forge:thread:idle\""),
             "the tag lands in the worker's own tree: {body:?}",
         );
 
@@ -10294,7 +10300,7 @@ provider = "anthropic"
     /// up `--worktree=<label>` and lands inside an auto-created
     /// `<repo>/.claude/worktrees/<label>/`. The helper takes a
     /// pre-computed `is_git_repo` boolean (caller probes the path
-    /// once and reuses the result for both the WorkerEntry flag and
+    /// once and reuses the result for both the ThreadEntry flag and
     /// this arg list); the test seeds the bool via the same
     /// `forge_agent::env::worktree::is_git_repo` probe the spawn
     /// path uses so the two layers stay in sync.
@@ -10368,7 +10374,7 @@ provider = "anthropic"
     /// flag alone and a lead ran with the CLI's full set.
     #[test]
     fn a_lead_is_blocked_from_the_tools_forge_replaced() {
-        let blocked = blocked_names(crate::mcp::SessionKind::Lead, true);
+        let blocked = blocked_names(crate::mcp::SessionKind::Orchestrator, true);
         for tool in [
             "CronCreate",
             "CronDelete",
@@ -10391,9 +10397,9 @@ provider = "anthropic"
     #[test]
     fn ask_user_question_follows_interactive_not_kind() {
         for (kind, interactive, expected) in [
-            (crate::mcp::SessionKind::Worker, true, false),
-            (crate::mcp::SessionKind::Worker, false, true),
-            (crate::mcp::SessionKind::Lead, true, false),
+            (crate::mcp::SessionKind::Thread, true, false),
+            (crate::mcp::SessionKind::Thread, false, true),
+            (crate::mcp::SessionKind::Orchestrator, true, false),
         ] {
             let blocked = blocked_names(kind, interactive);
             let denied = blocked.iter().any(|name| name == "AskUserQuestion");
@@ -10407,8 +10413,8 @@ provider = "anthropic"
     #[test]
     fn the_kept_tools_are_never_blocked() {
         for blocked in [
-            blocked_names(crate::mcp::SessionKind::Lead, true),
-            blocked_names(crate::mcp::SessionKind::Worker, false),
+            blocked_names(crate::mcp::SessionKind::Orchestrator, true),
+            blocked_names(crate::mcp::SessionKind::Thread, false),
         ] {
             for tool in ["ScheduleWakeup", "Task", "TaskStop", "ReportFindings"] {
                 assert!(!blocked.iter().any(|name| name == tool), "{tool} stays enabled");
@@ -10423,17 +10429,17 @@ provider = "anthropic"
     #[test]
     fn the_blocked_set_holds_exactly_the_decided_names() {
         assert_eq!(
-            blocked_names(crate::mcp::SessionKind::Lead, true).len(),
+            blocked_names(crate::mcp::SessionKind::Orchestrator, true).len(),
             11,
             "a lead loses the eleven replaced tools and nothing else",
         );
         assert_eq!(
-            blocked_names(crate::mcp::SessionKind::Worker, false).len(),
+            blocked_names(crate::mcp::SessionKind::Thread, false).len(),
             14,
             "a worker adds the two worktree pins and the question it may not ask",
         );
         assert_eq!(
-            blocked_names(crate::mcp::SessionKind::Worker, true).len(),
+            blocked_names(crate::mcp::SessionKind::Thread, true).len(),
             13,
             "an interactive worker keeps the question",
         );
@@ -10445,7 +10451,7 @@ provider = "anthropic"
     /// name. Nothing outside the decided set is swept in with them.
     #[test]
     fn a_worker_carries_its_denials_and_the_replaced_tools_in_one_entry() {
-        let list = blocked_names(crate::mcp::SessionKind::Worker, false);
+        let list = blocked_names(crate::mcp::SessionKind::Thread, false);
         for tool in [
             "EnterWorktree",
             "ExitWorktree",
@@ -10593,7 +10599,7 @@ provider = "anthropic"
         // which is what the session page's header reads: the child's argv
         // is not a fact a view can reach.
         let recorded = ws
-            .domain_session_for(&crate::SessionSlot::lead("TestOrg", "proj"))
+            .domain_session_for(&crate::SessionSlot::orchestrator("TestOrg", "proj"))
             .expect("the cold spawn registered the seat")
             .lock()
             .configured_engine;
@@ -10659,7 +10665,7 @@ provider = "anthropic"
         // The header names nothing: the record filters the built-in out,
         // and this seat runs the built-in `forge` engine.
         let recorded = ws
-            .domain_session_for(&crate::SessionSlot::lead("TestOrg", "proj"))
+            .domain_session_for(&crate::SessionSlot::orchestrator("TestOrg", "proj"))
             .expect("the cold spawn registered the seat")
             .lock()
             .configured_engine;
@@ -10706,7 +10712,7 @@ provider = "anthropic"
     ///
     /// **Through the command bus, not the handler directly.** `dispatch`
     /// is the only production route from the facade into
-    /// `handle_spawn_worker`, and a `Command::SpawnWorker` arm that dropped
+    /// `handle_spawn_thread`, and a `Command::SpawnThread` arm that dropped
     /// a field would leave every launch-level test green while the field
     /// never reached a spawn.
     async fn worker_engine_spawn(
@@ -10725,11 +10731,11 @@ provider = "anthropic"
         let (handle, mut agent_rx) = Workspace::testing_stub_handle();
         ws.install_test_spawn_handle(handle);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        ws.dispatch(crate::protocol::Command::SpawnWorker {
+        ws.dispatch(crate::protocol::Command::SpawnThread {
             project_key: key.clone(),
             label: "port-hand".to_owned(),
             charter: "charter".to_owned(),
-            spawned_by: SessionSlot::lead("TestOrg", "proj"),
+            spawned_by: SessionSlot::orchestrator("TestOrg", "proj"),
             resume_existing: None,
             kick: None,
             resume_kick: None,
@@ -10748,7 +10754,7 @@ provider = "anthropic"
             panic!("the worker spawn has to reach a launch");
         };
         let recorded = ws
-            .domain_session_for(&SessionSlot::worker("TestOrg", "proj", "port-hand"))
+            .domain_session_for(&SessionSlot::thread("TestOrg", "proj", "port-hand"))
             .expect("the spawn registered the seat")
             .lock()
             .configured_engine;
@@ -10910,7 +10916,7 @@ provider = "anthropic"
             None,
             None,
             false,
-            crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+            crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
             None,
             Some(Engine::Forge),
         )
@@ -10923,10 +10929,10 @@ provider = "anthropic"
         let (handle, mut agent_rx) = Workspace::testing_stub_handle();
         ws.install_test_spawn_handle(handle);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        handle_spawn_worker(
+        handle_spawn_thread(
             &ws,
             key.clone(),
-            WorkerSpawnArgs {
+            ThreadSpawnArgs {
                 label: "port-hand".to_owned(),
                 charter: "charter".to_owned(),
                 kick: None,
@@ -10936,7 +10942,7 @@ provider = "anthropic"
                 cwd: None,
                 engine: None,
             },
-            SessionSlot::lead("TestOrg", "proj"),
+            SessionSlot::orchestrator("TestOrg", "proj"),
             Some("550e8400-e29b-41d4-a716-446655440042"),
             false,
             tx,
@@ -10958,7 +10964,7 @@ provider = "anthropic"
              reaches the child",
         );
         assert_eq!(
-            ws.domain_session_for(&SessionSlot::worker("TestOrg", "proj", "port-hand"))
+            ws.domain_session_for(&SessionSlot::thread("TestOrg", "proj", "port-hand"))
                 .expect("the resume registered the seat")
                 .lock()
                 .configured_engine,
@@ -10999,7 +11005,7 @@ provider = "anthropic"
             None,
             None,
             false,
-            crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+            crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
             None,
             Some(Engine::Forge),
         )
@@ -11008,11 +11014,11 @@ provider = "anthropic"
         let (handle, mut agent_rx) = Workspace::testing_stub_handle();
         ws.install_test_spawn_handle(handle);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        ws.dispatch(crate::protocol::Command::SpawnWorker {
+        ws.dispatch(crate::protocol::Command::SpawnThread {
             project_key: key.clone(),
             label: "port-hand".to_owned(),
             charter: "charter".to_owned(),
-            spawned_by: SessionSlot::lead("TestOrg", "proj"),
+            spawned_by: SessionSlot::orchestrator("TestOrg", "proj"),
             resume_existing: Some(resuming.to_owned()),
             kick: None,
             resume_kick: None,
@@ -11056,7 +11062,7 @@ provider = "anthropic"
     #[test]
     fn the_denial_adds_the_flag_when_there_is_none() {
         let mut settings = SessionLaunchSettings::default();
-        apply_blocked_tools(&mut settings, crate::mcp::SessionKind::Lead, true);
+        apply_blocked_tools(&mut settings, crate::mcp::SessionKind::Orchestrator, true);
         let list = disallowed_tools_value(&settings.extra_args);
         for tool in REPLACED {
             assert!(
@@ -11085,7 +11091,7 @@ provider = "anthropic"
             extra_args: build_worker_extra_args(false, "reviewer", false),
             ..SessionLaunchSettings::default()
         };
-        apply_blocked_tools(&mut settings, crate::mcp::SessionKind::Worker, false);
+        apply_blocked_tools(&mut settings, crate::mcp::SessionKind::Thread, false);
         let flags =
             settings.extra_args.iter().filter(|(flag, _)| flag == "disallowedTools").count();
         assert_eq!(flags, 1, "one flag, not two; got {:?}", settings.extra_args);
@@ -11108,7 +11114,7 @@ provider = "anthropic"
             extra_args: vec![("disallowedTools".to_owned(), None)],
             ..SessionLaunchSettings::default()
         };
-        apply_blocked_tools(&mut settings, crate::mcp::SessionKind::Lead, true);
+        apply_blocked_tools(&mut settings, crate::mcp::SessionKind::Orchestrator, true);
         assert_eq!(
             settings.extra_args.len(),
             1,
@@ -11212,14 +11218,14 @@ provider = "anthropic"
             .key;
         // Teardown expires the parked bucket by the entry's slot, so the
         // fixture carries the one production derives for this worker.
-        let worker_key = SessionSlot::worker("TestOrg", "forge", "reviewer");
+        let worker_key = SessionSlot::thread("TestOrg", "forge", "reviewer");
         let mut entry = fake_worker_entry("reviewer", "worker-1");
         entry.slot = worker_key.clone();
-        workspace.insert_live_worker(&project, entry);
+        workspace.insert_live_thread(&project, entry);
         workspace.register_domain_session(worker_key.clone(), None);
         workspace.park_slack(&worker_key, vec![slack_msg("buffered while spawning")]);
 
-        handle_close_worker(&workspace, &project, "reviewer");
+        handle_close_thread(&workspace, &project, "reviewer");
 
         assert_eq!(
             workspace.parked_by_slot.lock().get(&worker_key).map_or(0, |parked| parked.slack.len()),
@@ -11237,7 +11243,7 @@ mod lead_charter_tests {
     #[test]
     fn lead_without_a_charter_gets_the_bundled_one() {
         let mut settings = SessionLaunchSettings::default();
-        apply_lead_charter(&mut settings);
+        apply_orchestrator_charter(&mut settings);
         assert_eq!(settings.charter.as_deref(), Some(DEFAULT_LEAD_CHARTER));
     }
 
@@ -11249,7 +11255,7 @@ mod lead_charter_tests {
             charter: Some("pre-existing".into()),
             ..SessionLaunchSettings::default()
         };
-        apply_lead_charter(&mut settings);
+        apply_orchestrator_charter(&mut settings);
         assert_eq!(settings.charter.as_deref(), Some("pre-existing"));
     }
 
@@ -11259,7 +11265,7 @@ mod lead_charter_tests {
     #[test]
     fn a_leads_charter_carries_the_projects_policy_notes() {
         let mut settings = SessionLaunchSettings::default();
-        apply_lead_charter(&mut settings);
+        apply_orchestrator_charter(&mut settings);
         let note = crate::store::policy::PolicyNote {
             id: "n1".to_owned(),
             project_name: "forge".to_owned(),
@@ -11277,7 +11283,7 @@ mod lead_charter_tests {
         );
 
         let mut bare = SessionLaunchSettings::default();
-        apply_lead_charter(&mut bare);
+        apply_orchestrator_charter(&mut bare);
         append_policy_notes(&mut bare, &[]);
         assert!(
             !bare.charter.expect("charter").contains("policy notes"),

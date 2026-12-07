@@ -248,8 +248,8 @@ provider = "anthropic"
     #[test]
     fn roster_reads_a_sessions_domain_and_agent_as_the_workspace_does() {
         let workspace = stub_workspace();
-        let connected = SessionSlot::lead("TestOrg", "forge");
-        let idle = SessionSlot::lead("TestOrg", "other");
+        let connected = SessionSlot::orchestrator("TestOrg", "forge");
+        let idle = SessionSlot::orchestrator("TestOrg", "other");
         let _stub = workspace.install_testing_stub(&connected);
 
         let roster = ViewSurface::new(Arc::clone(&workspace)).roster();
@@ -340,16 +340,16 @@ provider = "anthropic"
             "a slot with no session and no worker row has no working tree",
         );
 
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project,
-            forge_workspace::WorkerEntry {
+            forge_workspace::ThreadEntry {
                 label: "probe-cwd".to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", "forge", "probe-cwd"),
+                slot: SessionSlot::thread("TestOrg", "forge", "probe-cwd"),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: true,
                 cwd: None,
@@ -359,7 +359,7 @@ provider = "anthropic"
         );
 
         assert_eq!(
-            roster.cwd_for(&SessionSlot::worker("TestOrg", "forge", "probe-cwd")),
+            roster.cwd_for(&SessionSlot::thread("TestOrg", "forge", "probe-cwd")),
             Some(PathBuf::from("/tmp/forge-roster-cwd/.claude/worktrees/probe-cwd")),
             "a git worker's tree is its worktree, so the row's branch is its own",
         );

@@ -407,7 +407,7 @@ export function missFrom(value: unknown): MissRow {
  */
 export interface FleetRow {
   project: string;
-  live_workers: number;
+  live_threads: number;
   /** The project's worker cap, resolved (override or default). */
   slots: number | null;
   /** Ready unowned rows. */
@@ -950,7 +950,7 @@ export function rowFrom(entry: unknown): BoardRow {
  * **Three of the fleet row's figures are the task set's own**: the ready
  * queue, the waits on the person and the row count. The frame carries the
  * whole set, so a task write is applied here rather than answered with a whole
- * home read (rule 32; the read was ~198 KB at 1.82/s - #3063). `live_workers`,
+ * home read (rule 32; the read was ~198 KB at 1.82/s - #3063). `live_threads`,
  * the marks and the misses are the server's own derivation and stay what the
  * last read said, refreshed by the floor's read.
  */

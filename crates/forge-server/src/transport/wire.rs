@@ -67,7 +67,7 @@ fn boot_id() -> &'static str {
 /// One seat is enough: a fixture pins the SHAPE of a snapshot, and a second
 /// seat would pin the same shape twice.
 pub fn fixture_seat() -> SessionSlot {
-    SessionSlot::lead("TestOrg", "proj")
+    SessionSlot::orchestrator("TestOrg", "proj")
 }
 
 /// One of the surface's two independent review reads: the records, or why
@@ -2549,7 +2549,7 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
 
     let mut projects = Vec::with_capacity(roster.projects.len());
     for project in &roster.projects {
-        let seat = SessionSlot::lead(project.org.clone(), project.name.clone());
+        let seat = SessionSlot::orchestrator(project.org.clone(), project.name.clone());
         projects.push(ProjectWire {
             work: state.work.snapshot(&seat, &project.path).await,
             would_bind: roster.would_bind(&project.key),
@@ -4374,11 +4374,11 @@ mod patches {
                 "chip": null,
             }],
             "agents": [{
-                "slot": a_slot("TestOrg", "proj", "lead"),
-                "label": "lead",
+                "slot": a_slot("TestOrg", "proj", "orchestrator"),
+                "label": "orchestrator",
                 "lifecycle": "Idle",
             }],
-            "fleet": [{ "project": "proj", "live_workers": 1, "slots": null, "queue": 0 }],
+            "fleet": [{ "project": "proj", "live_threads": 1, "slots": null, "queue": 0 }],
             "unseen": [],
             "accounts": { "loading": [] },
             "connectors": {
@@ -4414,7 +4414,7 @@ mod patches {
 
     fn a_session() -> Value {
         serde_json::json!({
-            "slot": a_slot("TestOrg", "proj", "lead"),
+            "slot": a_slot("TestOrg", "proj", "orchestrator"),
             "composer": { "machine": null, "bind": "hold", "mode": "toggle", "notice": null },
             "header": { "seq": 7 },
             "resume_sessions": [],
@@ -4471,7 +4471,7 @@ mod patches {
             serde_json::json!({
                 "agents": [{
                     "op": "set",
-                    "id": a_slot("TestOrg", "proj", "lead"),
+                    "id": a_slot("TestOrg", "proj", "orchestrator"),
                     "record": new["agents"][0],
                 }],
             }),
@@ -4834,7 +4834,7 @@ mod tests {
     #[test]
     fn the_served_queue_carries_no_attachment_payload() {
         let state = super::SessionStateWire {
-            slot: forge_primitives::SessionSlot::lead("TestOrg", "proj"),
+            slot: forge_primitives::SessionSlot::orchestrator("TestOrg", "proj"),
             scan_cwd: std::path::PathBuf::from("/tmp/proj"),
             queue: vec![forge_workspace::protocol::QueuedPrompt {
                 uuid: "p1".to_owned(),
@@ -4989,7 +4989,9 @@ mod tests {
     fn a_conversation(rows: &[&str]) -> (Vec<Message>, Rendered) {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        fleet.seed_transcript("TestOrg", "proj", "lead", rows).expect("the transcript seeds");
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", rows)
+            .expect("the transcript seeds");
         let seat = fixture_seat();
         let surface = fleet.surface();
         let cwd = surface.roster().cwd_for(&seat).expect("the seat has a directory");
@@ -6205,12 +6207,12 @@ mod tests {
         fleet.set_cli_version(Some("1.0.0"), Some("1.1.0"));
         fleet.set_user_preferences(serde_json::json!({}));
         fleet.add_worker("TestOrg", "proj", "w1").expect("the worker is added");
-        fleet.install_agent("TestOrg", "proj", "lead");
+        fleet.install_agent("TestOrg", "proj", "orchestrator");
         fleet
             .seed_transcript(
                 "TestOrg",
                 "proj",
-                "lead",
+                "orchestrator",
                 &[
                     r#"{"type":"user","message":{"role":"user","content":"hello"},"session_id":"s"}"#,
                     // A tool call, so the fixture pins a group's rows: the
@@ -6326,7 +6328,7 @@ mod tests {
         // The transport does not read a transcript, so the seat's
         // conversation is put where a `Connected` would have left it.
         fleet
-            .hold_conversation(&state, "TestOrg", "proj", "lead")
+            .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
             .expect("the fixture's conversation is held");
         state
     }
@@ -6684,7 +6686,7 @@ provider = "anthropic"
                 detail: None,
                 status: forge_primitives::tasks::TaskStatus::Waiting,
                 kind: forge_primitives::tasks::TaskKind::Finite,
-                owner: Some(forge_primitives::SessionSlot::worker("TestOrg", "proj", "w1")),
+                owner: Some(forge_primitives::SessionSlot::thread("TestOrg", "proj", "w1")),
                 parent: None,
                 waiting_on: Some(forge_primitives::tasks::Waiting {
                     kind: Some(forge_primitives::tasks::WaitingKind::User),
@@ -6773,7 +6775,7 @@ provider = "anthropic"
             }))
             .expect("a well-formed assistant turn")
         };
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         state.conversations.insert(
             &seat,
             crate::transport::conversation::Conversation::new(
@@ -6872,7 +6874,7 @@ provider = "anthropic"
             .as_array()
             .expect("agents is a list")
             .iter()
-            .find(|row| row["slot"]["label"] == "lead")
+            .find(|row| row["slot"]["label"] == "orchestrator")
             .expect("the started project's lead is a row");
 
         assert!(
@@ -6890,7 +6892,7 @@ provider = "anthropic"
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
-        let lead = forge_primitives::SessionSlot::lead("TestOrg", "proj");
+        let lead = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
         let next_at =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
         fleet.workspace().set_heal_progress(&lead, 1, next_at);
@@ -6909,7 +6911,7 @@ provider = "anthropic"
             .as_array()
             .expect("agents is a list")
             .iter()
-            .find(|row| row["slot"]["label"] == "lead")
+            .find(|row| row["slot"]["label"] == "orchestrator")
             .expect("the started project's lead is a row");
 
         assert_eq!(row["lifecycle"], serde_json::json!("Restarting"), "the state the row draws");
@@ -6926,7 +6928,7 @@ provider = "anthropic"
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
-        let lead = forge_primitives::SessionSlot::lead("TestOrg", "proj");
+        let lead = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
         fleet
             .workspace()
             .domain_session_for(&lead)
@@ -6948,7 +6950,7 @@ provider = "anthropic"
             .as_array()
             .expect("agents is a list")
             .iter()
-            .find(|row| row["slot"]["label"] == "lead")
+            .find(|row| row["slot"]["label"] == "orchestrator")
             .expect("the started project's lead is a row");
 
         assert_eq!(
@@ -7315,7 +7317,7 @@ provider = "anthropic"
             .seed_transcript(
                 "TestOrg",
                 "proj",
-                "lead",
+                "orchestrator",
                 &[
                     r#"{"type":"user","message":{"role":"user","content":"map it"},"session_id":"s"}"#,
                     r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","role":"assistant","model":"claude-opus-5","content":[{"type":"tool_use","id":"tu-sub","name":"Task","input":{"description":"from the conversation","subagent_type":"Explore"}}]}}"#,
@@ -7332,7 +7334,7 @@ provider = "anthropic"
             heartbeat: Heartbeat::default(),
         };
         fleet
-            .hold_conversation(&state, "TestOrg", "proj", "lead")
+            .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
             .expect("the fixture's conversation is held");
 
         let before =
@@ -8477,7 +8479,7 @@ provider = "anthropic"
             .seed_transcript(
                 "TestOrg",
                 "proj",
-                "lead",
+                "orchestrator",
                 &[r#"{"type":"assistant","timestamp":"2025-01-02T03:04:05.000Z","message":{"id":"m-usage","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"counted"}],"usage":{"input_tokens":7,"output_tokens":11}}}"#],
             )
             .expect("the transcript seeds");
@@ -8812,7 +8814,9 @@ provider = "anthropic"
         fleet.start("TestOrg", "proj").expect("the project starts");
         let rows: Vec<String> = (0..3_000).map(a_turns_rows).collect();
         let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-        fleet.seed_transcript("TestOrg", "proj", "lead", &rows).expect("the transcript seeds");
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", &rows)
+            .expect("the transcript seeds");
         // An empty transport over that fleet: the seed path is what a seat
         // nobody holds takes.
         let state = TransportState {
@@ -9297,17 +9301,21 @@ mode = \"toggle\"
             state
                 .surface
                 .roster()
-                .cwd_for(&SessionSlot::worker("TestOrg", "proj", "w1"))
+                .cwd_for(&SessionSlot::thread("TestOrg", "proj", "w1"))
                 .as_deref(),
             Some(worktree.as_path()),
             "precondition: the worker's own directory is the worktree",
         );
         assert_eq!(
-            row_of("lead")["work"]["branch"],
+            row_of("orchestrator")["work"]["branch"],
             "main",
             "the lead's row draws the project's own tree: {encoded}",
         );
-        assert_eq!(row_of("lead")["work"]["changed"], 1, "with the count that tree has: {encoded}");
+        assert_eq!(
+            row_of("orchestrator")["work"]["changed"],
+            1,
+            "with the count that tree has: {encoded}"
+        );
         assert_eq!(
             row_of("w1")["work"]["branch"],
             "worktree-em-dash-sweep",
@@ -9357,7 +9365,7 @@ mode = \"toggle\"
         };
 
         assert_eq!(
-            state.surface.roster().cwd_for(&SessionSlot::worker("TestOrg", "proj", "gone")),
+            state.surface.roster().cwd_for(&SessionSlot::thread("TestOrg", "proj", "gone")),
             None,
             "precondition: forge holds no directory for the despawned label",
         );
@@ -9367,7 +9375,7 @@ mode = \"toggle\"
             "so its row draws no tree rather than borrowing the project's: {encoded}",
         );
         assert_eq!(
-            row_of("lead")["work"]["branch"],
+            row_of("orchestrator")["work"]["branch"],
             "main",
             "while the project's own row still draws the project's tree: {encoded}",
         );
@@ -9535,15 +9543,19 @@ mode = \"toggle\"
         let fleet =
             crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
         fleet.start("TestOrg", "proj").expect("a live lead session");
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let rows = transcript_rows(6);
         let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
-        fleet.seed_transcript("TestOrg", "proj", "lead", &refs).expect("the session's transcript");
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", &refs)
+            .expect("the session's transcript");
 
         // Measure the transcript-backed copy, and the other seat's, so the
         // budget is arithmetic: one byte under their sum.
         let measuring = a_budgeted_transport(&fleet, usize::MAX);
-        fleet.hold_conversation(&measuring, "TestOrg", "proj", "lead").expect("the held window");
+        fleet
+            .hold_conversation(&measuring, "TestOrg", "proj", "orchestrator")
+            .expect("the held window");
         let weight = measuring.conversations.get(&seat).expect("held").bytes();
         assert!(weight > 0, "the transcript's copy weighs something");
         let filler: Vec<Message> = (0..6)
@@ -9559,8 +9571,10 @@ mode = \"toggle\"
         let budget = weight + other_weight - 1;
 
         let state = a_budgeted_transport(&fleet, budget);
-        fleet.hold_conversation(&state, "TestOrg", "proj", "lead").expect("the held window");
-        (fleet, dir, state, seat, SessionSlot::lead("TestOrg", "other"), filler)
+        fleet
+            .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
+            .expect("the held window");
+        (fleet, dir, state, seat, SessionSlot::orchestrator("TestOrg", "other"), filler)
     }
 
     /// **An evicted seat reopens through the read path.** The A finding: the

@@ -321,7 +321,7 @@ census!(SessionUpdate,
         PluginsInventoryRefreshFailed struct, PluginsCliActionSucceeded struct,
         PluginsCliActionFailed struct, PluginsUpdateRunProgress struct,
         PluginsUpdateRunFinished struct, PluginsRollbackSucceeded struct,
-        PluginsRollbackFailed struct, WorkerStatusChanged struct,
+        PluginsRollbackFailed struct, ThreadStatusChanged struct,
         PeerEnvelopeAppended struct,
         GotifyNotificationAppended struct,
         SlackMessageAppended struct, SlackPostPending struct, SlackDraftResolved struct,
@@ -369,8 +369,8 @@ census!(Command,
         TaskCreate struct, TaskMove struct, TaskReopen struct, TaskReserve struct,
         TaskRestore struct, TaskDetail struct,
         DeliverPeerPrompt struct,
-        SpawnWorker struct, CloseWorker struct, DespawnWorker struct,
-        DeliverWorkerPrompt struct, DeliverWorkerPromptToLead struct,
+        SpawnThread struct, CloseThread struct, DespawnThread struct,
+        DeliverThreadPrompt struct, DeliverThreadPromptToOrchestrator struct,
         DeliverGotifyMessage struct, DictateStream struct,
         DictateStop struct,
         SetReviewThreadStatus struct,
@@ -501,7 +501,7 @@ fn the_review_commands_cross_as_their_names() {
         ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
     };
 
-    let slot = SessionSlot::lead("TestOrg", "proj");
+    let slot = SessionSlot::orchestrator("TestOrg", "proj");
     let thread = ReviewThread {
         id: "t1".to_owned(),
         anchor: ReviewAnchor {
@@ -823,7 +823,7 @@ struct Contract {
 }
 
 fn seat() -> SessionSlot {
-    SessionSlot::lead("TestOrg", "proj")
+    SessionSlot::orchestrator("TestOrg", "proj")
 }
 
 /// The frame census, plus the one update payload this record samples.
@@ -1344,7 +1344,7 @@ fn frames_record() -> Value {
                 ask: forge_primitives::settings::SettingsWriteAsk {
                     id: uuid::Uuid::from_u128(11),
                     edits: vec![forge_primitives::settings::SettingsWriteChange {
-                        key: "orgs.Default.projects.forge.max_workers".to_owned(),
+                        key: "orgs.Default.projects.forge.max_threads".to_owned(),
                         current: serde_json::json!(2),
                         proposed: serde_json::json!(4),
                         unset: false,
@@ -1532,7 +1532,7 @@ fn frames_record() -> Value {
     payload_sampled.insert(
         "FileContent".to_owned(),
         shape_of(&ServerMessage::FileContent {
-            session: SessionSlot::lead("TestOrg", "proj"),
+            session: SessionSlot::orchestrator("TestOrg", "proj"),
             path: "src/a.rs".to_owned(),
             sha: Some("abc123".to_owned()),
             content: forge_server::transport::wire::FileContentWire::Read {
@@ -1821,9 +1821,9 @@ fn frames_record() -> Value {
             data: json!({
                 "agents": [{
                     "op": "set",
-                    "id": { "org": "TestOrg", "project": "proj", "label": "lead" },
+                    "id": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
                     "record": {
-                        "slot": { "org": "TestOrg", "project": "proj", "label": "lead" },
+                        "slot": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
                     },
                 }],
             }),
@@ -1837,7 +1837,7 @@ fn frames_record() -> Value {
     payload_sampled.insert(
         "PatchSession".to_owned(),
         shape_of(&ServerMessage::Patch {
-            subject: Subject::Session(SessionSlot::lead("TestOrg", "proj")),
+            subject: Subject::Session(SessionSlot::orchestrator("TestOrg", "proj")),
             version: None,
             data: json!({
                 "reviews": {
@@ -1880,7 +1880,7 @@ fn frames_record() -> Value {
                             "project_name": "proj",
                             "subject": "a closed row",
                             "status": "completed",
-                            "owner": { "org": "TestOrg", "project": "proj", "label": "lead" },
+                            "owner": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
                             "links": [{
                                 "kind": "pr",
                                 "label": "the change",
@@ -2469,7 +2469,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "BrowserView".to_owned(),
         sample(ClientMessage::BrowserView {
-            seat: SessionSlot::lead("TestOrg", "proj"),
+            seat: SessionSlot::orchestrator("TestOrg", "proj"),
             tab: Some(3),
             reply_to: Some(1),
         }),
@@ -2496,7 +2496,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "BrowserTabs".to_owned(),
         sample(ClientMessage::BrowserTabs {
-            seat: SessionSlot::lead("TestOrg", "proj"),
+            seat: SessionSlot::orchestrator("TestOrg", "proj"),
             reply_to: Some(2),
         }),
     );
@@ -2523,7 +2523,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "SeatRange".to_owned(),
         sample(ClientMessage::SeatRange {
-            slot: SessionSlot::lead("TestOrg", "proj"),
+            slot: SessionSlot::orchestrator("TestOrg", "proj"),
             epoch: Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
             from: 1,
             to: 4,
@@ -2536,7 +2536,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "DocumentRead".to_owned(),
         sample(ClientMessage::DocumentRead {
-            session: SessionSlot::lead("TestOrg", "proj"),
+            session: SessionSlot::orchestrator("TestOrg", "proj"),
             path: "docs/readme.md".to_owned(),
             reviewable: true,
         }),
@@ -2546,7 +2546,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     sampled.insert(
         "FileContent".to_owned(),
         sample(ClientMessage::FileContent {
-            session: SessionSlot::lead("TestOrg", "proj"),
+            session: SessionSlot::orchestrator("TestOrg", "proj"),
             path: "src/a.rs".to_owned(),
             sha: None,
         }),

@@ -863,7 +863,7 @@ mod tests {
     };
 
     fn seat() -> SessionSlot {
-        SessionSlot::new("Org", "project", "lead")
+        SessionSlot::new("Org", "project", "orchestrator")
     }
 
     struct RecordingSink {

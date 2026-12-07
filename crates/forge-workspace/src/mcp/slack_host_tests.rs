@@ -34,7 +34,7 @@ use crate::mcp::test_support::text_of;
 use crate::workspace::Workspace;
 
 fn caller() -> SessionSlot {
-    SessionSlot::lead("TestOrg", "forge")
+    SessionSlot::orchestrator("TestOrg", "forge")
 }
 
 /// Whether the ledger refuses `ts` for the caller these tests run as. A post
@@ -664,7 +664,7 @@ token = "y"
     for (project, expected) in [("alpha", "acme"), ("beta", "beta-ws")] {
         let tool = forge_tools::slack::SlackTools::new(
             facade.clone(),
-            SessionSlot::lead("Busytools", project),
+            SessionSlot::orchestrator("Busytools", project),
         );
         let out = forge_mcp::ToolProvider::call(&tool, "slack__me", serde_json::json!({}))
             .await
@@ -679,8 +679,10 @@ token = "y"
         );
     }
 
-    let unbound =
-        forge_tools::slack::SlackTools::new(facade, SessionSlot::lead("Busytools", "gamma"));
+    let unbound = forge_tools::slack::SlackTools::new(
+        facade,
+        SessionSlot::orchestrator("Busytools", "gamma"),
+    );
     let out = forge_mcp::ToolProvider::call(&unbound, "slack__list", serde_json::json!({}))
         .await
         .expect("the slack family owns slack__list")
@@ -2751,23 +2753,23 @@ fn unsubscribe_refuses_an_id_from_another_project_as_absent() {
 /// A live worker row with `label`, so a caller on that slot resolves
 /// to the project and owns subscriptions under its label.
 fn live_worker(ws: &Workspace, project: &str, label: &str) -> SessionSlot {
-    let slot = SessionSlot::worker("TestOrg", project, label);
+    let slot = SessionSlot::thread("TestOrg", project, label);
     let project_key = ws
         .list_projects()
         .into_iter()
         .find(|view| view.name == project)
         .expect("the seeded project")
         .key;
-    ws.insert_live_worker(
+    ws.insert_live_thread(
         &project_key,
-        crate::mcp::workers::types::WorkerEntry {
+        crate::mcp::threads::types::ThreadEntry {
             label: label.into(),
             charter: "c".into(),
             slot: slot.clone(),
             session_id: None,
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", project),
+            spawned_by: SessionSlot::orchestrator("TestOrg", project),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -3276,23 +3278,23 @@ async fn subscribed_targets_scopes_to_the_callers_role() {
         )
         .expect("the lead subscribes to C1");
 
-    let worker_key = SessionSlot::worker("TestOrg", "forge", "tester");
+    let worker_key = SessionSlot::thread("TestOrg", "forge", "tester");
     let project_key = ws
         .list_projects()
         .into_iter()
         .find(|view| view.name == "forge")
         .expect("the seeded project")
         .key;
-    ws.insert_live_worker(
+    ws.insert_live_thread(
         &project_key,
-        crate::mcp::workers::types::WorkerEntry {
+        crate::mcp::threads::types::ThreadEntry {
             label: "tester".into(),
             charter: "c".into(),
             slot: worker_key.clone(),
             session_id: None,
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", "forge"),
+            spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,

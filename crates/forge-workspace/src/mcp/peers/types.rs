@@ -70,7 +70,7 @@ fn hex_8() -> String {
 /// sending or being addressed - two spellings would render one worker as
 /// two senders.
 pub fn seat_name(slot: &SessionSlot) -> String {
-    if slot.is_lead() {
+    if slot.is_orchestrator() {
         slot.project().to_owned()
     } else {
         format!("{}/{}", slot.project(), slot.label())
@@ -116,7 +116,7 @@ pub enum WrappedKind {
     /// inside the `--worktree` machinery before reaching `Connected`).
     /// `sender_name` carries the worker label; `body` carries the
     /// reason text from the classifier (verbatim claude error).
-    WorkerSpawnFailedNotice,
+    ThreadSpawnFailedNotice,
 }
 
 /// The complete content of an outgoing or inbound peer message.
@@ -144,7 +144,7 @@ impl WrappedPrompt {
                 "[Message to agent '{}' (org '{}') failed to deliver: {}]",
                 self.sender_name, self.sender_org, self.body,
             ),
-            WrappedKind::WorkerSpawnFailedNotice => format!(
+            WrappedKind::ThreadSpawnFailedNotice => format!(
                 "[Worker '{}' spawn failed id={}: {}]",
                 self.sender_name, self.id, self.body,
             ),
@@ -245,13 +245,13 @@ mod tests {
         );
     }
 
-    /// #146: WorkerSpawnFailedNotice prose carries the label as
+    /// #146: ThreadSpawnFailedNotice prose carries the label as
     /// sender_name, the reason as body, and a freshly minted id so
     /// detect_inbound's parser can key on `id=`.
     #[test]
     fn wrapped_prompt_worker_spawn_failed_notice_prose() {
         let w = wrapper(
-            WrappedKind::WorkerSpawnFailedNotice,
+            WrappedKind::ThreadSpawnFailedNotice,
             "reviewer",
             "",
             "Failed to resolve base branch \"HEAD\": git rev-parse failed",

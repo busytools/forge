@@ -26,7 +26,7 @@ pub const STALLED_WORKER_SECS: u64 = 10 * 60;
 /// distinct from `unaccounted`'s "holds no row", because this worker does
 /// hold one and would otherwise read as progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StalledWorker {
+pub(crate) struct StalledThread {
     pub label: String,
     pub subject: String,
     pub untouched_secs: u64,
@@ -171,7 +171,7 @@ pub enum Miss {
     /// Ready rows and a free worker slot: dispatch is the lead's job.
     StalledQueue,
     /// A live worker holding no row; it should be fed or despawned.
-    UnaccountedWorker(String),
+    UnaccountedThread(String),
 }
 
 /// One wait that is on the person, named for the surface that raises it.
@@ -201,7 +201,7 @@ pub struct AttentionItem {
 #[serde(rename_all = "snake_case")]
 pub struct FleetRow {
     pub project: String,
-    pub live_workers: usize,
+    pub live_threads: usize,
     /// The project's worker cap, resolved (override or default).
     pub slots: Option<usize>,
     /// Ready unowned rows.
@@ -440,14 +440,14 @@ impl Workspace {
             .map(|view| {
                 let name = view.name.clone();
                 let tasks = self.tasks_for_project(&name);
-                let live_workers = self.list_live_workers(&view.key).len();
+                let live_threads = self.list_live_threads(&view.key).len();
                 let slots = self
                     .config_arc()
                     .projects
                     .iter()
                     .find(|p| p.name == name)
-                    .and_then(|p| p.max_workers)
-                    .unwrap_or(crate::config::DEFAULT_MAX_WORKERS_PER_PROJECT);
+                    .and_then(|p| p.max_threads)
+                    .unwrap_or(crate::config::DEFAULT_MAX_THREADS_PER_PROJECT);
                 // The queue is the dispatchable slice of the one ready
                 // predicate: nothing in the row's way, and nobody holding it.
                 let queue = tasks.iter().filter(|t| t.is_ready() && t.owner.is_none()).count();
@@ -465,10 +465,10 @@ impl Workspace {
                     .filter(|t| t.status == TaskStatus::Waiting && crate::tasks::parked_on_user(t))
                     .map(|t| AttentionItem {
                         task: t.id.as_str().to_owned(),
-                        owner: t
-                            .owner
-                            .as_ref()
-                            .map_or_else(|| "lead".to_owned(), |seat| seat.label().to_owned()),
+                        owner: t.owner.as_ref().map_or_else(
+                            || "orchestrator".to_owned(),
+                            |seat| seat.label().to_owned(),
+                        ),
                         subject: t.subject.clone(),
                         words: attention_words(t),
                         at: t
@@ -487,14 +487,14 @@ impl Workspace {
                 // refusal beside the row instead (#3118's flag; rule 25).
                 let mut misses = Vec::new();
                 if !self.durable_tasks_unavailable() {
-                    if queue > 0 && live_workers < slots {
+                    if queue > 0 && live_threads < slots {
                         misses.push(Miss::StalledQueue);
                     }
-                    misses.extend(self.unaccounted(&name).into_iter().map(Miss::UnaccountedWorker));
+                    misses.extend(self.unaccounted(&name).into_iter().map(Miss::UnaccountedThread));
                 }
                 FleetRow {
                     project: name,
-                    live_workers,
+                    live_threads,
                     slots: Some(slots),
                     queue,
                     waiting_on_user,
@@ -520,7 +520,7 @@ impl Workspace {
         open.sort();
         open.dedup();
         let mut labels: Vec<String> = self
-            .list_live_workers(&key)
+            .list_live_threads(&key)
             .into_iter()
             .filter(|entry| !open.contains(&entry.label))
             .map(|entry| entry.label)
@@ -534,20 +534,20 @@ impl Workspace {
     /// sits here beside `unaccounted` so the worker-to-row facts share one
     /// home, and the two stay distinct: that one answers "holds no row",
     /// this one "idle with a row that has not moved".
-    pub(crate) fn stalled_workers(
+    pub(crate) fn stalled_threads(
         &self,
         project: &str,
         now: SystemTime,
         threshold_secs: u64,
-    ) -> Vec<StalledWorker> {
+    ) -> Vec<StalledThread> {
         let key =
             self.list_projects().into_iter().find(|view| view.name == project).map(|view| view.key);
         let Some(key) = key else { return Vec::new() };
         let tasks = self.tasks_for_project(project);
-        let mut stalled: Vec<StalledWorker> = self
-            .list_live_workers(&key)
+        let mut stalled: Vec<StalledThread> = self
+            .list_live_threads(&key)
             .into_iter()
-            .filter(crate::WorkerEntry::is_live)
+            .filter(crate::ThreadEntry::is_live)
             .filter(|entry| {
                 self.session_activity(&entry.slot) == forge_primitives::SessionLifecycleState::Idle
             })
@@ -581,7 +581,7 @@ impl Workspace {
                         (untouched > threshold_secs).then_some((task, untouched))
                     })
                     .max_by_key(|(_, untouched)| *untouched)?;
-                Some(StalledWorker {
+                Some(StalledThread {
                     label: entry.label.clone(),
                     subject: task.subject.clone(),
                     untouched_secs: untouched,
@@ -644,7 +644,7 @@ mod tests {
                 commit: Some("test-commit".to_owned()),
                 repo: None,
                 path: None,
-                lead_verified: None,
+                orchestrator_verified: None,
                 excerpt: None,
                 verified_at: None,
                 verified_repo: None,
@@ -684,16 +684,16 @@ mod tests {
             .expect("seeded project")
             .key
             .clone();
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: label.to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", PROJECT, label),
+                slot: SessionSlot::thread("TestOrg", PROJECT, label),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: epoch(0),
-                spawned_by: SessionSlot::lead("TestOrg", PROJECT),
+                spawned_by: SessionSlot::orchestrator("TestOrg", PROJECT),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -923,10 +923,10 @@ mod tests {
         // stale - the mark answers whether anyone is on the row.
         live_worker(&ws, "w-1");
         let mut stale_row = task("old", TaskStatus::InProgress);
-        stale_row.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        stale_row.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         stale_row.updated_at = epoch(0);
         let mut fresh_row = task("new", TaskStatus::InProgress);
-        fresh_row.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        fresh_row.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         fresh_row.updated_at = epoch(100);
         fresh_row.id = TaskId::from("new");
         ws.seed_test_task(stale_row);
@@ -947,11 +947,11 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let mut dead = task("t-dead", TaskStatus::InProgress);
-        dead.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-gone"));
+        dead.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone"));
         dead.updated_at = epoch(1_000);
         ws.seed_test_task(dead);
         let mut live = task("t-live", TaskStatus::InProgress);
-        live.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        live.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         live.updated_at = epoch(1_000);
         ws.seed_test_task(live);
         live_worker(&ws, "w-1");
@@ -1016,12 +1016,12 @@ mod tests {
         };
         live_worker(&ws, "w-1");
         let mut parked = task("t-parked", TaskStatus::Waiting);
-        parked.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        parked.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         parked.waiting_on = Some(wait(true));
         parked.updated_at = epoch(0);
         ws.seed_test_task(parked);
         let mut unsettled = task("t-unparked", TaskStatus::Waiting);
-        unsettled.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        unsettled.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         unsettled.waiting_on = Some(wait(false));
         unsettled.updated_at = epoch(0);
         ws.seed_test_task(unsettled);
@@ -1073,7 +1073,7 @@ mod tests {
             let mut ended = task(id, status);
             // Every condition that raises a mark on a live row, set at
             // once: the terminal row still carries none.
-            ended.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-gone"));
+            ended.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone"));
             ended.estimate = Some(Estimate { words: "1s".to_owned(), secs: 1 });
             ended.links.push(TaskLink {
                 kind: LinkKind::Pr,
@@ -1232,7 +1232,7 @@ mod tests {
             .update_task(
                 PROJECT,
                 &TaskId::from("t-1"),
-                By::Seat(SessionSlot::lead("TestOrg", PROJECT)),
+                By::Seat(SessionSlot::orchestrator("TestOrg", PROJECT)),
                 |t| {
                     t.status = TaskStatus::Canceled;
                     t.detail = Some("moot".to_owned());
@@ -1294,7 +1294,7 @@ mod tests {
         let mut decision = task("t-decision", TaskStatus::Waiting);
         decision.subject = "ship the parser".to_owned();
         decision.updated_at = epoch(1_700_000_500);
-        decision.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        decision.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         decision.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: Some("sign this off".to_owned()),
@@ -1514,7 +1514,7 @@ mod tests {
         );
 
         let mut held = task("t-1", TaskStatus::Pending);
-        held.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        held.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         ws.seed_test_task(held);
         assert!(ws.unaccounted(PROJECT).is_empty(), "a held row accounts for its worker");
     }
@@ -1526,7 +1526,7 @@ mod tests {
     fn a_live_idle_worker_on_an_unmoved_row_is_stalled() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _rx = ws.install_testing_stub(&worker);
         live_worker(&ws, "w-1");
         let mut held = task("t-1", TaskStatus::Pending);
@@ -1536,8 +1536,8 @@ mod tests {
 
         let stalled_at = epoch(1_000 + STALLED_WORKER_SECS + 1);
         assert_eq!(
-            ws.stalled_workers(PROJECT, stalled_at, STALLED_WORKER_SECS),
-            vec![StalledWorker {
+            ws.stalled_threads(PROJECT, stalled_at, STALLED_WORKER_SECS),
+            vec![StalledThread {
                 label: "w-1".to_owned(),
                 subject: "subject t-1".to_owned(),
                 untouched_secs: STALLED_WORKER_SECS + 1,
@@ -1545,7 +1545,7 @@ mod tests {
             "an idle worker on a row untouched past the window is named with it",
         );
         assert!(
-            ws.stalled_workers(PROJECT, epoch(1_000 + STALLED_WORKER_SECS), STALLED_WORKER_SECS)
+            ws.stalled_threads(PROJECT, epoch(1_000 + STALLED_WORKER_SECS), STALLED_WORKER_SECS)
                 .is_empty(),
             "a row inside the window is not a stall",
         );
@@ -1555,7 +1555,7 @@ mod tests {
         );
 
         // A turn in flight is the worker working, not stalled.
-        let running = SessionSlot::worker("TestOrg", PROJECT, "w-2");
+        let running = SessionSlot::thread("TestOrg", PROJECT, "w-2");
         let _rx2 = ws.install_testing_stub(&running);
         live_worker(&ws, "w-2");
         let mut held_by_runner = task("t-2", TaskStatus::Pending);
@@ -1563,7 +1563,7 @@ mod tests {
         held_by_runner.updated_at = epoch(1_000);
         ws.seed_test_task(held_by_runner);
         ws.domain_session_for(&running).expect("domain").lock().commit_turn();
-        let stalled = ws.stalled_workers(PROJECT, stalled_at, STALLED_WORKER_SECS);
+        let stalled = ws.stalled_threads(PROJECT, stalled_at, STALLED_WORKER_SECS);
         assert!(
             stalled.iter().all(|entry| entry.label != "w-2"),
             "a running worker is not stalled: {stalled:?}",
@@ -1580,7 +1580,7 @@ mod tests {
     fn a_moved_row_is_not_a_stall() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _rx = ws.install_testing_stub(&worker);
         live_worker(&ws, "w-1");
         let mut held = task("t-1", TaskStatus::InProgress);
@@ -1588,7 +1588,7 @@ mod tests {
         held.updated_at = epoch(1_000 + STALLED_WORKER_SECS);
         ws.seed_test_task(held);
         assert!(
-            ws.stalled_workers(PROJECT, epoch(1_000 + STALLED_WORKER_SECS), STALLED_WORKER_SECS)
+            ws.stalled_threads(PROJECT, epoch(1_000 + STALLED_WORKER_SECS), STALLED_WORKER_SECS)
                 .is_empty(),
             "a row the worker moved inside the window is not stalled",
         );
@@ -1601,7 +1601,7 @@ mod tests {
     fn an_in_progress_row_stalls_like_a_pending_one() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _rx = ws.install_testing_stub(&worker);
         live_worker(&ws, "w-1");
         let mut held = task("t-1", TaskStatus::InProgress);
@@ -1609,12 +1609,12 @@ mod tests {
         held.updated_at = epoch(1_000);
         ws.seed_test_task(held);
         assert_eq!(
-            ws.stalled_workers(
+            ws.stalled_threads(
                 PROJECT,
                 epoch(1_000 + STALLED_WORKER_SECS + 1),
                 STALLED_WORKER_SECS,
             ),
-            vec![StalledWorker {
+            vec![StalledThread {
                 label: "w-1".to_owned(),
                 subject: "subject t-1".to_owned(),
                 untouched_secs: STALLED_WORKER_SECS + 1,
@@ -1631,7 +1631,7 @@ mod tests {
     fn a_waiting_or_terminal_row_is_not_a_stall() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _rx = ws.install_testing_stub(&worker);
         live_worker(&ws, "w-1");
         let mut held = task("t-1", TaskStatus::Waiting);
@@ -1654,7 +1654,7 @@ mod tests {
         ws.seed_test_task(held);
         let at = epoch(1_000 + STALLED_WORKER_SECS + 1);
         assert!(
-            ws.stalled_workers(PROJECT, at, STALLED_WORKER_SECS).is_empty(),
+            ws.stalled_threads(PROJECT, at, STALLED_WORKER_SECS).is_empty(),
             "a row parked on the user is a wait, not a stall",
         );
 
@@ -1663,7 +1663,7 @@ mod tests {
         ended.updated_at = epoch(1_000);
         ws.seed_test_task(ended);
         assert!(
-            ws.stalled_workers(PROJECT, at, STALLED_WORKER_SECS).is_empty(),
+            ws.stalled_threads(PROJECT, at, STALLED_WORKER_SECS).is_empty(),
             "an ended row is not a stall",
         );
     }
@@ -1677,11 +1677,11 @@ mod tests {
         let ws = fixture(dir.path());
         live_worker(&ws, "w-1");
         let mut held = task("t-1", TaskStatus::Pending);
-        held.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        held.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         held.updated_at = epoch(1_000);
         ws.seed_test_task(held);
         assert!(
-            ws.stalled_workers(
+            ws.stalled_threads(
                 PROJECT,
                 epoch(1_000 + STALLED_WORKER_SECS + 1),
                 STALLED_WORKER_SECS,
@@ -1698,7 +1698,7 @@ mod tests {
     fn a_future_stamp_is_not_freshness() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
-        let worker = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let worker = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _rx = ws.install_testing_stub(&worker);
         live_worker(&ws, "w-1");
         let now = epoch(1_000 + STALLED_WORKER_SECS + 1);
@@ -1708,8 +1708,8 @@ mod tests {
         skewed.updated_at = epoch(1_000 + 2 * STALLED_WORKER_SECS + 2);
         ws.seed_test_task(skewed);
         assert_eq!(
-            ws.stalled_workers(PROJECT, now, STALLED_WORKER_SECS),
-            vec![StalledWorker {
+            ws.stalled_threads(PROJECT, now, STALLED_WORKER_SECS),
+            vec![StalledThread {
                 label: "w-1".to_owned(),
                 subject: "subject t-1".to_owned(),
                 untouched_secs: STALLED_WORKER_SECS + 1,
@@ -1724,7 +1724,7 @@ mod tests {
         fresh.updated_at = epoch(1_000 + STALLED_WORKER_SECS + 2);
         ws.seed_test_task(fresh);
         assert!(
-            ws.stalled_workers(PROJECT, now, STALLED_WORKER_SECS)
+            ws.stalled_threads(PROJECT, now, STALLED_WORKER_SECS)
                 .iter()
                 .all(|entry| entry.subject != "subject t-2"),
             "a stamp just ahead of the pass is a write that just landed",
@@ -1747,35 +1747,35 @@ mod tests {
             .key
             .clone();
         for label in ["w-1", "w-2"] {
-            let worker = SessionSlot::worker("TestOrg", PROJECT, label);
+            let worker = SessionSlot::thread("TestOrg", PROJECT, label);
             let _rx = ws.install_testing_stub(&worker);
             live_worker(&ws, label);
         }
         let mut old = task("t-old", TaskStatus::Pending);
-        old.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        old.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         old.updated_at = epoch(1_000);
         ws.seed_test_task(old);
         let mut older = task("t-older", TaskStatus::InProgress);
-        older.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-1"));
+        older.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-1"));
         older.updated_at = epoch(500);
         ws.seed_test_task(older);
         let mut two = task("t-two", TaskStatus::Pending);
-        two.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-2"));
+        two.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-2"));
         two.updated_at = epoch(700);
         ws.seed_test_task(two);
 
         // A dead worker's old row is not a stall: there is no live seat to
         // name.
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: "w-dead".to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", PROJECT, "w-dead"),
+                slot: SessionSlot::thread("TestOrg", PROJECT, "w-dead"),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Failed,
+                status: forge_primitives::ThreadLiveness::Failed,
                 spawned_at: epoch(0),
-                spawned_by: SessionSlot::lead("TestOrg", PROJECT),
+                spawned_by: SessionSlot::orchestrator("TestOrg", PROJECT),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -1784,19 +1784,19 @@ mod tests {
             },
         );
         let mut dead = task("t-dead", TaskStatus::Pending);
-        dead.owner = Some(SessionSlot::worker("TestOrg", PROJECT, "w-dead"));
+        dead.owner = Some(SessionSlot::thread("TestOrg", PROJECT, "w-dead"));
         dead.updated_at = epoch(0);
         ws.seed_test_task(dead);
 
         assert_eq!(
-            ws.stalled_workers(PROJECT, epoch(2_000), STALLED_WORKER_SECS),
+            ws.stalled_threads(PROJECT, epoch(2_000), STALLED_WORKER_SECS),
             vec![
-                StalledWorker {
+                StalledThread {
                     label: "w-1".to_owned(),
                     subject: "subject t-older".to_owned(),
                     untouched_secs: 1_500,
                 },
-                StalledWorker {
+                StalledThread {
                     label: "w-2".to_owned(),
                     subject: "subject t-two".to_owned(),
                     untouched_secs: 1_300,
@@ -1888,7 +1888,7 @@ mod tests {
             "a free slot beside a queue is a miss: {row:?}",
         );
         assert!(
-            row.misses.contains(&Miss::UnaccountedWorker("w-1".to_owned())),
+            row.misses.contains(&Miss::UnaccountedThread("w-1".to_owned())),
             "and the worker holding nothing is named",
         );
     }
@@ -1936,7 +1936,7 @@ provider = "anthropic"
             row.misses.is_empty(),
             "a refused boot named a miss against an unreadable task set: {row:?}",
         );
-        assert_eq!(row.live_workers, 1, "the seat facts still ride the row");
+        assert_eq!(row.live_threads, 1, "the seat facts still ride the row");
 
         // The clearing control is `a_stalled_queue_is_a_miss_on_the_fleet`: a
         // board that WAS read still names the same worker, so this guard means

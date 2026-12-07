@@ -537,7 +537,7 @@ impl Workspace {
             command_senders: Mutex::new(HashMap::new()),
             session_teardowns: Mutex::new(HashMap::new()),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
-            live_workers: Mutex::new(HashMap::new()),
+            live_threads: Mutex::new(HashMap::new()),
             drive_clocks: Mutex::new(HashMap::new()),
             worktree_claims: std::sync::Arc::new(parking_lot::Mutex::new(HashMap::new())),
             despawn_cleanups: Mutex::new(HashSet::new()),
@@ -817,7 +817,7 @@ impl Workspace {
             model: None,
             env: std::collections::HashMap::new(),
             env_file: None,
-            max_workers: None,
+            max_threads: None,
             permission_mode: forge_primitives::permission::PermissionMode::Auto,
             document_roots: Vec::new(),
             handoff: None,
@@ -871,13 +871,13 @@ impl Workspace {
     }
 
     /// [`Workspace::seed_test_project`] with the project's
-    /// `max_workers` override, so facade tests can
+    /// `max_threads` override, so facade tests can
     /// exercise the override arm of the capacity read. Test-only.
-    pub fn seed_test_project_with_max_workers(&self, name: &str, path: &str, max_workers: usize) {
+    pub fn seed_test_project_with_max_threads(&self, name: &str, path: &str, max_threads: usize) {
         self.seed_test_project_inner(
             name,
             path,
-            Some(max_workers),
+            Some(max_threads),
             None,
             forge_agent::client::EngineSetting::built_in(),
         );
@@ -887,7 +887,7 @@ impl Workspace {
         &self,
         name: &str,
         path: &str,
-        max_workers: Option<usize>,
+        max_threads: Option<usize>,
         slack_workspace: Option<&str>,
         engine: forge_agent::client::EngineSetting,
     ) {
@@ -902,7 +902,7 @@ impl Workspace {
             model: None,
             env: std::collections::HashMap::new(),
             env_file: None,
-            max_workers,
+            max_threads,
             permission_mode: forge_primitives::permission::PermissionMode::Auto,
             document_roots: Vec::new(),
             handoff: None,
@@ -1296,7 +1296,7 @@ impl Workspace {
             false,
             // Non-git: the seeded row nests under its project in the
             // launchpad without needing a worktree on disk.
-            crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+            crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
             None,
             None,
         );
@@ -1320,7 +1320,7 @@ impl Workspace {
             None,
             None,
             false,
-            crate::mcp::workers::types::WorkerTree { is_git_repo, cwd: Some(cwd.to_owned()) },
+            crate::mcp::threads::types::ThreadTree { is_git_repo, cwd: Some(cwd.to_owned()) },
             None,
             None,
         );
@@ -1341,7 +1341,7 @@ impl Workspace {
             None,
             None,
             false,
-            crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
+            crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
             None,
             None,
         );

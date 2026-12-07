@@ -279,7 +279,7 @@ mod tests {
         let (ws, _rx) = crate::Workspace::testing_stub();
         let id = MessageId::mint();
         ws.park_peer_prompt(
-            &SessionSlot::lead("OtherOrg", "parked-proj"),
+            &SessionSlot::orchestrator("OtherOrg", "parked-proj"),
             &sender(),
             wrapped(&id, "elsewhere"),
         );

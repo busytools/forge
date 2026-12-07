@@ -1916,9 +1916,11 @@ mod tests {
     fn folded(rows: &[&str]) -> Rendered {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        fleet.seed_transcript("TestOrg", "proj", "lead", rows).expect("the transcript seeds");
-        fleet.install_agent("TestOrg", "proj", "lead");
-        let seat = forge_primitives::SessionSlot::lead("TestOrg", "proj");
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", rows)
+            .expect("the transcript seeds");
+        fleet.install_agent("TestOrg", "proj", "orchestrator");
+        let seat = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
         let surface = fleet.surface();
         let cwd = surface.roster().cwd_for(&seat).expect("the seat has a directory");
         settled(&surface.conversation(&seat, &cwd).messages)

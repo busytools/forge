@@ -158,8 +158,8 @@ fn task_to_json(task: &Task) -> serde_json::Value {
                 // A block stored before the write seams dropped blank
                 // words reads the way a call states it: no quote at all,
                 // through the one seam that defines a blank quote.
-                "lead_verified": forge_primitives::tasks::lead_verification(
-                    evidence.lead_verified.as_deref()
+                "orchestrator_verified": forge_primitives::tasks::orchestrator_verification(
+                    evidence.orchestrator_verified.as_deref()
                 ),
                 "excerpt": evidence.excerpt,
                 // The wire's `verified at`: absent until the gate's check
@@ -455,7 +455,7 @@ impl Tool for Create {
                                     the project's own root when omitted, and a path inside a \
                                     repository resolves to the repository git finds there - so \
                                     an artifact living in another repository names it there; \
-                                    `lead_verified` is \
+                                    `orchestrator_verified` is \
                                     the project lead's own verification, in words, for an \
                                     artifact the gate cannot check mechanically (a non-git \
                                     artifact) - only the lead seat may state it. `excerpt` is a \
@@ -466,7 +466,7 @@ impl Tool for Create {
                         "commit": { "type": "string" },
                         "repo": { "type": "string" },
                         "path": { "type": "string" },
-                        "lead_verified": { "type": "string" },
+                        "orchestrator_verified": { "type": "string" },
                         "excerpt": { "type": "string" },
                     },
                     "additionalProperties": false,
@@ -544,17 +544,17 @@ impl Tool for Update {
          commit alone is a claim forge checks - or a `path` at that commit (at HEAD when no \
          commit is named), with an `excerpt` for the reader; `repo` is an absolute path to the \
          git repository both are checked in, the row's project root when it names none; or \
-         `lead_verified`, the project lead's own \
+         `orchestrator_verified`, the project lead's own \
          verification in words for an artifact the gate cannot check mechanically (a non-git \
          artifact), which only the lead seat may state. forge checks the \
          claim on the move: a completion with no claim at all is refused, and a commit or \
          path the repository cannot back is refused rather than landed - a lead's \
-         `lead_verified` stands for an artifact the check cannot reach, so that check does \
+         `orchestrator_verified` stands for an artifact the check cannot reach, so that check does \
          not run for it. Being committed is not the claim; what this move states is. \
          Any session in the \
          project may move any of its tasks, so a lead can \
          complete a worker's task and a worker can put a row it holds into waiting - except \
-         that a row whose claim is the project lead's verification (`lead_verified`) completes \
+         that a row whose claim is the project lead's verification (`orchestrator_verified`) completes \
          only from the lead's seat, or by the user's own approve, and only the lead may \
          restate that evidence block; a worker asks its lead to complete the row, or to \
          restate the claim with the artifact. A row \
@@ -687,7 +687,7 @@ impl Tool for Update {
                                     project's own root when omitted, and a path inside a \
                                     repository resolves to the repository git finds there - so \
                                     an artifact living in another repository names it here), \
-                                    `lead_verified` (the \
+                                    `orchestrator_verified` (the \
                                     project lead's own verification, in words, for an artifact \
                                     the gate cannot check mechanically - a non-git artifact; \
                                     only the lead seat may state it, and the mechanical check \
@@ -699,7 +699,7 @@ impl Tool for Update {
                         "commit": { "type": "string" },
                         "repo": { "type": "string" },
                         "path": { "type": "string" },
-                        "lead_verified": { "type": "string" },
+                        "orchestrator_verified": { "type": "string" },
                         "excerpt": { "type": "string" },
                     },
                     "additionalProperties": false,
@@ -790,7 +790,7 @@ fn waiting_kind_str(kind: WaitingKind) -> &'static str {
         WaitingKind::User => "user",
         WaitingKind::Dependency => "dependency",
         WaitingKind::Resource => "resource",
-        WaitingKind::Lead => "lead",
+        WaitingKind::Orchestrator => "orchestrator",
     }
 }
 
@@ -1440,7 +1440,7 @@ impl Tool for Wait {
                 },
                 "kind": {
                     "type": "string",
-                    "enum": ["user", "dependency", "resource", "lead"],
+                    "enum": ["user", "dependency", "resource", "orchestrator"],
                     "description": "What it waits on: `user` is the person (an ask), \
                                     `dependency` another task, `resource` an account, CI or a \
                                     machine, and `lead` the project lead's answer.",
@@ -1536,7 +1536,7 @@ impl Tool for Wait {
         // **A lead wait is answered, not timed or routed.** Its question is
         // the ask; the timer fields only ride an ask on the person, so a
         // lead wait naming one is refused rather than silently dropped.
-        if args.kind == WaitingKind::Lead
+        if args.kind == WaitingKind::Orchestrator
             && (args.ask.is_some() || args.due.is_some() || args.default.is_some())
         {
             return tool_error(LEAD_WAIT_TIMER_REFUSAL.to_owned());
@@ -1548,7 +1548,7 @@ impl Tool for Wait {
         let timer_refusal = match args.kind {
             WaitingKind::Dependency => Some(DEPENDENCY_WAIT_TIMER_REFUSAL),
             WaitingKind::Resource => Some(RESOURCE_WAIT_TIMER_REFUSAL),
-            WaitingKind::User | WaitingKind::Lead => None,
+            WaitingKind::User | WaitingKind::Orchestrator => None,
         };
         if let Some(refusal) = timer_refusal
             && (args.due.is_some() || args.default.is_some())
@@ -1559,7 +1559,7 @@ impl Tool for Wait {
         // prose fields it never carries are refused rather than silently
         // dropped: nothing a lead-facing surface draws reads them, so a
         // caller that supplied one would believe it reached the lead.
-        if args.kind == WaitingKind::Lead
+        if args.kind == WaitingKind::Orchestrator
             && (!args.options.is_empty() || args.class.is_some() || args.detail.is_some())
         {
             return tool_error(
@@ -1571,20 +1571,23 @@ impl Tool for Wait {
         // **A question is a lead wait's or an ask on the person's.** It is
         // refused here for a dependency or resource wait, so the description
         // is true rather than silently folding the wait into a user ask.
-        if args.question.is_some() && !matches!(args.kind, WaitingKind::Lead | WaitingKind::User) {
+        if args.question.is_some()
+            && !matches!(args.kind, WaitingKind::Orchestrator | WaitingKind::User)
+        {
             return tool_error(
                 "a `question` belongs to a lead wait or an ask on the person; a dependency or \
                  resource wait states its `detail`"
                     .to_owned(),
             );
         }
-        let question = if args.kind == WaitingKind::Lead { args.question.clone() } else { None };
+        let question =
+            if args.kind == WaitingKind::Orchestrator { args.question.clone() } else { None };
         // A lead wait's question is the whole ask, so its detail is not a
         // second statement the surfaces would draw: it is refused above.
         // An ask on the person needs a kind; a decision without one is the
         // historical shape and reads as a decision.
         let ask = match (args.ask, args.question) {
-            _ if args.kind == WaitingKind::Lead => None,
+            _ if args.kind == WaitingKind::Orchestrator => None,
             (None, None) => None,
             (kind, question) => Some(AskDraft {
                 kind: kind.unwrap_or_default(),
@@ -1648,7 +1651,7 @@ impl Tool for Approve {
          waiting on a look, when the quote is empty, when the version you named is stale, or \
          when the caller is not the lead. The approve is a completion, so it runs the same \
          evidence gate: a commit or path the repository cannot back is refused, while a row \
-         carrying the lead's `lead_verified` approves on that word without a repository \
+         carrying the lead's `orchestrator_verified` approves on that word without a repository \
          check."
     }
 
@@ -1798,7 +1801,7 @@ impl Tool for Answer {
     }
 
     async fn call(&self, input: ToolInput) -> ToolOutput {
-        if self.slot.label() != crate::LEAD_LABEL {
+        if self.slot.label() != crate::ORCHESTRATOR_LABEL {
             return tool_error(
                 "only the project lead records the person's answer; this session is a worker"
                     .to_owned(),
@@ -1936,7 +1939,7 @@ mod tests {
     use std::time::Duration;
 
     fn lead_slot() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "myproj")
+        SessionSlot::orchestrator("TestOrg", "myproj")
     }
 
     /// A delivery that reaches no seat: the ladder's mark-alone path.
@@ -2151,7 +2154,7 @@ mod tests {
         let facade = Arc::new(MockTasksFacade::default());
         let mut task = sample_task();
         task.status = TaskStatus::InProgress;
-        task.owner = Some(SessionSlot::lead("TestOrg", "myproj"));
+        task.owner = Some(SessionSlot::orchestrator("TestOrg", "myproj"));
         *facade.update_result.lock() = Some(Ok(task));
         let out = Update { facade, slot: lead_slot() }
             .call(input(serde_json::json!({ "id": "t-1", "status": "in_progress", "version": 0 })))
@@ -2162,7 +2165,7 @@ mod tests {
         assert_eq!(json["id"], "t-1", "the record names the task it moved: {json}");
         assert_eq!(json["subject"], "Merge peers and workers");
         assert_eq!(json["status"], "in_progress", "and the state it now holds");
-        assert_eq!(json["owner"], "lead");
+        assert_eq!(json["owner"], "orchestrator");
     }
 
     /// **A write's echo carries the wait it left.** The lead that parked a
@@ -2337,8 +2340,8 @@ mod tests {
             ("status", serde_json::json!({ "status": "in_progress" }), |patch| {
                 assert_eq!(patch.status, Some(TaskStatus::InProgress));
             }),
-            ("owner", serde_json::json!({ "owner": "lead" }), |patch| {
-                assert_eq!(patch.owner.as_deref(), Some("lead"));
+            ("owner", serde_json::json!({ "owner": "orchestrator" }), |patch| {
+                assert_eq!(patch.owner.as_deref(), Some("orchestrator"));
             }),
             ("parent", serde_json::json!({ "parent": "gone-parent" }), |patch| {
                 assert_eq!(patch.parent.as_deref(), Some("gone-parent"));
@@ -2564,7 +2567,7 @@ mod tests {
                 added_at: SystemTime::UNIX_EPOCH,
             }],
             parent: Some(TaskId::from("epic")),
-            owner: Some(SessionSlot::lead("TestOrg", "myproj")),
+            owner: Some(SessionSlot::orchestrator("TestOrg", "myproj")),
             ..sample_task()
         };
         let json = task_to_json(&task);
@@ -2594,7 +2597,7 @@ mod tests {
             ("artifact", "PR #9"),
             ("estimate", "1d"),
             ("parent", "epic"),
-            ("owner", "lead"),
+            ("owner", "orchestrator"),
         ] {
             assert_eq!(
                 json.get(key).and_then(serde_json::Value::as_str),
@@ -2617,7 +2620,7 @@ mod tests {
     #[test]
     fn a_claimed_task_names_its_owner_by_label() {
         let task = Task {
-            owner: Some(SessionSlot::worker("TestOrg", "myproj", "steward")),
+            owner: Some(SessionSlot::thread("TestOrg", "myproj", "steward")),
             ..sample_task()
         };
         let json = task_to_json(&task);
@@ -3302,7 +3305,7 @@ mod tests {
             detail: Some("the long why a sibling reads in full".to_owned()),
             estimate: Some(Estimate { words: "2h".to_owned(), secs: 7_200 }),
             parent: Some(TaskId::from("epic")),
-            owner: Some(SessionSlot::worker("TestOrg", "myproj", "w-1")),
+            owner: Some(SessionSlot::thread("TestOrg", "myproj", "w-1")),
             verify: Some(forge_primitives::tasks::Verify::User),
             waiting_on: Some(Waiting {
                 kind: Some(WaitingKind::User),
@@ -3344,7 +3347,7 @@ mod tests {
             detail: Some("why".to_owned()),
             estimate: Some(Estimate { words: "2h".to_owned(), secs: 7_200 }),
             parent: Some(TaskId::from("epic")),
-            owner: Some(SessionSlot::worker("TestOrg", "myproj", "w-1")),
+            owner: Some(SessionSlot::thread("TestOrg", "myproj", "w-1")),
             verify: Some(forge_primitives::tasks::Verify::User),
             reserved: Some(ReservedBy::User),
             links: vec![TaskLink {
@@ -3389,7 +3392,7 @@ mod tests {
             commit: Some("abc123".to_owned()),
             repo: Some("/tmp/port".to_owned()),
             path: None,
-            lead_verified: Some("read the sibling repo; it holds".to_owned()),
+            orchestrator_verified: Some("read the sibling repo; it holds".to_owned()),
             excerpt: None,
             verified_at: Some(SystemTime::UNIX_EPOCH),
             verified_repo: Some("/tmp/port".to_owned()),
@@ -3679,7 +3682,7 @@ mod tests {
             "and the repository the check ran against",
         );
         assert_eq!(
-            json["evidence"]["lead_verified"], "read the sibling repo; it holds",
+            json["evidence"]["orchestrator_verified"], "read the sibling repo; it holds",
             "the detail carries the lead's verification under its own key",
         );
         assert_eq!(json["history"], serde_json::json!([]));
@@ -3700,7 +3703,7 @@ mod tests {
         let facade = Arc::new(MockTasksFacade::default());
         let mut row = populated_row();
         if let Some(evidence) = row.task.evidence.as_mut() {
-            evidence.lead_verified = Some("  \t ".to_owned());
+            evidence.orchestrator_verified = Some("  \t ".to_owned());
         }
         facade.rows.lock().push(row);
         let out =
@@ -3708,7 +3711,7 @@ mod tests {
         assert!(!out.is_error, "get succeeds: {out:?}");
         let json: serde_json::Value = serde_json::from_str(text_of(&out)).expect("the row is json");
         assert_eq!(
-            json["evidence"]["lead_verified"],
+            json["evidence"]["orchestrator_verified"],
             serde_json::Value::Null,
             "a blank stored quote reads as no quote",
         );
@@ -3827,7 +3830,7 @@ mod tests {
                     active_form: None,
                     detail: None,
                     status: None,
-                    owner: Some("lead".to_owned()),
+                    owner: Some("orchestrator".to_owned()),
                     parent: None,
                     estimate: None,
                     kind: None,
@@ -3893,7 +3896,7 @@ mod tests {
                 "subject": "the looked-at row",
                 "status": "completed",
                 "verify": "user",
-                "evidence": { "lead_verified": "the lead completed it for the look" },
+                "evidence": { "orchestrator_verified": "the lead completed it for the look" },
             })))
             .await;
         assert!(!out.is_error, "create succeeds: {out:?}");
@@ -4021,7 +4024,7 @@ mod tests {
                     active_form: None,
                     detail: None,
                     status: None,
-                    owner: Some("lead".to_owned()),
+                    owner: Some("orchestrator".to_owned()),
                     parent: None,
                     estimate: None,
                     kind: None,
@@ -4105,7 +4108,7 @@ mod tests {
             active_form: None,
             detail: None,
             status,
-            owner: Some("lead".to_owned()),
+            owner: Some("orchestrator".to_owned()),
             parent: None,
             estimate: estimate.map(str::to_owned),
             kind: None,
@@ -4427,7 +4430,7 @@ mod tests {
                     active_form: None,
                     detail: None,
                     status: None,
-                    owner: Some("lead".to_owned()),
+                    owner: Some("orchestrator".to_owned()),
                     parent: None,
                     estimate: None,
                     kind: None,
@@ -4482,7 +4485,7 @@ mod tests {
                     active_form: None,
                     detail: None,
                     status: None,
-                    owner: Some("lead".to_owned()),
+                    owner: Some("orchestrator".to_owned()),
                     parent: None,
                     estimate: None,
                     kind: None,
@@ -4533,7 +4536,7 @@ mod tests {
                     active_form: None,
                     detail: None,
                     status: None,
-                    owner: Some("lead".to_owned()),
+                    owner: Some("orchestrator".to_owned()),
                     parent: None,
                     estimate: None,
                     kind: None,
@@ -4699,7 +4702,7 @@ mod tests {
     #[tokio::test]
     async fn a_worker_is_not_offered_the_answer_door() {
         let facade = Arc::new(MockTasksFacade::default());
-        let worker = SessionSlot::worker("TestOrg", "myproj", "w-1");
+        let worker = SessionSlot::thread("TestOrg", "myproj", "w-1");
         let out = Answer { facade: facade.clone(), slot: worker }
             .call(input(serde_json::json!({ "id": "t-1", "choice": "flag it", "version": 0 })))
             .await;
@@ -4777,7 +4780,7 @@ mod tests {
             commit: Some("abc123".to_owned()),
             repo: None,
             path: None,
-            lead_verified: None,
+            orchestrator_verified: None,
             excerpt: None,
             verified_at: Some(SystemTime::UNIX_EPOCH),
             verified_repo: None,
@@ -4805,7 +4808,7 @@ mod tests {
     async fn ready_narrows_to_rows_nothing_holds() {
         let facade = Arc::new(MockTasksFacade::default());
         let mut held = board_row(sample_task());
-        held.task.owner = Some(SessionSlot::lead("TestOrg", "myproj"));
+        held.task.owner = Some(SessionSlot::orchestrator("TestOrg", "myproj"));
         let mut free = board_row(Task { id: TaskId::from("t-2"), ..sample_task() });
         free.marks.ready = true;
         facade.rows.lock().extend([held, free]);
@@ -4888,9 +4891,9 @@ mod tests {
         let facade = Arc::new(MockTasksFacade::default());
         let mut task = sample_task();
         task.status = TaskStatus::InProgress;
-        task.owner = Some(SessionSlot::worker("TestOrg", "myproj", "w-1"));
+        task.owner = Some(SessionSlot::thread("TestOrg", "myproj", "w-1"));
         *facade.claim_result.lock() = Some(Ok(task));
-        let slot = SessionSlot::worker("TestOrg", "myproj", "w-1");
+        let slot = SessionSlot::thread("TestOrg", "myproj", "w-1");
         let out = Claim { facade: facade.clone(), slot }
             .call(input(serde_json::json!({
                 "id": "t-1",
@@ -5022,7 +5025,7 @@ mod tests {
     fn a_lead_waits_question_crosses_in_the_tool_read() {
         let row = board_row(Task {
             waiting_on: Some(Waiting {
-                kind: Some(WaitingKind::Lead),
+                kind: Some(WaitingKind::Orchestrator),
                 detail: None,
                 question: Some("ship the additive shape?".to_owned()),
                 on: None,
@@ -5038,7 +5041,7 @@ mod tests {
             ..sample_task()
         });
         let detail = board_row_to_json(&row);
-        assert_eq!(detail["waiting"]["kind"], "lead", "{detail}");
+        assert_eq!(detail["waiting"]["kind"], "orchestrator", "{detail}");
         assert_eq!(detail["waiting"]["question"], "ship the additive shape?", "{detail}");
         let compact = board_row_compact(&row);
         assert_eq!(compact["waiting"]["question"], "ship the additive shape?", "{compact}");
@@ -5080,7 +5083,7 @@ mod tests {
         let schema = wait.input_schema();
         assert_eq!(
             schema["properties"]["kind"]["enum"],
-            serde_json::json!(["user", "dependency", "resource", "lead"]),
+            serde_json::json!(["user", "dependency", "resource", "orchestrator"]),
             "the schema names the lead kind",
         );
         let question = schema["properties"]["question"]["description"]
@@ -5097,20 +5100,20 @@ mod tests {
     /// A lead wait threads its question to the facade as data, trimmed, and
     /// builds no ask draft: the ask on the person has its own kind.
     #[tokio::test]
-    async fn wait_threads_a_lead_question_to_the_facade() {
+    async fn wait_threads_a_orchestrator_question_to_the_facade() {
         let facade = Arc::new(MockTasksFacade::default());
         let out =
-            Wait { facade: facade.clone(), slot: SessionSlot::worker("TestOrg", "myproj", "w-1") }
+            Wait { facade: facade.clone(), slot: SessionSlot::thread("TestOrg", "myproj", "w-1") }
                 .call(input(serde_json::json!({
                     "id": "t-1",
-                    "kind": "lead",
+                    "kind": "orchestrator",
                     "question": "ship it?",
                     "version": 0,
                 })))
                 .await;
         assert!(!out.is_error, "the lead wait is accepted: {out:?}");
         let calls = facade.waited.lock();
-        assert_eq!(calls[0].2, WaitingKind::Lead);
+        assert_eq!(calls[0].2, WaitingKind::Orchestrator);
         assert_eq!(calls[0].3, None, "a lead wait carries no detail");
         assert_eq!(calls[0].6.as_deref(), Some("ship it?"), "the question threads as data");
         assert!(calls[0].5.is_none(), "a lead wait is not an ask draft");
@@ -5129,7 +5132,7 @@ mod tests {
             let facade = Arc::new(MockTasksFacade::default());
             let mut payload = serde_json::json!({
                 "id": "t-1",
-                "kind": "lead",
+                "kind": "orchestrator",
                 "question": "ship it?",
                 "version": 0,
             });
@@ -5138,7 +5141,7 @@ mod tests {
             }
             let out = Wait {
                 facade: facade.clone(),
-                slot: SessionSlot::worker("TestOrg", "myproj", "w-1"),
+                slot: SessionSlot::thread("TestOrg", "myproj", "w-1"),
             }
             .call(input(payload.clone()))
             .await;
@@ -5167,7 +5170,7 @@ mod tests {
             let facade = Arc::new(MockTasksFacade::default());
             let mut payload = serde_json::json!({
                 "id": "t-1",
-                "kind": "lead",
+                "kind": "orchestrator",
                 "question": "ship it?",
                 "version": 0,
             });
@@ -5176,7 +5179,7 @@ mod tests {
             }
             let out = Wait {
                 facade: facade.clone(),
-                slot: SessionSlot::worker("TestOrg", "myproj", "w-1"),
+                slot: SessionSlot::thread("TestOrg", "myproj", "w-1"),
             }
             .call(input(payload.clone()))
             .await;

@@ -239,10 +239,10 @@ pub(crate) fn resolve_identity(
     caller: &SessionSlot,
 ) -> Option<(String, Option<String>, bool)> {
     let cx = caller_context(ws, caller)?;
-    let worker_label = if cx.is_lead {
+    let worker_label = if cx.is_orchestrator {
         None
     } else {
-        ws.list_live_workers(&cx.project_key)
+        ws.list_live_threads(&cx.project_key)
             .into_iter()
             .find(|w| w.slot == *caller)
             .map(|w| w.label)
@@ -360,11 +360,11 @@ impl GotifyFacade for MockGotifyFacade {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WorkerEntry;
+    use crate::ThreadEntry;
     use crate::mcp::gotify::Unsubscribe;
     use crate::mcp::test_support::text_of;
     use crate::target::ProjectKey;
-    use forge_primitives::WorkerLiveness;
+    use forge_primitives::ThreadLiveness;
     use forge_sdk::mcp::tool::{Tool as _, ToolInput};
     use forge_tools::gotify::GotifyHost as _;
     use std::collections::HashMap;
@@ -461,7 +461,7 @@ client_token = "Ctest"
         let (ws, _rx) =
             Workspace::testing_stub_with_config(dir.path().to_owned(), config).expect("stub");
         let facade = ProdGotifyFacade::from_arc(&ws);
-        (dir, ws, facade, SessionSlot::lead("TestOrg", "myproj"), stub)
+        (dir, ws, facade, SessionSlot::orchestrator("TestOrg", "myproj"), stub)
     }
 
     /// The reported flow: an application created after the stream
@@ -551,15 +551,15 @@ client_token = "Ctest"
         );
     }
 
-    fn worker_entry(project: &str, label: &str) -> WorkerEntry {
-        WorkerEntry {
+    fn worker_entry(project: &str, label: &str) -> ThreadEntry {
+        ThreadEntry {
             label: label.to_owned(),
             charter: "watch".to_owned(),
-            slot: SessionSlot::worker("TestOrg", project, label),
+            slot: SessionSlot::thread("TestOrg", project, label),
             session_id: None,
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", project),
+            spawned_by: SessionSlot::orchestrator("TestOrg", project),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -576,15 +576,15 @@ client_token = "Ctest"
         let key =
             ws.list_projects().into_iter().find(|v| v.name == "myproj").expect("seeded view").key;
         ws.record_connected_session("/tmp/gotify-scope", "lead-uuid", None);
-        ws.insert_live_worker(&key, worker_entry("myproj", "reviewer"));
-        ws.insert_live_worker(&key, worker_entry("myproj", "analyst"));
+        ws.insert_live_thread(&key, worker_entry("myproj", "reviewer"));
+        ws.insert_live_thread(&key, worker_entry("myproj", "analyst"));
         let facade = ProdGotifyFacade::from_arc(&ws);
         (
             ws,
             facade,
             key,
-            SessionSlot::lead("TestOrg", "myproj"),
-            SessionSlot::worker("TestOrg", "myproj", "reviewer"),
+            SessionSlot::orchestrator("TestOrg", "myproj"),
+            SessionSlot::thread("TestOrg", "myproj", "reviewer"),
         )
     }
 

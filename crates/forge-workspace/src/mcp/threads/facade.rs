@@ -2,16 +2,16 @@
 //! consume. Trait + mock for unit-testing the Tool impls without
 //! spinning up a real Workspace. Mirrors `crate::mcp::peers::facade`.
 //!
-//! The production impl is `ProdWorkerFacade` (below).
+//! The production impl is `ProdThreadFacade` (below).
 
 use std::sync::{Arc, Weak};
 
 use forge_agent::client::SpawnFailureKind;
-use forge_primitives::WorkerStatus;
+use forge_primitives::ThreadStatus;
 
 use crate::SessionSlot;
 use crate::mcp::peers::types::WrappedPrompt;
-use crate::protocol::{Command, SessionChoice, WorkerSpawnReply};
+use crate::protocol::{Command, SessionChoice, ThreadSpawnReply};
 use crate::workspace::{ResumeTarget, Workspace};
 
 /// A delivery's own answer, and it has one shape: the prompt was accepted
@@ -19,15 +19,15 @@ use crate::workspace::{ResumeTarget, Workspace};
 /// parked for its connect). A prompt that reached no session is an error
 /// instead, so "accepted" is the whole of what this claims.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkerTargetStatus {
+pub enum ThreadTargetStatus {
     Delivered,
 }
 
-/// Error from `deliver_worker_prompt`. A prompt not yet taken is not one:
+/// Error from `deliver_thread_prompt`. A prompt not yet taken is not one:
 /// a worker that never finishes connecting leaves a parked message that
 /// `Workspace::expire_parked_for_slot` acknowledges back to its sender.
 #[derive(Debug, PartialEq, Eq)]
-pub enum WorkerDeliverError {
+pub enum ThreadDeliverError {
     /// No worker by `label` in `project_key` at all.
     UnknownLabel { project_key: String, label: String },
     /// The label's row exists but is not live - it crashed or was closed,
@@ -42,23 +42,23 @@ pub enum WorkerDeliverError {
     DispatchFailed { message: String },
 }
 
-/// Error from `deliver_prompt_to_lead`. The caller wants to send a
-/// prompt back to its lead via the reserved `"lead"` addressing
+/// Error from `deliver_prompt_to_orchestrator`. The caller wants to send a
+/// prompt back to its lead via the reserved `"orchestrator"` addressing
 /// keyword.
 #[derive(Debug, PartialEq, Eq)]
-pub enum WorkerLeadDeliverError {
+pub enum ThreadOrchestratorDeliverError {
     /// Caller resolves to no known session (defensive - should not
     /// happen with a valid caller slot).
     UnknownCaller,
     /// Caller is a project lead - leads have no lead to talk back
-    /// to. The `"lead"` keyword is worker-only.
-    LeadCallerHasNoLead,
+    /// to. The `"orchestrator"` keyword is worker-only.
+    OrchestratorCallerHasNoOrchestrator,
     /// Worker's recorded lead session no longer resolves to a session
     /// in the pool (lead session ended). The worker can't reach its
     /// lead anymore.
-    LeadGone,
+    OrchestratorGone,
     /// The delivery did not happen (see
-    /// [`WorkerDeliverError::DispatchFailed`]).
+    /// [`ThreadDeliverError::DispatchFailed`]).
     DispatchFailed { message: String },
 }
 
@@ -66,19 +66,19 @@ pub enum WorkerLeadDeliverError {
 /// as the `label` of an `agents__send_message` target;
 /// `agents__spawn` rejects the label so no live worker can shadow the
 /// keyword.
-pub use forge_primitives::LEAD_LABEL;
+pub use forge_primitives::ORCHESTRATOR_LABEL;
 
-/// Synchronous error from `spawn_worker`. All gating happens before
+/// Synchronous error from `spawn_thread`. All gating happens before
 /// the workspace dispatch is even issued.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WorkerSpawnError {
+pub enum ThreadSpawnError {
     /// Caller is a worker, not a project lead. v1 is lead-only.
-    NotLeadCaller,
+    NotOrchestratorCaller,
     /// `label` is empty after trim.
     EmptyLabel,
-    /// `label` collides with the reserved `"lead"` keyword
+    /// `label` collides with the reserved `"orchestrator"` keyword
     /// (workers MCP uses it as an addressing target for the worker's
-    /// own lead - see [`LEAD_LABEL`]).
+    /// own lead - see [`ORCHESTRATOR_LABEL`]).
     ReservedLabel,
     /// `label` carries a slash. claude rewrites one before deriving its
     /// worktree path and branch, so forge's own composition from the raw
@@ -107,22 +107,22 @@ pub enum WorkerSpawnError {
     ResumeLookupFailed { label: String, message: String },
 }
 
-/// Synchronous error from `update_worker`. Gating (lead-only, non-empty
+/// Synchronous error from `update_thread`. Gating (lead-only, non-empty
 /// label, at least one supplied field) happens in the tool before the
 /// call, so these are the outcomes only the store can decide.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WorkerUpdateError {
+pub enum ThreadUpdateError {
     /// Caller's session key resolves to no known project (defensive).
     UnknownCallerProject,
     /// No persisted dynamic-worker row for `label` in the caller's
     /// project. Update never creates one.
-    NoSuchWorker { label: String, project_key: String },
+    NoSuchThread { label: String, project_key: String },
     /// The store read or write failed, or the store isn't open.
     StoreFailed { message: String },
 }
 
-/// Synchronous outcome of `despawn_worker` - the success-shaped half
-/// of a `Command::DespawnWorker`. Gating + dispatch errors are the
+/// Synchronous outcome of `despawn_thread` - the success-shaped half
+/// of a `Command::DespawnThread`. Gating + dispatch errors are the
 /// `Err` arm of the result; these two variants are what the
 /// `agents__despawn` Tool renders as `status: "despawned" | "blocked"`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,14 +140,14 @@ pub enum DespawnOutcome {
     Blocked { reason: String },
 }
 
-/// Synchronous error from `despawn_worker`. Gating (lead-only,
+/// Synchronous error from `despawn_thread`. Gating (lead-only,
 /// non-empty label) happens before dispatch; `UnknownLabel` is
 /// surfaced from the handler's `NotFound`, and `DispatchFailed` from
 /// its `Failed`.
 #[derive(Debug, PartialEq, Eq)]
-pub enum WorkerDespawnError {
+pub enum ThreadDespawnError {
     /// Caller is a worker, not a project lead. Despawn is lead-only.
-    NotLeadCaller,
+    NotOrchestratorCaller,
     /// `label` is empty after trim.
     EmptyLabel,
     /// Caller's session key resolves to no known project (defensive).
@@ -162,7 +162,7 @@ pub enum WorkerDespawnError {
 }
 
 /// Heuristic mapping from a raw spawn-error message + the worker's
-/// `is_git_repo_at_spawn` flag to a typed [`WorkerSpawnError`].
+/// `is_git_repo_at_spawn` flag to a typed [`ThreadSpawnError`].
 ///
 /// Routing rules:
 ///
@@ -170,15 +170,15 @@ pub enum WorkerDespawnError {
 ///   worktree-creation failure pattern ("failed to resolve base branch",
 ///   "already used by worktree") AND the worker was actually spawned
 ///   in a git repo (so `--worktree=<label>` was on the argv) →
-///   [`WorkerSpawnError::WorktreeCreationFailed`]. The original message
+///   [`ThreadSpawnError::WorktreeCreationFailed`]. The original message
 ///   is forwarded verbatim as `reason`.
-/// - Everything else → [`WorkerSpawnError::DispatchFailed`].
+/// - Everything else → [`ThreadSpawnError::DispatchFailed`].
 ///
 /// The `is_git_repo_at_spawn` guard exists because a worker spawned in
 /// a non-git-repo project (no `--worktree` on the argv) could not have
 /// produced a worktree-creation failure. A "worktree" word arriving for
 /// such a worker is suspicious - some other layer of the spawn pipe -
-/// and falls through to [`WorkerSpawnError::DispatchFailed`] so the
+/// and falls through to [`ThreadSpawnError::DispatchFailed`] so the
 /// LLM sees the raw message rather than a misclassified variant.
 ///
 /// Matching is case-insensitive. The reason string passed back keeps
@@ -206,30 +206,30 @@ pub fn classify_worker_spawn_failure(
     message: &str,
     is_git_repo_at_spawn: bool,
     kind: SpawnFailureKind,
-) -> WorkerSpawnError {
+) -> ThreadSpawnError {
     // A named variant is the truth and the message is only how it
     // renders; searching the render cannot overrule it.
     if !matches!(kind, SpawnFailureKind::Unclassified) {
-        return WorkerSpawnError::DispatchFailed { message: message.to_owned() };
+        return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
     }
     // The cap refusal embeds the project key, which derives from a
     // directory path, so it can carry "worktree" without being a
     // worktree failure.
     if message.contains("worker limit reached") {
-        return WorkerSpawnError::DispatchFailed { message: message.to_owned() };
+        return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
     }
     // The cleanup refusal is forge's own sentence, so it is recognised by
     // its own closing phrase - the part no label interpolated into the
     // sentence can split - and whatever that label happens to spell cannot
     // turn it into a worktree-creation failure.
     if message.contains("is still cleaning up; retry once it finishes") {
-        return WorkerSpawnError::DispatchFailed { message: message.to_owned() };
+        return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
     }
     // The known-project refusal is forge's own sentence and carries a
     // project's name - whatever that project is called, "worktree"
     // included - so it is recognised by the phrase no name can split.
     if message.contains("which forge.toml declares") {
-        return WorkerSpawnError::DispatchFailed { message: message.to_owned() };
+        return ThreadSpawnError::DispatchFailed { message: message.to_owned() };
     }
     let lower = message.to_lowercase();
     let mentions_worktree = lower.contains("worktree");
@@ -238,52 +238,52 @@ pub fn classify_worker_spawn_failure(
     if (mentions_worktree || resembles_branch_resolve || resembles_already_exists)
         && is_git_repo_at_spawn
     {
-        return WorkerSpawnError::WorktreeCreationFailed { reason: message.to_owned() };
+        return ThreadSpawnError::WorktreeCreationFailed { reason: message.to_owned() };
     }
-    WorkerSpawnError::DispatchFailed { message: message.to_owned() }
+    ThreadSpawnError::DispatchFailed { message: message.to_owned() }
 }
 
 /// Caller's project + lead-or-not flag. Returned by
-/// [`WorkerFacade::caller_project`].
+/// [`ThreadFacade::caller_project`].
 #[derive(Debug, Clone)]
 pub struct CallerProject {
     pub project_key: crate::ProjectKey,
-    pub is_lead: bool,
+    pub is_orchestrator: bool,
 }
 
 /// Whether a project's worker cap came from its
-/// `[[orgs.projects]]` `max_workers` override or the built-in default.
+/// `[[orgs.projects]]` `max_threads` override or the built-in default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkerCapSource {
-    ProjectMaxWorkers,
+pub enum ThreadCapSource {
+    ProjectMaxThreads,
     Default,
 }
 
 /// Point-in-time worker-capacity read for the caller's project: the
 /// cap the spawn path enforces, how many workers are live under it,
 /// and where the cap came from. Produced by
-/// [`WorkerFacade::capacity`].
+/// [`ThreadFacade::capacity`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkerCapacity {
+pub struct ThreadCapacity {
     pub project: String,
     pub cap: usize,
     pub live: usize,
-    pub cap_source: WorkerCapSource,
+    pub cap_source: ThreadCapSource,
 }
 
 /// The narrow workspace-state surface workers MCP Tool impls
 /// depend on.
 ///
-/// `spawn_worker` is async because the production impl awaits a
-/// oneshot receiver wired into `Command::SpawnWorker`. The remaining
+/// `spawn_thread` is async because the production impl awaits a
+/// oneshot receiver wired into `Command::SpawnThread`. The remaining
 /// methods are synchronous (one mutex acquire over in-memory state).
 #[async_trait::async_trait]
-pub trait WorkerFacade: Send + Sync {
+pub trait ThreadFacade: Send + Sync {
     /// Resolve the caller's project key + lead/worker flag.
     /// Returns `None` when `caller` matches no known session.
     fn caller_project(&self, caller: &SessionSlot) -> Option<CallerProject>;
 
-    /// Dispatch a `Command::SpawnWorker` and await its synchronous
+    /// Dispatch a `Command::SpawnThread` and await its synchronous
     /// reply. Gating (lead-only, non-empty label, non-empty charter)
     /// happens before dispatch. `resume_kick` is persisted rather than
     /// delivered now; it replaces the generic restart note when this
@@ -308,7 +308,7 @@ pub trait WorkerFacade: Send + Sync {
     /// comes back on the same binary. `None` falls through: a resume
     /// adopts the worker's recorded engine, and a worker whose row names
     /// none lets the config's key answer as before.
-    async fn spawn_worker(
+    async fn spawn_thread(
         &self,
         caller: &SessionSlot,
         label: String,
@@ -320,18 +320,18 @@ pub trait WorkerFacade: Send + Sync {
         mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
-    ) -> Result<WorkerSpawnReply, WorkerSpawnError>;
+    ) -> Result<ThreadSpawnReply, ThreadSpawnError>;
 
     /// Merge the supplied fields onto the stored dynamic-worker row for
     /// `label` in the caller's project, leaving a `None` field at its
-    /// stored value. Errors with `NoSuchWorker` when no row exists:
+    /// stored value. Errors with `NoSuchThread` when no row exists:
     /// update revises an existing worker, it never creates one. Takes
     /// effect on that worker's next respawn, since a session's system
     /// prompt and tool list are fixed when the session spawns.
     /// `mcp_families` follows the same contract: `None` leaves the
     /// stored selection alone, `Some(names)` replaces it - canonicalised
     /// by the tool - and `Some(empty)` resets it to every family.
-    fn update_worker(
+    fn update_thread(
         &self,
         caller: &SessionSlot,
         label: &str,
@@ -339,74 +339,74 @@ pub trait WorkerFacade: Send + Sync {
         kick: Option<String>,
         resume_kick: Option<String>,
         mcp_families: Option<Vec<String>>,
-    ) -> Result<(), WorkerUpdateError>;
+    ) -> Result<(), ThreadUpdateError>;
 
-    /// Dispatch a `Command::DespawnWorker` and await its result.
+    /// Dispatch a `Command::DespawnThread` and await its result.
     /// Gating (lead-only, non-empty label) happens before dispatch.
     /// `force` removes a dirty worktree; without it a dirty worktree
     /// blocks the despawn (`DespawnOutcome::Blocked`).
-    async fn despawn_worker(
+    async fn despawn_thread(
         &self,
         caller: &SessionSlot,
         label: &str,
         force: bool,
-    ) -> Result<DespawnOutcome, WorkerDespawnError>;
+    ) -> Result<DespawnOutcome, ThreadDespawnError>;
 
     /// Snapshot of every worker in the caller's project. Returns an
     /// empty Vec when the caller resolves to no project.
-    fn list_workers(&self, caller: &SessionSlot) -> Vec<WorkerStatus>;
+    fn list_threads(&self, caller: &SessionSlot) -> Vec<ThreadStatus>;
 
     /// Snapshot of every project's workers: the real workspace walks
     /// `list_projects` in config order, the mock sorts its project keys.
-    fn list_all_workers(&self) -> Vec<WorkerStatus>;
+    fn list_all_threads(&self) -> Vec<ThreadStatus>;
 
     /// The caller's project worker capacity: the cap the spawn path
-    /// enforces (`max_workers` in the project's `[[orgs.projects]]`
-    /// entry, else `DEFAULT_MAX_WORKERS_PER_PROJECT`) paired with the
+    /// enforces (`max_threads` in the project's `[[orgs.projects]]`
+    /// entry, else `DEFAULT_MAX_THREADS_PER_PROJECT`) paired with the
     /// live count.
     /// A plain data read - the same one the spawn path's cap check
     /// performs. Returns `None` when the caller resolves to no
     /// project.
-    fn capacity(&self, caller: &SessionSlot) -> Option<WorkerCapacity>;
+    fn capacity(&self, caller: &SessionSlot) -> Option<ThreadCapacity>;
 
     /// Dispatch a worker-bound wrapped prompt. `Delivered` means the
     /// prompt was accepted - handed to the target's session queue, held for a
     /// successor's swap, or parked for its connect - which is the whole claim
     /// the sender's ack makes; anything that reached no session is an error.
     /// `UnknownLabel` when no live worker matches.
-    async fn deliver_worker_prompt(
+    async fn deliver_thread_prompt(
         &self,
         caller: &SessionSlot,
         target_label: &str,
         wrapped: WrappedPrompt,
-    ) -> Result<WorkerTargetStatus, WorkerDeliverError>;
+    ) -> Result<ThreadTargetStatus, ThreadDeliverError>;
 
     /// Dispatch a worker-bound wrapped prompt to a project named by
     /// its `(org, project)` pair rather than the caller's own. The
     /// caller lives in another project, so the target cannot be
-    /// resolved from it. Mirrors `deliver_worker_prompt` otherwise:
+    /// resolved from it. Mirrors `deliver_thread_prompt` otherwise:
     /// an unknown label is an error and a sleeping target is not
     /// auto-spawned.
-    async fn deliver_worker_prompt_to_project(
+    async fn deliver_thread_prompt_to_project(
         &self,
         caller: &SessionSlot,
         org: &str,
         project: &str,
         target_label: &str,
         wrapped: WrappedPrompt,
-    ) -> Result<WorkerTargetStatus, WorkerDeliverError>;
+    ) -> Result<ThreadTargetStatus, ThreadDeliverError>;
 
     /// Dispatch a wrapped prompt from a worker back to its lead.
     /// Caller MUST be a worker. The target lead is resolved from the
-    /// caller's `WorkerEntry::spawned_by_session_id`. Same
-    /// wire-shape contract as `deliver_worker_prompt`: `Delivered`
+    /// caller's `ThreadEntry::spawned_by_session_id`. Same
+    /// wire-shape contract as `deliver_thread_prompt`: `Delivered`
     /// means the lead's session accepted it, and one the session could
     /// not take is an error.
-    async fn deliver_prompt_to_lead(
+    async fn deliver_prompt_to_orchestrator(
         &self,
         caller: &SessionSlot,
         wrapped: WrappedPrompt,
-    ) -> Result<WorkerTargetStatus, WorkerLeadDeliverError>;
+    ) -> Result<ThreadTargetStatus, ThreadOrchestratorDeliverError>;
 }
 
 /// The refusal for a label that cannot take a delivery: `None` when a live
@@ -415,20 +415,20 @@ pub trait WorkerFacade: Send + Sync {
 /// worker crashed. The two read very differently to the sender: one says
 /// "check the label", the other "respawn it".
 fn refused_delivery(
-    workers: &[crate::mcp::workers::types::WorkerEntry],
+    workers: &[crate::mcp::threads::types::ThreadEntry],
     project_key: &str,
     label: &str,
-) -> Option<WorkerDeliverError> {
-    if crate::mcp::workers::types::live_worker_with_label(workers, label).is_some() {
+) -> Option<ThreadDeliverError> {
+    if crate::mcp::threads::types::live_thread_with_label(workers, label).is_some() {
         return None;
     }
     if workers.iter().any(|w| w.label == label) {
-        return Some(WorkerDeliverError::NotLive {
+        return Some(ThreadDeliverError::NotLive {
             project_key: project_key.to_owned(),
             label: label.to_owned(),
         });
     }
-    Some(WorkerDeliverError::UnknownLabel {
+    Some(ThreadDeliverError::UnknownLabel {
         project_key: project_key.to_owned(),
         label: label.to_owned(),
     })
@@ -440,30 +440,30 @@ fn refused_delivery(
 /// the ack is decided.
 async fn await_delivery(
     rx: tokio::sync::oneshot::Receiver<Result<(), String>>,
-) -> Result<WorkerTargetStatus, WorkerDeliverError> {
+) -> Result<ThreadTargetStatus, ThreadDeliverError> {
     match rx.await {
-        Ok(Ok(())) => Ok(WorkerTargetStatus::Delivered),
-        Ok(Err(message)) => Err(WorkerDeliverError::DispatchFailed { message }),
-        Err(_) => Err(WorkerDeliverError::DispatchFailed {
+        Ok(Ok(())) => Ok(ThreadTargetStatus::Delivered),
+        Ok(Err(message)) => Err(ThreadDeliverError::DispatchFailed { message }),
+        Err(_) => Err(ThreadDeliverError::DispatchFailed {
             message: "the delivery handler dropped its reply".to_owned(),
         }),
     }
 }
 
-impl WorkerSpawnError {
+impl ThreadSpawnError {
     /// The sentence a caller reads. Shared with the spawn handler, which the
     /// command bus and the socket reach without the tool's own validation,
     /// so both seams refuse a label with the same words.
     pub(crate) fn message(&self) -> String {
         match self {
-            Self::NotLeadCaller => {
+            Self::NotOrchestratorCaller => {
                 "agents__spawn is lead-only; this session is a worker. Workers cannot \
                  spawn other workers in v1."
                     .to_owned()
             }
             Self::EmptyLabel => "label must be non-empty after trim".to_owned(),
             Self::ReservedLabel => format!(
-                "label '{LEAD_LABEL}' is reserved - agents__send_message uses it as \
+                "label '{ORCHESTRATOR_LABEL}' is reserved - agents__send_message uses it as \
                  the addressing keyword for the caller's project's own agent. Pick a different label."
             ),
             Self::LabelWithPathSeparator => {
@@ -493,33 +493,33 @@ impl WorkerSpawnError {
 /// reserved `lead`, and a slash. Shared by the tool's validation and the
 /// spawn handler so the MCP tool, the command bus and the socket cannot
 /// disagree about which labels mint a worker.
-pub(crate) fn validate_worker_label(label: &str) -> Result<(), WorkerSpawnError> {
+pub(crate) fn validate_thread_label(label: &str) -> Result<(), ThreadSpawnError> {
     if label.trim().is_empty() {
-        return Err(WorkerSpawnError::EmptyLabel);
+        return Err(ThreadSpawnError::EmptyLabel);
     }
-    if label.trim() == LEAD_LABEL {
-        return Err(WorkerSpawnError::ReservedLabel);
+    if label.trim() == ORCHESTRATOR_LABEL {
+        return Err(ThreadSpawnError::ReservedLabel);
     }
     if label.contains('/') {
-        return Err(WorkerSpawnError::LabelWithPathSeparator);
+        return Err(ThreadSpawnError::LabelWithPathSeparator);
     }
     Ok(())
 }
 
-/// Validation chain shared by the production and mock `spawn_worker`
+/// Validation chain shared by the production and mock `spawn_thread`
 /// impls so tests exercise the real rules rather than a hand-copied
-/// duplicate. `is_lead` is the resolved caller role.
-pub(super) fn validate_worker_spawn(
-    is_lead: bool,
+/// duplicate. `is_orchestrator` is the resolved caller role.
+pub(super) fn validate_thread_spawn(
+    is_orchestrator: bool,
     label: &str,
     charter: &str,
-) -> Result<(), WorkerSpawnError> {
-    if !is_lead {
-        return Err(WorkerSpawnError::NotLeadCaller);
+) -> Result<(), ThreadSpawnError> {
+    if !is_orchestrator {
+        return Err(ThreadSpawnError::NotOrchestratorCaller);
     }
-    validate_worker_label(label)?;
+    validate_thread_label(label)?;
     if charter.trim().is_empty() {
-        return Err(WorkerSpawnError::EmptyCharter);
+        return Err(ThreadSpawnError::EmptyCharter);
     }
     Ok(())
 }
@@ -541,7 +541,7 @@ fn discard_refused_worktree(
     let Some((worktree, outcome)) = ensured else { return };
     if let Some(holder) = ws.worktree_held_elsewhere(&worktree, project_key, label) {
         tracing::debug!(
-            target: "forge_workspace::mcp::workers",
+            target: "forge_workspace::mcp::threads",
             %label,
             worktree = %worktree.display(),
             %holder,
@@ -553,7 +553,7 @@ fn discard_refused_worktree(
         forge_agent::env::worktree::discard_worker_worktree(repo, label, &worktree, outcome)
     {
         tracing::warn!(
-            target: "forge_workspace::mcp::workers",
+            target: "forge_workspace::mcp::threads",
             %label,
             worktree = %worktree.display(),
             %warning,
@@ -567,25 +567,25 @@ fn discard_refused_worktree(
 /// Tool -> facade -> Workspace path. Every method starts with
 /// `upgrade()` and short-circuits when the workspace has been
 /// dropped (only possible during shutdown).
-pub struct ProdWorkerFacade {
+pub struct ProdThreadFacade {
     workspace: Weak<Workspace>,
 }
 
-impl ProdWorkerFacade {
-    pub fn from_arc(workspace: &Arc<Workspace>) -> Arc<dyn WorkerFacade> {
+impl ProdThreadFacade {
+    pub fn from_arc(workspace: &Arc<Workspace>) -> Arc<dyn ThreadFacade> {
         Arc::new(Self { workspace: Arc::downgrade(workspace) })
     }
 }
 
 #[async_trait::async_trait]
-impl WorkerFacade for ProdWorkerFacade {
+impl ThreadFacade for ProdThreadFacade {
     fn caller_project(&self, caller: &SessionSlot) -> Option<CallerProject> {
         let ws = self.workspace.upgrade()?;
         let cx = crate::mcp::caller_context::caller_context(&ws, caller)?;
-        Some(CallerProject { project_key: cx.project_key, is_lead: cx.is_lead })
+        Some(CallerProject { project_key: cx.project_key, is_orchestrator: cx.is_orchestrator })
     }
 
-    async fn spawn_worker(
+    async fn spawn_thread(
         &self,
         caller: &SessionSlot,
         label: String,
@@ -597,10 +597,10 @@ impl WorkerFacade for ProdWorkerFacade {
         mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
-    ) -> Result<WorkerSpawnReply, WorkerSpawnError> {
-        let cp = self.caller_project(caller).ok_or(WorkerSpawnError::UnknownCallerProject)?;
-        validate_worker_spawn(cp.is_lead, &label, &charter)?;
-        let ws = self.workspace.upgrade().ok_or_else(|| WorkerSpawnError::DispatchFailed {
+    ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
+        let cp = self.caller_project(caller).ok_or(ThreadSpawnError::UnknownCallerProject)?;
+        validate_thread_spawn(cp.is_orchestrator, &label, &charter)?;
+        let ws = self.workspace.upgrade().ok_or_else(|| ThreadSpawnError::DispatchFailed {
             message: "workspace dropped".into(),
         })?;
         // A label whose despawn cleanup is still running is refused here,
@@ -610,17 +610,17 @@ impl WorkerFacade for ProdWorkerFacade {
         // failure this spawn made. The spawn handler reads the same mark;
         // this half is what keeps a refused spawn from minting anything.
         if ws.despawn_cleanup_pending(&cp.project_key, &label) {
-            return Err(WorkerSpawnError::DispatchFailed {
+            return Err(ThreadSpawnError::DispatchFailed {
                 message:
                     "this label's previous despawn is still cleaning up; retry once it finishes"
                         .to_owned(),
             });
         }
         // The project view's path answers the is_git_repo probe the
-        // failure classifier reads (the WorkerEntry is gone by the time
+        // failure classifier reads (the ThreadEntry is gone by the time
         // we see a spawn error).
         let Some(view) = ws.list_projects().into_iter().find(|v| v.key == cp.project_key) else {
-            return Err(WorkerSpawnError::UnknownCallerProject);
+            return Err(ThreadSpawnError::UnknownCallerProject);
         };
         // D7's fallback: a resume that states no tree resumes the one the
         // row records, so the session lands back where its JSONL lives.
@@ -630,7 +630,7 @@ impl WorkerFacade for ProdWorkerFacade {
         let row = if resume_session {
             ws.stored_worker_row(&cp.project_key, &label).unwrap_or_else(|error| {
                 tracing::warn!(
-                    target: "forge_workspace::mcp::workers",
+                    target: "forge_workspace::mcp::threads",
                     event_name = "worker_row_cwd_unreadable",
                     project = %cp.project_key.as_str(),
                     label = %label,
@@ -652,8 +652,8 @@ impl WorkerFacade for ProdWorkerFacade {
         // what makes the ensure, the run directory and the record agree -
         // they all compose from `root` below.
         let (root, stated_is_git) =
-            crate::mcp::workers::types::worker_root_and_git(&view.path, stated.as_deref())
-                .map_err(|message| WorkerSpawnError::DispatchFailed { message })?;
+            crate::mcp::threads::types::thread_root_and_git(&view.path, stated.as_deref())
+                .map_err(|message| ThreadSpawnError::DispatchFailed { message })?;
         // D3 again, before anything is ensured: the handler refuses this
         // as the shared core, but it runs after this half has already
         // recreated a worktree - and a refused spawn must not write into
@@ -661,7 +661,7 @@ impl WorkerFacade for ProdWorkerFacade {
         if stated.is_some()
             && let Some(known) = ws.project_name_for_resolved_path(&root.to_string_lossy())
         {
-            return Err(WorkerSpawnError::DispatchFailed {
+            return Err(ThreadSpawnError::DispatchFailed {
                 message: crate::spawn::known_project_refusal(&known, &view.name),
             });
         }
@@ -675,7 +675,7 @@ impl WorkerFacade for ProdWorkerFacade {
                 row.cwd.as_deref().map_or_else(|| view.path.clone(), std::path::PathBuf::from);
             let history = std::fs::canonicalize(&history).unwrap_or(history);
             if root != history {
-                return Err(WorkerSpawnError::DispatchFailed {
+                return Err(ThreadSpawnError::DispatchFailed {
                     message: format!(
                         "this resume states a different tree ('{}') than the one this \
                          worker's history lives in ('{}'); a conversation is found by the \
@@ -688,7 +688,7 @@ impl WorkerFacade for ProdWorkerFacade {
             }
         }
         // A row that already exists answers for gitness, exactly as it
-        // does in `handle_spawn_worker`, so the worktree ensured below is
+        // does in `handle_spawn_thread`, so the worktree ensured below is
         // the one the spawn will actually run in. Probing here instead
         // would diverge on a project whose repo-ness changed since the
         // worker was spawned: the ensure would create a worktree nothing
@@ -701,7 +701,7 @@ impl WorkerFacade for ProdWorkerFacade {
             ws.recorded_worker_is_git_repo(&cp.project_key, &label)
                 .unwrap_or_else(|error| {
                     tracing::warn!(
-                        target: "forge_workspace::mcp::workers",
+                        target: "forge_workspace::mcp::threads",
                         event_name = "worker_row_gitness_unreadable",
                         project = %cp.project_key.as_str(),
                         label = %label,
@@ -714,7 +714,7 @@ impl WorkerFacade for ProdWorkerFacade {
                 .unwrap_or_else(|| forge_agent::env::worktree::is_git_repo(&view.path))
         };
         // The one-live-worker-per-label guard lives in the shared
-        // `handle_spawn_worker` core, so a boot re-spawn is deduped
+        // `handle_spawn_thread` core, so a boot re-spawn is deduped
         // against this one; a duplicate MCP spawn surfaces from there as
         // a dispatch error.
         //
@@ -737,10 +737,10 @@ impl WorkerFacade for ProdWorkerFacade {
             // The directory the label's sessions ran in: its worktree, or
             // the project root for a worker spawned without one. The
             // ensure, the tag write and the lookup below all take it from
-            // `worker_tag_dir`, so they cannot disagree about where a
+            // `thread_tag_dir`, so they cannot disagree about where a
             // worker lives.
             let run_dir =
-                crate::mcp::workers::types::worker_tag_dir(&root, &label, is_git_repo_at_spawn);
+                crate::mcp::threads::types::thread_tag_dir(&root, &label, is_git_repo_at_spawn);
             if is_git_repo_at_spawn {
                 // Claim the path before the ensure or the transcript
                 // lookup can touch it, and hold it through the dispatch:
@@ -754,7 +754,7 @@ impl WorkerFacade for ProdWorkerFacade {
                         &label,
                         crate::workspace::WorktreeOp::Spawn,
                     )
-                    .map_err(|reason| WorkerSpawnError::WorktreeCreationFailed {
+                    .map_err(|reason| ThreadSpawnError::WorktreeCreationFailed {
                         reason: format!("this worker's worktree cannot be shared: {reason}"),
                     })?;
                 // Refuse before the ensure or the transcript lookup can
@@ -770,7 +770,7 @@ impl WorkerFacade for ProdWorkerFacade {
                     &label,
                     crate::workspace::WorktreeOp::Spawn,
                 ) {
-                    return Err(WorkerSpawnError::WorktreeCreationFailed {
+                    return Err(ThreadSpawnError::WorktreeCreationFailed {
                         reason: format!("this worker's worktree cannot be shared: {collision}"),
                     });
                 }
@@ -780,7 +780,7 @@ impl WorkerFacade for ProdWorkerFacade {
                 match forge_agent::env::worktree::ensure_worker_worktree(&base, &label, &run_dir) {
                     Ok(outcome) => ensured = Some((run_dir.clone(), outcome)),
                     Err(err) => {
-                        return Err(WorkerSpawnError::WorktreeCreationFailed {
+                        return Err(ThreadSpawnError::WorktreeCreationFailed {
                             reason: err.to_string(),
                         });
                     }
@@ -808,7 +808,7 @@ impl WorkerFacade for ProdWorkerFacade {
                                 &label,
                                 ensured.take(),
                             );
-                            return Err(WorkerSpawnError::DispatchFailed {
+                            return Err(ThreadSpawnError::DispatchFailed {
                                 message: format!(
                                     "stamping the adopted transcript's project failed: {error}"
                                 ),
@@ -827,7 +827,7 @@ impl WorkerFacade for ProdWorkerFacade {
                 // not have.
                 Err(error) => {
                     discard_refused_worktree(&ws, &cp.project_key, &base, &label, ensured.take());
-                    return Err(WorkerSpawnError::ResumeLookupFailed {
+                    return Err(ThreadSpawnError::ResumeLookupFailed {
                         label,
                         message: error.to_string(),
                     });
@@ -842,7 +842,7 @@ impl WorkerFacade for ProdWorkerFacade {
         // one write path covers the boot re-spawn too.
         let spawn_label = label.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let cmd = Command::SpawnWorker {
+        let cmd = Command::SpawnThread {
             project_key: cp.project_key.clone(),
             label,
             charter,
@@ -869,7 +869,7 @@ impl WorkerFacade for ProdWorkerFacade {
         };
         if let Err(err) = ws.dispatch(cmd) {
             discard_refused_worktree(&ws, &cp.project_key, &base, &spawn_label, ensured.take());
-            return Err(WorkerSpawnError::DispatchFailed {
+            return Err(ThreadSpawnError::DispatchFailed {
                 message: format!("dispatch failed: {err:?}"),
             });
         }
@@ -878,7 +878,7 @@ impl WorkerFacade for ProdWorkerFacade {
                 reply.session_choice = session_choice;
                 if let Some(warning) = reply.durability_warning.take() {
                     tracing::error!(
-                        target: "forge_workspace::mcp::workers",
+                        target: "forge_workspace::mcp::threads",
                         project = %cp.project_key.as_str(),
                         label = %spawn_label,
                         warning = %warning,
@@ -901,13 +901,13 @@ impl WorkerFacade for ProdWorkerFacade {
             }
             // No rollback here: a dropped reply means the command may
             // still run, and the spawn it would do needs the worktree.
-            Err(_) => Err(WorkerSpawnError::DispatchFailed {
+            Err(_) => Err(ThreadSpawnError::DispatchFailed {
                 message: "spawn handler dropped reply channel".into(),
             }),
         }
     }
 
-    fn update_worker(
+    fn update_thread(
         &self,
         caller: &SessionSlot,
         label: &str,
@@ -915,47 +915,47 @@ impl WorkerFacade for ProdWorkerFacade {
         kick: Option<String>,
         resume_kick: Option<String>,
         mcp_families: Option<Vec<String>>,
-    ) -> Result<(), WorkerUpdateError> {
-        let cp = self.caller_project(caller).ok_or(WorkerUpdateError::UnknownCallerProject)?;
-        let ws = self.workspace.upgrade().ok_or_else(|| WorkerUpdateError::StoreFailed {
+    ) -> Result<(), ThreadUpdateError> {
+        let cp = self.caller_project(caller).ok_or(ThreadUpdateError::UnknownCallerProject)?;
+        let ws = self.workspace.upgrade().ok_or_else(|| ThreadUpdateError::StoreFailed {
             message: "workspace dropped".into(),
         })?;
-        match ws.update_worker_row(&cp.project_key, label, charter, kick, resume_kick, mcp_families)
+        match ws.update_thread_row(&cp.project_key, label, charter, kick, resume_kick, mcp_families)
         {
             Ok(true) => Ok(()),
-            Ok(false) => Err(WorkerUpdateError::NoSuchWorker {
+            Ok(false) => Err(ThreadUpdateError::NoSuchThread {
                 label: label.to_owned(),
                 project_key: cp.project_key.as_str().to_owned(),
             }),
-            Err(err) => Err(WorkerUpdateError::StoreFailed { message: err.to_string() }),
+            Err(err) => Err(ThreadUpdateError::StoreFailed { message: err.to_string() }),
         }
     }
 
-    async fn despawn_worker(
+    async fn despawn_thread(
         &self,
         caller: &SessionSlot,
         label: &str,
         force: bool,
-    ) -> Result<DespawnOutcome, WorkerDespawnError> {
-        let cp = self.caller_project(caller).ok_or(WorkerDespawnError::UnknownCallerProject)?;
-        if !cp.is_lead {
-            return Err(WorkerDespawnError::NotLeadCaller);
+    ) -> Result<DespawnOutcome, ThreadDespawnError> {
+        let cp = self.caller_project(caller).ok_or(ThreadDespawnError::UnknownCallerProject)?;
+        if !cp.is_orchestrator {
+            return Err(ThreadDespawnError::NotOrchestratorCaller);
         }
         if label.trim().is_empty() {
-            return Err(WorkerDespawnError::EmptyLabel);
+            return Err(ThreadDespawnError::EmptyLabel);
         }
-        let ws = self.workspace.upgrade().ok_or_else(|| WorkerDespawnError::DispatchFailed {
+        let ws = self.workspace.upgrade().ok_or_else(|| ThreadDespawnError::DispatchFailed {
             message: "workspace dropped".into(),
         })?;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let cmd = Command::DespawnWorker {
+        let cmd = Command::DespawnThread {
             project_key: cp.project_key.clone(),
             label: label.to_owned(),
             force,
             respond: Some(tx),
         };
         if let Err(err) = ws.dispatch(cmd) {
-            return Err(WorkerDespawnError::DispatchFailed {
+            return Err(ThreadDespawnError::DispatchFailed {
                 message: format!("dispatch failed: {err:?}"),
             });
         }
@@ -969,74 +969,74 @@ impl WorkerFacade for ProdWorkerFacade {
             Ok(crate::protocol::DespawnResult::Blocked { reason }) => {
                 Ok(DespawnOutcome::Blocked { reason })
             }
-            Ok(crate::protocol::DespawnResult::NotFound) => Err(WorkerDespawnError::UnknownLabel {
+            Ok(crate::protocol::DespawnResult::NotFound) => Err(ThreadDespawnError::UnknownLabel {
                 label: label.to_owned(),
                 project_key: cp.project_key.as_str().to_owned(),
             }),
             Ok(crate::protocol::DespawnResult::Failed { reason }) => {
-                Err(WorkerDespawnError::DispatchFailed { message: reason })
+                Err(ThreadDespawnError::DispatchFailed { message: reason })
             }
-            Err(_) => Err(WorkerDespawnError::DispatchFailed {
+            Err(_) => Err(ThreadDespawnError::DispatchFailed {
                 message: "despawn handler dropped reply channel".into(),
             }),
         }
     }
 
-    fn list_workers(&self, caller: &SessionSlot) -> Vec<WorkerStatus> {
+    fn list_threads(&self, caller: &SessionSlot) -> Vec<ThreadStatus> {
         let Some(cp) = self.caller_project(caller) else {
             return Vec::new();
         };
         let Some(ws) = self.workspace.upgrade() else {
             return Vec::new();
         };
-        ws.list_live_workers(&cp.project_key)
+        ws.list_live_threads(&cp.project_key)
             .iter()
-            .map(|entry| ws.worker_status_snapshot(entry))
+            .map(|entry| ws.thread_status_snapshot(entry))
             .collect()
     }
 
-    fn list_all_workers(&self) -> Vec<WorkerStatus> {
+    fn list_all_threads(&self) -> Vec<ThreadStatus> {
         let Some(ws) = self.workspace.upgrade() else {
             return Vec::new();
         };
         let mut all = Vec::new();
         for project in ws.list_projects() {
-            for entry in ws.list_live_workers(&project.key) {
-                all.push(ws.worker_status_snapshot(&entry));
+            for entry in ws.list_live_threads(&project.key) {
+                all.push(ws.thread_status_snapshot(&entry));
             }
         }
         all
     }
 
-    fn capacity(&self, caller: &SessionSlot) -> Option<WorkerCapacity> {
+    fn capacity(&self, caller: &SessionSlot) -> Option<ThreadCapacity> {
         let cp = self.caller_project(caller)?;
         let ws = self.workspace.upgrade()?;
         let (cap, cap_source) = ws
             .project_for_key(&cp.project_key)
             .and_then(|project| {
-                project.max_workers.map(|cap| (cap, WorkerCapSource::ProjectMaxWorkers))
+                project.max_threads.map(|cap| (cap, ThreadCapSource::ProjectMaxThreads))
             })
-            .unwrap_or((crate::config::DEFAULT_MAX_WORKERS_PER_PROJECT, WorkerCapSource::Default));
-        Some(WorkerCapacity {
+            .unwrap_or((crate::config::DEFAULT_MAX_THREADS_PER_PROJECT, ThreadCapSource::Default));
+        Some(ThreadCapacity {
             project: cp.project_key.as_str().to_owned(),
             cap,
-            live: ws.count_live_workers(&cp.project_key),
+            live: ws.count_live_threads(&cp.project_key),
             cap_source,
         })
     }
 
-    async fn deliver_worker_prompt(
+    async fn deliver_thread_prompt(
         &self,
         caller: &SessionSlot,
         target_label: &str,
         wrapped: WrappedPrompt,
-    ) -> Result<WorkerTargetStatus, WorkerDeliverError> {
-        let cp = self.caller_project(caller).ok_or_else(|| WorkerDeliverError::UnknownLabel {
+    ) -> Result<ThreadTargetStatus, ThreadDeliverError> {
+        let cp = self.caller_project(caller).ok_or_else(|| ThreadDeliverError::UnknownLabel {
             project_key: "<unknown>".into(),
             label: target_label.into(),
         })?;
         let Some(ws) = self.workspace.upgrade() else {
-            return Err(WorkerDeliverError::UnknownLabel {
+            return Err(ThreadDeliverError::UnknownLabel {
                 project_key: cp.project_key.as_str().into(),
                 label: target_label.into(),
             });
@@ -1045,36 +1045,36 @@ impl WorkerFacade for ProdWorkerFacade {
         // respawnable; that row is not addressable, and the refusal says so
         // rather than acking a prompt no session can take.
         if let Some(refusal) = refused_delivery(
-            &ws.list_live_workers(&cp.project_key),
+            &ws.list_live_threads(&cp.project_key),
             cp.project_key.as_str(),
             target_label,
         ) {
             return Err(refusal);
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Err(err) = ws.dispatch(Command::DeliverWorkerPrompt {
+        if let Err(err) = ws.dispatch(Command::DeliverThreadPrompt {
             caller: caller.clone(),
             project_key: cp.project_key,
             target_label: target_label.into(),
             wrapped,
             respond: Some(tx),
         }) {
-            return Err(WorkerDeliverError::DispatchFailed {
+            return Err(ThreadDeliverError::DispatchFailed {
                 message: format!("dispatch failed: {err:?}"),
             });
         }
         await_delivery(rx).await
     }
 
-    async fn deliver_worker_prompt_to_project(
+    async fn deliver_thread_prompt_to_project(
         &self,
         caller: &SessionSlot,
         org: &str,
         project: &str,
         target_label: &str,
         wrapped: WrappedPrompt,
-    ) -> Result<WorkerTargetStatus, WorkerDeliverError> {
-        let unknown = || WorkerDeliverError::UnknownLabel {
+    ) -> Result<ThreadTargetStatus, ThreadDeliverError> {
+        let unknown = || ThreadDeliverError::UnknownLabel {
             project_key: project.into(),
             label: target_label.into(),
         };
@@ -1086,32 +1086,32 @@ impl WorkerFacade for ProdWorkerFacade {
             return Err(unknown());
         };
         if let Some(refusal) =
-            refused_delivery(&ws.list_live_workers(&view.key), project, target_label)
+            refused_delivery(&ws.list_live_threads(&view.key), project, target_label)
         {
             return Err(refusal);
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Err(err) = ws.dispatch(Command::DeliverWorkerPrompt {
+        if let Err(err) = ws.dispatch(Command::DeliverThreadPrompt {
             caller: caller.clone(),
             project_key: view.key,
             target_label: target_label.into(),
             wrapped,
             respond: Some(tx),
         }) {
-            return Err(WorkerDeliverError::DispatchFailed {
+            return Err(ThreadDeliverError::DispatchFailed {
                 message: format!("dispatch failed: {err:?}"),
             });
         }
         await_delivery(rx).await
     }
 
-    async fn deliver_prompt_to_lead(
+    async fn deliver_prompt_to_orchestrator(
         &self,
         caller: &SessionSlot,
         wrapped: WrappedPrompt,
-    ) -> Result<WorkerTargetStatus, WorkerLeadDeliverError> {
+    ) -> Result<ThreadTargetStatus, ThreadOrchestratorDeliverError> {
         let Some(ws) = self.workspace.upgrade() else {
-            return Err(WorkerLeadDeliverError::UnknownCaller);
+            return Err(ThreadOrchestratorDeliverError::UnknownCaller);
         };
         // Resolve the caller's project + current lead via the shared
         // helper. The previous impl read `entry.spawned_by_session_id`
@@ -1119,40 +1119,40 @@ impl WorkerFacade for ProdWorkerFacade {
         // tells routed to the dead pre-resume session id and were
         // silently dropped. #298 Cause 2.
         let Some(cx) = crate::mcp::caller_context::caller_context(&ws, caller) else {
-            return Err(WorkerLeadDeliverError::UnknownCaller);
+            return Err(ThreadOrchestratorDeliverError::UnknownCaller);
         };
-        if cx.is_lead {
-            return Err(WorkerLeadDeliverError::LeadCallerHasNoLead);
+        if cx.is_orchestrator {
+            return Err(ThreadOrchestratorDeliverError::OrchestratorCallerHasNoOrchestrator);
         }
         let target_lead_key = cx.lead.clone();
         // Defensive: confirm the lead's session is still in the pool
         // before dispatching. If it closed since the worker was
         // spawned, surface a clear error so the worker LLM can adapt.
         if !cx.lead_running {
-            return Err(WorkerLeadDeliverError::LeadGone);
+            return Err(ThreadOrchestratorDeliverError::OrchestratorGone);
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Err(err) = ws.dispatch(Command::DeliverWorkerPromptToLead {
+        if let Err(err) = ws.dispatch(Command::DeliverThreadPromptToOrchestrator {
             caller: caller.clone(),
             target_lead_key,
             wrapped,
             respond: Some(tx),
         }) {
-            return Err(WorkerLeadDeliverError::DispatchFailed {
+            return Err(ThreadOrchestratorDeliverError::DispatchFailed {
                 message: format!("dispatch failed: {err:?}"),
             });
         }
         match rx.await {
-            Ok(Ok(())) => Ok(WorkerTargetStatus::Delivered),
-            Ok(Err(message)) => Err(WorkerLeadDeliverError::DispatchFailed { message }),
-            Err(_) => Err(WorkerLeadDeliverError::DispatchFailed {
+            Ok(Ok(())) => Ok(ThreadTargetStatus::Delivered),
+            Ok(Err(message)) => Err(ThreadOrchestratorDeliverError::DispatchFailed { message }),
+            Err(_) => Err(ThreadOrchestratorDeliverError::DispatchFailed {
                 message: "the delivery handler dropped its reply".to_owned(),
             }),
         }
     }
 }
 
-/// A captured `MockWorkerFacade::spawn_worker` call:
+/// A captured `MockThreadFacade::spawn_thread` call:
 /// `(caller, label, resolved charter, kick, resume_kick, interactive,
 /// resume_session, mcp_families, cwd, engine)`.
 #[cfg(any(test, feature = "testing"))]
@@ -1169,13 +1169,13 @@ type RecordedSpawnCall = (
     Option<forge_agent::client::Engine>,
 );
 
-/// A captured `MockWorkerFacade::update_worker` call:
+/// A captured `MockThreadFacade::update_thread` call:
 /// `(caller, label, charter, kick, resume_kick)`.
 #[cfg(any(test, feature = "testing"))]
 type RecordedUpdateCall =
     (SessionSlot, String, Option<String>, Option<String>, Option<String>, Option<Vec<String>>);
 
-/// One captured `deliver_worker_prompt_to_project` call: the address it
+/// One captured `deliver_thread_prompt_to_project` call: the address it
 /// was given, and the prompt it carried.
 #[cfg(any(test, feature = "testing"))]
 #[derive(Debug)]
@@ -1193,59 +1193,59 @@ pub struct RecordedProjectDelivery {
 /// Workspace.
 #[cfg(any(test, feature = "testing"))]
 #[derive(Default)]
-pub struct MockWorkerFacade {
+pub struct MockThreadFacade {
     /// Pre-loaded caller -> project mapping. Tests insert entries
     /// before invoking the tool.
     pub callers: parking_lot::Mutex<std::collections::HashMap<SessionSlot, CallerProject>>,
-    /// Pre-loaded `live_workers` snapshot per project_key string.
-    /// `list_workers` and `deliver_worker_prompt` both read from
+    /// Pre-loaded `live_threads` snapshot per project_key string.
+    /// `list_threads` and `deliver_thread_prompt` both read from
     /// this.
-    pub workers: parking_lot::Mutex<std::collections::HashMap<String, Vec<WorkerStatus>>>,
-    /// Captured `spawn_worker` calls.
+    pub workers: parking_lot::Mutex<std::collections::HashMap<String, Vec<ThreadStatus>>>,
+    /// Captured `spawn_thread` calls.
     pub spawn_calls: parking_lot::Mutex<Vec<RecordedSpawnCall>>,
-    /// Pre-loaded reply for `spawn_worker`. When `None`, the mock
+    /// Pre-loaded reply for `spawn_thread`. When `None`, the mock
     /// returns `DispatchFailed { message: "no preloaded reply" }`.
-    pub spawn_reply: parking_lot::Mutex<Option<Result<WorkerSpawnReply, WorkerSpawnError>>>,
-    /// Captured `update_worker` calls.
+    pub spawn_reply: parking_lot::Mutex<Option<Result<ThreadSpawnReply, ThreadSpawnError>>>,
+    /// Captured `update_thread` calls.
     pub update_calls: parking_lot::Mutex<Vec<RecordedUpdateCall>>,
-    /// Pre-loaded result for `update_worker`. When `None`, the mock
+    /// Pre-loaded result for `update_thread`. When `None`, the mock
     /// reports success, so a test that cares only about the args passed
     /// through does not have to set it.
-    pub update_result: parking_lot::Mutex<Option<Result<(), WorkerUpdateError>>>,
-    /// Captured `deliver_worker_prompt` calls.
+    pub update_result: parking_lot::Mutex<Option<Result<(), ThreadUpdateError>>>,
+    /// Captured `deliver_thread_prompt` calls.
     pub deliver_calls: parking_lot::Mutex<Vec<(SessionSlot, String, WrappedPrompt)>>,
-    /// Captured `deliver_worker_prompt_to_project` calls.
+    /// Captured `deliver_thread_prompt_to_project` calls.
     pub deliver_to_project_calls: parking_lot::Mutex<Vec<RecordedProjectDelivery>>,
-    /// Captured `despawn_worker` calls: (caller, label, force).
+    /// Captured `despawn_thread` calls: (caller, label, force).
     pub despawn_calls: parking_lot::Mutex<Vec<(SessionSlot, String, bool)>>,
-    /// Pre-loaded outcome for `despawn_worker` on a known label. When
+    /// Pre-loaded outcome for `despawn_thread` on a known label. When
     /// `None`, the mock reports `Despawned` with neither warning set.
     pub despawn_outcome: parking_lot::Mutex<Option<DespawnOutcome>>,
     /// Pre-loaded reply for `capacity`. When `None`, the mock derives
     /// it from the workers map: default cap, live count from the
     /// caller's project's entries.
-    pub capacity_reply: parking_lot::Mutex<Option<WorkerCapacity>>,
+    pub capacity_reply: parking_lot::Mutex<Option<ThreadCapacity>>,
 }
 
 #[cfg(any(test, feature = "testing"))]
-impl MockWorkerFacade {
+impl MockThreadFacade {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn into_arc(self) -> std::sync::Arc<dyn WorkerFacade> {
+    pub fn into_arc(self) -> std::sync::Arc<dyn ThreadFacade> {
         std::sync::Arc::new(self)
     }
 }
 
 #[cfg(any(test, feature = "testing"))]
 #[async_trait::async_trait]
-impl WorkerFacade for MockWorkerFacade {
+impl ThreadFacade for MockThreadFacade {
     fn caller_project(&self, caller: &SessionSlot) -> Option<CallerProject> {
         self.callers.lock().get(caller).cloned()
     }
 
-    async fn spawn_worker(
+    async fn spawn_thread(
         &self,
         caller: &SessionSlot,
         label: String,
@@ -1257,9 +1257,9 @@ impl WorkerFacade for MockWorkerFacade {
         mcp_families: Option<Vec<String>>,
         cwd: Option<String>,
         engine: Option<forge_agent::client::Engine>,
-    ) -> Result<WorkerSpawnReply, WorkerSpawnError> {
-        let cp = self.caller_project(caller).ok_or(WorkerSpawnError::UnknownCallerProject)?;
-        validate_worker_spawn(cp.is_lead, &label, &charter)?;
+    ) -> Result<ThreadSpawnReply, ThreadSpawnError> {
+        let cp = self.caller_project(caller).ok_or(ThreadSpawnError::UnknownCallerProject)?;
+        validate_thread_spawn(cp.is_orchestrator, &label, &charter)?;
         self.spawn_calls.lock().push((
             caller.clone(),
             label,
@@ -1272,12 +1272,12 @@ impl WorkerFacade for MockWorkerFacade {
             cwd,
             engine,
         ));
-        self.spawn_reply.lock().clone().unwrap_or(Err(WorkerSpawnError::DispatchFailed {
+        self.spawn_reply.lock().clone().unwrap_or(Err(ThreadSpawnError::DispatchFailed {
             message: "no preloaded reply".into(),
         }))
     }
 
-    fn update_worker(
+    fn update_thread(
         &self,
         caller: &SessionSlot,
         label: &str,
@@ -1285,8 +1285,8 @@ impl WorkerFacade for MockWorkerFacade {
         kick: Option<String>,
         resume_kick: Option<String>,
         mcp_families: Option<Vec<String>>,
-    ) -> Result<(), WorkerUpdateError> {
-        self.caller_project(caller).ok_or(WorkerUpdateError::UnknownCallerProject)?;
+    ) -> Result<(), ThreadUpdateError> {
+        self.caller_project(caller).ok_or(ThreadUpdateError::UnknownCallerProject)?;
         self.update_calls.lock().push((
             caller.clone(),
             label.to_owned(),
@@ -1298,18 +1298,18 @@ impl WorkerFacade for MockWorkerFacade {
         self.update_result.lock().clone().unwrap_or(Ok(()))
     }
 
-    async fn despawn_worker(
+    async fn despawn_thread(
         &self,
         caller: &SessionSlot,
         label: &str,
         force: bool,
-    ) -> Result<DespawnOutcome, WorkerDespawnError> {
-        let cp = self.caller_project(caller).ok_or(WorkerDespawnError::UnknownCallerProject)?;
-        if !cp.is_lead {
-            return Err(WorkerDespawnError::NotLeadCaller);
+    ) -> Result<DespawnOutcome, ThreadDespawnError> {
+        let cp = self.caller_project(caller).ok_or(ThreadDespawnError::UnknownCallerProject)?;
+        if !cp.is_orchestrator {
+            return Err(ThreadDespawnError::NotOrchestratorCaller);
         }
         if label.trim().is_empty() {
-            return Err(WorkerDespawnError::EmptyLabel);
+            return Err(ThreadDespawnError::EmptyLabel);
         }
         let known = self
             .workers
@@ -1317,7 +1317,7 @@ impl WorkerFacade for MockWorkerFacade {
             .get(cp.project_key.as_str())
             .is_some_and(|ws| ws.iter().any(|w| w.label == label));
         if !known {
-            return Err(WorkerDespawnError::UnknownLabel {
+            return Err(ThreadDespawnError::UnknownLabel {
                 label: label.to_owned(),
                 project_key: cp.project_key.as_str().to_owned(),
             });
@@ -1329,37 +1329,37 @@ impl WorkerFacade for MockWorkerFacade {
         }))
     }
 
-    fn list_workers(&self, caller: &SessionSlot) -> Vec<WorkerStatus> {
+    fn list_threads(&self, caller: &SessionSlot) -> Vec<ThreadStatus> {
         let Some(cp) = self.caller_project(caller) else {
             return Vec::new();
         };
         self.workers.lock().get(cp.project_key.as_str()).cloned().unwrap_or_default()
     }
 
-    fn list_all_workers(&self) -> Vec<WorkerStatus> {
+    fn list_all_threads(&self) -> Vec<ThreadStatus> {
         let workers = self.workers.lock();
-        let mut projects: Vec<(&String, &Vec<WorkerStatus>)> = workers.iter().collect();
+        let mut projects: Vec<(&String, &Vec<ThreadStatus>)> = workers.iter().collect();
         projects.sort_by(|left, right| left.0.cmp(right.0));
         projects.into_iter().flat_map(|(_, list)| list).cloned().collect()
     }
 
-    fn capacity(&self, caller: &SessionSlot) -> Option<WorkerCapacity> {
+    fn capacity(&self, caller: &SessionSlot) -> Option<ThreadCapacity> {
         let cp = self.caller_project(caller)?;
-        Some(self.capacity_reply.lock().clone().unwrap_or(WorkerCapacity {
+        Some(self.capacity_reply.lock().clone().unwrap_or(ThreadCapacity {
             project: cp.project_key.as_str().to_owned(),
-            cap: crate::config::DEFAULT_MAX_WORKERS_PER_PROJECT,
+            cap: crate::config::DEFAULT_MAX_THREADS_PER_PROJECT,
             live: self.workers.lock().get(cp.project_key.as_str()).map_or(0, Vec::len),
-            cap_source: WorkerCapSource::Default,
+            cap_source: ThreadCapSource::Default,
         }))
     }
 
-    async fn deliver_worker_prompt(
+    async fn deliver_thread_prompt(
         &self,
         caller: &SessionSlot,
         target_label: &str,
         wrapped: WrappedPrompt,
-    ) -> Result<WorkerTargetStatus, WorkerDeliverError> {
-        let cp = self.caller_project(caller).ok_or_else(|| WorkerDeliverError::UnknownLabel {
+    ) -> Result<ThreadTargetStatus, ThreadDeliverError> {
+        let cp = self.caller_project(caller).ok_or_else(|| ThreadDeliverError::UnknownLabel {
             project_key: "<unknown>".into(),
             label: target_label.into(),
         })?;
@@ -1369,24 +1369,24 @@ impl WorkerFacade for MockWorkerFacade {
             .get(cp.project_key.as_str())
             .is_some_and(|ws| ws.iter().any(|w| w.label == target_label));
         if !known {
-            return Err(WorkerDeliverError::UnknownLabel {
+            return Err(ThreadDeliverError::UnknownLabel {
                 project_key: cp.project_key.as_str().into(),
                 label: target_label.into(),
             });
         }
         self.deliver_calls.lock().push((caller.clone(), target_label.into(), wrapped));
-        Ok(WorkerTargetStatus::Delivered)
+        Ok(ThreadTargetStatus::Delivered)
     }
 
-    async fn deliver_worker_prompt_to_project(
+    async fn deliver_thread_prompt_to_project(
         &self,
         caller: &SessionSlot,
         org: &str,
         project: &str,
         target_label: &str,
         wrapped: WrappedPrompt,
-    ) -> Result<WorkerTargetStatus, WorkerDeliverError> {
-        let unknown = || WorkerDeliverError::UnknownLabel {
+    ) -> Result<ThreadTargetStatus, ThreadDeliverError> {
+        let unknown = || ThreadDeliverError::UnknownLabel {
             project_key: project.into(),
             label: target_label.into(),
         };
@@ -1405,22 +1405,23 @@ impl WorkerFacade for MockWorkerFacade {
             label: target_label.into(),
             wrapped,
         });
-        Ok(WorkerTargetStatus::Delivered)
+        Ok(ThreadTargetStatus::Delivered)
     }
 
-    async fn deliver_prompt_to_lead(
+    async fn deliver_prompt_to_orchestrator(
         &self,
         caller: &SessionSlot,
         wrapped: WrappedPrompt,
-    ) -> Result<WorkerTargetStatus, WorkerLeadDeliverError> {
-        let cp = self.caller_project(caller).ok_or(WorkerLeadDeliverError::UnknownCaller)?;
-        if cp.is_lead {
-            return Err(WorkerLeadDeliverError::LeadCallerHasNoLead);
+    ) -> Result<ThreadTargetStatus, ThreadOrchestratorDeliverError> {
+        let cp =
+            self.caller_project(caller).ok_or(ThreadOrchestratorDeliverError::UnknownCaller)?;
+        if cp.is_orchestrator {
+            return Err(ThreadOrchestratorDeliverError::OrchestratorCallerHasNoOrchestrator);
         }
         // Mock surfaces a synthetic spawned_by lookup via the
         // preloaded workers map (entries carry spawned_by via
-        // WorkerStatus). The Tool tests preload that field; the
-        // failure modes (LeadGone, UnknownCaller) are still
+        // ThreadStatus). The Tool tests preload that field; the
+        // failure modes (OrchestratorGone, UnknownCaller) are still
         // reachable when the test omits the entry.
         let lead_slot = self
             .workers
@@ -1429,18 +1430,18 @@ impl WorkerFacade for MockWorkerFacade {
             .and_then(|ws| ws.iter().find(|w| w.slot == *caller))
             .map(|w| w.spawned_by.clone());
         let Some(lead_slot) = lead_slot else {
-            return Err(WorkerLeadDeliverError::UnknownCaller);
+            return Err(ThreadOrchestratorDeliverError::UnknownCaller);
         };
         // Mock has no pool to consult; treat an unset `spawned_by` as
         // "lead gone" so tests can exercise that path explicitly.
         if lead_slot.label().is_empty() {
-            return Err(WorkerLeadDeliverError::LeadGone);
+            return Err(ThreadOrchestratorDeliverError::OrchestratorGone);
         }
         // Record under the synthetic label `<lead>` so tests can
         // assert "the lead-bound delivery happened" without colliding
         // with a real worker label.
         self.deliver_calls.lock().push((caller.clone(), "<lead>".to_owned(), wrapped));
-        Ok(WorkerTargetStatus::Delivered)
+        Ok(ThreadTargetStatus::Delivered)
     }
 }
 
@@ -1451,25 +1452,25 @@ mod mock_tests {
 
     #[test]
     fn mock_caller_project_returns_preloaded() {
-        let mock = MockWorkerFacade::new();
+        let mock = MockThreadFacade::new();
         mock.callers.lock().insert(
             SessionSlot::from_str_for_test("k1"),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_lead: true },
+            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
         );
         let cp = mock.caller_project(&SessionSlot::from_str_for_test("k1")).unwrap();
-        assert!(cp.is_lead);
+        assert!(cp.is_orchestrator);
         assert_eq!(cp.project_key.as_str(), "forge");
     }
 
     #[tokio::test]
     async fn mock_spawn_rejects_non_lead() {
-        let mock = MockWorkerFacade::new();
+        let mock = MockThreadFacade::new();
         mock.callers.lock().insert(
             SessionSlot::from_str_for_test("k1"),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_lead: false },
+            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: false },
         );
         let res = mock
-            .spawn_worker(
+            .spawn_thread(
                 &SessionSlot::from_str_for_test("k1"),
                 "reviewer".into(),
                 "charter".into(),
@@ -1482,17 +1483,17 @@ mod mock_tests {
                 None,
             )
             .await;
-        assert!(matches!(res, Err(WorkerSpawnError::NotLeadCaller)));
+        assert!(matches!(res, Err(ThreadSpawnError::NotOrchestratorCaller)));
     }
 
     #[tokio::test]
     async fn mock_spawn_records_call_and_returns_preloaded_reply() {
-        let mock = MockWorkerFacade::new();
+        let mock = MockThreadFacade::new();
         mock.callers.lock().insert(
             SessionSlot::from_str_for_test("lead-key"),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_lead: true },
+            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
         );
-        *mock.spawn_reply.lock() = Some(Ok(WorkerSpawnReply {
+        *mock.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "new-uuid".into(),
             tag: "forge:worker:reviewer".into(),
             mcp_families: None,
@@ -1502,7 +1503,7 @@ mod mock_tests {
             session_choice: SessionChoice::Fresh,
         }));
         let res = mock
-            .spawn_worker(
+            .spawn_thread(
                 &SessionSlot::from_str_for_test("lead-key"),
                 "reviewer".into(),
                 "charter".into(),
@@ -1521,45 +1522,45 @@ mod mock_tests {
     }
 
     #[test]
-    fn validate_worker_spawn_enforces_lead_and_nonempty_fields() {
-        // Prod + mock spawn_worker both route through this, so the rules
+    fn validate_thread_spawn_enforces_lead_and_nonempty_fields() {
+        // Prod + mock spawn_thread both route through this, so the rules
         // are covered against the shipping code, not a copy.
         assert!(matches!(
-            validate_worker_spawn(false, "reviewer", "c"),
-            Err(WorkerSpawnError::NotLeadCaller)
+            validate_thread_spawn(false, "reviewer", "c"),
+            Err(ThreadSpawnError::NotOrchestratorCaller)
         ));
         assert!(matches!(
-            validate_worker_spawn(true, "   ", "c"),
-            Err(WorkerSpawnError::EmptyLabel)
+            validate_thread_spawn(true, "   ", "c"),
+            Err(ThreadSpawnError::EmptyLabel)
         ));
         assert!(matches!(
-            validate_worker_spawn(true, LEAD_LABEL, "c"),
-            Err(WorkerSpawnError::ReservedLabel)
+            validate_thread_spawn(true, ORCHESTRATOR_LABEL, "c"),
+            Err(ThreadSpawnError::ReservedLabel)
         ));
         // claude rewrites a slash before deriving the worktree's path and
         // branch, so a label carrying one names a directory and a branch
         // forge would never find (#1603).
         assert!(matches!(
-            validate_worker_spawn(true, "a/b", "c"),
-            Err(WorkerSpawnError::LabelWithPathSeparator)
+            validate_thread_spawn(true, "a/b", "c"),
+            Err(ThreadSpawnError::LabelWithPathSeparator)
         ));
         assert!(matches!(
-            validate_worker_spawn(true, "reviewer", "   "),
-            Err(WorkerSpawnError::EmptyCharter)
+            validate_thread_spawn(true, "reviewer", "   "),
+            Err(ThreadSpawnError::EmptyCharter)
         ));
-        assert!(validate_worker_spawn(true, "reviewer", "c").is_ok());
+        assert!(validate_thread_spawn(true, "reviewer", "c").is_ok());
     }
 
     #[tokio::test]
     async fn mock_spawn_empty_inline_charter_errors_empty_charter() {
-        let mock = MockWorkerFacade::new();
+        let mock = MockThreadFacade::new();
         let lead = SessionSlot::from_str_for_test("lead-key");
         mock.callers.lock().insert(
             lead.clone(),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_lead: true },
+            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
         );
         let res = mock
-            .spawn_worker(
+            .spawn_thread(
                 &lead,
                 "reviewer".into(),
                 "   ".into(),
@@ -1572,7 +1573,7 @@ mod mock_tests {
                 None,
             )
             .await;
-        assert!(matches!(res, Err(WorkerSpawnError::EmptyCharter)));
+        assert!(matches!(res, Err(ThreadSpawnError::EmptyCharter)));
         assert_eq!(
             mock.spawn_calls.lock().len(),
             0,
@@ -1582,17 +1583,17 @@ mod mock_tests {
 
     #[test]
     fn dedup_finds_non_failed_label_ignores_failed() {
-        use crate::mcp::workers::types::WorkerEntry;
-        use forge_primitives::WorkerLiveness;
+        use crate::mcp::threads::types::ThreadEntry;
+        use forge_primitives::ThreadLiveness;
         use std::time::SystemTime;
-        let entry = |label: &str, status: WorkerLiveness| WorkerEntry {
+        let entry = |label: &str, status: ThreadLiveness| ThreadEntry {
             label: label.to_owned(),
             charter: "c".into(),
             slot: SessionSlot::from_str_for_test("w-uuid"),
             session_id: None,
             status,
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::from_str_for_test("lead"),
+            spawned_by: SessionSlot::from_str_for_test("orchestrator"),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -1600,30 +1601,30 @@ mod mock_tests {
             kick: None,
         };
         // Running / Spawning workers hold the label -> dedup blocks re-spawn.
-        let running = vec![entry("implementer", WorkerLiveness::Running)];
+        let running = vec![entry("implementer", ThreadLiveness::Running)];
         assert!(
-            crate::mcp::workers::types::live_worker_with_label(&running, "implementer").is_some()
+            crate::mcp::threads::types::live_thread_with_label(&running, "implementer").is_some()
         );
-        let spawning = vec![entry("implementer", WorkerLiveness::Spawning)];
+        let spawning = vec![entry("implementer", ThreadLiveness::Spawning)];
         assert!(
-            crate::mcp::workers::types::live_worker_with_label(&spawning, "implementer").is_some()
+            crate::mcp::threads::types::live_thread_with_label(&spawning, "implementer").is_some()
         );
         // A Failed entry is ignored -> its label can be re-spawned.
-        let failed = vec![entry("implementer", WorkerLiveness::Failed)];
+        let failed = vec![entry("implementer", ThreadLiveness::Failed)];
         assert!(
-            crate::mcp::workers::types::live_worker_with_label(&failed, "implementer").is_none()
+            crate::mcp::threads::types::live_thread_with_label(&failed, "implementer").is_none()
         );
         // No matching label.
-        assert!(crate::mcp::workers::types::live_worker_with_label(&running, "tester").is_none());
+        assert!(crate::mcp::threads::types::live_thread_with_label(&running, "tester").is_none());
     }
 
     #[tokio::test]
     async fn mock_deliver_unknown_label_errors() {
-        let mock = MockWorkerFacade::new();
+        let mock = MockThreadFacade::new();
         let caller = SessionSlot::from_str_for_test("k1");
         mock.callers.lock().insert(
             caller.clone(),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_lead: true },
+            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
         );
         let wrapped = WrappedPrompt {
             id: crate::mcp::peers::types::MessageId::mint(),
@@ -1632,19 +1633,19 @@ mod mock_tests {
             sender_org: "Personal".into(),
             body: "hi".into(),
         };
-        let res = mock.deliver_worker_prompt(&caller, "missing", wrapped).await;
-        assert!(matches!(res, Err(WorkerDeliverError::UnknownLabel { .. })));
+        let res = mock.deliver_thread_prompt(&caller, "missing", wrapped).await;
+        assert!(matches!(res, Err(ThreadDeliverError::UnknownLabel { .. })));
     }
 
-    fn status(label: &str) -> WorkerStatus {
-        WorkerStatus {
+    fn status(label: &str) -> ThreadStatus {
+        ThreadStatus {
             label: label.into(),
             charter: format!("{label}'s charter"),
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             session_id: format!("{label}-uuid"),
             slot: SessionSlot::from_str_for_test(label),
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::from_str_for_test("lead"),
+            spawned_by: SessionSlot::from_str_for_test("orchestrator"),
             diagnostic: None,
             heal_attempt: None,
             heal_next_at: None,
@@ -1653,47 +1654,47 @@ mod mock_tests {
     }
 
     #[test]
-    fn mock_list_all_workers_flattens_every_project() {
-        let mock = MockWorkerFacade::new();
+    fn mock_list_all_threads_flattens_every_project() {
+        let mock = MockThreadFacade::new();
         mock.workers.lock().insert("zeta".into(), vec![status("z1")]);
         mock.workers.lock().insert("alpha".into(), vec![status("a1"), status("a2")]);
         let mut labels: Vec<String> =
-            mock.list_all_workers().into_iter().map(|worker| worker.label).collect();
+            mock.list_all_threads().into_iter().map(|worker| worker.label).collect();
         labels.sort();
         assert_eq!(labels, ["a1", "a2", "z1"], "every project's pool is flattened");
     }
 
     #[test]
     fn mock_capacity_fallback_derives_live_from_workers_map() {
-        let mock = MockWorkerFacade::new();
+        let mock = MockThreadFacade::new();
         mock.callers.lock().insert(
             SessionSlot::from_str_for_test("k1"),
-            CallerProject { project_key: crate::ProjectKey::new("forge"), is_lead: true },
+            CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
         );
         mock.workers.lock().insert(
             "forge".into(),
             vec![
-                WorkerStatus {
+                ThreadStatus {
                     label: "a".into(),
                     charter: "c".into(),
-                    status: forge_primitives::WorkerLiveness::Running,
+                    status: forge_primitives::ThreadLiveness::Running,
                     session_id: "a-uuid".into(),
                     slot: SessionSlot::from_str_for_test("a-uuid"),
                     spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                    spawned_by: SessionSlot::from_str_for_test("lead"),
+                    spawned_by: SessionSlot::from_str_for_test("orchestrator"),
                     diagnostic: None,
                     heal_attempt: None,
                     heal_next_at: None,
                     activity: None,
                 },
-                WorkerStatus {
+                ThreadStatus {
                     label: "b".into(),
                     charter: "c".into(),
-                    status: forge_primitives::WorkerLiveness::Running,
+                    status: forge_primitives::ThreadLiveness::Running,
                     session_id: "b-uuid".into(),
                     slot: SessionSlot::from_str_for_test("b-uuid"),
                     spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                    spawned_by: SessionSlot::from_str_for_test("lead"),
+                    spawned_by: SessionSlot::from_str_for_test("orchestrator"),
                     diagnostic: None,
                     heal_attempt: None,
                     heal_next_at: None,
@@ -1704,23 +1705,23 @@ mod mock_tests {
         let capacity =
             mock.capacity(&SessionSlot::from_str_for_test("k1")).expect("caller resolves");
         assert_eq!(capacity.project, "forge");
-        assert_eq!(capacity.cap, crate::config::DEFAULT_MAX_WORKERS_PER_PROJECT);
-        assert_eq!(capacity.cap_source, WorkerCapSource::Default);
+        assert_eq!(capacity.cap, crate::config::DEFAULT_MAX_THREADS_PER_PROJECT);
+        assert_eq!(capacity.cap_source, ThreadCapSource::Default);
         assert_eq!(capacity.live, 2);
     }
 }
 
 /// The `agents__list` read path is the only producer of
-/// `WorkerStatus::activity`, so it needs pinning here rather than only
+/// `ThreadStatus::activity`, so it needs pinning here rather than only
 /// on the projection it calls - reverting this one `map` to
-/// `WorkerEntry::to_status` makes the whole field inert.
+/// `ThreadEntry::to_status` makes the whole field inert.
 #[cfg(test)]
-mod prod_list_workers_tests {
+mod prod_list_threads_tests {
     use super::*;
-    use forge_primitives::{SessionLifecycleState, WorkerLiveness};
+    use forge_primitives::{SessionLifecycleState, ThreadLiveness};
 
     #[test]
-    fn list_workers_populates_activity() {
+    fn list_threads_populates_activity() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/forge");
         let project = ws
@@ -1732,17 +1733,17 @@ mod prod_list_workers_tests {
 
         // The caller IS the worker, which is enough for
         // `caller_context` to resolve it into the project.
-        let caller = SessionSlot::worker("TestOrg", "forge", "implementer");
-        ws.insert_live_worker(
+        let caller = SessionSlot::thread("TestOrg", "forge", "implementer");
+        ws.insert_live_thread(
             &project,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: "implementer".into(),
                 charter: "test charter".into(),
                 slot: caller.clone(),
                 session_id: None,
-                status: WorkerLiveness::Running,
+                status: ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -1752,8 +1753,8 @@ mod prod_list_workers_tests {
         );
         let domain = ws.register_domain_session(caller.clone(), None);
 
-        let facade = ProdWorkerFacade::from_arc(&ws);
-        let listed = facade.list_workers(&caller);
+        let facade = ProdThreadFacade::from_arc(&ws);
+        let listed = facade.list_threads(&caller);
         assert_eq!(listed.len(), 1);
         assert_eq!(
             listed[0].activity,
@@ -1763,18 +1764,18 @@ mod prod_list_workers_tests {
 
         domain.lock().turn_pending = true;
         assert_eq!(
-            facade.list_workers(&caller)[0].activity,
+            facade.list_threads(&caller)[0].activity,
             Some(SessionLifecycleState::Running),
             "and it must be re-derived per call, not cached at spawn",
         );
     }
 
-    /// The real walk pairs `list_projects` with the `live_workers` map, so
+    /// The real walk pairs `list_projects` with the `live_threads` map, so
     /// this pins that both projects' entries reach the listing. A split
     /// project-key derivation would otherwise show an empty listing while
     /// every mock-backed handler test stays green.
     #[test]
-    fn list_all_workers_walks_every_project() {
+    fn list_all_threads_walks_every_project() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/forge");
         ws.seed_test_project("other", "/tmp/other");
@@ -1787,15 +1788,15 @@ mod prod_list_workers_tests {
                 .key
                 .clone()
         };
-        let entry = |project_name: &str, label: &str, status: WorkerLiveness| {
-            crate::mcp::workers::types::WorkerEntry {
+        let entry = |project_name: &str, label: &str, status: ThreadLiveness| {
+            crate::mcp::threads::types::ThreadEntry {
                 label: label.into(),
                 charter: "test charter".into(),
-                slot: SessionSlot::worker("TestOrg", project_name, label),
+                slot: SessionSlot::thread("TestOrg", project_name, label),
                 session_id: None,
                 status,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", project_name),
+                spawned_by: SessionSlot::orchestrator("TestOrg", project_name),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -1803,22 +1804,22 @@ mod prod_list_workers_tests {
                 kick: None,
             }
         };
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key_for("forge"),
-            entry("forge", "implementer", WorkerLiveness::Running),
+            entry("forge", "implementer", ThreadLiveness::Running),
         );
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &key_for("other"),
-            entry("other", "reviewer", WorkerLiveness::Running),
+            entry("other", "reviewer", ThreadLiveness::Running),
         );
         // A failed worker keeps its row; the real listing must keep it too.
-        ws.insert_live_worker(&key_for("forge"), entry("forge", "crashed", WorkerLiveness::Failed));
+        ws.insert_live_thread(&key_for("forge"), entry("forge", "crashed", ThreadLiveness::Failed));
 
-        let implementer = SessionSlot::worker("TestOrg", "forge", "implementer");
+        let implementer = SessionSlot::thread("TestOrg", "forge", "implementer");
         let domain = ws.register_domain_session(implementer, None);
 
-        let facade = ProdWorkerFacade::from_arc(&ws);
-        let listed = facade.list_all_workers();
+        let facade = ProdThreadFacade::from_arc(&ws);
+        let listed = facade.list_all_threads();
         let pairs: Vec<(String, String)> = listed
             .iter()
             .map(|worker| (worker.slot.project().to_owned(), worker.label.clone()))
@@ -1839,7 +1840,7 @@ mod prod_list_workers_tests {
         );
         domain.lock().turn_pending = true;
         assert_eq!(
-            facade.list_all_workers()[0].activity,
+            facade.list_all_threads()[0].activity,
             Some(SessionLifecycleState::Running),
             "and it is re-derived per call, not cached at spawn",
         );
@@ -1850,19 +1851,19 @@ mod prod_list_workers_tests {
 mod deliver_tests {
     use super::*;
     use crate::mcp::peers::types::{MessageId, WrappedKind};
-    use crate::mcp::workers::types::WorkerEntry;
-    use forge_primitives::WorkerLiveness;
+    use crate::mcp::threads::types::ThreadEntry;
+    use forge_primitives::ThreadLiveness;
     use std::time::SystemTime;
 
-    fn entry(label: &str, status: WorkerLiveness, session_id: Option<&str>) -> WorkerEntry {
-        WorkerEntry {
+    fn entry(label: &str, status: ThreadLiveness, session_id: Option<&str>) -> ThreadEntry {
+        ThreadEntry {
             label: label.to_owned(),
             charter: "test charter".into(),
-            slot: SessionSlot::worker("TestOrg", "forge", label),
+            slot: SessionSlot::thread("TestOrg", "forge", label),
             session_id: session_id.map(forge_primitives::SessionId::new),
             status,
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", "forge"),
+            spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -1896,20 +1897,20 @@ mod deliver_tests {
             .find(|v| v.name == "forge")
             .expect("seeded project present")
             .key;
-        let slot = SessionSlot::worker("TestOrg", "forge", "implementer");
-        ws.insert_live_worker(
+        let slot = SessionSlot::thread("TestOrg", "forge", "implementer");
+        ws.insert_live_thread(
             &project,
-            entry("implementer", WorkerLiveness::Running, Some("live")),
+            entry("implementer", ThreadLiveness::Running, Some("live")),
         );
         // A connected domain and no session task: the seat looks reachable
         // and nothing can receive the prompt.
         ws.mark_session_connected_for_test(&slot, "live");
 
-        let facade = ProdWorkerFacade::from_arc(&ws);
-        let caller = SessionSlot::lead("TestOrg", "forge");
-        let res = facade.deliver_worker_prompt(&caller, "implementer", message()).await;
+        let facade = ProdThreadFacade::from_arc(&ws);
+        let caller = SessionSlot::orchestrator("TestOrg", "forge");
+        let res = facade.deliver_thread_prompt(&caller, "implementer", message()).await;
         assert!(
-            matches!(res, Err(WorkerDeliverError::DispatchFailed { .. })),
+            matches!(res, Err(ThreadDeliverError::DispatchFailed { .. })),
             "a prompt no session took must not be acked as delivered; got {res:?}",
         );
     }
@@ -1929,22 +1930,22 @@ mod deliver_tests {
             .find(|v| v.name == "forge")
             .expect("seeded project present")
             .key;
-        ws.insert_live_worker(&project, entry("implementer", WorkerLiveness::Failed, Some("dead")));
+        ws.insert_live_thread(&project, entry("implementer", ThreadLiveness::Failed, Some("dead")));
 
-        let facade = ProdWorkerFacade::from_arc(&ws);
-        let caller = SessionSlot::lead("TestOrg", "forge");
-        let res = facade.deliver_worker_prompt(&caller, "implementer", message()).await;
+        let facade = ProdThreadFacade::from_arc(&ws);
+        let caller = SessionSlot::orchestrator("TestOrg", "forge");
+        let res = facade.deliver_thread_prompt(&caller, "implementer", message()).await;
         assert!(
-            matches!(res, Err(WorkerDeliverError::NotLive { .. })),
+            matches!(res, Err(ThreadDeliverError::NotLive { .. })),
             "a Failed worker is not a live worker; the delivery must refuse it rather \
              than ack it as sent, and say the row is dead; got {res:?}",
         );
 
         // The control: a label with no entry at all is the other refusal, so
         // the two absences cannot collapse into one message.
-        let ghost = facade.deliver_worker_prompt(&caller, "ghost", message()).await;
+        let ghost = facade.deliver_thread_prompt(&caller, "ghost", message()).await;
         assert!(
-            matches!(ghost, Err(WorkerDeliverError::UnknownLabel { .. })),
+            matches!(ghost, Err(ThreadDeliverError::UnknownLabel { .. })),
             "a label with no row at all is UnknownLabel, not NotLive; got {ghost:?}",
         );
     }
@@ -1953,22 +1954,22 @@ mod deliver_tests {
 #[cfg(test)]
 mod capacity_tests {
     use super::*;
-    use forge_primitives::WorkerLiveness;
+    use forge_primitives::ThreadLiveness;
 
     /// The slot the `forge` project's spawn names for `label`.
     fn worker_slot(label: &str) -> SessionSlot {
-        SessionSlot::worker("TestOrg", "forge", label)
+        SessionSlot::thread("TestOrg", "forge", label)
     }
 
-    fn entry(label: &str) -> crate::mcp::workers::types::WorkerEntry {
-        crate::mcp::workers::types::WorkerEntry {
+    fn entry(label: &str) -> crate::mcp::threads::types::ThreadEntry {
+        crate::mcp::threads::types::ThreadEntry {
             label: label.to_owned(),
             charter: "test charter".into(),
             slot: worker_slot(label),
             session_id: None,
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", "forge"),
+            spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -1984,16 +1985,16 @@ mod capacity_tests {
     #[test]
     fn capacity_reports_project_override_when_set() {
         let (ws, _rx) = Workspace::testing_stub();
-        ws.seed_test_project_with_max_workers("forge", "/tmp/forge", 1);
+        ws.seed_test_project_with_max_threads("forge", "/tmp/forge", 1);
         let project = project_key_of(&ws, "forge");
         let caller = worker_slot("implementer");
-        ws.insert_live_worker(&project, entry("implementer"));
+        ws.insert_live_thread(&project, entry("implementer"));
 
-        let facade = ProdWorkerFacade::from_arc(&ws);
+        let facade = ProdThreadFacade::from_arc(&ws);
         let capacity = facade.capacity(&caller).expect("live worker resolves to its project");
         assert_eq!(capacity.project, project.as_str());
         assert_eq!(capacity.cap, 1);
-        assert_eq!(capacity.cap_source, WorkerCapSource::ProjectMaxWorkers);
+        assert_eq!(capacity.cap_source, ThreadCapSource::ProjectMaxThreads);
         assert_eq!(capacity.live, 1);
     }
 
@@ -2003,12 +2004,12 @@ mod capacity_tests {
         ws.seed_test_project("forge", "/tmp/forge");
         let project = project_key_of(&ws, "forge");
         let caller = worker_slot("implementer");
-        ws.insert_live_worker(&project, entry("implementer"));
+        ws.insert_live_thread(&project, entry("implementer"));
 
-        let facade = ProdWorkerFacade::from_arc(&ws);
+        let facade = ProdThreadFacade::from_arc(&ws);
         let capacity = facade.capacity(&caller).expect("live worker resolves to its project");
-        assert_eq!(capacity.cap, crate::config::DEFAULT_MAX_WORKERS_PER_PROJECT);
-        assert_eq!(capacity.cap_source, WorkerCapSource::Default);
+        assert_eq!(capacity.cap, crate::config::DEFAULT_MAX_THREADS_PER_PROJECT);
+        assert_eq!(capacity.cap_source, ThreadCapSource::Default);
         assert_eq!(capacity.live, 1);
     }
 
@@ -2018,10 +2019,10 @@ mod capacity_tests {
         ws.seed_test_project("forge", "/tmp/forge");
         let project = project_key_of(&ws, "forge");
         let caller = worker_slot("a");
-        ws.insert_live_worker(&project, entry("a"));
-        ws.insert_live_worker(&project, entry("b"));
+        ws.insert_live_thread(&project, entry("a"));
+        ws.insert_live_thread(&project, entry("b"));
 
-        let facade = ProdWorkerFacade::from_arc(&ws);
+        let facade = ProdThreadFacade::from_arc(&ws);
         let capacity = facade.capacity(&caller).expect("live worker resolves to its project");
         assert_eq!(capacity.live, 2);
     }
@@ -2029,22 +2030,22 @@ mod capacity_tests {
     #[test]
     fn capacity_none_for_unknown_caller() {
         let (ws, _rx) = Workspace::testing_stub();
-        let facade = ProdWorkerFacade::from_arc(&ws);
+        let facade = ProdThreadFacade::from_arc(&ws);
         assert!(facade.capacity(&SessionSlot::from_str_for_test("ghost")).is_none());
     }
 
     #[test]
     fn capacity_excludes_failed_workers_from_live_count() {
         let (ws, _rx) = Workspace::testing_stub();
-        ws.seed_test_project_with_max_workers("forge", "/tmp/forge", 2);
+        ws.seed_test_project_with_max_threads("forge", "/tmp/forge", 2);
         let project = project_key_of(&ws, "forge");
         let caller = worker_slot("running");
-        ws.insert_live_worker(&project, entry("running"));
+        ws.insert_live_thread(&project, entry("running"));
         let mut failed = entry("failed");
-        failed.status = WorkerLiveness::Failed;
-        ws.insert_live_worker(&project, failed);
+        failed.status = ThreadLiveness::Failed;
+        ws.insert_live_thread(&project, failed);
 
-        let facade = ProdWorkerFacade::from_arc(&ws);
+        let facade = ProdThreadFacade::from_arc(&ws);
         let capacity = facade.capacity(&caller).expect("live worker resolves to its project");
         assert_eq!(
             capacity.live, 1,
@@ -2053,19 +2054,19 @@ mod capacity_tests {
     }
 
     #[test]
-    fn capacity_zero_live_workers_after_failure() {
+    fn capacity_zero_live_threads_after_failure() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("forge", "/tmp/forge");
         let project = project_key_of(&ws, "forge");
         let caller = worker_slot("only");
         let mut failed = entry("only");
-        failed.status = WorkerLiveness::Failed;
-        ws.insert_live_worker(&project, failed);
+        failed.status = ThreadLiveness::Failed;
+        ws.insert_live_thread(&project, failed);
 
-        let facade = ProdWorkerFacade::from_arc(&ws);
+        let facade = ProdThreadFacade::from_arc(&ws);
         let capacity = facade.capacity(&caller).expect("a Failed entry still resolves the project");
         assert_eq!(capacity.live, 0);
-        assert_eq!(capacity.cap, crate::config::DEFAULT_MAX_WORKERS_PER_PROJECT);
+        assert_eq!(capacity.cap, crate::config::DEFAULT_MAX_THREADS_PER_PROJECT);
     }
 }
 
@@ -2075,10 +2076,10 @@ mod worktree_creation_failed_tests {
 
     #[test]
     fn worktree_creation_failed_carries_reason() {
-        let err = WorkerSpawnError::WorktreeCreationFailed {
+        let err = ThreadSpawnError::WorktreeCreationFailed {
             reason: "fatal: 'worktree-reviewer' is already used by worktree at /a".into(),
         };
-        let WorkerSpawnError::WorktreeCreationFailed { reason } = err else {
+        let ThreadSpawnError::WorktreeCreationFailed { reason } = err else {
             panic!("expected WorktreeCreationFailed");
         };
         assert!(reason.contains("already used by worktree"));
@@ -2086,7 +2087,7 @@ mod worktree_creation_failed_tests {
 
     // ---------------------------------------------------------------
     // classify_worker_spawn_failure: heuristic mapping from claude's
-    // raw error text + the WorkerEntry's is_git_repo_at_spawn flag
+    // raw error text + the ThreadEntry's is_git_repo_at_spawn flag
     // into either WorktreeCreationFailed (when the message implicates
     // the --worktree machinery AND the worker was actually spawned in
     // a git repo) or DispatchFailed (everything else). The classifier
@@ -2102,7 +2103,7 @@ mod worktree_creation_failed_tests {
             true,
             SpawnFailureKind::Unclassified,
         );
-        let WorkerSpawnError::WorktreeCreationFailed { reason } = err else {
+        let ThreadSpawnError::WorktreeCreationFailed { reason } = err else {
             panic!("expected WorktreeCreationFailed; got {err:?}");
         };
         assert!(reason.contains("worktree"));
@@ -2121,7 +2122,7 @@ mod worktree_creation_failed_tests {
             SpawnFailureKind::Unclassified,
         );
         assert!(
-            matches!(err, WorkerSpawnError::WorktreeCreationFailed { .. }),
+            matches!(err, ThreadSpawnError::WorktreeCreationFailed { .. }),
             "expected WorktreeCreationFailed; got {err:?}",
         );
     }
@@ -2137,7 +2138,7 @@ mod worktree_creation_failed_tests {
             SpawnFailureKind::Unclassified,
         );
         assert!(
-            matches!(err, WorkerSpawnError::WorktreeCreationFailed { .. }),
+            matches!(err, ThreadSpawnError::WorktreeCreationFailed { .. }),
             "expected WorktreeCreationFailed; got {err:?}",
         );
     }
@@ -2152,7 +2153,7 @@ mod worktree_creation_failed_tests {
             true,
             SpawnFailureKind::Unclassified,
         );
-        let WorkerSpawnError::DispatchFailed { message } = err else {
+        let ThreadSpawnError::DispatchFailed { message } = err else {
             panic!("expected DispatchFailed; got {err:?}");
         };
         assert!(message.contains("subprocess exited"));
@@ -2172,7 +2173,7 @@ mod worktree_creation_failed_tests {
             SpawnFailureKind::Unclassified,
         );
         assert!(
-            matches!(err, WorkerSpawnError::DispatchFailed { .. }),
+            matches!(err, ThreadSpawnError::DispatchFailed { .. }),
             "expected DispatchFailed; got {err:?}",
         );
     }
@@ -2194,7 +2195,7 @@ mod worktree_creation_failed_tests {
         let named =
             classify_worker_spawn_failure(message, true, SpawnFailureKind::WorkingDirMissing);
         assert!(
-            matches!(named, WorkerSpawnError::DispatchFailed { .. }),
+            matches!(named, ThreadSpawnError::DispatchFailed { .. }),
             "a named missing-working-directory failure is not a worktree-creation \
              failure, however its path renders; got {named:?}",
         );
@@ -2202,7 +2203,7 @@ mod worktree_creation_failed_tests {
         let unclassified =
             classify_worker_spawn_failure(message, true, SpawnFailureKind::Unclassified);
         assert!(
-            matches!(unclassified, WorkerSpawnError::WorktreeCreationFailed { .. }),
+            matches!(unclassified, ThreadSpawnError::WorktreeCreationFailed { .. }),
             "control: the same message with no named variant must still route on the \
              heuristic; got {unclassified:?}",
         );
@@ -2219,7 +2220,7 @@ mod worktree_creation_failed_tests {
             SpawnFailureKind::Unclassified,
         );
         assert!(
-            matches!(err, WorkerSpawnError::WorktreeCreationFailed { .. }),
+            matches!(err, ThreadSpawnError::WorktreeCreationFailed { .. }),
             "expected case-insensitive match to WorktreeCreationFailed; got {err:?}",
         );
     }
@@ -2231,7 +2232,7 @@ mod worktree_creation_failed_tests {
         // casing - the LLM sees claude's verbatim error text.
         let original = "Error creating Worktree: nope";
         let err = classify_worker_spawn_failure(original, true, SpawnFailureKind::Unclassified);
-        let WorkerSpawnError::WorktreeCreationFailed { reason } = err else {
+        let ThreadSpawnError::WorktreeCreationFailed { reason } = err else {
             panic!("expected WorktreeCreationFailed; got {err:?}");
         };
         assert_eq!(reason, original);
@@ -2286,7 +2287,7 @@ mod worktree_creation_failed_tests {
             SpawnFailureKind::Unclassified,
         );
         assert!(
-            matches!(err, WorkerSpawnError::DispatchFailed { .. }),
+            matches!(err, ThreadSpawnError::DispatchFailed { .. }),
             "wrapped generic failure must stay DispatchFailed; got {err:?}",
         );
     }
@@ -2296,7 +2297,7 @@ mod worktree_creation_failed_tests {
         let message = crate::spawn::worker_limit_reached_message("my-worktree-proj", 2, 2);
         assert_eq!(
             classify_worker_spawn_failure(&message, true, SpawnFailureKind::Unclassified),
-            WorkerSpawnError::DispatchFailed { message },
+            ThreadSpawnError::DispatchFailed { message },
             "the cap refusal stays DispatchFailed even when the project key carries 'worktree'",
         );
     }
@@ -2311,7 +2312,7 @@ mod worktree_creation_failed_tests {
         let message = crate::spawn::known_project_refusal("worktree-lab", "forge");
         assert_eq!(
             classify_worker_spawn_failure(&message, true, SpawnFailureKind::Unclassified),
-            WorkerSpawnError::DispatchFailed { message: message.clone() },
+            ThreadSpawnError::DispatchFailed { message: message.clone() },
             "the known-project refusal stays DispatchFailed however its project reads",
         );
 
@@ -2319,7 +2320,7 @@ mod worktree_creation_failed_tests {
         let own = crate::spawn::known_project_refusal("worktree-lab", "worktree-lab");
         assert_eq!(
             classify_worker_spawn_failure(&own, true, SpawnFailureKind::Unclassified),
-            WorkerSpawnError::DispatchFailed { message: own.clone() },
+            ThreadSpawnError::DispatchFailed { message: own.clone() },
             "and the same for a project whose own name carries the word",
         );
     }
@@ -2334,7 +2335,7 @@ mod worktree_creation_failed_tests {
             "the previous despawn of 'worktree-fix' is still cleaning up; retry once it finishes";
         assert_eq!(
             classify_worker_spawn_failure(message, true, SpawnFailureKind::Unclassified),
-            WorkerSpawnError::DispatchFailed { message: message.to_owned() },
+            ThreadSpawnError::DispatchFailed { message: message.to_owned() },
             "the cleanup refusal stays DispatchFailed however its label reads",
         );
     }
@@ -2400,15 +2401,15 @@ mod discard_tests {
         ws.list_projects().into_iter().find(|v| v.name == name).expect("project").key
     }
 
-    fn winner_entry(project: &str, label: &str) -> crate::mcp::workers::types::WorkerEntry {
-        crate::mcp::workers::types::WorkerEntry {
+    fn winner_entry(project: &str, label: &str) -> crate::mcp::threads::types::ThreadEntry {
+        crate::mcp::threads::types::ThreadEntry {
             label: label.to_owned(),
             charter: "test".to_owned(),
-            slot: SessionSlot::worker("Default", project, label),
+            slot: SessionSlot::thread("Default", project, label),
             session_id: None,
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("Default", project),
+            spawned_by: SessionSlot::orchestrator("Default", project),
             needs_tag: false,
             is_git_repo_at_spawn: true,
             cwd: None,
@@ -2443,7 +2444,7 @@ mod discard_tests {
     fn a_rollback_keeps_a_tree_another_project_holds() {
         let (ws, main, _keep) = linked_projects();
         let shared = shared_worktree(&main);
-        ws.insert_live_worker(&key_of(&ws, "proj-a"), winner_entry("proj-a", "shared"));
+        ws.insert_live_thread(&key_of(&ws, "proj-a"), winner_entry("proj-a", "shared"));
 
         discard_refused_worktree(
             &ws,
@@ -2470,7 +2471,7 @@ mod discard_tests {
     fn a_losing_resume_leaves_the_winners_worktree_alone() {
         let (ws, main, _keep) = linked_projects();
         let shared = shared_worktree(&main);
-        ws.insert_live_worker(&key_of(&ws, "proj-a"), winner_entry("proj-a", "shared"));
+        ws.insert_live_thread(&key_of(&ws, "proj-a"), winner_entry("proj-a", "shared"));
 
         discard_refused_worktree(
             &ws,

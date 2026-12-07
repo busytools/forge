@@ -70,7 +70,7 @@ provider = "anthropic"
         .get_agent_handle(
             SessionTarget::Default,
             SessionLaunchSettings::default(),
-            &SpawnRole::Lead,
+            &SpawnRole::Orchestrator,
         )
         .expect("first spawn");
     assert_eq!(
@@ -84,7 +84,7 @@ provider = "anthropic"
             // A named target is a project's lead.
             SessionTarget::Named("dotfiles".to_owned()),
             SessionLaunchSettings::default(),
-            &SpawnRole::Lead,
+            &SpawnRole::Orchestrator,
         )
         .expect("second spawn");
     assert_eq!(
@@ -145,7 +145,7 @@ ACCOUNT_KEY = "account-value"
             // A named target is a project's lead.
             SessionTarget::Named("forge".to_owned()),
             SessionLaunchSettings::default(),
-            &SpawnRole::Lead,
+            &SpawnRole::Orchestrator,
         )
         .expect("spawn forge");
     let env = handle.env();
@@ -170,7 +170,7 @@ ACCOUNT_KEY = "account-value"
             // A named target is a project's lead.
             SessionTarget::Named("airmail".to_owned()),
             SessionLaunchSettings::default(),
-            &SpawnRole::Lead,
+            &SpawnRole::Orchestrator,
         )
         .expect("spawn airmail");
     let other_env = other.env();
@@ -229,7 +229,7 @@ auto_compact_window = 983040
         .get_agent_handle(
             SessionTarget::Named("forge".to_owned()),
             SessionLaunchSettings::default(),
-            &SpawnRole::Lead,
+            &SpawnRole::Orchestrator,
         )
         .expect("spawn forge");
     assert_eq!(
@@ -242,7 +242,7 @@ auto_compact_window = 983040
         .get_agent_handle(
             SessionTarget::Named("airmail".to_owned()),
             SessionLaunchSettings::default(),
-            &SpawnRole::Lead,
+            &SpawnRole::Orchestrator,
         )
         .expect("spawn airmail");
     assert!(
@@ -283,7 +283,7 @@ auto_compact_window = 983040
         .get_agent_handle(
             SessionTarget::Named("forge".to_owned()),
             SessionLaunchSettings::default(),
-            &SpawnRole::Lead,
+            &SpawnRole::Orchestrator,
         )
         .expect("spawn forge");
     assert_eq!(

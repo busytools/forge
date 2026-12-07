@@ -136,7 +136,7 @@ mod tests {
     use serde_json::json;
 
     fn caller() -> SessionSlot {
-        SessionSlot::lead("Default", "forge")
+        SessionSlot::orchestrator("Default", "forge")
     }
 
     fn an_ask(key: &str) -> SettingsWriteAsk {
@@ -162,8 +162,8 @@ mod tests {
     #[test]
     fn a_write_is_addressed_to_the_session_that_asked() {
         let (ws, mut rx) = Workspace::testing_stub();
-        let asked = SessionSlot::worker("Default", "forge", "settings-worker");
-        let mut ask = an_ask("orgs.Default.projects.forge.max_workers");
+        let asked = SessionSlot::thread("Default", "forge", "settings-worker");
+        let mut ask = an_ask("orgs.Default.projects.forge.max_threads");
         ask.id = Uuid::new_v4();
         let _held = ws.register_settings_write(&asked, ask);
 
@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn the_record_read_reports_the_held_write() {
         let (ws, _rx) = stub();
-        let mut ask = an_ask("orgs.Default.projects.forge.max_workers");
+        let mut ask = an_ask("orgs.Default.projects.forge.max_threads");
         ask.id = Uuid::new_v4();
         let (id, _held) = ws.register_settings_write(&caller(), ask);
 
@@ -195,7 +195,7 @@ mod tests {
             )),
             "a client that attached after the ask has no other way to read it",
         );
-        assert!(ws.pending_asks(&SessionSlot::lead("Other", "project")).is_empty());
+        assert!(ws.pending_asks(&SessionSlot::orchestrator("Other", "project")).is_empty());
     }
 
     /// An approval resolves the waiter true and a decline false; a second
@@ -227,7 +227,7 @@ mod tests {
         ask.id = Uuid::new_v4();
         let (id, _held) = ws.register_settings_write(&caller(), ask);
 
-        let elsewhere = SessionSlot::worker("Default", "forge", "someone-else");
+        let elsewhere = SessionSlot::thread("Default", "forge", "someone-else");
         assert!(!ws.resolve_settings_write(id, &elsewhere, true));
         assert!(ws.settings_write_waiting(id, &caller()), "the write is still the asker's");
     }
@@ -316,8 +316,8 @@ mod tests {
     #[tokio::test]
     async fn another_session_answering_through_dispatch_is_refused() {
         let (ws, _rx) = stub();
-        let asker = SessionSlot::worker("Default", "forge", "settings-worker");
-        let other = SessionSlot::worker("Default", "forge", "another-worker");
+        let asker = SessionSlot::thread("Default", "forge", "settings-worker");
+        let other = SessionSlot::thread("Default", "forge", "another-worker");
         let mut ask = an_ask("server.port");
         ask.id = Uuid::new_v4();
         let (id, _decision) = ws.register_settings_write(&asker, ask);

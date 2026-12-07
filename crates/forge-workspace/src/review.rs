@@ -244,7 +244,7 @@ impl Workspace {
             // race either: `live_workers` is still empty this early, the
             // only production insert being downstream of this call.
             let spawning: std::collections::HashSet<String> = self
-                .list_live_workers(&view.key)
+                .list_live_threads(&view.key)
                 .into_iter()
                 .map(|worker| format!("worktree-{}", worker.label))
                 .collect();
@@ -1122,7 +1122,7 @@ mod tests {
         let doc = forge_primitives::review::doc_scope_ref("/Users/me/proj/docs/plan.md");
         seed(&ws, "scoped", &doc, &[sweep_thread("d")]);
         let tree = forge_primitives::review::tree_scope_ref(&SessionSlot::from_str_for_test(
-            "Busytools/forge/lead",
+            "Busytools/forge/orchestrator",
         ));
         seed(&ws, "scoped", &tree, &[sweep_thread("t")]);
 
@@ -1153,7 +1153,7 @@ mod tests {
 
         let (ws, _rx) = sweep_ws(dir.path(), "treews", &root);
         seed(&ws, "treews", "feat/live", &[sweep_thread("a")]);
-        let slot = SessionSlot::worker("Busytools", "treews", "sweeper");
+        let slot = SessionSlot::thread("Busytools", "treews", "sweeper");
         let tree_scope = forge_primitives::review::tree_scope_ref(&slot);
         seed(&ws, "treews", &tree_scope, &[sweep_thread("t")]);
 
@@ -1292,16 +1292,16 @@ mod tests {
         let (ws, _rx) = sweep_ws(dir.path(), "myproj", &root);
         let project_key =
             ws.list_projects().into_iter().find(|v| v.name == "myproj").expect("project").key;
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &project_key,
-            crate::WorkerEntry {
+            crate::ThreadEntry {
                 label: "reviewer".to_owned(),
                 charter: "review".to_owned(),
                 slot: SessionSlot::from_str_for_test("worker-uuid"),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Spawning,
+                status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::from_str_for_test("lead"),
+                spawned_by: SessionSlot::from_str_for_test("orchestrator"),
                 needs_tag: false,
                 is_git_repo_at_spawn: true,
                 cwd: None,
@@ -1807,8 +1807,8 @@ mod tests {
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
         seed(&ws, "forge", "feat", &[thread]);
-        let reviewer = SessionSlot::worker("TestOrg", "test-project", "reviewer");
-        let worker = SessionSlot::worker("TestOrg", "test-project", "worker");
+        let reviewer = SessionSlot::thread("TestOrg", "test-project", "reviewer");
+        let worker = SessionSlot::thread("TestOrg", "test-project", "worker");
         ws.submit_review("forge", "feat", None, &["a".to_owned()], reviewer.clone())
             .expect("submit");
 

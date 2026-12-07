@@ -403,7 +403,7 @@ impl TerminalReason {
 
 /// Lifecycle state of a session. `forge-workspace` derives one per
 /// session for the roster a view reads, and one per worker for
-/// `WorkerStatus::activity`. The two derivations are
+/// `ThreadStatus::activity`. The two derivations are
 /// independent and need not agree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SessionLifecycleState {

@@ -45,6 +45,7 @@ pub mod model_catalog;
 pub mod plugins;
 pub mod policy;
 pub mod pricing;
+pub mod reserved_label;
 pub mod review;
 pub mod session_tags;
 pub mod sessions;

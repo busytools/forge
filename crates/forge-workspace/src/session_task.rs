@@ -323,7 +323,7 @@ impl SessionTask {
             // listed as one of the project's sessions - and it arrives
             // here before its JSONL carries the forge:worker tag that
             // keeps the boot scan from listing it.
-            if workspace.worker_lookup_for_session(&self.key).is_none() {
+            if workspace.thread_lookup_for_session(&self.key).is_none() {
                 workspace.record_connected_session(cwd, session_id, None);
             }
         }
@@ -401,11 +401,11 @@ impl SessionTask {
                 // id is recorded against the slot's row below, which is
                 // what a restart resumes the occupant from.
                 // Worker sessions get their tag JSONL row written by
-                // `apply_worker_tag_or_rollback`, which spawns a
+                // `apply_thread_tag_or_rollback`, which spawns a
                 // detached tokio task. The helper checks live_workers
                 // for a matching entry; for leads + non-worker
                 // sessions this is a no-op (early return on
-                // `worker_lookup_for_session` returning None).
+                // `thread_lookup_for_session` returning None).
                 //
                 // Critical: the helper fires on BOTH first-Connected
                 // and subsequent Connecteds (the /new / login /
@@ -423,7 +423,7 @@ impl SessionTask {
                 // at Connected). If retries exhaust on NotFound, the
                 // worker still transitions to Running with
                 // `needs_tag = true`; the opportunistic retry in
-                // `handle_deliver_worker_prompt` catches the tag
+                // `handle_deliver_thread_prompt` catches the tag
                 // when the first turn arrives. Non-NotFound errors
                 // (permission denied, disk full, etc.) DO roll back:
                 // release session + emit Removed.
@@ -647,14 +647,14 @@ impl SessionTask {
                     self.connected_once = true;
                     // When the connecting session is a project's lead and
                     // persists workers that are not live yet, dispatch
-                    // one SpawnWorker per row. Idempotent via the
+                    // one SpawnThread per row. Idempotent via the
                     // live_workers gate - a reconnect after a transient
                     // failure skips re-spawn.
                     if let Some(workspace) = self.workspace.upgrade() {
                         let force_new = self.domain.lock().spawned_force_new;
-                        maybe_respawn_workers_on_connected(&workspace, &self.key, force_new);
+                        maybe_respawn_threads_on_connected(&workspace, &self.key, force_new);
                         maybe_kick_worker_on_connected(&workspace, &self.key);
-                        maybe_kick_lead_on_connected(&workspace, &self.key, &self.domain);
+                        maybe_kick_orchestrator_on_connected(&workspace, &self.key, &self.domain);
                         // A session that arrived by a handoff is measured for
                         // its first ten turns, which is what says whether the
                         // brief carried enough. This is the boot/resume
@@ -729,7 +729,7 @@ impl SessionTask {
                     // predates this connection and is not this one's to
                     // take.
                     let minted_row = !replacing && self.domain.lock().spawn_wrote_row;
-                    workspace.apply_worker_tag_or_rollback(
+                    workspace.apply_thread_tag_or_rollback(
                         &key,
                         &session_id,
                         &cwd_for_tag,
@@ -846,12 +846,12 @@ impl SessionTask {
                     }
                     // Worker async spawn failure: classify the
                     // failure, dispatch a typed
-                    // WorkerSpawnFailedNotice envelope to the lead's
+                    // ThreadSpawnFailedNotice envelope to the lead's
                     // chat if the classifier identifies a worktree-
                     // creation failure, and roll back the
-                    // WorkerEntry regardless of classifier outcome
+                    // ThreadEntry regardless of classifier outcome
                     // (parity with the sync rollback in
-                    // handle_spawn_worker). Lead-session and
+                    // handle_spawn_thread). Lead-session and
                     // non-worker callers see no behavioural change
                     // - this branch is a no-op for them.
                     workspace.handle_async_worker_spawn_failure(&key, &message, kind);
@@ -2698,7 +2698,7 @@ impl SessionTask {
         // gateway binding, exactly as it does for `/new`.
         let launch_settings = workspace.launch_settings_for(&self.key, &cwd);
         let charter = workspace.stored_charter_for(&self.key);
-        let role = if self.key.is_lead() {
+        let role = if self.key.is_orchestrator() {
             handoff::Role::Lead
         } else {
             handoff::Role::Worker {
@@ -2976,12 +2976,12 @@ impl Drop for SessionTask {
 
 /// Shared worker Connected hook: when the session that connected is a
 /// project's lead and no live workers exist for the project yet,
-/// (re-)spawn its workers - one `SpawnWorker` per persisted worker row.
+/// (re-)spawn its workers - one `SpawnThread` per persisted worker row.
 /// Called from `SessionTask::translate_event` (production) and
 /// `on_connected_for_test` (tests). Idempotent; safe to call multiple
 /// times for the same session - the `live_workers.is_empty()` gate
 /// guards against double-spawn on `/new` reconnects or transient
-/// retries, and `respawn_workers_for_lead` no-ops when the project has
+/// retries, and `respawn_threads_for_orchestrator` no-ops when the project has
 /// no worker rows.
 ///
 /// The slot's label carries the role: only a lead (`None`) owns a team.
@@ -3028,12 +3028,12 @@ pub(crate) fn forge_not_sent(
     )
 }
 
-fn maybe_respawn_workers_on_connected(
+fn maybe_respawn_threads_on_connected(
     workspace: &Arc<crate::Workspace>,
     slot: &crate::SessionSlot,
     force_new: bool,
 ) {
-    if !slot.is_lead() {
+    if !slot.is_orchestrator() {
         return;
     }
     // **A closed lead does not bring its workers back.** The boot wave
@@ -3049,16 +3049,16 @@ fn maybe_respawn_workers_on_connected(
     let Some(project_key) = workspace.project_key_for_name(slot.project()) else {
         return;
     };
-    if !workspace.list_live_workers(&project_key).is_empty() {
+    if !workspace.list_live_threads(&project_key).is_empty() {
         return;
     }
     // Re-spawn the project's persisted workers on a lead reconnect, so
     // each resumes the id the store holds for its label instead of
     // starting fresh. Workspace claims a per-project in-flight guard
     // synchronously so a fast double-Connected can't slip a second
-    // worker-spawn through; the guard is released after the SpawnWorker
+    // worker-spawn through; the guard is released after the SpawnThread
     // commands are dispatched.
-    workspace.respawn_workers_for_lead(slot, project_key, force_new);
+    workspace.respawn_threads_for_orchestrator(slot, project_key, force_new);
 }
 
 /// Shared worker-kick hook: when the session that connected is a worker,
@@ -3079,19 +3079,19 @@ fn maybe_respawn_workers_on_connected(
 /// translate_event returns.
 fn maybe_kick_worker_on_connected(workspace: &Arc<crate::Workspace>, slot: &crate::SessionSlot) {
     // The label is the worker's; a lead has none and gets no kick.
-    if slot.is_lead() {
+    if slot.is_orchestrator() {
         return;
     }
     let label = slot.label();
     let Some(project_key) = workspace.project_key_for_name(slot.project()) else {
         return;
     };
-    // `handle_spawn_worker` inserts the entry as Spawning before the agent
+    // `handle_spawn_thread` inserts the entry as Spawning before the agent
     // spawn so this hook always finds it, which makes a miss an invariant
     // violation rather than a kick-less worker. Kept apart from `None`
     // kick, which is the ordinary silent case.
     let Some(entry) =
-        workspace.list_live_workers(&project_key).into_iter().rev().find(|w| w.label == label)
+        workspace.list_live_threads(&project_key).into_iter().rev().find(|w| w.label == label)
     else {
         tracing::warn!(
             target: "forge_workspace::workers",
@@ -3117,12 +3117,12 @@ fn maybe_kick_worker_on_connected(workspace: &Arc<crate::Workspace>, slot: &crat
 /// boot read the seat as mid-turn. The hook takes the note, so a reconnect
 /// repeats nothing, and a parked seat, a first boot or `--new` never
 /// stamped one.
-fn maybe_kick_lead_on_connected(
+fn maybe_kick_orchestrator_on_connected(
     workspace: &Arc<crate::Workspace>,
     slot: &crate::SessionSlot,
     domain: &Mutex<DomainSession>,
 ) {
-    if !slot.is_lead() {
+    if !slot.is_orchestrator() {
         return;
     }
     let Some(note) = domain.lock().pending_lead_resume_note.take() else { return };
@@ -3130,7 +3130,7 @@ fn maybe_kick_lead_on_connected(
 }
 
 /// Test-only entry point for the Connected hooks.
-/// Drives `maybe_respawn_workers_on_connected` (lead path) and
+/// Drives `maybe_respawn_threads_on_connected` (lead path) and
 /// `maybe_kick_worker_on_connected` (worker path) directly without
 /// constructing a `SessionTask` or pumping through the actor - the
 /// `connected_hook_tests` module uses this to assert the trigger logic.
@@ -3144,8 +3144,8 @@ fn on_connected_for_test(
     _real_session_id: &str,
 ) {
     // Normal (non-`--new`) Connected simulation; the force-new cascade
-    // is exercised directly against respawn_workers_for_lead.
-    maybe_respawn_workers_on_connected(workspace, slot, false);
+    // is exercised directly against respawn_threads_for_orchestrator.
+    maybe_respawn_threads_on_connected(workspace, slot, false);
     maybe_kick_worker_on_connected(workspace, slot);
 }
 
@@ -3243,11 +3243,11 @@ pub(crate) fn execute_command_via_handle(
         | Command::DictateStop { .. }
         | Command::SpawnProject { .. }
         | Command::DeliverPeerPrompt { .. }
-        | Command::SpawnWorker { .. }
-        | Command::CloseWorker { .. }
-        | Command::DespawnWorker { .. }
-        | Command::DeliverWorkerPrompt { .. }
-        | Command::DeliverWorkerPromptToLead { .. }
+        | Command::SpawnThread { .. }
+        | Command::CloseThread { .. }
+        | Command::DespawnThread { .. }
+        | Command::DeliverThreadPrompt { .. }
+        | Command::DeliverThreadPromptToOrchestrator { .. }
         | Command::DeliverGotifyMessage { .. }
         | Command::RespondSlackPost { .. }
         | Command::RespondBrowserHandOff { .. }
@@ -4310,7 +4310,7 @@ mod tests {
     /// The slot a test task carries. Drains resolve the parked bucket
     /// against it, so a test that parks must park under the same triple.
     fn test_slot() -> crate::SessionSlot {
-        crate::SessionSlot::lead("TestOrg", "forge")
+        crate::SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     /// One CLI word, one vocabulary. A word this build does not know must
@@ -4365,15 +4365,15 @@ mod tests {
             crate::store::Db::open(&db_dir.path().join("db.redb")).expect("open db"),
         );
         let project_key = workspace.project_key_for_name("forge").expect("the fixture project");
-        let worker_slot = crate::SessionSlot::worker("Default", "forge", "steward");
-        workspace.insert_live_worker(
+        let worker_slot = crate::SessionSlot::thread("Default", "forge", "steward");
+        workspace.insert_live_thread(
             &project_key,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: "steward".to_owned(),
                 charter: "c".to_owned(),
                 slot: worker_slot.clone(),
                 session_id: Some(forge_primitives::SessionId::new("steward-id")),
-                status: forge_primitives::WorkerLiveness::Spawning,
+                status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: crate::SessionSlot::from_str_for_test("lead-uuid"),
                 // Its tag never landed, so the rollback's second fact holds.
@@ -4393,7 +4393,7 @@ mod tests {
                 Some("kick"),
                 None,
                 false,
-                crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -4444,9 +4444,9 @@ mod tests {
         // event that says it ran rather than for a wall clock.
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while let Some(frame) = update_rx.recv().await {
-                if let crate::protocol::SessionUpdate::WorkerStatusChanged { action, .. } =
+                if let crate::protocol::SessionUpdate::ThreadStatusChanged { action, .. } =
                     std::sync::Arc::unwrap_or_clone(frame.update)
-                    && action == crate::protocol::WorkerStatusAction::Removed
+                    && action == crate::protocol::ThreadStatusAction::Removed
                 {
                     return;
                 }
@@ -4669,16 +4669,16 @@ mod tests {
     /// transcript path from that cwd.
     fn seed_live_worker(workspace: &crate::Workspace, slot: &SessionSlot, session: &str) {
         let project = workspace.project_key_for_name("forge").expect("the seeded project");
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: slot.label().to_owned(),
                 charter: "charter for the seat".to_owned(),
                 slot: slot.clone(),
                 session_id: Some(forge_primitives::SessionId::new(session)),
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -4723,7 +4723,7 @@ mod tests {
         let (workspace, mut update_rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         // **A real UUID**: the transcript loader refuses anything else, and a
         // handoff's own read would come back empty and read as a blank
@@ -4851,7 +4851,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.connected_once = true;
@@ -4889,7 +4889,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.connected_once = true;
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -4936,7 +4936,7 @@ mod tests {
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         workspace.note_running_session_id(&slot, "old-session-id");
@@ -4984,7 +4984,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let key = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let key = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &key);
         workspace.begin_swap(&key);
         workspace.hold_prompt(
@@ -5108,7 +5108,7 @@ mod tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let key = SessionSlot::worker("TestOrg", "forge", "settling");
+        let key = SessionSlot::thread("TestOrg", "forge", "settling");
         workspace.record_session_id("TestOrg", "forge", "settling", "id-1");
         let (mut task, _agent_rx) = command_task_for(&workspace, &key);
 
@@ -5156,8 +5156,8 @@ mod tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let key = SessionSlot::lead("TestOrg", "forge");
-        workspace.record_session_id("TestOrg", "forge", "lead", "id-1");
+        let key = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.record_session_id("TestOrg", "forge", "orchestrator", "id-1");
         workspace.record_seat_state(&key, SeatState::InTurn);
         let (mut task, _agent_rx) = command_task_for(&workspace, &key);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("id-1".to_owned()));
@@ -5200,7 +5200,7 @@ mod tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let key = SessionSlot::worker("TestOrg", "forge", "dying");
+        let key = SessionSlot::thread("TestOrg", "forge", "dying");
         workspace.record_session_id("TestOrg", "forge", "dying", "id-1");
         workspace.record_seat_state(&key, SeatState::InTurn);
         let (mut task, _agent_rx) = command_task_for(&workspace, &key);
@@ -5231,8 +5231,8 @@ mod tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let key = SessionSlot::lead("TestOrg", "forge");
-        workspace.record_session_id("TestOrg", "forge", "lead", "old-id");
+        let key = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.record_session_id("TestOrg", "forge", "orchestrator", "old-id");
         workspace.record_seat_state(&key, SeatState::InTurn);
         let (mut task, _agent_rx) = command_task_for(&workspace, &key);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-id".to_owned()));
@@ -5266,7 +5266,7 @@ mod tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let key = SessionSlot::worker("TestOrg", "forge", "queued-start");
+        let key = SessionSlot::thread("TestOrg", "forge", "queued-start");
         workspace.record_session_id(key.org(), key.project(), key.label(), "id-1");
         workspace.record_seat_state(&key, SeatState::Idle);
         let (mut task, _agent_rx) = command_task_for(&workspace, &key);
@@ -5300,7 +5300,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let key = SessionSlot::worker("TestOrg", "forge", "cron-record");
+        let key = SessionSlot::thread("TestOrg", "forge", "cron-record");
         let (task, _cmds) = command_task_for(&workspace, &key);
 
         task.emit_prompt_row("run the nightly sweep", &[], "forge_prompt_cron", PromptSource::Cron);
@@ -5508,7 +5508,7 @@ mod tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         workspace.domain_handles.lock().insert(slot.clone(), Arc::clone(&task.domain));
@@ -5638,7 +5638,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.connected_once = true;
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -5726,7 +5726,7 @@ mod tests {
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.connected_once = true;
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -5783,7 +5783,7 @@ mod tests {
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.connected_once = true;
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
@@ -5839,7 +5839,7 @@ mod tests {
         // turn runs counts when the CLI starts it, so the ninth and tenth
         // counts below cannot be read as dispatches.
         task.execute_command(Command::PromptUnder {
-            key: SessionSlot::worker("TestOrg", "forge", "handoff-cut"),
+            key: SessionSlot::thread("TestOrg", "forge", "handoff-cut"),
             text: "and then this".to_owned(),
             attachments: Vec::new(),
             uuid: "queued-1".to_owned(),
@@ -5902,7 +5902,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
         task.successor = Some(crate::handoff::SuccessorWatch {
@@ -5976,7 +5976,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
         task.domain.lock().lifecycle_frames = Some(false);
@@ -6010,7 +6010,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
         task.successor = Some(crate::handoff::SuccessorWatch {
@@ -6062,7 +6062,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
         task.domain.lock().lifecycle_frames = Some(false);
@@ -6098,7 +6098,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("new-session-id"));
         task.successor = Some(crate::handoff::SuccessorWatch {
@@ -6146,7 +6146,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, agent_rx) = command_task_for(&workspace, &slot);
         // The bridge is gone: the send fails.
         drop(agent_rx);
@@ -6184,7 +6184,7 @@ mod tests {
         let (workspace, mut update_rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         // **A real UUID**: the transcript loader refuses anything else.
         let mid = "9cfe315c-2222-4222-8222-222222222222";
@@ -6288,7 +6288,7 @@ mod tests {
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         // **Real UUIDs**: the transcript loader refuses anything else.
         let mid = "9cfe315c-5555-4555-8555-555555555555";
@@ -6366,7 +6366,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::worker("TestOrg", "forge", "held-frame");
+        let slot = SessionSlot::thread("TestOrg", "forge", "held-frame");
         let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
         workspace.begin_swap(&slot);
         assert!(workspace.swap_in_progress(&slot), "premise: the swap gate holds prompts");
@@ -6407,7 +6407,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::worker("TestOrg", "forge", "send-row");
+        let slot = SessionSlot::thread("TestOrg", "forge", "send-row");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("send-row-session"));
 
@@ -6559,7 +6559,7 @@ mod tests {
         let (workspace, mut update_rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         let token = workspace.begin_swap(&task.key);
@@ -6676,7 +6676,7 @@ mod tests {
         let (workspace, mut update_rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         let token = workspace.begin_swap(&task.key);
@@ -6748,7 +6748,7 @@ mod tests {
         let (workspace, mut update_rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         let token = workspace.begin_swap(&task.key);
@@ -6798,7 +6798,7 @@ mod tests {
         let (workspace, mut update_rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         let token = workspace.begin_swap(&task.key);
@@ -6854,7 +6854,7 @@ mod tests {
         let (workspace, mut update_rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         let token = workspace.begin_swap(&task.key);
@@ -6905,7 +6905,7 @@ mod tests {
     #[tokio::test]
     async fn an_exit_with_no_handoff_turn_is_stated() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(crate::update_fanout::SubscriberRole::Answering);
 
@@ -6936,7 +6936,7 @@ mod tests {
         let (workspace, mut update_rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         let token = workspace.begin_swap(&task.key);
@@ -6980,7 +6980,7 @@ mod tests {
     async fn a_handoff_asked_mid_turn_waits_for_the_turn_to_end() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.domain.lock().turn_pending = true;
@@ -7015,7 +7015,7 @@ mod tests {
         workspace: &Arc<crate::Workspace>,
         compaction_count: u32,
     ) -> (SessionTask, mpsc::UnboundedReceiver<forge_primitives::AgentCommand>) {
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, agent_rx) = command_task_for(workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
         task.compaction_count = compaction_count;
@@ -7571,7 +7571,7 @@ mod tests {
     fn the_brief_goes_to_the_occupant_it_was_written_for() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
 
         let brief = || crate::handoff::PendingBrief {
@@ -7609,7 +7609,7 @@ mod tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let slot = SessionSlot::worker("TestOrg", "forge", "reviewer");
+        let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.seed_test_session_charter(&slot, "mind the queues", false);
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
 
@@ -7641,7 +7641,7 @@ mod tests {
     #[test]
     fn a_respawn_moves_the_gateway_binding_to_the_id_the_child_runs_under() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::worker("Busytools", "forge", "reviewer");
+        let slot = SessionSlot::thread("Busytools", "forge", "reviewer");
         let account = forge_gateway::AccountKey("OpenRouter".to_owned());
         let (handle, _cmds) = Agent::testing_stub();
         workspace.pool.lock().insert(
@@ -7781,7 +7781,7 @@ mod tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let slot = SessionSlot::worker("TestOrg", "forge", "reviewer");
+        let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.seed_test_session_charter(&slot, "review the diff", false);
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
 
@@ -7818,7 +7818,7 @@ mod tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let slot = SessionSlot::worker("TestOrg", "forge", "reviewer");
+        let slot = SessionSlot::thread("TestOrg", "forge", "reviewer");
         workspace.seed_test_session_charter(&slot, "review the diff", true);
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
 
@@ -7852,7 +7852,7 @@ mod tests {
     #[test]
     fn a_respawned_lead_keeps_its_own_surface() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
 
         task.execute_command(Command::NewSession {
@@ -7907,7 +7907,7 @@ mod tests {
 
         // The slot production derives for the project this fixture seeds,
         // and the bucket a delivery for that project's lead parks on.
-        let session_key = SessionSlot::lead("TestOrg", "slack-drain");
+        let session_key = SessionSlot::orchestrator("TestOrg", "slack-drain");
         let domain =
             Arc::new(parking_lot::Mutex::new(DomainSession::new(session_key.clone(), None)));
         workspace.park_slack(
@@ -7990,7 +7990,7 @@ mod tests {
     fn first_connected_emits_connected_before_draining_slack() {
         let (workspace, mut update_rx) = crate::Workspace::testing_stub();
         workspace.seed_test_project("slack-rekey", "/tmp/slack-rekey");
-        let slot = SessionSlot::lead("TestOrg", "slack-rekey");
+        let slot = SessionSlot::orchestrator("TestOrg", "slack-rekey");
         let domain = Arc::new(parking_lot::Mutex::new(DomainSession::new(slot.clone(), None)));
         workspace.park_slack(&slot, vec![buffered_slack("buffered while asleep")]);
 
@@ -9833,7 +9833,7 @@ provider = "anthropic"
         .expect("write forge.toml");
         let workspace =
             Arc::new(crate::Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
-        let key = SessionSlot::lead("TestOrg", "forge");
+        let key = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_bound_session(&key, "Stargate");
         {
             let db = workspace.db.lock();
@@ -9843,7 +9843,7 @@ provider = "anthropic"
                 &crate::store::sessions::SessionRecord {
                     org: "TestOrg".to_owned(),
                     project: "forge".to_owned(),
-                    label: "lead".to_owned(),
+                    label: "orchestrator".to_owned(),
                     session_id: None,
                     charter: None,
                     kick: None,
@@ -9862,7 +9862,7 @@ provider = "anthropic"
         let stored = || {
             let db = workspace.db.lock();
             let db = db.as_ref().expect("db");
-            crate::store::sessions::get(db, "TestOrg", "forge", "lead")
+            crate::store::sessions::get(db, "TestOrg", "forge", "orchestrator")
                 .expect("read")
                 .and_then(|row| row.session_id)
         };
@@ -10063,7 +10063,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
@@ -10122,7 +10122,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
@@ -10229,7 +10229,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
@@ -10394,7 +10394,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
@@ -10474,7 +10474,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
@@ -10513,7 +10513,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
@@ -10552,7 +10552,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
@@ -10613,7 +10613,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
@@ -10669,7 +10669,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
@@ -11278,14 +11278,14 @@ provider = "anthropic"
     fn cron_worker_entry(
         label: &str,
         slot: crate::SessionSlot,
-    ) -> crate::mcp::workers::types::WorkerEntry {
-        crate::mcp::workers::types::WorkerEntry {
+    ) -> crate::mcp::threads::types::ThreadEntry {
+        crate::mcp::threads::types::ThreadEntry {
             label: label.to_owned(),
             charter: "c".to_owned(),
-            spawned_by: crate::SessionSlot::lead(slot.org(), slot.project()),
+            spawned_by: crate::SessionSlot::orchestrator(slot.org(), slot.project()),
             slot,
             session_id: None,
-            status: forge_primitives::WorkerLiveness::Running,
+            status: forge_primitives::ThreadLiveness::Running,
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
             needs_tag: false,
             is_git_repo_at_spawn: false,
@@ -11329,7 +11329,7 @@ provider = "anthropic"
         workspace.seed_test_project("cron-drain", "/tmp/cron-drain");
         // The slot production derives for the seeded project, and the
         // bucket the drain reads.
-        let session_key = SessionSlot::lead("TestOrg", "cron-drain");
+        let session_key = SessionSlot::orchestrator("TestOrg", "cron-drain");
         workspace.park_cron(&session_key, &test_cron("c1", "morning reminder"), false);
 
         let domain =
@@ -11402,9 +11402,9 @@ provider = "anthropic"
             workspace.list_projects().into_iter().find(|v| v.name == "wdp").expect("view").key;
 
         // A missed cron for the worker + an on-time lead cron for the project.
-        let worker_slot = crate::SessionSlot::worker("TestOrg", "wdp", "reviewer");
-        let lead_slot = crate::SessionSlot::lead("TestOrg", "wdp");
-        workspace.insert_live_worker(&key, cron_worker_entry("reviewer", worker_slot.clone()));
+        let worker_slot = crate::SessionSlot::thread("TestOrg", "wdp", "reviewer");
+        let lead_slot = crate::SessionSlot::orchestrator("TestOrg", "wdp");
+        workspace.insert_live_thread(&key, cron_worker_entry("reviewer", worker_slot.clone()));
         workspace.park_cron(&worker_slot, &test_cron("c-worker", "worker work"), true);
         workspace.park_cron(&lead_slot, &test_cron("c-lead", "lead work"), false);
 
@@ -11459,7 +11459,7 @@ provider = "anthropic"
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
         workspace.seed_test_project("cron-drain", "/tmp/cron-drain");
-        let session_key = SessionSlot::lead("TestOrg", "cron-drain");
+        let session_key = SessionSlot::orchestrator("TestOrg", "cron-drain");
         let parked_ids = [
             workspace.park_cron(&session_key, &test_cron("c1", "morning reminder"), false),
             workspace.park_cron(&session_key, &test_cron("c2", "worker digest"), true),
@@ -11850,20 +11850,20 @@ provider = "anthropic"
     #[tokio::test]
     async fn a_git_worker_without_a_worktree_is_failed_before_the_first_connect_effects() {
         let (workspace, mut update_rx) = crate::Workspace::testing_stub();
-        let session_key = SessionSlot::worker("TestOrg", "proj-x", "builder");
+        let session_key = SessionSlot::thread("TestOrg", "proj-x", "builder");
         let project_key = crate::ProjectKey::new("proj-x");
         let root = tempfile::tempdir().expect("root");
         let worktree = root.path().join(".claude/worktrees/builder");
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project_key,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: "builder".to_owned(),
                 charter: "charter".to_owned(),
                 slot: session_key.clone(),
                 session_id: Some(forge_primitives::SessionId::new("builder-session")),
-                status: forge_primitives::WorkerLiveness::Spawning,
+                status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "proj-x"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "proj-x"),
                 needs_tag: true,
                 is_git_repo_at_spawn: true,
                 cwd: Some(root.path().to_path_buf()),
@@ -11915,11 +11915,11 @@ provider = "anthropic"
         assert!(!connected, "the dead worker is never announced live");
         assert!(routed.try_recv().is_err(), "and nothing is dispatched into its session");
         let entry = workspace
-            .list_live_workers(&project_key)
+            .list_live_threads(&project_key)
             .into_iter()
             .find(|entry| entry.label == "builder")
             .expect("the row stays as the visible failure");
-        assert_eq!(entry.status, forge_primitives::WorkerLiveness::Failed);
+        assert_eq!(entry.status, forge_primitives::ThreadLiveness::Failed);
         let reason = entry.diagnostic.expect("the row names the missing worktree");
         let worktree = worktree.display().to_string();
         assert!(reason.contains(&worktree), "the row names the worktree: {reason}");
@@ -13332,21 +13332,21 @@ provider = "anthropic"
                 None,
                 None,
                 false,
-                crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
+                crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
                 None,
                 None,
             )
             .expect("seed the worker's row");
 
         let worker_slot = SessionSlot::from_str_for_test("worker-uuid");
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project_key,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: "reviewer".to_owned(),
                 charter: "c".to_owned(),
                 slot: worker_slot.clone(),
                 session_id: Some(forge_primitives::SessionId::new("reviewer-uuid")),
-                status: forge_primitives::WorkerLiveness::Spawning,
+                status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::from_str_for_test("lead-uuid"),
                 needs_tag: false,
@@ -13759,7 +13759,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::worker("TestOrg", "forge", "fanout-row");
+        let slot = SessionSlot::thread("TestOrg", "forge", "fanout-row");
         let (mut task, mut view_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("fanout-session"));
         let mut mirror_rx = task.update_tx.subscribe(SubscriberRole::Observing);
@@ -13840,7 +13840,7 @@ provider = "anthropic"
         )
         .expect("seed the pairing");
         workspace.install_db_for_test(db);
-        let slot = SessionSlot::worker("TestOrg", "forge", "delivery-row");
+        let slot = SessionSlot::thread("TestOrg", "forge", "delivery-row");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("delivery-session"));
 
@@ -13946,7 +13946,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::worker("TestOrg", "forge", "machinery-row");
+        let slot = SessionSlot::thread("TestOrg", "forge", "machinery-row");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("machinery-session"));
 
@@ -14003,7 +14003,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::worker("TestOrg", "forge", "dropped-row");
+        let slot = SessionSlot::thread("TestOrg", "forge", "dropped-row");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("dropped-session"));
 
@@ -14052,7 +14052,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::worker("TestOrg", "forge", "failed-dispatch");
+        let slot = SessionSlot::thread("TestOrg", "forge", "failed-dispatch");
         let (mut task, mut update_rx, agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().session_id = Some(forge_primitives::SessionId::new("failed-session"));
         // The bridge's receiver is gone, so the prompt cannot reach the CLI.
@@ -14168,7 +14168,7 @@ provider = "anthropic"
             let (workspace, _rx) =
                 crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
             let label = if replaced { "lost-replaced" } else { "lost-failed" };
-            let slot = SessionSlot::worker("TestOrg", "forge", label);
+            let slot = SessionSlot::thread("TestOrg", "forge", label);
             let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
             task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-occupant"));
             task.connected_once = replaced;
@@ -14271,7 +14271,7 @@ provider = "anthropic"
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
-        let slot = SessionSlot::worker("TestOrg", "forge", "held-settles");
+        let slot = SessionSlot::thread("TestOrg", "forge", "held-settles");
         let (mut task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         workspace.begin_swap(&slot);
         task.execute_command(Command::PromptUnder {
@@ -15200,7 +15200,7 @@ mod connected_hook_tests {
     /// A project's lead slot: the label is what marks the role, so a
     /// project whose name looks worker-shaped is still a lead.
     fn lead_slot(project_name: &str) -> crate::SessionSlot {
-        crate::SessionSlot::lead("TestOrg", project_name)
+        crate::SessionSlot::orchestrator("TestOrg", project_name)
     }
 
     /// Seed `proj-x` with one persisted worker row and return the
@@ -15233,7 +15233,7 @@ mod connected_hook_tests {
                 None,
                 None,
                 false,
-                crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -15242,7 +15242,7 @@ mod connected_hook_tests {
     }
 
     /// A lead Connected for a project with a persisted worker triggers
-    /// one `Command::SpawnWorker` per row.
+    /// one `Command::SpawnThread` per row.
     #[test]
     fn lead_connected_with_a_worker_row_triggers_respawn() {
         let (workspace, _update_rx) = Workspace::testing_stub();
@@ -15253,8 +15253,8 @@ mod connected_hook_tests {
 
         let dispatched = workspace.drain_test_dispatch_buffer();
         let spawns: Vec<&Command> =
-            dispatched.iter().filter(|c| matches!(c, Command::SpawnWorker { .. })).collect();
-        assert_eq!(spawns.len(), 1, "one SpawnWorker per stored worker");
+            dispatched.iter().filter(|c| matches!(c, Command::SpawnThread { .. })).collect();
+        assert_eq!(spawns.len(), 1, "one SpawnThread per stored worker");
     }
 
     /// **A closed lead does not bring its workers back.** The boot wave
@@ -15273,7 +15273,7 @@ mod connected_hook_tests {
 
         let dispatched = workspace.drain_test_dispatch_buffer();
         assert!(
-            !dispatched.iter().any(|command| matches!(command, Command::SpawnWorker { .. })),
+            !dispatched.iter().any(|command| matches!(command, Command::SpawnThread { .. })),
             "the stop stands: no worker comes back for a closed lead",
         );
     }
@@ -15332,26 +15332,26 @@ mod connected_hook_tests {
                 None,
                 None,
                 false,
-                crate::mcp::workers::types::WorkerTree { is_git_repo: false, cwd: None },
+                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
             .expect("seed the worker row");
         workspace.enable_test_dispatch_intercept();
 
-        let worker = crate::SessionSlot::worker("TestOrg", lookalike, "planner");
+        let worker = crate::SessionSlot::thread("TestOrg", lookalike, "planner");
         on_connected_for_test(&workspace, &worker, "worker-uuid");
 
         let dispatched = workspace.drain_test_dispatch_buffer();
         assert!(
-            dispatched.iter().all(|c| !matches!(c, Command::SpawnWorker { .. })),
+            dispatched.iter().all(|c| !matches!(c, Command::SpawnThread { .. })),
             "a worker's own Connected does not respawn the team",
         );
     }
 
     /// Idempotency: a second Connected event for the same lead must
     /// not double-spawn. The first call inserts WorkerEntries into
-    /// `live_workers`; the second call's `list_live_workers(...).is_empty()`
+    /// `live_workers`; the second call's `list_live_threads(...).is_empty()`
     /// gate trips and the trigger no-ops.
     #[test]
     fn second_lead_connected_does_not_double_spawn() {
@@ -15361,26 +15361,26 @@ mod connected_hook_tests {
 
         let lead = lead_slot("proj-x");
 
-        // First Connected: triggers the respawn (1 SpawnWorker).
+        // First Connected: triggers the respawn (1 SpawnThread).
         on_connected_for_test(&workspace, &lead, "lead-uuid");
         let after_first = workspace.drain_test_dispatch_buffer();
         let first_spawns: usize =
-            after_first.iter().filter(|c| matches!(c, Command::SpawnWorker { .. })).count();
+            after_first.iter().filter(|c| matches!(c, Command::SpawnThread { .. })).count();
         assert_eq!(first_spawns, 1, "first Connected respawns the workers");
 
         // Simulate the workers having become live (the production
-        // flow does this via `handle_spawn_worker`'s
-        // `insert_live_worker`; the test intercept skipped that
+        // flow does this via `handle_spawn_thread`'s
+        // `insert_live_thread`; the test intercept skipped that
         // path so we seed it manually for the idempotency gate).
         let project_key = workspace.project_key_for_name("proj-x").expect("seeded project");
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project_key,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: "implementer".into(),
                 charter: "test".into(),
                 slot: SessionSlot::from_str_for_test("worker-uuid"),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
                 spawned_by: SessionSlot::from_str_for_test("lead-uuid"),
                 needs_tag: false,
@@ -15391,11 +15391,11 @@ mod connected_hook_tests {
             },
         );
 
-        // Second Connected: gate trips, no new SpawnWorker.
+        // Second Connected: gate trips, no new SpawnThread.
         on_connected_for_test(&workspace, &lead, "lead-uuid");
         let after_second = workspace.drain_test_dispatch_buffer();
         let second_spawns: usize =
-            after_second.iter().filter(|c| matches!(c, Command::SpawnWorker { .. })).count();
+            after_second.iter().filter(|c| matches!(c, Command::SpawnThread { .. })).count();
         assert_eq!(second_spawns, 0, "second Connected must not double-spawn");
     }
 
@@ -15414,17 +15414,17 @@ mod connected_hook_tests {
             .find(|v| v.name == "forge")
             .expect("seeded project present")
             .key;
-        let slot = crate::SessionSlot::worker("TestOrg", "forge", label);
-        workspace.insert_live_worker(
+        let slot = crate::SessionSlot::thread("TestOrg", "forge", label);
+        workspace.insert_live_thread(
             &project_key,
-            crate::mcp::workers::types::WorkerEntry {
+            crate::mcp::threads::types::ThreadEntry {
                 label: label.to_owned(),
                 charter: "ad-hoc".into(),
                 slot: slot.clone(),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: crate::SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: crate::SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -15484,7 +15484,7 @@ mod connected_hook_tests {
         domain.pending_lead_resume_note = Some("continue where you left off".to_owned());
         let domain = Mutex::new(domain);
 
-        maybe_kick_lead_on_connected(&workspace, &lead, &domain);
+        maybe_kick_orchestrator_on_connected(&workspace, &lead, &domain);
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
 
@@ -15501,11 +15501,11 @@ mod connected_hook_tests {
             assert_eq!(text, "continue where you left off", "the note arrives verbatim");
         }
 
-        maybe_kick_lead_on_connected(&workspace, &lead, &domain);
+        maybe_kick_orchestrator_on_connected(&workspace, &lead, &domain);
         let worker = crate::SessionSlot::from_str_for_test("w");
         let mut worker_domain = DomainSession::new(worker.clone(), None);
         worker_domain.pending_lead_resume_note = Some("never delivered".to_owned());
-        maybe_kick_lead_on_connected(&workspace, &worker, &Mutex::new(worker_domain));
+        maybe_kick_orchestrator_on_connected(&workspace, &worker, &Mutex::new(worker_domain));
         // The dispatcher fires one kick per interval, so the clock has to
         // move before a second enqueue can reach the buffer: without the
         // advance, a hook that left the note in place would read as clean.
@@ -15569,7 +15569,7 @@ mod connected_hook_tests {
         assert!(prompts.is_empty(), "a live entry carrying no kick gets none");
     }
 
-    /// A label with no live `WorkerEntry` of its own gets no kick, even
+    /// A label with no live `ThreadEntry` of its own gets no kick, even
     /// when the project has a live worker holding one. The other entry
     /// is what gives this teeth: with an empty project the lookup has
     /// nothing to wrongly return. The drainer has to be running too -
@@ -15583,7 +15583,7 @@ mod connected_hook_tests {
         // One live worker, carrying a kick, under a DIFFERENT label.
         seed_adhoc_worker_with_kick(&workspace, "other", Some("not yours".into()));
         // A label with no entry of its own, in the same project.
-        let other_label = crate::SessionSlot::worker("TestOrg", "forge", "scratchpad");
+        let other_label = crate::SessionSlot::thread("TestOrg", "forge", "scratchpad");
 
         on_connected_for_test(&workspace, &other_label, "worker-uuid");
         tokio::task::yield_now().await;

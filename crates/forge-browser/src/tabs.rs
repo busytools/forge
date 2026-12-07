@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn the_hosts_number_is_the_tabs_name() {
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut registry = TabRegistry::default();
         let one = registry.adopt(1, seat.clone(), "t1", "one", "http://a/").expect("the first tab");
         let two =
@@ -437,8 +437,8 @@ mod tests {
 
     #[test]
     fn only_an_owner_selects_or_closes_its_tab() {
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
+        let lead = SessionSlot::orchestrator("O", "p");
+        let worker = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
         let mine = registry.adopt(1, lead.clone(), "t1", "one", "u").expect("the tab");
         assert_eq!(registry.current(&lead), Some(mine), "a new tab is its owner's current");
@@ -456,9 +456,9 @@ mod tests {
     /// holder would refuse every end.
     #[test]
     fn other_owners_names_each_foreign_seat_once_with_its_oldest_tab() {
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
-        let other = SessionSlot::worker("O", "p", "x");
+        let lead = SessionSlot::orchestrator("O", "p");
+        let worker = SessionSlot::thread("O", "p", "w");
+        let other = SessionSlot::thread("O", "p", "x");
         let mut registry = TabRegistry::default();
         registry.adopt(1, lead.clone(), "T1", "", "").expect("the caller's tab");
         registry.adopt(2, worker.clone(), "T2", "", "").expect("the worker's first");
@@ -505,7 +505,7 @@ mod tests {
     /// out and end the host under it. An ordinary tab is no popup at all.
     #[test]
     fn the_youngest_popup_sets_the_age() {
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut registry = TabRegistry::default();
         registry.adopt(1, seat.clone(), "opener", "", "").expect("the opener's row");
         registry.create_under(1, 2, "old", "", "").expect("the old popup's row");
@@ -531,7 +531,7 @@ mod tests {
     /// this exists for: a successor host's first tab is number 1 again.
     #[test]
     fn a_page_target_resolves_to_its_tab_and_a_gone_one_names_the_listing() {
-        let lead = SessionSlot::lead("O", "p");
+        let lead = SessionSlot::orchestrator("O", "p");
         let mut registry = TabRegistry::default();
         registry.adopt(1, lead.clone(), "t1", "one", "http://a/").expect("the tab");
         // **The page, not just the only tab**: a second page proves the
@@ -549,8 +549,8 @@ mod tests {
 
     #[test]
     fn rows_say_who_owns_each_tab_and_what_state_it_is_in() {
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
+        let lead = SessionSlot::orchestrator("O", "p");
+        let worker = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
         let held = registry.adopt(1, lead.clone(), "t1", "one", "http://a/").expect("the held tab");
         let busy =
@@ -589,7 +589,7 @@ mod tests {
     /// driver could not read is left alone rather than closed blind.
     #[test]
     fn only_a_driver_made_page_is_an_orphan() {
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut registry = TabRegistry::default();
         registry.adopt(1, seat, "T1", "one", "http://a/").expect("the host tab");
         let listing = [
@@ -611,7 +611,7 @@ mod tests {
     /// not hold the prune on a retired number.
     #[test]
     fn an_unresolved_flag_goes_with_its_row() {
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut registry = TabRegistry::default();
         let one = registry.adopt(1, seat, "T1", "one", "u").expect("the tab");
         registry.mark_unresolved(one);
@@ -641,8 +641,8 @@ mod tests {
     /// to whatever holds that number today.
     #[test]
     fn a_tab_is_addressed_by_its_page_id() {
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
+        let lead = SessionSlot::orchestrator("O", "p");
+        let worker = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
         let mine = registry.adopt(1, lead.clone(), "T1", "one", "http://a/").expect("the tab");
         registry.adopt(2, worker.clone(), "T2", "two", "http://b/").expect("the worker's tab");
@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn a_popup_belongs_to_its_openers_owner() {
-        let worker = SessionSlot::worker("O", "p", "w");
+        let worker = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
         let opener = registry.adopt(1, worker.clone(), "t1", "one", "u").expect("the opener");
         let popup =
@@ -688,7 +688,7 @@ mod tests {
     /// the page the sign-in started from rather than a fresh blank tab.
     #[test]
     fn a_popup_closing_returns_the_session_to_its_opener() {
-        let worker = SessionSlot::worker("O", "p", "w");
+        let worker = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
         let opener = registry.adopt(1, worker.clone(), "t1", "one", "u").expect("the opener");
         let popup = registry.create_under(opener, 2, "t2", "two", "http://b/").expect("the popup");
