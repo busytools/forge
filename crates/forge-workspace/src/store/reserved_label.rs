@@ -2366,9 +2366,12 @@ fn rewrite_seat_text(text: &str) -> String {
                 // hyphen between the two words makes the `lead-in` compound.
                 // Only the noun case falls through.
                 if next_lower.as_deref() == Some("in") {
+                    // The compound's own hyphen sits flush against both
+                    // words; a spaced dash between them is punctuation
+                    // around the seat noun, not a lead-in.
                     let compound = words
                         .get(index + 1)
-                        .is_some_and(|(next_start, _)| text[*end..*next_start].contains('-'));
+                        .is_some_and(|(next_start, _)| &text[*end..*next_start] == "-");
                     if compound || !article_before {
                         continue;
                     }
@@ -3000,6 +3003,10 @@ mod tests {
             "Lead with the recommendation, never lead with a patch."
         );
         assert_eq!(rewrite_seat_text("a bold lead-in"), "a bold lead-in");
+        assert_eq!(
+            rewrite_seat_text("You are the lead - in this project."),
+            "You are the orchestrator - in this project."
+        );
         assert_eq!(
             rewrite_seat_text("You are the lead in this project."),
             "You are the orchestrator in this project."
