@@ -6979,7 +6979,7 @@ mod tests {
 
         // **The declaration and refresh doors carry the stamp too.** A stale
         // instance crosses neither wire nor watch; a pre-dial ask (`None`)
-        // is taken as stated, and the live id's asks land.
+        // is taken as stated and lands, and the live id's asks land.
         assert!(!bridge.declare_if(Some(stale), json!("home"), true));
         assert!(
             bridge.lock().held.get("home").is_some_and(|watch| !watch.review),
@@ -6990,9 +6990,18 @@ mod tests {
             bridge.lock().held.get("home").is_some_and(|watch| watch.review),
             "the live declare did not land",
         );
+        assert!(bridge.declare_if(Some(live), json!("home"), false));
         assert!(
-            bridge.declare_if(None, json!("home"), false),
+            bridge.lock().held.get("home").is_some_and(|watch| !watch.review),
+            "the live clear did not land",
+        );
+        assert!(
+            bridge.declare_if(None, json!("home"), true),
             "a pre-dial declare is taken as stated",
+        );
+        assert!(
+            bridge.lock().held.get("home").is_some_and(|watch| watch.review),
+            "a pre-dial declare did not land",
         );
         assert!(!bridge.refresh_if(Some(stale), &json!("home"), None));
         let heard = heard_quiet(&mut server).await;
@@ -7001,6 +7010,8 @@ mod tests {
         let heard = heard_quiet(&mut server).await;
         assert!(!heard.is_empty(), "the live refresh crossed nothing");
         assert!(bridge.refresh_if(None, &json!("home"), None), "a pre-dial refresh is taken");
+        let heard = heard_quiet(&mut server).await;
+        assert!(!heard.is_empty(), "a pre-dial refresh crossed nothing: {heard:?}");
 
         // The live instance's calls do what the stale ones could not.
         assert!(bridge.unsubscribe_if(live, &json!("home")));
