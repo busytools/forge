@@ -4299,7 +4299,7 @@ impl Workspace {
             // the two lines keeps every test green, which is why the
             // invariant lives here as a claim a reader can check rather than
             // as a test that would fail.
-            domain_arc.lock().adopted_attempt = self.adopt_window(&session_slot, &session_id);
+            self.record_adoption(&session_slot, &session_id, &domain_arc);
             pool.insert(
                 session_slot.clone(),
                 PooledAgent {
@@ -7153,6 +7153,25 @@ impl Workspace {
             launch_settings,
             "the resume failed before this prompt could run",
         )
+    }
+
+    /// Record the attempt this spawn adopted on the seat's domain, if it
+    /// adopted one.
+    ///
+    /// **A spawn that did not adopt leaves the marker alone.** Writing the
+    /// result unconditionally erased a running task's closing key when a
+    /// spawn whose intended id did not match reached the seat: the task's
+    /// window stayed owned and became unclosable, holding every later
+    /// replacement off and its deliveries unsettled (#3225, delta 3).
+    fn record_adoption(
+        &self,
+        slot: &SessionSlot,
+        intended: &str,
+        domain: &Arc<Mutex<DomainSession>>,
+    ) {
+        if let Some(attempt) = self.adopt_window(slot, intended) {
+            domain.lock().adopted_attempt = Some(attempt);
+        }
     }
 
     /// **A spawn that loses the seat still ends the window it named.** Rule
@@ -15390,6 +15409,45 @@ provider = "anthropic"
             closed.held.iter().map(|p| p.uuid.as_str()).collect::<Vec<_>>(),
             vec!["held-1"],
             "its hold was never settled out from under the successor",
+        );
+    }
+
+    /// **A spawn that does not adopt leaves the task's window marker.** An
+    /// unconditional write of the adoption result erased the closing key of
+    /// a running task's window whenever a spawn naming a different successor
+    /// reached the seat, leaving that window unclosable: every later
+    /// replacement refused with one in flight and its holds never settled
+    /// (#3225, delta 3).
+    #[test]
+    fn a_spawn_that_does_not_adopt_leaves_the_tasks_window_marker() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::lead("TestOrg", "forge");
+        let window = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Respawn)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, window, "the-intended"));
+        // The closing key the running task already holds.
+        let other_slot = SessionSlot::worker("TestOrg", "forge", "another");
+        let other = workspace
+            .open_replacement(&other_slot, crate::handoff::WindowKind::Respawn)
+            .expect("the other seat is free");
+        let domain = workspace.register_domain_session(slot.clone(), None);
+        domain.lock().adopted_attempt = Some(other);
+
+        // A spawn whose intended id differs does not adopt this window.
+        workspace.record_adoption(&slot, "another-spawns-id", &domain);
+        assert_eq!(
+            domain.lock().adopted_attempt,
+            Some(other),
+            "the running task keeps its closing key",
+        );
+
+        // The spawn the window names adopts and takes the key.
+        workspace.record_adoption(&slot, "the-intended", &domain);
+        assert_eq!(
+            domain.lock().adopted_attempt,
+            Some(window),
+            "and the window's own spawn owns it"
         );
     }
 
