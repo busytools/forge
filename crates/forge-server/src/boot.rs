@@ -1729,14 +1729,18 @@ port = {port}
         })
         .await
         .expect("the boot wave dispatches its spawns");
-        let lead_spawns: Vec<&String> = dispatched
+        let orchestrator_spawns: Vec<&String> = dispatched
             .iter()
             .filter_map(|command| match command {
                 forge_workspace::Command::SpawnProject { project_name, .. } => Some(project_name),
                 _ => None,
             })
             .collect();
-        assert_eq!(lead_spawns, vec!["forge"], "the closed project's orchestrator is not spawned");
+        assert_eq!(
+            orchestrator_spawns,
+            vec!["forge"],
+            "the closed project's orchestrator is not spawned"
+        );
     }
 
     /// `--new` still asks for the note: the spawn's resume gate is what

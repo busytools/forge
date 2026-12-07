@@ -7738,14 +7738,16 @@ mod tests {
         h.slack.add_slack_subscription(sub_for_conversation("forge", Some("tester"), "C1"), true);
         h.slack.set_slack_watermark("acme", "C1", "100.0");
 
-        let lead_id = h
+        let orchestrator_id = h
             .slack
             .slack_subscriptions_for_project("forge")
             .into_iter()
             .find(|sub| sub.team_role.is_none())
             .expect("the orchestrator's subscription")
             .id;
-        assert!(h.slack.remove_slack_subscription_owned_by("forge", lead_id, None).is_some());
+        assert!(
+            h.slack.remove_slack_subscription_owned_by("forge", orchestrator_id, None).is_some()
+        );
 
         assert_eq!(
             h.store.watermark("acme", "C1"),

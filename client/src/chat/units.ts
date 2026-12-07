@@ -1890,7 +1890,7 @@ function phrase(text: string): string {
 /**
  * The wire's own word for a state, as a row prints it.
  *
- * `SessionLifecycleState` and `WorkerLiveness` serialize their variants as
+ * `SessionLifecycleState` and `ThreadLiveness` serialize their variants as
  * they are spelled in Rust - `Running`, `Idle` - where `PeerLiveness` is
  * snake_case, so one row's liveness read `Running` beside another's `running`.
  */

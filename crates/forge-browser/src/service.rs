@@ -11899,25 +11899,25 @@ mod tests {
             .call(&orchestrator, "browser_snapshot", json!({}))
             .await
             .expect("the orchestrator's tab");
-        let lead_tab = service.tabs(&orchestrator).await.expect("rows").rows[0].number;
+        let orchestrator_tab = service.tabs(&orchestrator).await.expect("rows").rows[0].number;
         driver.push_target("T2");
         service.call(&thread, "browser_snapshot", json!({})).await.expect("the thread's tab");
-        let worker_tab = service.tabs(&thread).await.expect("rows").rows[1].number;
+        let thread_tab = service.tabs(&thread).await.expect("rows").rows[1].number;
 
         service.hand_off_started(&thread, "T2").await.expect("the tab is held");
         service.sweep_sessions(std::slice::from_ref(&orchestrator), 1).await;
         let rows = service.tabs(&orchestrator).await.expect("rows").rows;
-        assert!(rows.iter().any(|row| row.number == lead_tab));
-        assert!(rows.iter().any(|row| row.number == worker_tab), "the held tab survives its owner");
+        assert!(rows.iter().any(|row| row.number == orchestrator_tab));
+        assert!(rows.iter().any(|row| row.number == thread_tab), "the held tab survives its owner");
         assert_eq!(
-            rows.iter().find(|row| row.number == worker_tab).map(|row| row.state),
+            rows.iter().find(|row| row.number == thread_tab).map(|row| row.state),
             Some(forge_primitives::browser::BrowserTabState::Held),
         );
 
-        service.hand_off_finished(&thread, worker_tab).await;
+        service.hand_off_finished(&thread, thread_tab).await;
         let rows = service.tabs(&orchestrator).await.expect("rows").rows;
         assert!(
-            !rows.iter().any(|row| row.number == worker_tab),
+            !rows.iter().any(|row| row.number == thread_tab),
             "it closes once the owner is gone"
         );
     }

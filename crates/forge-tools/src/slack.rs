@@ -6468,10 +6468,10 @@ mod tests {
             "the session that posted it must not answer its own echo",
         );
 
-        let lead_sub = vec![sub_conversation_owned_by("acme", "forge", None, "C1")];
+        let orchestrator_sub = vec![sub_conversation_owned_by("acme", "forge", None, "C1")];
         assert!(
             wants(
-                &lead_sub,
+                &orchestrator_sub,
                 &channel,
                 "the agent's own words",
                 "1700000000.000100",

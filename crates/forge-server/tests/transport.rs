@@ -29,7 +29,7 @@ type Client =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// The seat the fixture fleet declares.
-fn lead_seat() -> SessionSlot {
+fn orchestrator_seat() -> SessionSlot {
     SessionSlot::orchestrator("TestOrg", "proj")
 }
 
@@ -155,7 +155,7 @@ async fn the_fold_is_attached_before_the_first_connected() {
         "the fold subscribes inside the serve task rather than before it",
     );
 
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     // The notice is armed before the emit, so a fold that seeds between the
     // emit and the wait is still seen rather than waited out.
     let seeded = state.conversations.seeded_notice();
@@ -540,7 +540,7 @@ async fn a_board_subscriber_hears_what_the_home_no_longer_carries() {
 
     // A schedule set moves: the board hears it, and the home is not sent it
     // at all - its snapshot carries no crons.
-    fleet.emit(SessionUpdate::CronSchedulesChanged { key: lead_seat(), crons: Vec::new() });
+    fleet.emit(SessionUpdate::CronSchedulesChanged { key: orchestrator_seat(), crons: Vec::new() });
     match next_server_within(&mut board, 5_000).await {
         Some(ServerMessage::Update { update, .. }) => assert!(
             matches!(*update, SessionUpdate::CronSchedulesChanged { .. }),
@@ -550,7 +550,7 @@ async fn a_board_subscriber_hears_what_the_home_no_longer_carries() {
     }
     // The marker orders the home's read: everything above was emitted before
     // it, so a cron update that was going to arrive would have.
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
     match next_server_within(&mut home, 5_000).await {
         Some(ServerMessage::Update { update, .. }) => assert!(
             matches!(*update, SessionUpdate::TurnCancelled { .. }),
@@ -561,7 +561,7 @@ async fn a_board_subscriber_hears_what_the_home_no_longer_carries() {
 
     // A task write moves the fleet's counts with the board's rows, so both
     // subjects hear it.
-    fleet.emit(SessionUpdate::TasksChanged { key: lead_seat(), tasks: Vec::new() });
+    fleet.emit(SessionUpdate::TasksChanged { key: orchestrator_seat(), tasks: Vec::new() });
     for (socket, name) in [(&mut board, "board"), (&mut home, "home")] {
         match next_server_within(socket, 5_000).await {
             Some(ServerMessage::Update { update, .. }) => assert!(
@@ -589,7 +589,7 @@ async fn a_late_subscriber_sees_the_same_board_and_home() {
     }
 
     fleet.add_task("TestOrg", "proj", "a live row", "w1", None).expect("the task is seeded");
-    fleet.emit(SessionUpdate::TasksChanged { key: lead_seat(), tasks: Vec::new() });
+    fleet.emit(SessionUpdate::TasksChanged { key: orchestrator_seat(), tasks: Vec::new() });
 
     // The early subscriber's next board read, once the write has landed.
     let mut early_board = serde_json::Value::Null;
@@ -666,7 +666,7 @@ async fn showing_a_seat_that_spent_a_mark_patches_the_home_the_connection_holds(
     // home itself carries it, because the fold is the transport's own task and
     // a snapshot taken straight after an emit can lag it by a hop.
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_finished_turn(),
         source: None,
     });
@@ -681,15 +681,19 @@ async fn showing_a_seat_that_spent_a_mark_patches_the_home_the_connection_holds(
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
     )
     .await;
     let (subject, ..) = snapshot_answering(&mut socket).await;
-    assert_eq!(subject, Subject::Session(lead_seat()), "the seat's own read is answered first");
-    send(&mut socket, ClientMessage::Showing { seat: Some(lead_seat()) }).await;
+    assert_eq!(
+        subject,
+        Subject::Session(orchestrator_seat()),
+        "the seat's own read is answered first"
+    );
+    send(&mut socket, ClientMessage::Showing { seat: Some(orchestrator_seat()) }).await;
     // **The spent marks cross as a patch, not a re-sent home.** What moved is
     // the row's diamond, and the diff carries exactly that.
     let patched = match next_server_within(&mut socket, 700).await {
@@ -712,7 +716,7 @@ async fn showing_a_seat_that_spent_a_failure_mark_patches_the_home() {
     let (url, fleet) = a_server().await;
     // The core's own record, seeded by hand: the fold that sets it runs in the
     // session task, which a fixture does not start.
-    let domain = fleet.workspace().register_domain_session(lead_seat(), None);
+    let domain = fleet.workspace().register_domain_session(orchestrator_seat(), None);
     domain.lock().failed_turn_at = Some(std::time::SystemTime::now());
 
     let mut socket = connect(&url).await;
@@ -727,15 +731,19 @@ async fn showing_a_seat_that_spent_a_failure_mark_patches_the_home() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
     )
     .await;
     let (subject, ..) = snapshot_answering(&mut socket).await;
-    assert_eq!(subject, Subject::Session(lead_seat()), "the seat's own read is answered first");
-    send(&mut socket, ClientMessage::Showing { seat: Some(lead_seat()) }).await;
+    assert_eq!(
+        subject,
+        Subject::Session(orchestrator_seat()),
+        "the seat's own read is answered first"
+    );
+    send(&mut socket, ClientMessage::Showing { seat: Some(orchestrator_seat()) }).await;
     // Read as an absence: the failure this catches is the patch NOT coming,
     // and the generic wait's own panic would name the wait instead of it.
     let patched = match next_server_within(&mut socket, 700).await {
@@ -761,9 +769,9 @@ async fn showing_a_seat_that_spent_a_death_patches_the_home() {
     // it has not been shown rides beside a lifecycle that reads the truth.
     // Seeded by hand: the fold that writes it runs in the session task,
     // which a fixture does not start.
-    fleet.workspace().register_domain_session(lead_seat(), None);
+    fleet.workspace().register_domain_session(orchestrator_seat(), None);
     fleet.workspace().record_death_for_test(
-        &lead_seat(),
+        &orchestrator_seat(),
         "dead-occupant",
         "the claude subprocess closed its output stream",
     );
@@ -794,15 +802,19 @@ async fn showing_a_seat_that_spent_a_death_patches_the_home() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
     )
     .await;
     let (subject, ..) = snapshot_answering(&mut socket).await;
-    assert_eq!(subject, Subject::Session(lead_seat()), "the seat's own read is answered first");
-    send(&mut socket, ClientMessage::Showing { seat: Some(lead_seat()) }).await;
+    assert_eq!(
+        subject,
+        Subject::Session(orchestrator_seat()),
+        "the seat's own read is answered first"
+    );
+    send(&mut socket, ClientMessage::Showing { seat: Some(orchestrator_seat()) }).await;
     // Read as an absence, for the reason the failure-mark case gives: the
     // patch not coming is what this catches, and it should say so itself.
     let patched = match next_server_within(&mut socket, 700).await {
@@ -852,15 +864,19 @@ async fn showing_a_seat_with_nothing_to_spend_leaves_the_home_alone() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
     )
     .await;
     let (subject, ..) = snapshot_answering(&mut socket).await;
-    assert_eq!(subject, Subject::Session(lead_seat()), "the seat's own read is answered first");
-    send(&mut socket, ClientMessage::Showing { seat: Some(lead_seat()) }).await;
+    assert_eq!(
+        subject,
+        Subject::Session(orchestrator_seat()),
+        "the seat's own read is answered first"
+    );
+    send(&mut socket, ClientMessage::Showing { seat: Some(orchestrator_seat()) }).await;
     assert!(
         next_server_within(&mut socket, 700).await.is_none(),
         "the home was re-sent for a showing that spent nothing",
@@ -882,14 +898,14 @@ async fn a_seats_queue_is_on_the_snapshot_a_client_attaches_to() {
     // that the row crosses the wire at all. The dispatch-to-record path has
     // its own test beside the session task.
     fleet.seed_queued_prompt(
-        &lead_seat(),
+        &orchestrator_seat(),
         "p-1",
         forge_workspace::protocol::PromptSource::You,
         "hello",
     );
 
     let mut socket = connect(&url).await;
-    let held = snapshot_until(&mut socket, Subject::Session(lead_seat()), |data| {
+    let held = snapshot_until(&mut socket, Subject::Session(orchestrator_seat()), |data| {
         data["state"]["queue"].as_array().is_some_and(|rows| {
             rows.len() == 1
                 && rows[0]["text"] == "hello"
@@ -924,7 +940,8 @@ fn a_prompt_for(org: &str, project: &str, label: &str) -> Command {
 async fn a_dictate_subscription_answers_null_and_hears_only_its_own_connections_take() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
 
     // The take's owner holds the dictate subscription and nothing else, so
     // every frame it hears is the subject's.
@@ -943,7 +960,7 @@ async fn a_dictate_subscription_answers_null_and_hears_only_its_own_connections_
     send(
         &mut seat_only,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -966,7 +983,7 @@ async fn a_dictate_subscription_answers_null_and_hears_only_its_own_connections_
         &mut owner,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -989,7 +1006,7 @@ async fn a_dictate_subscription_answers_null_and_hears_only_its_own_connections_
     // The seat subscriber's read is ordered by a marker that follows every
     // take frame emitted above: anything the seat was going to carry would
     // have been enqueued before it.
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
     loop {
         match next_server_within(&mut seat_only, 5_000).await {
             Some(ServerMessage::Update { update, .. }) => {
@@ -1041,7 +1058,8 @@ fn a_take_update(update: &SessionUpdate) -> bool {
 async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
     let (url, fleet, state) = a_server_with_state().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
     // A heavy seat: one assistant row of about a megabyte, which the seat's
     // snapshot carries.
     let represented = "x".repeat(1_000_000);
@@ -1068,7 +1086,7 @@ async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
     send(
         &mut client,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -1082,7 +1100,7 @@ async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
     let mut heavy = Vec::new();
     for n in 0..2 {
         heavy.push(SessionUpdate::ChatAppended {
-            key: lead_seat(),
+            key: orchestrator_seat(),
             source: None,
             msg: a_said_frame(&format!("{} {n}", "y".repeat(10_000_000))),
         });
@@ -1091,7 +1109,7 @@ async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
         fleet.emit(update);
     }
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         source: None,
         msg: a_said_frame("the marker"),
     });
@@ -1103,7 +1121,7 @@ async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
         &mut client,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -1159,7 +1177,7 @@ async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
         &mut client,
         ClientMessage::Command {
             command: Box::new(Command::DictateStop {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 submit: true,
                 initiator: None,
             }),
@@ -1196,10 +1214,11 @@ fn says(msg: &forge_primitives::Message, want: &str) -> bool {
 async fn a_take_frame_never_overtakes_the_seal_queued_before_it() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
 
     let mut client = connect(&url).await;
-    for what in [Subject::Dictate, Subject::Session(lead_seat())] {
+    for what in [Subject::Dictate, Subject::Session(orchestrator_seat())] {
         send(&mut client, ClientMessage::Subscribe { what, answering: true, review: false }).await;
         let _ = snapshot_answering(&mut client).await;
     }
@@ -1210,7 +1229,7 @@ async fn a_take_frame_never_overtakes_the_seal_queued_before_it() {
     // exercised.
     for n in 0..2 {
         fleet.emit(SessionUpdate::ChatAppended {
-            key: lead_seat(),
+            key: orchestrator_seat(),
             source: None,
             msg: a_said_frame(&format!("{} {n}", "y".repeat(10_000_000))),
         });
@@ -1220,7 +1239,7 @@ async fn a_take_frame_never_overtakes_the_seal_queued_before_it() {
     // The seal is emitted after the backlog, so its write is owed behind it
     // when the take starts.
     fleet.emit(SessionUpdate::Connected {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         session_id: SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45"),
         cwd: "/tmp".to_owned(),
         current_model: a_current_model(),
@@ -1236,7 +1255,7 @@ async fn a_take_frame_never_overtakes_the_seal_queued_before_it() {
         &mut client,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -1286,7 +1305,7 @@ async fn a_seal_does_not_overtake_the_seat_frames_queued_before_it() {
     send(
         &mut client,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -1296,9 +1315,9 @@ async fn a_seal_does_not_overtake_the_seat_frames_queued_before_it() {
 
     // One seat frame, then the seal, emitted back to back so both wait out
     // the same batch window.
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
     fleet.emit(SessionUpdate::SessionReplaced {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         session_id: SessionId::from("6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c"),
         cwd: "/tmp".to_owned(),
         current_model: a_current_model(),
@@ -1343,7 +1362,8 @@ async fn a_seal_does_not_overtake_the_seat_frames_queued_before_it() {
 async fn a_take_is_heard_by_its_own_connection_and_no_other() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
 
     let mut owner = connect(&url).await;
     send(
@@ -1357,7 +1377,7 @@ async fn a_take_is_heard_by_its_own_connection_and_no_other() {
     // the rule that keeps one client's take off another's subscription -
     // would never be consulted.
     let mut other = connect(&url).await;
-    for what in [Subject::Session(lead_seat()), Subject::Dictate] {
+    for what in [Subject::Session(orchestrator_seat()), Subject::Dictate] {
         send(&mut other, ClientMessage::Subscribe { what, answering: true, review: false }).await;
         let _ = snapshot_answering(&mut other).await;
     }
@@ -1366,7 +1386,7 @@ async fn a_take_is_heard_by_its_own_connection_and_no_other() {
         &mut owner,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -1390,12 +1410,12 @@ async fn a_take_is_heard_by_its_own_connection_and_no_other() {
     // in-process take on the same seat, whose update carries no
     // connection, and the marker that closes the read below.
     fleet.emit(SessionUpdate::DictateLevel {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         peak_db: -20.0,
         generation: 1,
         initiator: None,
     });
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
 
     // The other connection's stream, read one message at a time up to the
     // marker: neither the owner's take nor the in-process one may appear in
@@ -1455,7 +1475,7 @@ async fn a_voice_switch_is_answered_and_its_clips_reach_the_subscriber() {
     send(
         &mut client,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -1467,7 +1487,7 @@ async fn a_voice_switch_is_answered_and_its_clips_reach_the_subscriber() {
         &mut client,
         ClientMessage::Command {
             command: Box::new(Command::VoiceMode {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 on: true,
                 explicit: false,
                 initiator: None,
@@ -1481,13 +1501,13 @@ async fn a_voice_switch_is_answered_and_its_clips_reach_the_subscriber() {
     })
     .await;
     assert!(
-        matches!(heard, SessionUpdate::VoiceModeState { ref key, .. } if *key == lead_seat()),
+        matches!(heard, SessionUpdate::VoiceModeState { ref key, .. } if *key == orchestrator_seat()),
         "the state is the seat's own: {heard:?}",
     );
 
     fleet
         .workspace()
-        .voice_say_for_test(&lead_seat(), "One. Two.".to_owned())
+        .voice_say_for_test(&orchestrator_seat(), "One. Two.".to_owned())
         .await
         .expect("queued");
 
@@ -1496,7 +1516,7 @@ async fn a_voice_switch_is_answered_and_its_clips_reach_the_subscriber() {
         match next_server_within(&mut client, 5_000).await {
             Some(ServerMessage::Update { update, .. }) => {
                 if let SessionUpdate::VoiceAudio { key, seq, sample_rate, pcm } = *update {
-                    assert_eq!(key, lead_seat(), "a clip is the seat's own");
+                    assert_eq!(key, orchestrator_seat(), "a clip is the seat's own");
                     assert_eq!(sample_rate, 24_000);
                     assert!(!pcm.is_empty());
                     seqs.push(seq);
@@ -1528,7 +1548,7 @@ async fn a_dropped_listener_leaves_the_seats_count() {
     send(
         &mut watcher,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -1539,7 +1559,7 @@ async fn a_dropped_listener_leaves_the_seats_count() {
         &mut watcher,
         ClientMessage::Command {
             command: Box::new(Command::VoiceMode {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 on: true,
                 explicit: false,
                 initiator: None,
@@ -1559,7 +1579,7 @@ async fn a_dropped_listener_leaves_the_seats_count() {
         &mut leaver,
         ClientMessage::Command {
             command: Box::new(Command::VoiceMode {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 on: true,
                 explicit: false,
                 initiator: None,
@@ -1588,7 +1608,8 @@ async fn a_dropped_listener_leaves_the_seats_count() {
 async fn a_takes_surface_crosses_the_socket_into_its_end() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
 
     let mut owner = connect(&url).await;
     send(
@@ -1602,7 +1623,7 @@ async fn a_takes_surface_crosses_the_socket_into_its_end() {
         &mut owner,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: Some("review".to_owned()),
                 initiator: None,
@@ -1620,7 +1641,7 @@ async fn a_takes_surface_crosses_the_socket_into_its_end() {
         &mut owner,
         ClientMessage::Command {
             command: Box::new(Command::DictateStop {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 submit: false,
                 initiator: None,
             }),
@@ -1652,11 +1673,12 @@ async fn a_second_take_on_another_seat_is_refused_for_one_connection() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.add_worker("TestOrg", "proj", "thread").expect("a thread seat");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
     let other_seat = SessionSlot::thread("TestOrg", "proj", "thread");
 
     let mut owner = connect(&url).await;
-    for seat in [lead_seat(), other_seat.clone()] {
+    for seat in [orchestrator_seat(), other_seat.clone()] {
         send(
             &mut owner,
             ClientMessage::Subscribe {
@@ -1681,7 +1703,7 @@ async fn a_second_take_on_another_seat_is_refused_for_one_connection() {
         &mut owner,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -1756,7 +1778,7 @@ async fn a_second_take_on_another_seat_is_refused_for_one_connection() {
         &mut next,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -1779,7 +1801,8 @@ async fn a_second_take_on_another_seat_is_refused_for_one_connection() {
 async fn a_refused_clients_frames_never_land_in_the_holders_take() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
 
     let mut holder = connect(&url).await;
     send(
@@ -1792,7 +1815,7 @@ async fn a_refused_clients_frames_never_land_in_the_holders_take() {
         &mut holder,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -1819,7 +1842,7 @@ async fn a_refused_clients_frames_never_land_in_the_holders_take() {
         &mut second,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -1892,7 +1915,8 @@ async fn a_refused_clients_frames_never_land_in_the_holders_take() {
 async fn a_clients_frames_feed_the_take_it_started() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
     let mut socket = connect(&url).await;
     send(
         &mut socket,
@@ -1905,7 +1929,7 @@ async fn a_clients_frames_feed_the_take_it_started() {
         &mut socket,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -1947,9 +1971,10 @@ async fn a_clients_frames_feed_the_take_it_started() {
 async fn a_frame_lands_in_the_read_aloud_recording() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
     let mut socket = connect(&url).await;
-    for what in [Subject::Session(lead_seat()), Subject::DictateModels] {
+    for what in [Subject::Session(orchestrator_seat()), Subject::DictateModels] {
         send(&mut socket, ClientMessage::Subscribe { what, answering: true, review: false }).await;
         let _ = snapshot_answering(&mut socket).await;
     }
@@ -2003,7 +2028,8 @@ async fn a_frame_lands_in_the_read_aloud_recording() {
 async fn a_dropped_connection_frees_the_seat_for_the_next_take() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
 
     let mut first = connect(&url).await;
     send(
@@ -2016,7 +2042,7 @@ async fn a_dropped_connection_frees_the_seat_for_the_next_take() {
         &mut first,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -2058,7 +2084,7 @@ async fn a_dropped_connection_frees_the_seat_for_the_next_take() {
         &mut next,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -2085,7 +2111,8 @@ async fn a_dropped_connection_frees_the_seat_for_the_next_take() {
 async fn a_refused_restart_leaves_the_live_take_to_the_disconnect() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
 
     let mut first = connect(&url).await;
     send(
@@ -2098,7 +2125,7 @@ async fn a_refused_restart_leaves_the_live_take_to_the_disconnect() {
         &mut first,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -2119,7 +2146,7 @@ async fn a_refused_restart_leaves_the_live_take_to_the_disconnect() {
         &mut first,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -2162,7 +2189,7 @@ async fn a_refused_restart_leaves_the_live_take_to_the_disconnect() {
         &mut next,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -2185,10 +2212,11 @@ async fn a_refused_restart_leaves_the_live_take_to_the_disconnect() {
 async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
 
     let mut client = connect(&url).await;
-    for what in [Subject::Session(lead_seat()), Subject::Dictate] {
+    for what in [Subject::Session(orchestrator_seat()), Subject::Dictate] {
         send(&mut client, ClientMessage::Subscribe { what, answering: true, review: false }).await;
         let _ = snapshot_answering(&mut client).await;
     }
@@ -2196,7 +2224,7 @@ async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
         &mut client,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -2211,7 +2239,8 @@ async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
     .await;
 
     // The reader moves to another seat: this seat's subscription goes back.
-    send(&mut client, ClientMessage::Unsubscribe { what: Subject::Session(lead_seat()) }).await;
+    send(&mut client, ClientMessage::Unsubscribe { what: Subject::Session(orchestrator_seat()) })
+        .await;
     // A turnstile, because an unsubscribe is answered by silence: a subscribe
     // answers at once and in order, so hearing it proves the seat was let go
     // before anything below was emitted.
@@ -2242,7 +2271,7 @@ async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
     // A control on the way past, because the exemption must be NARROW: news
     // about the seat that is not the take's is still the watch's to filter.
     fleet.emit(SessionUpdate::ForgeAccountIdentity {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         display_name: "the-orchestrator".to_owned(),
     });
 
@@ -2252,7 +2281,7 @@ async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
         &mut client,
         ClientMessage::Command {
             command: Box::new(Command::DictateStop {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 submit: false,
                 initiator: None,
             }),
@@ -2293,7 +2322,8 @@ async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
 async fn take_after_take_on_one_seat_leaves_it_free_for_the_next_client() {
     let (url, fleet) = a_server().await;
     fleet.install_agent("TestOrg", "proj", "orchestrator");
-    let _models = fleet.arm_dictation(&lead_seat()).expect("dictation arms without weights");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
 
     let mut client = connect(&url).await;
     send(
@@ -2308,7 +2338,7 @@ async fn take_after_take_on_one_seat_leaves_it_free_for_the_next_client() {
         &mut client,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -2325,7 +2355,7 @@ async fn take_after_take_on_one_seat_leaves_it_free_for_the_next_client() {
         &mut client,
         ClientMessage::Command {
             command: Box::new(Command::DictateStop {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 submit: true,
                 initiator: None,
             }),
@@ -2346,7 +2376,7 @@ async fn take_after_take_on_one_seat_leaves_it_free_for_the_next_client() {
         &mut client,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -2397,7 +2427,7 @@ async fn take_after_take_on_one_seat_leaves_it_free_for_the_next_client() {
         &mut next,
         ClientMessage::Command {
             command: Box::new(Command::DictateStream {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 options: forge_workspace::DictateAxes::default(),
                 surface: None,
                 initiator: None,
@@ -2763,7 +2793,7 @@ async fn a_large_text_command_does_not_tear_the_connection() {
         &mut socket,
         ClientMessage::Command {
             command: Box::new(Command::Prompt {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 text: "x".repeat(100 * 1024),
                 attachments: Vec::new(),
             }),
@@ -2899,7 +2929,7 @@ fn a_permission_mode_change() -> forge_primitives::Message {
 fn a_reporting_seat(fleet: &Fleet, reading: ContextUsage) -> mpsc::UnboundedReceiver<AgentCommand> {
     let asked = fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.seed_view_facts(
-        &lead_seat(),
+        &orchestrator_seat(),
         ViewFacts {
             session_id: Some(SessionId::new("reporting")),
             context: Some(reading),
@@ -2953,14 +2983,14 @@ async fn a_seat_a_client_opens_with_no_usage_asks_the_core_for_one() {
     let (url, fleet) = a_server().await;
     let mut asked = fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.seed_view_facts(
-        &lead_seat(),
+        &orchestrator_seat(),
         ViewFacts { session_id: Some(SessionId::new("no-usage-yet")), ..ViewFacts::default() },
     );
     let mut socket = connect(&url).await;
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -2987,7 +3017,7 @@ async fn a_seat_that_already_reports_usage_is_not_asked_again() {
     let (url, fleet) = a_server().await;
     let mut asked = fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.seed_view_facts(
-        &lead_seat(),
+        &orchestrator_seat(),
         ViewFacts {
             session_id: Some(SessionId::new("already-reporting")),
             context: Some(ContextUsage { percent: Some(41), max_tokens: Some(200_000) }),
@@ -3001,7 +3031,7 @@ async fn a_seat_that_already_reports_usage_is_not_asked_again() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -3029,7 +3059,7 @@ async fn a_seat_a_client_opens_with_no_mcp_snapshot_asks_the_core_for_one() {
     let (url, fleet) = a_server().await;
     let mut asked = fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.seed_view_facts(
-        &lead_seat(),
+        &orchestrator_seat(),
         ViewFacts {
             session_id: Some(SessionId::new("no-mcp-yet")),
             context: Some(ContextUsage { percent: Some(41), max_tokens: Some(200_000) }),
@@ -3040,7 +3070,7 @@ async fn a_seat_a_client_opens_with_no_mcp_snapshot_asks_the_core_for_one() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -3067,7 +3097,7 @@ async fn a_seat_that_already_reports_an_mcp_snapshot_is_not_asked_again() {
     let (url, fleet) = a_server().await;
     let mut asked = fleet.install_agent("TestOrg", "proj", "orchestrator");
     fleet.seed_view_facts(
-        &lead_seat(),
+        &orchestrator_seat(),
         ViewFacts {
             session_id: Some(SessionId::new("already-reported")),
             context: Some(ContextUsage { percent: Some(41), max_tokens: Some(200_000) }),
@@ -3079,7 +3109,7 @@ async fn a_seat_that_already_reports_an_mcp_snapshot_is_not_asked_again() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -3106,7 +3136,7 @@ async fn a_seat_that_already_reports_an_mcp_snapshot_is_not_asked_again() {
 async fn a_turn_finishing_on_a_seat_a_page_shows_asks_the_core_for_a_reading() {
     let (url, fleet) = a_server().await;
     let mut asked = a_reporting_seat(&fleet, a_small_reading());
-    let (_socket, data) = a_page_on(&url, Subject::Session(lead_seat())).await;
+    let (_socket, data) = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
     assert_eq!(
         data["header"]["context"]["percent"], 12,
         "precondition: the seat reports a reading, so there is nothing wrong yet: {data}",
@@ -3116,7 +3146,7 @@ async fn a_turn_finishing_on_a_seat_a_page_shows_asks_the_core_for_a_reading() {
     // chunk and decline the result - leaving the page with a mid-turn number
     // that stops moving exactly when the turn ends.
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: an_assistant_chunk(),
         source: None,
     });
@@ -3129,7 +3159,7 @@ async fn a_turn_finishing_on_a_seat_a_page_shows_asks_the_core_for_a_reading() {
     );
 
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_finished_turn(),
         source: None,
     });
@@ -3163,7 +3193,7 @@ async fn a_turn_finishing_on_a_seat_no_page_holds_asks_for_nothing() {
     let _socket = a_page_on(&url, Subject::Home).await;
 
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_finished_turn(),
         source: None,
     });
@@ -3178,9 +3208,9 @@ async fn a_turn_finishing_on_a_seat_no_page_holds_asks_for_nothing() {
 
     // The same seat, now with a page on it and a turn that ends inside the
     // interval the unwatched turn must not have spent.
-    let _page = a_page_on(&url, Subject::Session(lead_seat())).await;
+    let _page = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_finished_turn(),
         source: None,
     });
@@ -3206,12 +3236,12 @@ async fn a_turn_finishing_on_a_seat_no_page_holds_asks_for_nothing() {
 async fn a_compaction_settling_on_a_seat_a_page_holds_asks_past_the_bound() {
     let (url, fleet) = a_server().await;
     let mut asked = a_reporting_seat(&fleet, a_reading_past_the_gate());
-    let _socket = a_page_on(&url, Subject::Session(lead_seat())).await;
+    let _socket = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
 
     // Precondition, and the latch itself: an ordinary ask is refused at this
     // reading, so a fix that only widened the ask would not be one.
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_finished_turn(),
         source: None,
     });
@@ -3222,7 +3252,7 @@ async fn a_compaction_settling_on_a_seat_a_page_holds_asks_past_the_bound() {
     );
 
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_compaction_settle(),
         source: None,
     });
@@ -3253,7 +3283,7 @@ async fn a_compaction_settling_on_a_seat_no_page_holds_still_asks() {
     let _socket = a_page_on(&url, Subject::Home).await;
 
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_compaction_settle(),
         source: None,
     });
@@ -3278,10 +3308,10 @@ async fn a_compaction_settling_on_a_seat_no_page_holds_still_asks() {
 async fn a_permission_mode_change_is_not_a_settled_compaction() {
     let (url, fleet) = a_server().await;
     let mut asked = a_reporting_seat(&fleet, a_reading_past_the_gate());
-    let _socket = a_page_on(&url, Subject::Session(lead_seat())).await;
+    let _socket = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
 
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_permission_mode_change(),
         source: None,
     });
@@ -3305,10 +3335,10 @@ async fn a_permission_mode_change_is_not_a_settled_compaction() {
 async fn a_compaction_settling_inside_the_interval_still_asks() {
     let (url, fleet) = a_server().await;
     let mut asked = a_reporting_seat(&fleet, a_small_reading());
-    let _socket = a_page_on(&url, Subject::Session(lead_seat())).await;
+    let _socket = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
 
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_finished_turn(),
         source: None,
     });
@@ -3321,7 +3351,7 @@ async fn a_compaction_settling_inside_the_interval_still_asks() {
     // The compaction settles a scheduling hop later, which is as far inside the
     // interval as this can be driven.
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_compaction_settle(),
         source: None,
     });
@@ -3384,14 +3414,14 @@ async fn a_seat_with_no_agent_has_the_refused_ask_recorded() {
     // A reading, so the ask is admitted and the refusal is the missing agent
     // rather than one of the bounds.
     fleet.seed_view_facts(
-        &lead_seat(),
+        &orchestrator_seat(),
         ViewFacts { context: Some(a_small_reading()), ..ViewFacts::default() },
     );
     let (written, _guard) = catch_records();
-    let _socket = a_page_on(&url, Subject::Session(lead_seat())).await;
+    let _socket = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
 
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: a_finished_turn(),
         source: None,
     });
@@ -3427,11 +3457,11 @@ async fn a_seat_with_no_agent_has_the_refused_ask_recorded() {
 async fn a_burst_of_finished_turns_on_a_reporting_seat_costs_one_probe() {
     let (url, fleet) = a_server().await;
     let mut asked = a_reporting_seat(&fleet, a_small_reading());
-    let _socket = a_page_on(&url, Subject::Session(lead_seat())).await;
+    let _socket = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
 
     for _ in 0..8 {
         fleet.emit(SessionUpdate::ChatAppended {
-            key: lead_seat(),
+            key: orchestrator_seat(),
             msg: a_finished_turn(),
             source: None,
         });
@@ -3463,8 +3493,11 @@ async fn a_client_declares_answering_on_a_subscribe_and_not_on_its_first_word() 
     let mut socket = connect(&url).await;
 
     // A first message that is not a subscribe, which used to fix the role.
-    send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 5 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 5 },
+    )
+    .await;
     let _ = next_server(&mut socket).await;
     assert_eq!(fleet.answering_count(), 0, "a command or a page is not a declaration either way");
 
@@ -3503,7 +3536,7 @@ async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
         // the seat was attached before the drop - a showing that spent
         // nothing sends no frame at all.
         fleet.emit(SessionUpdate::ChatAppended {
-            key: lead_seat(),
+            key: orchestrator_seat(),
             msg: serde_json::from_value(serde_json::json!({
                 "type": "result",
                 "subtype": "success",
@@ -3528,7 +3561,7 @@ async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
         send(
             &mut leaving,
             ClientMessage::Subscribe {
-                what: Subject::Session(lead_seat()),
+                what: Subject::Session(orchestrator_seat()),
                 answering: true,
                 review: false,
             },
@@ -3537,7 +3570,7 @@ async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
         snapshot_answering(&mut leaving).await;
         // The subscription alone spends nothing; the seat is attached by the
         // connection saying it has it on screen.
-        send(&mut leaving, ClientMessage::Showing { seat: Some(lead_seat()) }).await;
+        send(&mut leaving, ClientMessage::Showing { seat: Some(orchestrator_seat()) }).await;
         // **The answer must be the one this showing earned**: the diamond the
         // completion armed is gone from the home it re-sends.
         assert!(
@@ -3564,7 +3597,7 @@ async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
 
     // A turn now finishes with nobody showing the seat, so it has to mark it.
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: serde_json::from_value(serde_json::json!({
             "type": "result",
             "subtype": "success",
@@ -3629,7 +3662,7 @@ async fn a_turn_that_finished_unwatched_marks_its_row() {
     // nobody is showing it. Reading the update back is what proves the fold
     // ran before the next subscription is served.
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: serde_json::from_value(serde_json::json!({
             "type": "result",
             "subtype": "success",
@@ -3704,7 +3737,7 @@ async fn a_reply_to_on_a_command_that_has_no_reply_is_refused() {
     send(
         &mut socket,
         ClientMessage::Command {
-            command: Box::new(Command::Cancel { key: lead_seat() }),
+            command: Box::new(Command::Cancel { key: orchestrator_seat() }),
             reply_to: Some(7),
         },
     )
@@ -3954,7 +3987,7 @@ async fn an_answer_to_a_prompt_that_is_gone_is_refused() {
         &mut socket,
         ClientMessage::Command {
             command: Box::new(Command::RespondPermission {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 tool_id: "nothing-is-waiting".to_owned(),
                 outcome: forge_primitives::permission_interaction::PermissionOutcome::Cancelled,
             }),
@@ -4011,7 +4044,7 @@ async fn a_refused_slack_answer_names_its_own_operation() {
         &mut socket,
         ClientMessage::Command {
             command: Box::new(Command::RespondSlackPost {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 id: uuid::Uuid::new_v4(),
                 answer: forge_primitives::slack::SlackDraftAnswer::Approve,
             }),
@@ -4045,7 +4078,7 @@ async fn an_empty_send_back_is_refused_by_name_and_leaves_the_draft_waiting() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -4065,7 +4098,7 @@ async fn an_empty_send_back_is_refused_by_name_and_leaves_the_draft_waiting() {
         tagged: Vec::new(),
     };
     let id = draft.id;
-    fleet.park_slack_draft(&lead_seat(), draft);
+    fleet.park_slack_draft(&orchestrator_seat(), draft);
     let ServerMessage::Update { update, .. } = next_server(&mut socket).await else {
         panic!("the parked draft reaches the answering client")
     };
@@ -4078,7 +4111,7 @@ async fn an_empty_send_back_is_refused_by_name_and_leaves_the_draft_waiting() {
         &mut socket,
         ClientMessage::Command {
             command: Box::new(Command::RespondSlackPost {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 id,
                 answer: forge_primitives::slack::SlackDraftAnswer::SendBack {
                     note: "  \n ".to_owned(),
@@ -4103,7 +4136,7 @@ async fn an_empty_send_back_is_refused_by_name_and_leaves_the_draft_waiting() {
         &mut socket,
         ClientMessage::Command {
             command: Box::new(Command::RespondSlackPost {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 id,
                 answer: forge_primitives::slack::SlackDraftAnswer::Decline,
             }),
@@ -4131,7 +4164,7 @@ async fn a_refused_hand_off_answer_names_its_own_operation() {
         &mut socket,
         ClientMessage::Command {
             command: Box::new(Command::RespondBrowserHandOff {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 id: uuid::Uuid::new_v4(),
                 answer: forge_primitives::browser::HandOffAnswer {
                     ending: forge_primitives::browser::HandOffEnding::Done,
@@ -4172,7 +4205,7 @@ async fn an_unreadable_command_is_answered_as_a_dispatch_refusal() {
         "kind": "command",
         "command": {
             "respond_browser_hand_off": {
-                "key": lead_seat(),
+                "key": orchestrator_seat(),
                 "id": "0192e1c0-0000-7000-8000-0000000000aa",
                 "done": false,
             },
@@ -4337,8 +4370,11 @@ async fn a_more_for_a_seat_that_is_not_there_names_it_in_words() {
 #[tokio::test]
 async fn a_more_for_a_seat_nothing_holds_names_it_in_words() {
     let mut socket = connected().await;
-    send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 5 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 5 },
+    )
+    .await;
 
     let ServerMessage::Error { what, why, .. } = next_server(&mut socket).await else {
         panic!("expected an error")
@@ -4462,8 +4498,11 @@ async fn a_more_is_answered_with_a_page_of_whole_turns() {
         .expect("the seat's conversation is held");
 
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 5 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 5 },
+    )
+    .await;
 
     let ServerMessage::Page { turns, cursor, .. } = next_server(&mut socket).await else {
         panic!("a page is the answer to a request for more")
@@ -4523,8 +4562,11 @@ async fn a_more_above_the_floor_caps_the_record_it_serves() {
         .expect("the seat's conversation is held");
 
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 5 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 5 },
+    )
+    .await;
 
     let ServerMessage::Page { turns, .. } = next_server(&mut socket).await else {
         panic!("a page is the answer to a request for more")
@@ -4591,7 +4633,7 @@ async fn the_records_cursor_carries_the_windows_floor() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
         },
@@ -4603,8 +4645,11 @@ async fn the_records_cursor_carries_the_windows_floor() {
     let record = data["conversation"]["cursor"].as_str().map(str::to_owned);
     assert!(record.is_some(), "the record names the floor rather than the history's end: {data}");
 
-    send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 20 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 20 },
+    )
+    .await;
     let ServerMessage::Page { cursor, .. } = next_server(&mut socket).await else {
         panic!("a page is the answer to a request for more")
     };
@@ -4641,7 +4686,7 @@ async fn the_configured_record_cap_reaches_the_served_page() {
             .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
             .expect("the seat's conversation is held");
 
-        let (_socket, data) = a_page_on(&url, Subject::Session(lead_seat())).await;
+        let (_socket, data) = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
         let frame = data["conversation"]["turns"]
             .as_array()
             .expect("the page carries turns")
@@ -4693,7 +4738,7 @@ async fn the_configured_first_frame_budget_is_completed_by_the_walk_above_it() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
         },
@@ -4726,7 +4771,11 @@ async fn the_configured_first_frame_budget_is_completed_by_the_walk_above_it() {
         assert!(walks < 25, "the walk terminates rather than cycling");
         send(
             &mut socket,
-            ClientMessage::More { conversation: lead_seat(), before: Some(before), turns: 20 },
+            ClientMessage::More {
+                conversation: orchestrator_seat(),
+                before: Some(before),
+                turns: 20,
+            },
         )
         .await;
         let ServerMessage::Page { turns, cursor: next, .. } = next_server(&mut socket).await else {
@@ -4783,7 +4832,7 @@ async fn a_newest_turn_over_the_budget_is_paged_within() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
         },
@@ -4820,7 +4869,11 @@ async fn a_newest_turn_over_the_budget_is_paged_within() {
         assert!(walks < 30, "the walk terminates rather than cycling");
         send(
             &mut socket,
-            ClientMessage::More { conversation: lead_seat(), before: Some(before), turns: 20 },
+            ClientMessage::More {
+                conversation: orchestrator_seat(),
+                before: Some(before),
+                turns: 20,
+            },
         )
         .await;
         let ServerMessage::Page { turns, cursor: next, .. } = next_server(&mut socket).await else {
@@ -4909,7 +4962,7 @@ async fn a_long_turns_page_is_bounded_and_its_walk_reaches_every_row() {
         .seed_transcript("TestOrg", "proj", "orchestrator", &lines)
         .expect("the session's transcript");
     state.conversations.insert(
-        &lead_seat(),
+        &orchestrator_seat(),
         forge_server::transport::conversation::Conversation::new(history, 0, 0),
     );
 
@@ -4917,7 +4970,7 @@ async fn a_long_turns_page_is_bounded_and_its_walk_reaches_every_row() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
         },
@@ -4970,7 +5023,11 @@ async fn a_long_turns_page_is_bounded_and_its_walk_reaches_every_row() {
         assert!(walks < 60, "the walk terminates rather than cycling");
         send(
             &mut socket,
-            ClientMessage::More { conversation: lead_seat(), before: Some(before), turns: 20 },
+            ClientMessage::More {
+                conversation: orchestrator_seat(),
+                before: Some(before),
+                turns: 20,
+            },
         )
         .await;
         let ServerMessage::Page { turns, cursor: next, .. } = next_server(&mut socket).await else {
@@ -5231,8 +5288,11 @@ async fn a_zero_more_page_cap_serves_the_asked_turns() {
         .expect("the seat's conversation is held");
 
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 9 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 9 },
+    )
+    .await;
     let ServerMessage::Page { turns, .. } = next_server(&mut socket).await else {
         panic!("a page is the answer to a request for more")
     };
@@ -5296,7 +5356,7 @@ async fn a_large_frame_crosses_compressed_only_for_a_declaring_client() {
     fleet
         .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
         .expect("the seat's conversation is held");
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
 
     // A declaring client: the answer is a binary kind-3 frame, and inflating
     // it gives back the same answer a text frame would have carried.
@@ -5427,8 +5487,11 @@ async fn a_sleeping_seats_history_answers_from_its_own_transcript() {
         .expect("the transcript seeds");
 
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 5 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 5 },
+    )
+    .await;
 
     let ServerMessage::Page { turns, cursor, .. } = next_server(&mut socket).await else {
         panic!("an asleep seat's own transcript answers the page rather than refusing it")
@@ -5450,7 +5513,7 @@ async fn a_sleeping_seats_snapshot_carries_its_transcripts_turns() {
         .expect("the transcript seeds");
 
     let mut socket = connect(&url).await;
-    let held = snapshot_until(&mut socket, Subject::Session(lead_seat()), |data| {
+    let held = snapshot_until(&mut socket, Subject::Session(orchestrator_seat()), |data| {
         data["conversation"]["turns"].as_array().is_some_and(|turns| {
             turns.len() == forge_server::transport::wire::SUBSCRIBE_TURNS as usize
         })
@@ -5548,7 +5611,7 @@ fn thinking_spent(data: &serde_json::Value) -> i64 {
 #[tokio::test]
 async fn a_seats_header_names_the_engine_it_runs_on() {
     let (url, fleet, _state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     fleet.seed_view_facts(&seat, ViewFacts::default());
     let domain =
         fleet.workspace().domain_session_for(&seat).expect("the fixture registers the seat");
@@ -5587,7 +5650,7 @@ async fn a_seats_header_names_the_engine_it_runs_on() {
 #[tokio::test]
 async fn a_seats_reconnect_answer_carries_the_running_turn() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     let rows = [r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"go"}}"#];
     fleet.seed_transcript("TestOrg", "proj", "orchestrator", &rows).expect("the transcript seeds");
     fleet
@@ -5648,7 +5711,7 @@ async fn a_seats_reconnect_answer_carries_the_running_turn() {
 #[tokio::test]
 async fn a_seats_answer_carries_its_epoch_and_the_number_the_next_frame_will_bear() {
     let (url, fleet) = a_server().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     fleet.seed_view_facts(
         &seat,
         ViewFacts {
@@ -5722,7 +5785,7 @@ async fn next_frame_number(socket: &mut Client, seat: &SessionSlot) -> u64 {
 #[tokio::test]
 async fn a_seat_with_no_subscriber_yet_answers_with_the_next_number() {
     let (url, fleet) = a_server().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     for _ in 0..3 {
         fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
     }
@@ -5742,7 +5805,7 @@ async fn a_seat_with_no_subscriber_yet_answers_with_the_next_number() {
 #[tokio::test]
 async fn a_resumed_seats_answer_starts_its_new_epoch_at_one() {
     let (url, fleet) = a_server().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
     fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
     fleet.emit(SessionUpdate::SessionReplaced {
@@ -5796,7 +5859,7 @@ async fn a_resumed_seats_answer_starts_its_new_epoch_at_one() {
 #[tokio::test]
 async fn a_reconnect_answer_covers_every_frame_below_its_number() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
 
     state.conversations.hold_the_fold(true);
@@ -5866,7 +5929,7 @@ async fn a_reconnect_answer_covers_every_frame_below_its_number() {
 #[tokio::test]
 async fn a_caught_up_seat_answers_a_reconnect_with_a_shed_window() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     // One frame's worth of window, and more frames than it can hold. The seat
     // connects first, so the copy the fold fills is a real one - a seat with
@@ -5930,7 +5993,7 @@ async fn a_caught_up_seat_answers_a_reconnect_with_a_shed_window() {
 #[tokio::test]
 async fn a_copy_no_window_can_cover_is_refused_rather_than_answered() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     // One frame's worth of window, so the stretch below cannot all be in it.
     forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
@@ -5980,7 +6043,7 @@ async fn a_copy_no_window_can_cover_is_refused_rather_than_answered() {
 #[tokio::test]
 async fn a_seal_the_watermark_jumped_past_still_applies_its_history() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     let session = SessionId::from("9d4e5f60-6172-4a83-c940-a1b2c3d4e5f6");
     fleet.seed_view_facts(
@@ -6125,7 +6188,7 @@ async fn an_answer(socket: &mut Client) -> ServerMessage {
 #[tokio::test]
 async fn a_fill_through_a_pending_seal_is_refused_rather_than_synthesised() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     a_seat_sealed_under_a_held_fold(&fleet, &state, &seat);
 
@@ -6194,7 +6257,7 @@ async fn a_fill_through_a_pending_seal_is_refused_rather_than_synthesised() {
 #[tokio::test]
 async fn an_empty_history_seal_still_fills_from_the_ring() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     let session = SessionId::from("4c5d6e7f-8091-4ba2-c1d2-e3f4a5b6c7d8");
     fleet.seed_view_facts(
@@ -6253,7 +6316,7 @@ async fn an_empty_history_seal_still_fills_from_the_ring() {
 #[tokio::test]
 async fn an_empty_history_epoch_after_a_sealed_one_still_fills_from_the_ring() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     let first = SessionId::from("5d6e7f80-91a2-4bc3-d2e3-f4a5b6c7d8e9");
 
@@ -6344,7 +6407,7 @@ async fn an_empty_history_epoch_after_a_sealed_one_still_fills_from_the_ring() {
 #[tokio::test]
 async fn a_read_during_a_lagging_seal_answers_once_the_fold_catches_up() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     a_seat_sealed_under_a_held_fold(&fleet, &state, &seat);
 
@@ -6391,7 +6454,7 @@ async fn a_read_during_a_lagging_seal_answers_once_the_fold_catches_up() {
 #[tokio::test]
 async fn an_answer_inside_the_seal_window_is_not_the_previous_runs_conversation() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     let old = SessionId::from("1f2e3d4c-5b6a-4978-8801-1234567890ab");
     let new = SessionId::from("2a3b4c5d-6e7f-4809-9a1b-234567890abc");
@@ -6463,7 +6526,7 @@ async fn an_answer_inside_the_seal_window_is_not_the_previous_runs_conversation(
 async fn a_mismatched_copy_is_answered_by_the_reseed_that_lands_in_time() {
     let (_url, fleet, state) = a_server_with_state().await;
     wait_for_the_fold(&fleet).await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     let old = SessionId::from("1f2e3d4c-5b6a-4978-8801-1234567890ab");
     let new = SessionId::from("2a3b4c5d-6e7f-4809-9a1b-234567890abc");
 
@@ -6545,7 +6608,7 @@ async fn a_mismatched_copy_is_answered_by_the_reseed_that_lands_in_time() {
 async fn a_mismatched_copy_that_never_reseeds_is_not_served() {
     let (_url, fleet, state) = a_server_with_state().await;
     wait_for_the_fold(&fleet).await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     let old = SessionId::from("1f2e3d4c-5b6a-4978-8801-1234567890ab");
     let new = SessionId::from("2a3b4c5d-6e7f-4809-9a1b-234567890abc");
 
@@ -6591,7 +6654,7 @@ async fn a_mismatched_copy_that_never_reseeds_is_not_served() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_connect_during_the_transcript_read_is_the_copy_answered() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     fleet
         .seed_asleep_transcript(
@@ -6682,7 +6745,7 @@ async fn a_connect_during_the_transcript_read_is_the_copy_answered() {
 #[tokio::test]
 async fn an_answer_through_a_reseed_carries_the_copys_own_number() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     let old = SessionId::from("1f2e3d4c-5b6a-4978-8801-1234567890ab");
     let new = SessionId::from("2a3b4c5d-6e7f-4809-9a1b-234567890abc");
@@ -6777,7 +6840,7 @@ async fn an_answer_through_a_reseed_carries_the_copys_own_number() {
 #[tokio::test]
 async fn a_seal_over_a_transcripts_copy_is_not_answered_with_the_previous_runs_rows() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     let rows: Vec<String> = (0..20).map(a_turns_rows).collect();
     let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
@@ -6787,7 +6850,7 @@ async fn a_seal_over_a_transcripts_copy_is_not_answered_with_the_previous_runs_r
     // First read: the sleeping seat's snapshot seeds the copy from its own
     // transcript, occupant and all.
     let mut socket = connect(&url).await;
-    let seeded = snapshot_until(&mut socket, Subject::Session(lead_seat()), |data| {
+    let seeded = snapshot_until(&mut socket, Subject::Session(orchestrator_seat()), |data| {
         data["conversation"]["turns"].as_array().is_some_and(|turns| {
             turns.len() == forge_server::transport::wire::SUBSCRIBE_TURNS as usize
         })
@@ -6866,7 +6929,7 @@ async fn a_seal_over_a_transcripts_copy_is_not_answered_with_the_previous_runs_r
 async fn a_call_output_read_is_answered_from_the_transports_held_copy() {
     let (url, fleet, state) = a_server_with_state().await;
     wait_for_the_fold(&fleet).await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     // The copy a live seat holds: the fold's own, which `ChatAppended` appends
     // to only where one exists.
     state
@@ -6894,7 +6957,7 @@ async fn a_call_output_read_is_answered_from_the_transports_held_copy() {
     let mut socket = connect(&url).await;
     let ask = |call_id: &str| ClientMessage::Command {
         command: Box::new(Command::ReadCallOutput {
-            key: lead_seat(),
+            key: orchestrator_seat(),
             call_id: call_id.to_owned(),
         }),
         reply_to: None,
@@ -6954,7 +7017,7 @@ async fn a_call_output_read_is_answered_from_the_transports_held_copy() {
 #[tokio::test]
 async fn a_read_in_the_seal_window_does_not_answer_the_previous_runs_transcript() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     let new = SessionId::from("2a3b4c5d-6e7f-4809-9a1b-234567890abc");
 
@@ -7034,7 +7097,7 @@ async fn a_read_in_the_seal_window_does_not_answer_the_previous_runs_transcript(
 #[tokio::test]
 async fn a_range_ask_after_an_occupant_change_reaches_the_new_epoch() {
     let (url, fleet, _state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
     fleet.emit(SessionUpdate::SessionReplaced {
@@ -7075,7 +7138,7 @@ async fn a_range_ask_after_an_occupant_change_reaches_the_new_epoch() {
 #[tokio::test]
 async fn a_connect_is_never_handed_back_by_a_repair() {
     let (url, fleet, _state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     fleet.emit(SessionUpdate::Connected {
         key: seat.clone(),
@@ -7112,7 +7175,7 @@ async fn a_connect_is_never_handed_back_by_a_repair() {
 #[tokio::test]
 async fn a_burst_of_range_asks_parses_the_transcript_once() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     fleet
         .seed_asleep_transcript(
@@ -7157,10 +7220,10 @@ async fn a_burst_of_range_asks_parses_the_transcript_once() {
 async fn a_live_frame_caps_an_oversized_tool_record() {
     let (url, fleet) = a_server().await;
     wait_for_the_fold(&fleet).await;
-    let (mut socket, _) = a_page_on(&url, Subject::Session(lead_seat())).await;
+    let (mut socket, _) = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
 
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         source: None,
         msg: a_recorded_frame(&serde_json::json!({"payload": "x".repeat(100_000)})),
     });
@@ -7195,7 +7258,7 @@ async fn a_live_frame_caps_an_oversized_tool_record() {
 #[tokio::test]
 async fn a_range_ask_inside_the_window_answers_exactly_the_asked_frames() {
     let (url, fleet, _state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     for at in 1..=3 {
         fleet.emit(SessionUpdate::ChatAppended {
@@ -7229,7 +7292,7 @@ async fn a_range_ask_inside_the_window_answers_exactly_the_asked_frames() {
 #[tokio::test]
 async fn a_ring_repair_caps_an_oversized_tool_record() {
     let (url, fleet, _state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
     fleet.emit(SessionUpdate::ChatAppended {
         key: seat.clone(),
@@ -7259,7 +7322,7 @@ async fn a_ring_repair_caps_an_oversized_tool_record() {
 #[tokio::test]
 async fn a_range_older_than_the_window_falls_back_to_the_transcript() {
     let (url, fleet, _state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     let rows: Vec<String> = (1..=4)
         .map(|at| {
             // The transcript repair serves a record like every other path,
@@ -7327,7 +7390,7 @@ async fn a_range_older_than_the_window_falls_back_to_the_transcript() {
 #[tokio::test]
 async fn a_range_ask_from_another_epoch_is_refused() {
     let (url, fleet, _state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     fleet.seed_view_facts(
         &seat,
         ViewFacts {
@@ -7373,8 +7436,11 @@ async fn a_more_that_cannot_be_answered_is_refused() {
     fleet.seed_transcript("TestOrg", "proj", "orchestrator", &[]).expect("the transcript seeds");
 
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 5 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 5 },
+    )
+    .await;
 
     let ServerMessage::Error { what, why, seat, .. } = next_server(&mut socket).await else {
         panic!("a page that cannot be answered is refused rather than answered empty")
@@ -7386,7 +7452,7 @@ async fn a_more_that_cannot_be_answered_is_refused() {
     );
     assert_eq!(
         seat,
-        Some(lead_seat()),
+        Some(orchestrator_seat()),
         "**and names the seat it belongs to**: the connection is shared, so a client holding \
          several seats' asks can only drain its own against a refusal that says which seat it is",
     );
@@ -7403,8 +7469,11 @@ async fn a_more_that_cannot_be_answered_is_refused() {
 #[tokio::test]
 async fn a_held_seats_moved_tree_reaches_the_client() {
     let (url, _fleet, state, _root) = a_repo_server().await;
-    let repo =
-        state.surface.roster().cwd_for(&lead_seat()).expect("the fixture seat has a directory");
+    let repo = state
+        .surface
+        .roster()
+        .cwd_for(&orchestrator_seat())
+        .expect("the fixture seat has a directory");
     // A scan the seat already holds, with the PR and the closing issues the
     // tree itself cannot produce in a test: the same branch and the same
     // (empty) pushed sha the real scan will report, and a fresh fetch stamp,
@@ -7412,7 +7481,7 @@ async fn a_held_seats_moved_tree_reaches_the_client() {
     let pr_number = 1249;
     let closing = 1215;
     state.surface.store_work_snapshot(
-        &lead_seat(),
+        &orchestrator_seat(),
         a_scan(&repo, std::time::Instant::now(), "work", 0, Some((pr_number, closing))),
     );
 
@@ -7420,7 +7489,7 @@ async fn a_held_seats_moved_tree_reaches_the_client() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -7441,7 +7510,7 @@ async fn a_held_seats_moved_tree_reaches_the_client() {
             let SessionUpdate::WorkChanged { key, work, git, pr, closes } = *update else {
                 continue;
             };
-            assert_eq!(key, lead_seat(), "the row goes to the seat that was held");
+            assert_eq!(key, orchestrator_seat(), "the row goes to the seat that was held");
             // The watch's first pass announces the stored row before any edit;
             // the row under test is the one the edit made.
             if work.changed != Some(1) {
@@ -7462,7 +7531,7 @@ async fn a_held_seats_moved_tree_reaches_the_client() {
     send(
         &mut reader,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -7519,14 +7588,17 @@ async fn a_held_seats_moved_tree_reaches_the_client() {
 #[tokio::test]
 async fn a_refused_subscribe_leaves_another_connections_hold_alone() {
     let (url, fleet, state, _root) = a_repo_server().await;
-    let repo =
-        state.surface.roster().cwd_for(&lead_seat()).expect("the fixture seat has a directory");
+    let repo = state
+        .surface
+        .roster()
+        .cwd_for(&orchestrator_seat())
+        .expect("the fixture seat has a directory");
 
     let mut a = connect(&url).await;
     send(
         &mut a,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -7538,16 +7610,16 @@ async fn a_refused_subscribe_leaves_another_connections_hold_alone() {
     // the core has let it go, rather than a sleep hoping it has.
     state
         .surface
-        .dispatch(Command::CloseSession { session_key: lead_seat() })
+        .dispatch(Command::CloseSession { session_key: orchestrator_seat() })
         .expect("the seat's session closes");
     for _ in 0..200 {
-        if state.surface.header(&lead_seat()).session_id.is_none() {
+        if state.surface.header(&orchestrator_seat()).session_id.is_none() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(
-        state.surface.header(&lead_seat()).session_id.is_none(),
+        state.surface.header(&orchestrator_seat()).session_id.is_none(),
         "the seat's session is gone, so a second subscribe is refused a hold",
     );
 
@@ -7556,7 +7628,7 @@ async fn a_refused_subscribe_leaves_another_connections_hold_alone() {
     send(
         &mut b,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -7569,7 +7641,7 @@ async fn a_refused_subscribe_leaves_another_connections_hold_alone() {
     );
     // B leaves the way a page leaving does: unsubscribing, which is the path
     // that gives holds back one at a time.
-    send(&mut b, ClientMessage::Unsubscribe { what: Subject::Session(lead_seat()) }).await;
+    send(&mut b, ClientMessage::Unsubscribe { what: Subject::Session(orchestrator_seat()) }).await;
     drop(b);
 
     // The session comes back, and the tree moves under it.
@@ -7593,7 +7665,7 @@ async fn a_refused_subscribe_leaves_another_connections_hold_alone() {
 #[tokio::test]
 async fn a_seat_reopened_after_a_release_is_filled_from_its_ring() {
     let (url, fleet, state, _root) = a_repo_server().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     fleet.seed_view_facts(
         &seat,
         ViewFacts {
@@ -7751,25 +7823,28 @@ fn a_scan(
 #[tokio::test]
 async fn a_stale_store_is_re_read_by_the_record() {
     let (url, _fleet, state, _root) = a_repo_server().await;
-    let repo =
-        state.surface.roster().cwd_for(&lead_seat()).expect("the fixture seat has a directory");
+    let repo = state
+        .surface
+        .roster()
+        .cwd_for(&orchestrator_seat())
+        .expect("the fixture seat has a directory");
     // A row the tree cannot answer, old enough that the record must not
     // serve it.
     let long_ago = std::time::Instant::now()
         .checked_sub(std::time::Duration::from_secs(60))
         .expect("an instant a minute ago");
     state.surface.store_work_snapshot(
-        &lead_seat(),
+        &orchestrator_seat(),
         a_scan(std::path::Path::new(&repo), long_ago, "not-this-tree", 99, None),
     );
     // The index is pre-walked so the record's only read here is the tree's.
-    state.surface.file_index_for_record(&lead_seat()).await;
+    state.surface.file_index_for_record(&orchestrator_seat()).await;
 
     let mut socket = connect(&url).await;
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -7845,14 +7920,14 @@ async fn a_subscribe_serves_the_stored_pr_and_the_watch_pushes_the_lookup() {
             .checked_sub(std::time::Duration::from_secs(600))
             .expect("a wall clock at least ten minutes past boot"),
     );
-    state.surface.store_work_snapshot(&lead_seat(), stored);
-    state.surface.file_index_for_record(&lead_seat()).await;
+    state.surface.store_work_snapshot(&orchestrator_seat(), stored);
+    state.surface.file_index_for_record(&orchestrator_seat()).await;
 
     let mut socket = connect(&url).await;
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -7925,7 +8000,7 @@ async fn a_review_read_draws_the_checked_base_and_the_count_with_it() {
     .await;
     stored.pr_fetched_at = Some(std::time::SystemTime::now());
     state.surface.store_work_snapshot(
-        &lead_seat(),
+        &orchestrator_seat(),
         forge_server::surface::inspector::WorkSnapshot {
             diff: stored,
             cwd: repo.clone(),
@@ -7949,7 +8024,7 @@ async fn a_review_read_draws_the_checked_base_and_the_count_with_it() {
     send(
         &mut plain,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -7983,7 +8058,7 @@ async fn a_review_read_draws_the_checked_base_and_the_count_with_it() {
     send(
         &mut review,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -8055,7 +8130,7 @@ async fn a_held_seats_review_read_answers_while_its_fetch_runs() {
     send(
         &mut plain,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -8073,7 +8148,7 @@ async fn a_held_seats_review_read_answers_while_its_fetch_runs() {
     send(
         &mut review,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -8119,7 +8194,7 @@ async fn a_sessionless_seats_review_read_draws_the_check_it_makes() {
     send(
         &mut review,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -8178,7 +8253,7 @@ async fn a_sessionless_seats_review_read_names_the_base_failure() {
     send(
         &mut review,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -8245,7 +8320,7 @@ async fn a_review_read_names_why_the_base_fetch_failed() {
     send(
         &mut review,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -8269,7 +8344,7 @@ async fn a_review_read_names_why_the_base_fetch_failed() {
     send(
         &mut again,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -8292,7 +8367,7 @@ async fn a_review_read_names_why_the_base_fetch_failed() {
     send(
         &mut plain,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -8340,7 +8415,7 @@ async fn a_subscribe_behind_a_review_read_is_answered_while_it_waits() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -8348,13 +8423,13 @@ async fn a_subscribe_behind_a_review_read_is_answered_while_it_waits() {
     .await;
     let _ = snapshot_answering(&mut conn).await;
     forge_workspace::work::set_pinned_gate_wait(10_000);
-    let gate = fleet.workspace().hold_work_gate(&lead_seat()).expect("the seat is held");
+    let gate = fleet.workspace().hold_work_gate(&orchestrator_seat()).expect("the seat is held");
     let in_flight = gate.lock().await;
 
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -8390,7 +8465,11 @@ async fn a_subscribe_behind_a_review_read_is_answered_while_it_waits() {
     loop {
         match next_server_within(&mut conn, 5_000).await {
             Some(ServerMessage::Snapshot { subject, .. }) => {
-                assert_eq!(subject, Subject::Session(lead_seat()), "the read itself answered");
+                assert_eq!(
+                    subject,
+                    Subject::Session(orchestrator_seat()),
+                    "the read itself answered"
+                );
                 break;
             }
             Some(ServerMessage::Update { .. }) => {}
@@ -8439,7 +8518,7 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -8449,13 +8528,13 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
     let branch = plain["work"]["branch"].as_str().expect("the record names its branch").to_owned();
 
     forge_workspace::work::set_pinned_gate_wait(10_000);
-    let gate = fleet.workspace().hold_work_gate(&lead_seat()).expect("the seat is held");
+    let gate = fleet.workspace().hold_work_gate(&orchestrator_seat()).expect("the seat is held");
     let in_flight = gate.lock().await;
 
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -8490,7 +8569,7 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
         "the review write landed",
     );
     fleet.emit(SessionUpdate::ReviewActivityNotice {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         branch: branch.clone(),
         waiting: 1,
         message: "a thread answered".to_owned(),
@@ -8518,7 +8597,7 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
     while Instant::now() < deadline && record.is_none() {
         match next_server_within(&mut conn, 5_000).await {
             Some(ServerMessage::Snapshot { subject, data, .. })
-                if subject == Subject::Session(lead_seat()) =>
+                if subject == Subject::Session(orchestrator_seat()) =>
             {
                 record = Some(data);
             }
@@ -8594,7 +8673,7 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
     send(
         &mut peek,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -8604,14 +8683,14 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
     let branch = plain["work"]["branch"].as_str().expect("the record names its branch").to_owned();
 
     forge_workspace::work::set_pinned_gate_wait(10_000);
-    let gate = fleet.workspace().hold_work_gate(&lead_seat()).expect("the seat is held");
+    let gate = fleet.workspace().hold_work_gate(&orchestrator_seat()).expect("the seat is held");
     let in_flight = gate.lock().await;
 
     let mut conn = connect(&url).await;
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -8644,7 +8723,7 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
         "the review write landed",
     );
     fleet.emit(SessionUpdate::ReviewActivityNotice {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         branch: branch.clone(),
         waiting: 1,
         message: "a thread answered".to_owned(),
@@ -8665,7 +8744,7 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
     while Instant::now() < deadline && record.is_none() {
         match next_server_within(&mut conn, 5_000).await {
             Some(ServerMessage::Snapshot { subject, data, .. })
-                if subject == Subject::Session(lead_seat()) =>
+                if subject == Subject::Session(orchestrator_seat()) =>
             {
                 record = Some(data);
             }
@@ -8708,7 +8787,7 @@ async fn a_branch_move_patches_the_diff_without_a_whole_read() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -8723,13 +8802,13 @@ async fn a_branch_move_patches_the_diff_without_a_whole_read() {
     // The branch the seat measures moves under it, and the watch stores and
     // announces the row that move produced.
     let mut moved =
-        fleet.workspace().work_snapshot(&lead_seat()).expect("the seat's scan is stored");
+        fleet.workspace().work_snapshot(&orchestrator_seat()).expect("the seat's scan is stored");
     moved.diff.branch = forge_primitives::git::GitBranch::Named("feature-2".to_owned());
     moved.diff.branch_ahead = forge_primitives::git_diff::LayerState::Clean;
     moved.read_at = std::time::Instant::now();
-    fleet.workspace().store_work_snapshot(&lead_seat(), moved);
+    fleet.workspace().store_work_snapshot(&orchestrator_seat(), moved);
 
-    let patch = seat_patch_carrying(&mut conn, &lead_seat(), "diff", 5_000)
+    let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "diff", 5_000)
         .await
         .expect("the seat's diff never crossed as a patch");
     assert_ne!(
@@ -8775,7 +8854,7 @@ async fn another_seats_connect_patches_the_resume_list_without_a_whole_read() {
     // fixture names a stand-in so every connection is handed one.
     workspace.set_settings_version("test-build");
     workspace.seed_test_user_preferences(serde_json::json!({}));
-    workspace.register_domain_session(lead_seat(), None);
+    workspace.register_domain_session(orchestrator_seat(), None);
     let other = SessionSlot::orchestrator("OtherOrg", "other");
     workspace.register_domain_session(other.clone(), None);
     let state = Arc::new(TransportState::for_workspace(&workspace));
@@ -8792,7 +8871,7 @@ async fn another_seats_connect_patches_the_resume_list_without_a_whole_read() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -8807,7 +8886,7 @@ async fn another_seats_connect_patches_the_resume_list_without_a_whole_read() {
 
     // A session the other client ran left its transcript where claude puts
     // it, and that session connects in the same tree.
-    let cwd = workspace.cwd_for_session(&lead_seat()).expect("the project's directory");
+    let cwd = workspace.cwd_for_session(&orchestrator_seat()).expect("the project's directory");
     let key = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(&cwd));
     let transcripts = dir.path().join("projects").join(key);
     std::fs::create_dir_all(&transcripts).expect("the transcript directory");
@@ -8830,7 +8909,7 @@ async fn another_seats_connect_patches_the_resume_list_without_a_whole_read() {
         compaction_count: 0,
     });
 
-    let patch = seat_patch_carrying(&mut conn, &lead_seat(), "resume_sessions", 5_000)
+    let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "resume_sessions", 5_000)
         .await
         .expect("the resume list never crossed as a patch");
     let rows = patch["resume_sessions"].as_array().expect("the list is an array");
@@ -8861,14 +8940,14 @@ async fn a_review_on_a_seats_tree_patches_tree_reviews_without_a_whole_read() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
     )
     .await;
     let (_, plain, _) = snapshot_answering(&mut conn).await;
-    let scope = forge_primitives::review::tree_scope_ref(&lead_seat());
+    let scope = forge_primitives::review::tree_scope_ref(&orchestrator_seat());
     assert_eq!(
         plain["tree_reviews"]["threads"]["value"].as_array().map(Vec::len),
         Some(0),
@@ -8886,14 +8965,14 @@ async fn a_review_on_a_seats_tree_patches_tree_reviews_without_a_whole_read() {
             project: "proj".to_owned(),
             branch: scope,
             thread,
-            origin: Some(lead_seat()),
+            origin: Some(orchestrator_seat()),
             sent_words: None,
             respond: None,
         },
     )
     .await;
 
-    let patch = seat_patch_carrying(&mut conn, &lead_seat(), "tree_reviews", 5_000)
+    let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "tree_reviews", 5_000)
         .await
         .expect("the tree reviews never crossed as a patch");
     let threads =
@@ -8926,7 +9005,7 @@ async fn another_seats_tree_scope_write_does_not_patch_this_seat() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -8944,7 +9023,7 @@ async fn another_seats_tree_scope_write_does_not_patch_this_seat() {
             project: "proj".to_owned(),
             branch: other_scope.clone(),
             thread,
-            origin: Some(lead_seat()),
+            origin: Some(orchestrator_seat()),
             sent_words: None,
             respond: None,
         },
@@ -8992,7 +9071,7 @@ async fn a_review_pages_checked_base_survives_a_seat_patch() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -9010,17 +9089,18 @@ async fn a_review_pages_checked_base_survives_a_seat_patch() {
             project: "proj".to_owned(),
             branch: "feature".to_owned(),
             thread: a_review_thread("t-base", forge_primitives::ReviewStatus::Open),
-            origin: Some(lead_seat()),
+            origin: Some(orchestrator_seat()),
             sent_words: None,
             respond: None,
         },
     )
     .await;
 
-    let patch = seat_patch_carrying(&mut conn, &lead_seat(), "reviews", 5_000)
+    let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "reviews", 5_000)
         .await
         .expect("the review write never crossed as a patch");
-    let record = drain_seat_patches(&mut conn, &lead_seat(), merged(plain, &patch), 400).await;
+    let record =
+        drain_seat_patches(&mut conn, &orchestrator_seat(), merged(plain, &patch), 400).await;
     assert_eq!(
         record["diff"]["base"], "local",
         "the patch restated a base it never checked: {record}",
@@ -9044,7 +9124,7 @@ async fn a_review_pages_checked_base_survives_a_branch_move() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -9069,7 +9149,7 @@ async fn a_review_pages_checked_base_survives_a_branch_move() {
         git_at(&repo, &["add", "-A"]);
         git_at(&repo, &["commit", "-qm", name]);
         fleet.emit(SessionUpdate::WorkChanged {
-            key: lead_seat(),
+            key: orchestrator_seat(),
             work: forge_workspace::work::WorkState {
                 branch: Some("feature".to_owned()),
                 changed: Some(0),
@@ -9090,14 +9170,15 @@ async fn a_review_pages_checked_base_survives_a_branch_move() {
             closes: Vec::new(),
         });
 
-        let patch = seat_patch_carrying(&mut conn, &lead_seat(), "diff", 5_000)
+        let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "diff", 5_000)
             .await
             .unwrap_or_else(|| panic!("the move to {name} never crossed as a patch"));
         assert_ne!(
             patch["diff"]["branch_ahead"], record["diff"]["branch_ahead"],
             "the patch carried the chain the record already held: {patch}",
         );
-        record = drain_seat_patches(&mut conn, &lead_seat(), merged(record, &patch), 400).await;
+        record =
+            drain_seat_patches(&mut conn, &orchestrator_seat(), merged(record, &patch), 400).await;
         assert_eq!(
             record["diff"]["base"], "local",
             "the move to {name} reset a base the page had checked: {record}",
@@ -9113,11 +9194,11 @@ async fn a_worktree_move_patches_tree_reviews_without_a_whole_read() {
     let fleet = Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
     fleet.start("TestOrg", "proj").expect("the project starts");
     let cwd = std::path::PathBuf::from(
-        fleet.workspace().cwd_for_session(&lead_seat()).expect("the project's directory"),
+        fleet.workspace().cwd_for_session(&orchestrator_seat()).expect("the project's directory"),
     );
     std::fs::create_dir_all(cwd.join("src")).expect("the tree");
     std::fs::write(cwd.join("src/lib.rs"), "one\ntwo\nthree\n").expect("the file");
-    let scope = forge_primitives::review::tree_scope_ref(&lead_seat());
+    let scope = forge_primitives::review::tree_scope_ref(&orchestrator_seat());
     let mut thread = a_review_thread("t-move", forge_primitives::ReviewStatus::Open);
     thread.anchor.path = "src/lib.rs".to_owned();
     thread.anchor.line = 2;
@@ -9136,7 +9217,7 @@ async fn a_worktree_move_patches_tree_reviews_without_a_whole_read() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -9151,7 +9232,7 @@ async fn a_worktree_move_patches_tree_reviews_without_a_whole_read() {
     // A line above the anchor: the same tree, a different placement.
     std::fs::write(cwd.join("src/lib.rs"), "zero\none\ntwo\nthree\n").expect("the file");
     fleet.emit(SessionUpdate::WorkChanged {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         work: forge_workspace::work::WorkState {
             branch: None,
             changed: Some(1),
@@ -9170,7 +9251,7 @@ async fn a_worktree_move_patches_tree_reviews_without_a_whole_read() {
         closes: Vec::new(),
     });
 
-    let patch = seat_patch_carrying(&mut conn, &lead_seat(), "tree_reviews", 5_000)
+    let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "tree_reviews", 5_000)
         .await
         .expect("the worktree move never crossed as a patch");
     let moved = &patch["tree_reviews"]["threads"]["value"][0]["resolution"];
@@ -9208,7 +9289,7 @@ async fn a_sessions_review_reply_patches_the_held_seat() {
     send(
         &mut watcher,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -9229,7 +9310,7 @@ async fn a_sessions_review_reply_patches_the_held_seat() {
         .review_reply(&caller, "proj", "feature", "t-reply", "w", "done", "2026-12-01T00:00:00Z")
         .expect("the reply lands");
 
-    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+    let patch = seat_patch_carrying(&mut watcher, &orchestrator_seat(), "reviews", 5_000)
         .await
         .expect("the reply never crossed as a patch");
     let comments = patch["reviews"]["threads"]["value"][0]["comments"]
@@ -9258,7 +9339,7 @@ async fn a_sessions_review_resolve_patches_the_held_seat() {
     send(
         &mut watcher,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -9276,7 +9357,7 @@ async fn a_sessions_review_resolve_patches_the_held_seat() {
         .review_resolve(&caller, "proj", "feature", "t-resolve")
         .expect("the resolve lands");
 
-    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+    let patch = seat_patch_carrying(&mut watcher, &orchestrator_seat(), "reviews", 5_000)
         .await
         .expect("the resolve never crossed as a patch");
     assert_eq!(
@@ -9304,14 +9385,14 @@ async fn a_home_subscriber_hears_no_review_write() {
     let (subject, ..) = snapshot_answering(&mut home).await;
     assert_eq!(subject, Subject::Home, "precondition: the connection holds the home");
 
-    let scope = tree_scope_ref(&lead_seat());
+    let scope = tree_scope_ref(&orchestrator_seat());
     let _writer = written_by_a_second_client(
         &url,
         Command::UpsertReviewThread {
             project: "proj".to_owned(),
             branch: scope.clone(),
             thread: a_review_thread("t-home", forge_primitives::ReviewStatus::Open),
-            origin: Some(lead_seat()),
+            origin: Some(orchestrator_seat()),
             sent_words: None,
             respond: None,
         },
@@ -9425,8 +9506,9 @@ async fn drain_seat_patches(
 async fn a_server_on_the_feature_branch() -> (String, Fleet) {
     let fleet = Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
     fleet.start("TestOrg", "proj").expect("the project starts");
-    let cwd = fleet.workspace().cwd_for_session(&lead_seat()).expect("the project's directory");
-    fleet.workspace().store_work_snapshot(&lead_seat(), a_feature_scan(&cwd));
+    let cwd =
+        fleet.workspace().cwd_for_session(&orchestrator_seat()).expect("the project's directory");
+    fleet.workspace().store_work_snapshot(&orchestrator_seat(), a_feature_scan(&cwd));
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     (url, fleet)
 }
@@ -9491,7 +9573,7 @@ async fn a_seat_watcher(url: &str) -> Client {
     send(
         &mut watcher,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -9553,14 +9635,14 @@ async fn a_second_clients_thread_write_patches_the_held_seat() {
             project: "proj".to_owned(),
             branch: "feature".to_owned(),
             thread: a_review_thread("t-write", forge_primitives::ReviewStatus::Open),
-            origin: Some(lead_seat()),
+            origin: Some(orchestrator_seat()),
             sent_words: None,
             respond: None,
         },
     )
     .await;
 
-    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+    let patch = seat_patch_carrying(&mut watcher, &orchestrator_seat(), "reviews", 5_000)
         .await
         .expect("a second client's thread write never crossed as a patch");
     let rows = patch["reviews"]["threads"]["value"].as_array().expect("the threads read");
@@ -9592,7 +9674,7 @@ async fn a_second_clients_thread_delete_patches_the_held_seat() {
     send(
         &mut watcher,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -9616,7 +9698,7 @@ async fn a_second_clients_thread_delete_patches_the_held_seat() {
     )
     .await;
 
-    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+    let patch = seat_patch_carrying(&mut watcher, &orchestrator_seat(), "reviews", 5_000)
         .await
         .expect("a second client's thread delete never crossed as a patch");
     let rows = patch["reviews"]["threads"]["value"].as_array().expect("the threads read");
@@ -9642,7 +9724,7 @@ async fn a_second_clients_status_write_patches_the_held_seat() {
     send(
         &mut watcher,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -9665,7 +9747,7 @@ async fn a_second_clients_status_write_patches_the_held_seat() {
     )
     .await;
 
-    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+    let patch = seat_patch_carrying(&mut watcher, &orchestrator_seat(), "reviews", 5_000)
         .await
         .expect("a second client's status write never crossed as a patch");
     assert_eq!(
@@ -9690,7 +9772,7 @@ async fn a_second_clients_seal_patches_the_held_seat() {
     send(
         &mut watcher,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -9710,13 +9792,13 @@ async fn a_second_clients_seal_patches_the_held_seat() {
             branch: "feature".to_owned(),
             summary: Some("round one".to_owned()),
             thread_ids: vec!["t-seal".to_owned()],
-            origin: lead_seat(),
+            origin: orchestrator_seat(),
             respond: None,
         },
     )
     .await;
 
-    let patch = seat_patch_carrying(&mut watcher, &lead_seat(), "reviews", 5_000)
+    let patch = seat_patch_carrying(&mut watcher, &orchestrator_seat(), "reviews", 5_000)
         .await
         .expect("a second client's seal never crossed as a patch");
     let sealed = patch["reviews"]["reviews"]["value"].as_array().expect("the reviews read");
@@ -9757,7 +9839,7 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -9765,13 +9847,13 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
     .await;
     let _ = snapshot_answering(&mut conn).await;
     forge_workspace::work::set_pinned_gate_wait(10_000);
-    let gate = fleet.workspace().hold_work_gate(&lead_seat()).expect("the seat is held");
+    let gate = fleet.workspace().hold_work_gate(&orchestrator_seat()).expect("the seat is held");
     let in_flight = gate.lock().await;
 
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -9783,7 +9865,8 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
         ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
     )
     .await;
-    send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(lead_seat()) }).await;
+    send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(orchestrator_seat()) })
+        .await;
 
     // The abandoned subscribe is answered, so the client owes nothing for it.
     // The bound sits well under the gate below: an answer only after the gate
@@ -9814,7 +9897,7 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
     match answer {
         ServerMessage::Error { what, why, seat, .. } => {
             assert_eq!(what, "subscribe", "the abandoned ask is answered as a subscribe");
-            assert_eq!(seat, Some(lead_seat()), "and names the seat it was for");
+            assert_eq!(seat, Some(orchestrator_seat()), "and names the seat it was for");
             assert_eq!(
                 why, "the seat was released before its read answered",
                 "the answer is the release, not a gate overrun",
@@ -9835,7 +9918,7 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
     while let Some(message) = next_server_within(&mut conn, 500).await {
         assert!(
             !matches!(&message, ServerMessage::Snapshot { subject, .. }
-                if subject == &Subject::Session(lead_seat())),
+                if subject == &Subject::Session(orchestrator_seat())),
             "an abandoned read still answered its ask",
         );
     }
@@ -9843,10 +9926,11 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
     // Both holds are back once the plain subscription is released too. This
     // test's own `gate` clone goes first: the seat is released when nothing
     // else holds its gate.
-    send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(lead_seat()) }).await;
+    send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(orchestrator_seat()) })
+        .await;
     drop(gate);
     assert!(
-        fleet.workspace().hold_work_gate(&lead_seat()).is_none(),
+        fleet.workspace().hold_work_gate(&orchestrator_seat()).is_none(),
         "the abandoned read's hold was given back",
     );
     forge_workspace::work::set_pinned_gate_wait(0);
@@ -9884,7 +9968,7 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -9892,9 +9976,10 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
     .await;
     let _ = snapshot_answering(&mut conn).await;
     forge_workspace::work::set_pinned_gate_wait(10_000);
-    let gate = fleet.workspace().hold_work_gate(&lead_seat()).expect("the seat is held");
+    let gate = fleet.workspace().hold_work_gate(&orchestrator_seat()).expect("the seat is held");
     let in_flight = gate.lock().await;
-    send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(lead_seat()) }).await;
+    send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(orchestrator_seat()) })
+        .await;
     // The home is watched while the read runs, and the seat is not.
     send(
         &mut conn,
@@ -9905,7 +9990,7 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -9921,7 +10006,7 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
     // be replayed to the home this connection opened, and its presence would
     // otherwise read as this frame's.
     fleet.emit(SessionUpdate::Spawning {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         project_name: "proj".to_owned(),
         cwd: repo.to_string_lossy().into_owned(),
         display_name: "held-read-probe".to_owned(),
@@ -9933,7 +10018,7 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
     // A mid-turn chunk: the home does not cover it, so the only copy this
     // connection could hear is the held one.
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: an_assistant_chunk(),
         source: None,
     });
@@ -9965,7 +10050,11 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
     drop(in_flight);
     match next_server_within(&mut conn, 5_000).await {
         Some(ServerMessage::Snapshot { subject, .. }) => {
-            assert_eq!(subject, Subject::Session(lead_seat()), "the read answered its own ask");
+            assert_eq!(
+                subject,
+                Subject::Session(orchestrator_seat()),
+                "the read answered its own ask"
+            );
         }
         other => panic!("the read's record did not arrive: {other:?}"),
     }
@@ -10013,7 +10102,7 @@ async fn a_queued_ask_is_withdrawn_and_answered_when_its_subject_is_released() {
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -10021,13 +10110,14 @@ async fn a_queued_ask_is_withdrawn_and_answered_when_its_subject_is_released() {
     .await;
     let _ = snapshot_answering(&mut conn).await;
     forge_workspace::work::set_pinned_gate_wait(10_000);
-    let gate = fleet.workspace().hold_work_gate(&lead_seat()).expect("the seat is held");
+    let gate = fleet.workspace().hold_work_gate(&orchestrator_seat()).expect("the seat is held");
     let in_flight = gate.lock().await;
-    send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(lead_seat()) }).await;
+    send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(orchestrator_seat()) })
+        .await;
     send(
         &mut conn,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -10054,7 +10144,8 @@ async fn a_queued_ask_is_withdrawn_and_answered_when_its_subject_is_released() {
 
     // Ending the read answers both, in the order they were asked: the seat's
     // own read, then the withdrawn home ask that queued behind it.
-    send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(lead_seat()) }).await;
+    send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(orchestrator_seat()) })
+        .await;
     let mut refusals = Vec::new();
     while refusals.len() < 2 {
         match next_server_within(&mut conn, 5_000).await {
@@ -10065,7 +10156,7 @@ async fn a_queued_ask_is_withdrawn_and_answered_when_its_subject_is_released() {
     }
     assert_eq!(
         refusals[0],
-        ("subscribe".to_owned(), Some(lead_seat())),
+        ("subscribe".to_owned(), Some(orchestrator_seat())),
         "the seat's abandoned read is answered first",
     );
     assert_eq!(refusals[1], ("subscribe".to_owned(), None), "and the withdrawn home ask second");
@@ -10104,7 +10195,7 @@ async fn a_refused_pin_re_reads_the_tree_against_the_answered_base() {
     .await;
     stored.pr_fetched_at = Some(std::time::SystemTime::now());
     state.surface.store_work_snapshot(
-        &lead_seat(),
+        &orchestrator_seat(),
         forge_server::surface::inspector::WorkSnapshot {
             diff: stored,
             cwd: repo.clone(),
@@ -10129,7 +10220,7 @@ async fn a_refused_pin_re_reads_the_tree_against_the_answered_base() {
     send(
         &mut plain,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -10138,7 +10229,7 @@ async fn a_refused_pin_re_reads_the_tree_against_the_answered_base() {
     let _ = snapshot_answering(&mut plain).await;
     // The bound is real time; the test's is short, and restored after.
     forge_workspace::work::set_pinned_gate_wait(50);
-    let gate = fleet.workspace().hold_work_gate(&lead_seat()).expect("the seat is held");
+    let gate = fleet.workspace().hold_work_gate(&orchestrator_seat()).expect("the seat is held");
     let in_flight = gate.lock().await;
 
     // The first read kicks the refresh; the gate keeps the watch from
@@ -10150,7 +10241,7 @@ async fn a_refused_pin_re_reads_the_tree_against_the_answered_base() {
     send(
         &mut review,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -10170,7 +10261,7 @@ async fn a_refused_pin_re_reads_the_tree_against_the_answered_base() {
     send(
         &mut again,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -10241,8 +10332,11 @@ fn fold_open_announcement(
 #[tokio::test]
 async fn an_open_announces_no_value_its_snapshot_carried() {
     let (url, fleet, state, _root) = a_repo_server().await;
-    let repo =
-        state.surface.roster().cwd_for(&lead_seat()).expect("the fixture seat has a directory");
+    let repo = state
+        .surface
+        .roster()
+        .cwd_for(&orchestrator_seat())
+        .expect("the fixture seat has a directory");
     // Nothing is seeded: the record's own first read takes both stores under
     // the seat's gate, and the first pass starts from what it left.
 
@@ -10250,7 +10344,7 @@ async fn an_open_announces_no_value_its_snapshot_carried() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -10268,7 +10362,7 @@ async fn an_open_announces_no_value_its_snapshot_carried() {
     // is ahead of the moved values in the socket's own order.
     let pass = fleet
         .workspace()
-        .watch_pass_done_for_test(&lead_seat())
+        .watch_pass_done_for_test(&orchestrator_seat())
         .expect("the subscribing seat is held");
     tokio::time::timeout(WATCH_PASS_WEDGE, pass.notified())
         .await
@@ -10280,14 +10374,14 @@ async fn an_open_announces_no_value_its_snapshot_carried() {
     // delivery the machine may hold back for minutes under load.
     std::fs::write(repo.join("new.rs"), "").expect("write");
     std::fs::write(repo.join("kept.txt"), "moved").expect("write");
-    fleet.workspace().note_tree_moved_for_test(&lead_seat());
+    fleet.workspace().note_tree_moved_for_test(&orchestrator_seat());
 
     let mut moved_index = false;
     let mut moved_row = false;
     // A frame the first pass sent before the snapshot was built is forwarded
     // ahead of it instead of on the socket.
     for update in &passed {
-        fold_open_announcement(update, &lead_seat(), &mut moved_row, &mut moved_index);
+        fold_open_announcement(update, &orchestrator_seat(), &mut moved_row, &mut moved_index);
     }
     // One bound for the whole wait: the frames in between are the seat's own
     // other news, and they must not buy a fresh wedge each.
@@ -10300,7 +10394,7 @@ async fn an_open_announces_no_value_its_snapshot_carried() {
         else {
             panic!("a moved value never reached the seat's viewers");
         };
-        fold_open_announcement(&update, &lead_seat(), &mut moved_row, &mut moved_index);
+        fold_open_announcement(&update, &orchestrator_seat(), &mut moved_row, &mut moved_index);
     }
 }
 
@@ -10423,7 +10517,7 @@ async fn a_subscriber_hears_the_update_it_asked_for_and_not_another_seats() {
     // seat is running, waiting on an answer, or finished with a turn nobody
     // looked at. A home that heard only the App-level updates would be a still
     // photograph of a fleet changing underneath it.
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
     update_until(&mut socket, "a home subscriber hears a seat's row change", |update| {
         matches!(update, SessionUpdate::TurnCancelled { .. })
     })
@@ -10455,7 +10549,7 @@ async fn a_subscriber_hears_the_update_it_asked_for_and_not_another_seats() {
     // behaviour, so the test asks for something whose answer must come next
     // and reads what reached the subscriber before it.
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg: serde_json::from_value(serde_json::json!({
             "type": "assistant",
             "message": {
@@ -10496,7 +10590,7 @@ async fn a_burst_leaves_a_connection_in_one_batch_whole_and_in_order() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
         },
@@ -10509,7 +10603,7 @@ async fn a_burst_leaves_a_connection_in_one_batch_whole_and_in_order() {
     let emitted = std::time::Instant::now();
     for name in EMITTED {
         fleet.emit(SessionUpdate::ConnectionFailed {
-            key: lead_seat(),
+            key: orchestrator_seat(),
             message: name.to_owned(),
             fatal: false,
         });
@@ -10572,7 +10666,7 @@ async fn a_batch_waiting_when_a_client_asks_goes_out_ahead_of_the_answer() {
     let held = "held for the answer";
     for step in 0..12 {
         fleet.emit(SessionUpdate::ConnectionFailed {
-            key: lead_seat(),
+            key: orchestrator_seat(),
             message: if step == 0 { held.to_owned() } else { format!("filler {step}") },
             fatal: false,
         });
@@ -10599,7 +10693,7 @@ async fn a_batch_waiting_when_a_client_asks_goes_out_ahead_of_the_answer() {
 /// value the block has reached and the growth since the previous event.
 fn a_token_append(running: u64, delta: i64) -> SessionUpdate {
     SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         source: None,
         msg: forge_primitives::Message::ThinkingTokens {
             estimated_tokens: running,
@@ -10644,7 +10738,7 @@ async fn a_run_of_token_appends_reaches_a_client_as_one_update() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
         },
@@ -10661,13 +10755,13 @@ async fn a_run_of_token_appends_reaches_a_client_as_one_update() {
     for (running, delta) in [(200u64, 200i64), (250, 50)] {
         fleet.emit(a_token_append(running, delta));
     }
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
     for (running, delta) in [(30u64, 30i64), (45, 15)] {
         fleet.emit(a_token_append(running, delta));
     }
     let sentinel = "after the runs";
     fleet.emit(SessionUpdate::ConnectionFailed {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         message: sentinel.to_owned(),
         fatal: false,
     });
@@ -10716,7 +10810,7 @@ async fn two_sockets_on_one_seat_both_hear_it() {
         send(
             socket,
             ClientMessage::Subscribe {
-                what: Subject::Session(lead_seat()),
+                what: Subject::Session(orchestrator_seat()),
                 answering: true,
                 review: false,
             },
@@ -10727,7 +10821,7 @@ async fn two_sockets_on_one_seat_both_hear_it() {
         };
     }
 
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
 
     assert!(
         matches!(next_server(&mut first).await, ServerMessage::Update { .. }),
@@ -10764,7 +10858,7 @@ async fn one_unsubscribe_leaves_the_seats_other_subscription() {
         send(
             &mut socket,
             ClientMessage::Subscribe {
-                what: Subject::Session(lead_seat()),
+                what: Subject::Session(orchestrator_seat()),
                 answering: false,
                 review: false,
             },
@@ -10774,19 +10868,23 @@ async fn one_unsubscribe_leaves_the_seats_other_subscription() {
             panic!("a seat that exists is answered with its snapshot")
         };
     }
-    send(&mut socket, ClientMessage::Unsubscribe { what: Subject::Session(lead_seat()) }).await;
+    send(&mut socket, ClientMessage::Unsubscribe { what: Subject::Session(orchestrator_seat()) })
+        .await;
     // A barrier, and the test is a race without it: the unsubscribe and the
     // emit below are both in flight at once, so whichever the connection's
     // select happens to take first decides the answer. Messages are handled in
     // order, so the page's answer proves the unsubscribe was handled before
     // the emit.
-    send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 1 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 1 },
+    )
+    .await;
     let ServerMessage::Page { .. } = next_server(&mut socket).await else {
         panic!("the page is the barrier that proves the unsubscribe was handled")
     };
 
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
 
     let msg = next_server(&mut socket).await;
     assert!(
@@ -10842,7 +10940,7 @@ async fn a_delivery_reaches_a_socket_as_its_typed_update_alone() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
         },
@@ -10851,7 +10949,7 @@ async fn a_delivery_reaches_a_socket_as_its_typed_update_alone() {
     snapshot_answering(&mut socket).await;
 
     fleet.emit(SessionUpdate::GotifyNotificationAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         notification: forge_workspace::GotifyNotification {
             app: "ci".to_owned(),
             title: "deploy finished".to_owned(),
@@ -10862,7 +10960,7 @@ async fn a_delivery_reaches_a_socket_as_its_typed_update_alone() {
     });
     // The evidence is ORDER, never a timeout: a forged row would have to
     // arrive between the typed update and this sentinel.
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
 
     let ServerMessage::Update { update, .. } = next_server(&mut socket).await else {
         panic!("the typed update has to reach the client that watches the delivery")
@@ -10890,7 +10988,7 @@ async fn a_delivery_failure_notice_is_sent_as_a_frame_and_then_as_its_typed_upda
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
         },
@@ -10899,7 +10997,7 @@ async fn a_delivery_failure_notice_is_sent_as_a_frame_and_then_as_its_typed_upda
     snapshot_answering(&mut socket).await;
 
     fleet.emit(SessionUpdate::PeerEnvelopeAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         uuid: "cap-notice".to_owned(),
         wrapped: forge_workspace::WrappedPrompt {
             id: forge_workspace::MessageId("m-1".to_owned()),
@@ -10916,7 +11014,7 @@ async fn a_delivery_failure_notice_is_sent_as_a_frame_and_then_as_its_typed_upda
     let SessionUpdate::ChatAppended { key, msg, .. } = *update else {
         panic!("the frame is what a view draws, and it goes ahead of the typed update")
     };
-    assert_eq!(key, lead_seat(), "the frame is addressed to the seat the notice went to");
+    assert_eq!(key, orchestrator_seat(), "the frame is addressed to the seat the notice went to");
     let forge_primitives::Message::User { message, .. } = msg else {
         panic!("the notice draws as the user turn it was dispatched as")
     };
@@ -10954,7 +11052,7 @@ async fn a_delivery_to_another_seat_draws_nothing_on_this_one() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
         },
@@ -10976,7 +11074,7 @@ async fn a_delivery_to_another_seat_draws_nothing_on_this_one() {
     // The evidence is ORDER, never a timeout: a frame forged for the other
     // seat would have to arrive ahead of an update this connection does hear,
     // and waiting for it NOT to arrive would hang on the correct behaviour.
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
 
     let msg = next_server(&mut socket).await;
     assert!(
@@ -11016,21 +11114,25 @@ async fn a_prompt_a_client_sends_draws_no_row_at_dispatch() {
         send(
             socket,
             ClientMessage::Subscribe {
-                what: Subject::Session(lead_seat()),
+                what: Subject::Session(orchestrator_seat()),
                 answering: true,
                 review: false,
             },
         )
         .await;
         let (subject, _, _) = snapshot_answering(socket).await;
-        assert_eq!(subject, Subject::Session(lead_seat()), "the seat's own snapshot answers");
+        assert_eq!(
+            subject,
+            Subject::Session(orchestrator_seat()),
+            "the seat's own snapshot answers"
+        );
     }
 
     send(
         &mut sender,
         ClientMessage::Command {
             command: Box::new(Command::Prompt {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 text: "hello there".to_owned(),
                 attachments: vec![ImageAttachment {
                     data: "iVBORw0KGgo=".to_owned(),
@@ -11056,7 +11158,7 @@ async fn a_prompt_a_client_sends_draws_no_row_at_dispatch() {
 
     // One update every subscriber hears is the barrier: anything the prompt
     // drew is ahead of it on each socket's own stream.
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
     for socket in [&mut sender, &mut watcher, &mut onlooker] {
         loop {
             match next_server(socket).await {
@@ -11093,7 +11195,7 @@ async fn a_started_prompts_row_reaches_every_client_with_its_attachments() {
         send(
             socket,
             ClientMessage::Subscribe {
-                what: Subject::Session(lead_seat()),
+                what: Subject::Session(orchestrator_seat()),
                 answering: true,
                 review: false,
             },
@@ -11110,7 +11212,7 @@ async fn a_started_prompts_row_reaches_every_client_with_its_attachments() {
         "send-row-uuid".to_owned(),
     );
     fleet.emit(SessionUpdate::ChatAppended {
-        key: lead_seat(),
+        key: orchestrator_seat(),
         msg,
         source: Some(forge_workspace::PromptSource::You),
     });
@@ -11303,7 +11405,7 @@ async fn a_thinking_turn_reaches_a_client_watching_its_seat_frame_for_frame() {
     send(
         &mut watched,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -11341,7 +11443,7 @@ async fn a_thinking_turn_reaches_a_client_watching_its_seat_frame_for_frame() {
         .sum();
     for (_, value) in turn {
         fleet.emit(SessionUpdate::ChatAppended {
-            key: lead_seat(),
+            key: orchestrator_seat(),
             msg: serde_json::from_value(value).expect("parse a frame of the turn"),
             source: None,
         });
@@ -11350,7 +11452,7 @@ async fn a_thinking_turn_reaches_a_client_watching_its_seat_frame_for_frame() {
     // has read everything the turn put ahead of it. The evidence is ORDER,
     // never a timeout - waiting for a frame NOT to arrive would hang on the
     // correct behaviour, and would read a dropped frame as a pass.
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
 
     let mut seen: Vec<String> = Vec::new();
     let mut heard: i64 = 0;
@@ -11358,7 +11460,7 @@ async fn a_thinking_turn_reaches_a_client_watching_its_seat_frame_for_frame() {
         match next_server(&mut watched).await {
             ServerMessage::Update { update, .. } => match *update {
                 SessionUpdate::ChatAppended { key, msg, .. } => {
-                    assert_eq!(key, lead_seat(), "another seat's frame reached this one");
+                    assert_eq!(key, orchestrator_seat(), "another seat's frame reached this one");
                     if let forge_primitives::Message::ThinkingTokens {
                         estimated_tokens_delta,
                         ..
@@ -11442,7 +11544,7 @@ async fn a_prompt_the_core_refuses_draws_nothing() {
     send(
         &mut sender,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -11456,7 +11558,7 @@ async fn a_prompt_the_core_refuses_draws_nothing() {
         &mut sender,
         ClientMessage::Command {
             command: Box::new(Command::Prompt {
-                key: lead_seat(),
+                key: orchestrator_seat(),
                 text: "hello there".to_owned(),
                 attachments: Vec::new(),
             }),
@@ -11484,7 +11586,7 @@ async fn a_prompt_the_core_refuses_draws_nothing() {
     // And now the order proof: a frame from that dispatch would be in the
     // fan-out ahead of this barrier, so reading to the barrier and seeing none
     // is the negative. The evidence is ORDER, never a timeout.
-    fleet.emit(SessionUpdate::TurnCancelled { key: lead_seat() });
+    fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
     loop {
         match next_server(&mut sender).await {
             ServerMessage::Update { update, .. } => {
@@ -11549,7 +11651,7 @@ async fn a_more_below_the_floor_is_answered_from_the_transcript() {
         )
         .expect("the session's transcript");
     fleet.hold_conversation(&state, "TestOrg", "proj", "orchestrator").expect("the seat's window");
-    let held = state.conversations.get(&lead_seat()).expect("the seat is held");
+    let held = state.conversations.get(&orchestrator_seat()).expect("the seat is held");
     let dropped = held.lock().dropped();
     assert_eq!(dropped, 5_200 - 4_000, "precondition: the window dropped its oldest rows");
     assert!(
@@ -11570,7 +11672,7 @@ async fn a_more_below_the_floor_is_answered_from_the_transcript() {
     send(
         &mut socket,
         ClientMessage::More {
-            conversation: lead_seat(),
+            conversation: orchestrator_seat(),
             before: Some(asked.to_string()),
             turns: 4,
         },
@@ -11618,7 +11720,11 @@ async fn a_more_below_the_floor_is_answered_from_the_transcript() {
     // The walk, one page down: the client asks with the cursor it was handed.
     send(
         &mut socket,
-        ClientMessage::More { conversation: lead_seat(), before: Some(cursor.clone()), turns: 4 },
+        ClientMessage::More {
+            conversation: orchestrator_seat(),
+            before: Some(cursor.clone()),
+            turns: 4,
+        },
     )
     .await;
     let ServerMessage::Page { turns: below, cursor: next, .. } = page_answer(&mut socket).await
@@ -11650,7 +11756,7 @@ async fn a_more_below_the_floor_is_answered_from_the_transcript() {
     send(
         &mut socket,
         ClientMessage::More {
-            conversation: lead_seat(),
+            conversation: orchestrator_seat(),
             before: Some("r:0:u0".to_owned()),
             turns: 4,
         },
@@ -11674,7 +11780,11 @@ async fn a_more_below_the_floor_is_answered_from_the_transcript() {
     loop {
         send(
             &mut socket,
-            ClientMessage::More { conversation: lead_seat(), before: asked.clone(), turns: 20 },
+            ClientMessage::More {
+                conversation: orchestrator_seat(),
+                before: asked.clone(),
+                turns: 20,
+            },
         )
         .await;
         let ServerMessage::Page { turns: page, cursor, .. } = page_answer(&mut socket).await else {
@@ -11716,7 +11826,7 @@ async fn a_more_below_the_floor_is_answered_from_the_transcript() {
     for asked in [100_000_u32, 0] {
         send(
             &mut socket,
-            ClientMessage::More { conversation: lead_seat(), before: None, turns: asked },
+            ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: asked },
         )
         .await;
         let ServerMessage::Page { turns: page, .. } = page_answer(&mut socket).await else {
@@ -11768,17 +11878,17 @@ async fn a_more_below_a_floor_whose_front_frame_has_no_row_walks_on() {
         (100..200).map(|at| a_frame(&a_turn_row(&format!("u{at}"), &format!("turn {at}")))),
     );
     state.conversations.replace(
-        &lead_seat(),
+        &orchestrator_seat(),
         forge_server::transport::conversation::Conversation::new(messages, 0, 1_200),
     );
-    let dropped = state.conversations.get(&lead_seat()).expect("held").lock().dropped();
+    let dropped = state.conversations.get(&orchestrator_seat()).expect("held").lock().dropped();
     assert_eq!(dropped, 1_200, "precondition: a floor above the copy's own front");
 
     let mut socket = connect(&url).await;
     send(
         &mut socket,
         ClientMessage::More {
-            conversation: lead_seat(),
+            conversation: orchestrator_seat(),
             before: Some(dropped.to_string()),
             turns: 4,
         },
@@ -11942,14 +12052,14 @@ async fn a_walk_pages_back_through_a_running_turn_to_its_first_message() {
         .seed_transcript("TestOrg", "proj", "orchestrator", &lines)
         .expect("the session's transcript");
     state.conversations.insert(
-        &lead_seat(),
+        &orchestrator_seat(),
         forge_server::transport::conversation::Conversation::new(history, 0, 0),
     );
 
     // **Preconditions, and they are the live shape**: the window is the newest
     // 4,000 frames, its front is a thinking-token frame (the count cut landed
     // on one), and the first row it carries sits two frames above that front.
-    let held = state.conversations.get(&lead_seat()).expect("the seat is held");
+    let held = state.conversations.get(&orchestrator_seat()).expect("the seat is held");
     {
         let held = held.lock();
         assert_eq!(held.dropped(), 1_203, "precondition: the window dropped the head of the turn");
@@ -11968,8 +12078,11 @@ async fn a_walk_pages_back_through_a_running_turn_to_its_first_message() {
 
     // The newest page, as a client's refresh asks for it: the window as one
     // turn, whose cursor is the window's own front.
-    send(&mut socket, ClientMessage::More { conversation: lead_seat(), before: None, turns: 20 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 20 },
+    )
+    .await;
     let ServerMessage::Page { turns: newest, cursor, .. } = page_answer(&mut socket).await else {
         panic!("the newest page is answered");
     };
@@ -11990,7 +12103,7 @@ async fn a_walk_pages_back_through_a_running_turn_to_its_first_message() {
         send(
             &mut socket,
             ClientMessage::More {
-                conversation: lead_seat(),
+                conversation: orchestrator_seat(),
                 before: Some(cursor.clone()),
                 turns: 4,
             },
@@ -12191,7 +12304,7 @@ fn a_current_model() -> forge_primitives::runtime::CurrentModel {
 async fn a_giant_seats_history_crosses_bounded_and_the_connection_survives() {
     let (url, fleet, state) = a_server_with_state().await;
     let mut socket = connect_unbounded(&url).await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
 
     // The read a client makes at launch: the seat's own subscribe.
     send(
@@ -12333,7 +12446,7 @@ async fn a_thought_heavy_resume_serves_its_whole_thinking_sum() {
 
     let (url, fleet, state) = a_server_with_state().await;
     let mut socket = connect_unbounded(&url).await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
 
     send(
         &mut socket,
@@ -12465,7 +12578,7 @@ fn assert_transcript_free(frame: &str, what: &str) {
 #[tokio::test]
 async fn a_windowed_connect_still_gives_the_walk_its_floor() {
     let (url, fleet, state) = a_server_with_state().await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
 
     // The transcript the file carries: 100 turns, one row each. The update's
     // window holds only the newest 40, so 60 turns live below its front.
@@ -12676,7 +12789,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
     // immediate, so without it a `page_wait_ms` wired to a constant would pass
     // every assertion below.
     let page_hold = Arc::new(forge_server::transport::conversation::PageHold::default());
-    state.conversations.hold_the_page(&lead_seat(), Arc::clone(&page_hold));
+    state.conversations.hold_the_page(&orchestrator_seat(), Arc::clone(&page_hold));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let updates = state.surface.subscribe_mirror();
@@ -12702,7 +12815,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -12874,7 +12987,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
         },
@@ -12961,7 +13074,7 @@ async fn a_no_copy_seat_logs_no_page_wait() {
     send(
         &mut socket,
         ClientMessage::Subscribe {
-            what: Subject::Session(lead_seat()),
+            what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
         },
@@ -13301,7 +13414,7 @@ async fn a_refused_attach_answers_its_reply() {
 
     send(
         &mut socket,
-        ClientMessage::BrowserView { seat: lead_seat(), tab: Some(9), reply_to: Some(41) },
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: Some(9), reply_to: Some(41) },
     )
     .await;
 
@@ -13487,8 +13600,11 @@ async fn a_wedged_connection_is_reaped_from_outside() {
 
     // The attach registers its viewer and then parks, so the connection is
     // inside the call with a held viewer rather than before one exists.
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     // **Wait without advancing the clock**: on a paused clock a sleep would
     // race the wedge, and the connection could be reaped before its attach
     // was even read. Yielding gives the server its turn with time standing
@@ -13545,8 +13661,11 @@ async fn lowering_detaches_the_viewer_and_releases_its_role() {
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let mut socket = connect(&url).await;
 
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let ServerMessage::BrowserView { id, viewer, .. } = next_server(&mut socket).await else {
         panic!("an attach is answered with the viewer state")
     };
@@ -13562,8 +13681,11 @@ async fn lowering_detaches_the_viewer_and_releases_its_role() {
     send(&mut socket, ClientMessage::BrowserDetach).await;
 
     // A fresh attach starts from zero, not from a phantom count.
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let ServerMessage::BrowserView { id: again, viewers, controller, .. } =
         next_server(&mut socket).await
     else {
@@ -13588,8 +13710,11 @@ async fn an_attach_carries_the_pages_focus_and_follows_its_changes() {
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let mut socket = connect(&url).await;
 
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let ServerMessage::BrowserView { editable, .. } = next_server(&mut socket).await else {
         panic!("an attach is answered with the viewer state")
     };
@@ -13617,8 +13742,11 @@ async fn a_resize_reaches_the_browser_it_is_watching() {
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let mut socket = connect(&url).await;
 
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let ServerMessage::BrowserView { viewer, .. } = next_server(&mut socket).await else {
         panic!("an attach is answered with the viewer state")
     };
@@ -13652,7 +13780,7 @@ async fn a_watcher_cannot_move_the_page() {
     let mut controller = connect(&url).await;
     send(
         &mut controller,
-        ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None },
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
     )
     .await;
     let ServerMessage::BrowserView { viewer: holder, .. } = next_server(&mut controller).await
@@ -13668,8 +13796,11 @@ async fn a_watcher_cannot_move_the_page() {
     assert_eq!(who, Some(holder), "the first viewer holds the role");
 
     let mut watcher = connect(&url).await;
-    send(&mut watcher, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut watcher,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let ServerMessage::BrowserView { viewer: second, controller: who, .. } =
         next_server(&mut watcher).await
     else {
@@ -13711,8 +13842,11 @@ async fn a_host_death_fails_the_surface_and_drops_the_viewer() {
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let mut socket = connect(&url).await;
 
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let ServerMessage::BrowserView { id, viewer, .. } = next_server(&mut socket).await else {
         panic!("an attach is answered with the viewer state")
     };
@@ -13767,8 +13901,11 @@ async fn an_attaching_viewer_is_sent_the_kept_frame() {
         encoded: encoded.clone(),
     }));
 
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let ServerMessage::BrowserView { id, .. } = next_server(&mut socket).await else {
         panic!("an attach is answered with the viewer state")
     };
@@ -13801,7 +13938,7 @@ async fn a_frame_for_another_tab_is_not_drawn() {
 
     send(
         &mut socket,
-        ClientMessage::BrowserView { seat: lead_seat(), tab: Some(2), reply_to: None },
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: Some(2), reply_to: None },
     )
     .await;
     let _ = next_server(&mut socket).await; // the viewer state
@@ -13853,7 +13990,7 @@ async fn a_slow_viewer_does_not_stop_a_second_viewers_frames() {
     for socket in [&mut slow, &mut fast] {
         send(
             socket,
-            ClientMessage::BrowserView { seat: lead_seat(), tab: Some(2), reply_to: None },
+            ClientMessage::BrowserView { seat: orchestrator_seat(), tab: Some(2), reply_to: None },
         )
         .await;
     }
@@ -13920,7 +14057,8 @@ async fn a_strip_read_answers_the_tabs_and_then_follows_them() {
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let mut socket = connect(&url).await;
 
-    send(&mut socket, ClientMessage::BrowserTabs { seat: lead_seat(), reply_to: Some(9) }).await;
+    send(&mut socket, ClientMessage::BrowserTabs { seat: orchestrator_seat(), reply_to: Some(9) })
+        .await;
 
     let ServerMessage::Reply { reply_to, body } = next_server(&mut socket).await else {
         panic!("the strip's read answers its reply")
@@ -13943,7 +14081,7 @@ async fn a_strip_read_answers_the_tabs_and_then_follows_them() {
             number: 2,
             title: "portal".to_owned(),
             url: "https://x/".to_owned(),
-            owner: lead_seat(),
+            owner: orchestrator_seat(),
             opener: None,
             state: forge_primitives::browser::BrowserTabState::Idle,
             dialog: None,
@@ -13954,7 +14092,7 @@ async fn a_strip_read_answers_the_tabs_and_then_follows_them() {
     };
     assert_eq!(profile, "TestOrg/default");
     assert_eq!(rows.len(), 1, "the strip draws the tab that opened");
-    assert_eq!(rows[0].owner, lead_seat());
+    assert_eq!(rows[0].owner, orchestrator_seat());
 }
 
 /// **Two viewers see one controller, and only that viewer's input lands.**
@@ -13970,15 +14108,21 @@ async fn two_viewers_see_one_controller_and_only_its_input_lands() {
     let mut first = connect(&url).await;
     let mut second = connect(&url).await;
 
-    send(&mut first, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut first,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let ServerMessage::BrowserView { viewer: one, viewers: 1, .. } = next_server(&mut first).await
     else {
         panic!("the first viewer attaches")
     };
     let _ = next_server(&mut first).await; // its nav state
-    send(&mut second, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut second,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let ServerMessage::BrowserView { viewer: two, viewers: 2, .. } = next_server(&mut second).await
     else {
         panic!("the second viewer attaches")
@@ -14043,8 +14187,11 @@ async fn a_watcher_does_not_cancel_the_controllers_file_chooser() {
     let mut controller = connect(&url).await;
     let mut watcher = connect(&url).await;
     for socket in [&mut controller, &mut watcher] {
-        send(socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-            .await;
+        send(
+            socket,
+            ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+        )
+        .await;
         let _ = next_server(socket).await; // its view state
         let _ = next_server(socket).await; // its nav state
     }
@@ -14092,7 +14239,7 @@ async fn a_chooser_and_a_download_for_another_tab_are_not_delivered() {
     // about the tab a message names.
     send(
         &mut socket,
-        ClientMessage::BrowserView { seat: lead_seat(), tab: Some(1), reply_to: None },
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: Some(1), reply_to: None },
     )
     .await;
     let _ = next_server(&mut socket).await; // its view state
@@ -14172,8 +14319,11 @@ async fn a_file_answer_is_bound_to_the_controller_and_the_ask() {
     let mut controller = connect(&url).await;
     let mut watcher = connect(&url).await;
     for socket in [&mut controller, &mut watcher] {
-        send(socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-            .await;
+        send(
+            socket,
+            ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+        )
+        .await;
         let _ = next_server(socket).await;
         let _ = next_server(socket).await;
     }
@@ -14225,8 +14375,11 @@ async fn a_chooser_with_no_controller_is_cancelled() {
         .install_browser_host(Arc::clone(&stub) as Arc<dyn forge_workspace::browser::BrowserHost>);
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let _ = next_server(&mut socket).await;
     let _ = next_server(&mut socket).await;
 
@@ -14270,7 +14423,7 @@ async fn a_reattach_leaves_the_move_to_the_attach() {
 
     send(
         &mut socket,
-        ClientMessage::BrowserView { seat: lead_seat(), tab: Some(2), reply_to: None },
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: Some(2), reply_to: None },
     )
     .await;
     let ServerMessage::BrowserView { viewer, tab, .. } = next_server(&mut socket).await else {
@@ -14304,7 +14457,7 @@ async fn a_reattach_leaves_the_move_to_the_attach() {
 
     send(
         &mut socket,
-        ClientMessage::BrowserView { seat: lead_seat(), tab: Some(2), reply_to: None },
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: Some(2), reply_to: None },
     )
     .await;
     let ServerMessage::BrowserView { tab, controller, .. } = next_server(&mut socket).await else {
@@ -14323,7 +14476,7 @@ async fn a_reattach_leaves_the_move_to_the_attach() {
     // to the attach must not leave the old tab as the one it reports.
     send(
         &mut socket,
-        ClientMessage::BrowserView { seat: lead_seat(), tab: Some(3), reply_to: None },
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: Some(3), reply_to: None },
     )
     .await;
     let ServerMessage::BrowserView { tab, .. } = next_server(&mut socket).await else {
@@ -14335,7 +14488,7 @@ async fn a_reattach_leaves_the_move_to_the_attach() {
     // A tab the host cannot attach still gives the viewer up.
     send(
         &mut socket,
-        ClientMessage::BrowserView { seat: lead_seat(), tab: Some(9), reply_to: None },
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: Some(9), reply_to: None },
     )
     .await;
     let ServerMessage::Error { what, .. } = next_server(&mut socket).await else {
@@ -14454,8 +14607,11 @@ async fn a_refused_take_is_answered_and_recorded() {
         .install_browser_host(Arc::clone(&stub) as Arc<dyn forge_workspace::browser::BrowserHost>);
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let _ = next_server(&mut socket).await; // its view state
     let _ = next_server(&mut socket).await; // its nav state
 
@@ -14495,8 +14651,11 @@ async fn a_refused_gestures_record_names_its_kind_and_never_its_text() {
         .install_browser_host(Arc::clone(&stub) as Arc<dyn forge_workspace::browser::BrowserHost>);
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let _ = next_server(&mut socket).await; // its view state
     let _ = next_server(&mut socket).await; // its nav state
 
@@ -14564,8 +14723,11 @@ async fn a_page_driven_navigation_pushes_the_history_to_the_viewer() {
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let mut socket = connect(&url).await;
 
-    send(&mut socket, ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: None })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: None },
+    )
+    .await;
     let ServerMessage::BrowserView { id, .. } = next_server(&mut socket).await else {
         panic!("an attach is answered with the viewer state")
     };
@@ -14600,7 +14762,7 @@ async fn the_viewer_wire_attaches_relays_frames_and_guards_input() {
 
     send(
         &mut socket,
-        ClientMessage::BrowserView { seat: lead_seat(), tab: None, reply_to: Some(42) },
+        ClientMessage::BrowserView { seat: orchestrator_seat(), tab: None, reply_to: Some(42) },
     )
     .await;
     let ServerMessage::BrowserView { id, profile, tab, controller, viewers, viewer, editable } =
@@ -14765,7 +14927,7 @@ async fn a_terminal_opens_types_and_closes_over_the_socket() {
     // A live session, because a seat with none holds no terminal.
     fleet.install_agent("TestOrg", "proj", "orchestrator");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     let mut socket = connect(&url).await;
     // An answering subscription, so a hand-off has a door to park behind.
     send(
@@ -14954,7 +15116,7 @@ async fn a_parked_handoff_takes_an_explicit_take() {
     let fleet = Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
     fleet.install_agent("TestOrg", "proj", "orchestrator");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
 
     let (mut first, id, first_viewer) = attach_answering(&url, &seat, None).await;
     let (mut second, second_id, second_viewer) = attach_answering(&url, &seat, Some(id)).await;
@@ -15026,7 +15188,7 @@ async fn an_attach_is_repainted_at_the_clients_grid() {
     std::fs::create_dir_all(dir.path().join("proj")).expect("the project's directory");
     let fleet = Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     let mut socket = connect(&url).await;
     send(
         &mut socket,
@@ -15059,7 +15221,7 @@ async fn lowering_the_surface_releases_the_persons_control() {
     std::fs::create_dir_all(dir.path().join("proj")).expect("the project's directory");
     let fleet = Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
-    let seat = lead_seat();
+    let seat = orchestrator_seat();
     let mut socket = connect(&url).await;
     send(
         &mut socket,
