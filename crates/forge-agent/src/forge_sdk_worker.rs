@@ -1325,13 +1325,21 @@ async fn readd_sdk_mcp_servers(client: &Client, server_names: &[String], session
             return;
         }
         Err(_) => {
+            // The abandoned control call is not cancelled: the engine
+            // answers mcp_set_servers only after the re-handshake, so the
+            // re-add can still land after this bound. Do not claim the
+            // servers are deregistered.
+            let message = format!(
+                "sdk mcp tool heal: re-add did not answer within {}s; the surface \
+                 is unverified - restart the session if tools are still missing",
+                SDK_MCP_READD_TIMEOUT.as_secs()
+            );
             log_heal_failure(
                 client,
                 session_id,
                 "sdk_mcp_tool_heal_readd_timed_out",
                 &format!("no answer within {}s", SDK_MCP_READD_TIMEOUT.as_secs()),
-                "sdk mcp tool heal: re-add timed out after a landed removal; \
-                 the sdk servers are deregistered - restart the session",
+                &message,
             );
             return;
         }
