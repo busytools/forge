@@ -3551,9 +3551,12 @@ impl SessionTask {
             let crate::parked::ParkedPeer { wrapped, uuid, .. } = entry;
             crate::spawn::push_peer_user_turn_into_chat(workspace, &self.key, &wrapped, &uuid);
             let text = wrapped.to_prose();
-            if let Err(err) =
-                workspace.dispatch_workspace_prompt_under(&self.key, text, PromptSource::Peer, &uuid)
-            {
+            if let Err(err) = workspace.dispatch_workspace_prompt_under(
+                &self.key,
+                text,
+                PromptSource::Peer,
+                &uuid,
+            ) {
                 tracing::warn!(
                     target: "forge_workspace::session_task",
                     slot = %self.key.display(),
@@ -3586,9 +3589,12 @@ impl SessionTask {
                 &cron.cron_id,
                 cron.description.as_deref(),
             );
-            if let Err(err) =
-                workspace.dispatch_workspace_prompt_under(&self.key, text, PromptSource::Cron, &uuid)
-            {
+            if let Err(err) = workspace.dispatch_workspace_prompt_under(
+                &self.key,
+                text,
+                PromptSource::Cron,
+                &uuid,
+            ) {
                 tracing::warn!(
                     target: "forge_workspace::session_task",
                     slot = %self.key.display(),

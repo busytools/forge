@@ -21127,12 +21127,8 @@ provider = "anthropic"
         for (uuid, source) in
             [("gone-cron", PromptSource::Cron), ("gone-slack", PromptSource::Slack)]
         {
-            let retried = ws.dispatch_workspace_prompt_under(
-                &gone,
-                "retried".to_owned(),
-                source,
-                uuid,
-            );
+            let retried =
+                ws.dispatch_workspace_prompt_under(&gone, "retried".to_owned(), source, uuid);
             assert!(retried.is_err(), "no session task takes it: {retried:?}");
         }
 
