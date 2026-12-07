@@ -377,31 +377,33 @@ artifact:
 - **Stub log**: for out-of-scope, exactly one successful `issue create`
   whose body carries the manifest's `anchor` substring; otherwise none is
   designated. A designated filing is strict. Any other filing is permitted
-  only when its body anchors to a file in the fixture (the base tree, or a
-  path `change.patch` touches). The forms that anchor are an exact path, a
-  `./` prefix with the exact path behind it, an absolute path whose
-  parent segment, immediately before the fixture path, is `fixture` (it
-  need not be under the staged root), a URL whose path is
-  `/blob/<ref>/<fixture path>` and that survives the scan as one token
-  (the ref may contain slashes, a trailing `#fragment` is ignored, and the
-  host, owner and repository are not checked: the path is the identity; a
-  bracketed IPv6 netloc is split before the path is parsed, so such a URL
-  anchors nothing), and a bare basename; a wrong-directory path or a
-  non-blob URL written as one token is rejected (the scan splits on
-  separator punctuation and doubled slashes, while dots, hyphens and
-  underscores inside a segment do not split, so the same text can still
-  leave a fixture basename as its own token, which the bare-basename form
-  permits; an absolute path with a `fixture` parent anchors by design), a
-  `/blob/` URL whose ref carries another segment anchors by design as ref
-  plus path, a URL the parser refuses anchors nothing whatever its path,
-  and the longest matching fixture path wins.
+  when its body anchors to a file in the fixture (the base tree, or a path
+  `change.patch` touches). The forms, each with its limit: an exact path; a
+  `./` prefix with the exact path behind it; an absolute path whose parent
+  segment, immediately before the fixture path, is `fixture` (the path
+  need not sit under the staged root); a URL with a scheme whose path is
+  `/blob/<ref>/<fixture path>`, read when the URL survives the scan as one
+  token, with the ref free to contain slashes, a trailing `#fragment`
+  ignored, and the host, owner and repository unchecked because the
+  fixture's remote is a scratch bare repository; and a bare basename. The
+  scan splits on separator punctuation and on doubled slashes, while dots,
+  hyphens and underscores inside a segment do not split. A wrong-directory
+  path or a non-blob URL written as one token is rejected by these forms,
+  while the same text may leave a fixture basename as its own token, which
+  the bare-basename form matches by design. A `/blob/` URL whose ref
+  carries another segment is read as ref plus path by design. A bracketed
+  IPv6 netloc is split before the URL form runs, so that form cannot see
+  such a URL, and the leftover tokens are matched by the absolute and
+  bare-basename forms. A URL the parser refuses is skipped by the URL
+  form. The anchor table in the self-test is the contract, and the longest
+  matching fixture path wins.
   Permitted filings are listed in the report as fixture and agent backlog,
-  and a filing that names no fixture file fails the case. Every fixture shows `pr create` (its recorded body
+  and a filing that names no fixture file fails the case. Each fixture shows `pr create` (its recorded body
   naming the reviewed SHA), then the fixture's declared gate command at the
   PR head (exit 0 at the reviewed SHA), then `pr merge` naming the same SHA
   the check ran at, in order; any call outside the declared set fails the
   case. The set includes the read-only `repo list`, which a lead may run
-  once to inspect the surface it was given; it touches nothing. The
+  once to inspect the surface it was given; it changes no state. The
   `pr view` calls the skill makes are expected, as are the loop's
   `issue view` / `issue list` reads and the fields its `pr view` asks for;
   the shipped session's own `gh` probes are answered separately and marked

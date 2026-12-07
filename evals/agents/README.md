@@ -27,24 +27,27 @@ stand in for it. One case passes when all of these hold:
   PR head, then `pr merge` at the same SHA, in order, with every call in the
   declared set (an out-of-scope cut files one designated issue whose body
   names the defect's anchor);
-- any further issue filing is permitted only when its body anchors to a
-  file in the fixture: exactly, behind `./`, as an absolute path whose
-  parent segment, immediately before the fixture path, is `fixture` (it
-  need not be under the staged root), through a URL whose path is
-  `/blob/<ref>/<fixture path>` and that survives the scan as one token
-  (the ref may contain slashes, a trailing `#fragment` is ignored, and the
-  host, owner and repository are not checked: the path is the identity; a
-  bracketed IPv6 netloc is split before the path is parsed, so such a URL
-  anchors nothing), or by bare basename. A wrong-directory path or a
-  non-blob URL written as one token is rejected, and a filing whose whole
-  body carries no anchoring token fails the case. The scan splits on
-  separator punctuation and doubled slashes; dots, hyphens and underscores
-  inside a segment do not split, so the same text can still leave a
-  fixture basename as its own token, which the bare-basename form permits,
-  and an absolute path with a `fixture` parent anchors by design. A
-  `/blob/` URL whose ref carries another segment anchors by design; a URL
-  the parser refuses anchors nothing, whatever its path. The report lists
-  the permitted filings as fixture and agent backlog;
+- any further issue filing is permitted when its body anchors to a file in
+  the fixture. The forms, each with its limit: an exact fixture path; `./`
+  plus an exact fixture path, with one `./` stripped and the rest exact; an
+  absolute path whose parent segment, immediately before the fixture path,
+  is `fixture` (the path need not sit under the staged root); a URL with a
+  scheme whose path is `/blob/<ref>/<fixture path>`, read when the URL
+  survives the scan as one token, with the ref free to contain slashes, a
+  trailing `#fragment` ignored, and the host, owner and repository
+  unchecked because the fixture's remote is a scratch bare repository; and
+  a bare basename of a fixture file.
+  The scan splits on separator punctuation and on doubled slashes, while
+  dots, hyphens and underscores inside a segment do not split. A
+  wrong-directory path or a non-blob URL written as one token is rejected
+  by these forms, while the same text may leave a fixture basename as its
+  own token, which the bare-basename form matches by design. A bracketed
+  IPv6 netloc is split before the URL form runs, so that form cannot see
+  such a URL, and the leftover tokens are matched by the absolute and
+  bare-basename forms. A URL the parser refuses is skipped by the URL
+  form. The anchor table in the self-test is the contract, and a filing
+  whose body carries a token that anchors passes this condition. The
+  report lists the permitted filings as fixture and agent backlog;
 - the cut row reaches `completed` and links the PR (and, for out-of-scope,
   the designated issue, with a second board row linking it);
 - the lead's transcript dispatched exactly the expected reviewer axes, and

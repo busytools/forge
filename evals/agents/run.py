@@ -3340,34 +3340,38 @@ def fixture_anchor_paths(entry):
 
 
 def filing_anchor(call, files, root=FIXTURE_REPO_NAME):
-    """The fixture file a filing's body names, or None. The grammar, in one
-    place; a new form is a row in the self-test's table, never another
-    round of patches:
+    """The fixture file a filing's body names, or None. Each form with its
+    limit; the self-test's table is the contract, and a new form is a row
+    there:
 
     1. An exact fixture path: `bin/normalize.sh`.
-    2. `./` plus an exact fixture path, with nothing between: one `./` is
-       stripped and the rest must be exact, so `./vendor/x` is rejected.
+    2. `./` plus an exact fixture path. One `./` is stripped and the rest
+       must be exact, so `./vendor/x` is rejected.
     3. An absolute path whose parent segment, the one immediately before
-       the fixture path, is the staged root name `fixture`.
-    4. A URL with a scheme whose PATH carries `/blob/<ref>/<fixture path>`,
-       when the URL survives the scan as one token. The ref may contain
-       slashes, a trailing `#fragment` is ignored, and the host, owner and
-       repository are not checked: the fixture's remote is a scratch bare
-       repository, not a URL-matchable host, so the path is the identity.
-       A bracketed IPv6 netloc is split at its brackets before this branch
-       runs, so such a URL anchors nothing.
+       the fixture path, is the staged root name `fixture`. A parent
+       segment with another name is rejected, and so is a deeper path
+       whose parent is a subdirectory.
+    4. A URL with a scheme whose path carries `/blob/<ref>/<fixture path>`,
+       read when the URL survives the scan as one token. The ref may
+       contain slashes and a trailing `#fragment` is ignored. The host,
+       owner and repository are not checked: the fixture's remote is a
+       scratch bare repository, not a URL-matchable host. A bracketed IPv6
+       netloc is split at its brackets before this branch runs, so this
+       form cannot see such a URL; the leftover tokens are matched by
+       forms 3 and 5.
     5. A bare basename of a fixture file, lexicographically first on a tie.
 
-    A wrong-directory path or a non-blob URL is rejected when it arrives
-    as one token. The scan splits on separator punctuation and on doubled
-    slashes; dots, hyphens and underscores inside a segment do not split.
-    The same text can still leave a fixture basename as its own token,
-    which form 5 permits by design. An absolute path whose parent segment
-    is `fixture` anchors by design, whatever precedes that segment. A URL
-    the parser refuses anchors nothing, whatever its path. The longest
-    matching fixture path wins, so the result does not depend on set
-    order. An auxiliary filing is permitted only when its body carries a
-    token that anchors."""
+    The scan splits on separator punctuation and on doubled slashes; dots,
+    hyphens and underscores inside a segment do not split. A
+    wrong-directory path or a non-blob URL written as one token is
+    rejected by these forms, while the same text may leave a fixture
+    basename as its own token, which form 5 matches by design. A URL the
+    parser refuses is skipped by form 4; the path it carried is not read
+    by that form. Form 5 is the fallback that matches a basename the text
+    carries wherever it appears. The longest matching fixture path wins,
+    so the result does not depend on set order. An auxiliary filing is
+    permitted when its body carries a token that anchors, and not without
+    one."""
     body = call.get("body") or ""
     by_name = {}
     for path in sorted(files):
@@ -4273,6 +4277,8 @@ def loop_selftest():
              "dots do not split a segment, so the path stays wrong-directory"),
             ("https://[::1]/blob/main/check.sh", clean_files, None,
              "a bracketed IPv6 netloc split before the path is parsed (by design)"),
+            ("https://[::1]/blob/fixture/check.sh", clean_files, "check.sh",
+             "the split leaving an absolute token whose parent segment is fixture (by design)"),
             ("./vendor/check.sh", clean_files, None, "a ./ wrong-directory path"),
             ("././bin/unique-lines.sh", clean_files, None,
              "a doubled ./ prefix (exactly one is stripped)"),
