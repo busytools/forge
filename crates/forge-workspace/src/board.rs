@@ -222,7 +222,12 @@ pub struct FleetRow {
 /// sorted once for the whole board rather than filtered per row: the log is
 /// read on every board read and every task write, and scanning it once per row
 /// makes each of those O(rows x history).
-fn worked_secs(mine: &[&TaskTransition], now: SystemTime) -> u64 {
+///
+/// `running` is the row's current status. An open in_progress tail counts to
+/// `now` only while the row IS in progress: a transition stamped on one clock
+/// and applied on another can leave an open tail on a row that is waiting, and
+/// counting that tail would charge the wait as worked time.
+fn worked_secs(mine: &[&TaskTransition], now: SystemTime, running: bool) -> u64 {
     let mut total = 0u64;
     let mut working_since: Option<SystemTime> = None;
     for transition in mine {
@@ -235,7 +240,7 @@ fn worked_secs(mine: &[&TaskTransition], now: SystemTime) -> u64 {
             _ => {}
         }
     }
-    if let Some(since) = working_since {
+    if let (Some(since), true) = (working_since, running) {
         total += now.duration_since(since).map_or(0, |d| d.as_secs());
     }
     total
@@ -248,7 +253,7 @@ pub(crate) fn worked_secs_of(task: &Task, history: &[TaskTransition], now: Syste
     let mut mine: Vec<&TaskTransition> =
         history.iter().filter(|step| step.task_id == task.id).collect();
     mine.sort_by_key(|step| step.at);
-    worked_secs(&mine, now)
+    worked_secs(&mine, now, task.status == TaskStatus::InProgress)
 }
 
 /// The tail of a row's transitions a board row carries: the newest
@@ -277,7 +282,7 @@ pub fn detail_row(
     let mut mine: Vec<&TaskTransition> =
         history.iter().filter(|step| step.task_id == task.id).collect();
     mine.sort_by_key(|step| step.at);
-    let worked = worked_secs(&mine, now);
+    let worked = worked_secs(&mine, now, task.status == TaskStatus::InProgress);
     let updated_secs_ago = secs_ago(task.updated_at, now);
     BoardRow {
         wait_secs: task.wait_age_secs(now),
@@ -364,7 +369,7 @@ impl Workspace {
             .iter()
             .map(|task| {
                 let mine = by_task.get(&task.id).map_or(&[][..], Vec::as_slice);
-                let worked = worked_secs(mine, now);
+                let worked = worked_secs(mine, now, task.status == TaskStatus::InProgress);
                 let updated_secs_ago = secs_ago(task.updated_at, now);
                 // A wait parked by design is the user's own deferral: its age
                 // is not a stall (#2472).
@@ -752,6 +757,67 @@ mod tests {
             10,
             "the second row is measured from its own transitions, not its neighbour's",
         );
+    }
+
+    /// **An open in_progress tail on a row that is not in progress is not
+    /// worked time.** A move and a park are stamped on different clocks, so
+    /// an in-progress transition can sort last on a row that is waiting;
+    /// counting its tail to now would charge the wait as work. The
+    /// in-progress control keeps its tail, so the guard reads the status
+    /// rather than dropping every tail.
+    #[test]
+    fn a_waiting_row_does_not_count_an_open_tail_as_worked_time() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        ws.seed_test_task(task("t-waiting", TaskStatus::Waiting));
+        ws.seed_test_task(task("t-running", TaskStatus::InProgress));
+        {
+            let db = ws.db.lock();
+            let history = db.as_ref().expect("db");
+            let moves: Vec<TaskTransition> = ["t-waiting", "t-running"]
+                .into_iter()
+                .flat_map(|id| {
+                    [
+                        transition(id, TaskStatus::Pending, TaskStatus::InProgress, 10),
+                        transition(id, TaskStatus::InProgress, TaskStatus::Waiting, 25),
+                        // Applied after the wait, stamped before it: this is
+                        // the inversion, and it sorts last.
+                        transition(id, TaskStatus::Waiting, TaskStatus::InProgress, 30),
+                    ]
+                })
+                .collect();
+            crate::store::task_history::append(history, &moves).expect("history");
+        }
+
+        let rows = ws.board_rows(PROJECT, epoch(100), WINDOW);
+        assert_eq!(
+            row(&rows, "t-waiting").worked_secs,
+            15,
+            "the waiting row counts its closed interval only",
+        );
+        assert_eq!(
+            row(&rows, "t-running").worked_secs,
+            85,
+            "the in-progress row counts the open tail too",
+        );
+    }
+
+    /// **A closed row's detail counts no open tail on a waiting row.** The
+    /// worked time is derived with the row's status on the detail path too,
+    /// not only on the board's.
+    #[test]
+    fn a_detail_row_counts_no_open_tail_on_a_waiting_row() {
+        let mut row = task("t-1", TaskStatus::Waiting);
+        let moves = [
+            transition("t-1", TaskStatus::Pending, TaskStatus::InProgress, 10),
+            transition("t-1", TaskStatus::InProgress, TaskStatus::Waiting, 25),
+            transition("t-1", TaskStatus::Waiting, TaskStatus::InProgress, 30),
+        ];
+        let detail = detail_row(row.clone(), &moves, epoch(100), true);
+        assert_eq!(detail.worked_secs, 15, "the waiting row counts its closed interval only");
+        row.status = TaskStatus::InProgress;
+        let detail = detail_row(row, &moves, epoch(100), true);
+        assert_eq!(detail.worked_secs, 85, "the in-progress control counts the tail");
     }
 
     /// A row past the cap carries its newest [`HISTORY_CAP`] transitions with

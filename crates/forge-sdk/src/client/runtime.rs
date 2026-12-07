@@ -19,10 +19,10 @@
 //!    `pending_controls` with an EOF error so blocked
 //!    [`send_control`](crate::Client::send_control) callers wake up.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex as ParkingMutex, RwLock};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -38,6 +38,42 @@ pub(crate) type ControlOutcome = Result<serde_json::Value, Error>;
 
 /// In-flight outbound `control_request`s waiting on responses.
 pub(crate) type PendingControls = Arc<Mutex<HashMap<String, oneshot::Sender<ControlOutcome>>>>;
+
+/// Request ids whose waiter was dropped before an answer arrived. A late
+/// `control_response` for one of these is expected - the caller bounded
+/// its wait on purpose - so the reader records it at debug instead of
+/// warning about an unexpected answer.
+///
+/// A parking-lot lock rather than the async mutex: the drop guard records
+/// an id from `Drop`, where no await is possible.
+pub(crate) type AbandonedControls = Arc<ParkingMutex<VecDeque<String>>>;
+
+/// How many abandoned ids are remembered. A dropped waiter is rare; a
+/// bounded ring keeps a long session's memory flat.
+pub(crate) const ABANDONED_CONTROLS_CAP: usize = 64;
+
+/// Remember a dropped waiter's request id, evicting the oldest entry at
+/// the cap.
+pub(crate) fn record_abandoned(abandoned: &AbandonedControls, request_id: &str) {
+    let mut ids = abandoned.lock();
+    while ids.len() >= ABANDONED_CONTROLS_CAP {
+        ids.pop_front();
+    }
+    ids.push_back(request_id.to_owned());
+}
+
+/// Whether the id names a request whose waiter was dropped. The id is
+/// removed, so a repeated answer still reads as unexpected.
+fn take_abandoned(abandoned: &AbandonedControls, request_id: &str) -> bool {
+    let mut ids = abandoned.lock();
+    match ids.iter().position(|id| id == request_id) {
+        Some(at) => {
+            ids.remove(at);
+            true
+        }
+        None => false,
+    }
+}
 
 /// In-flight inbound `control_request` dispatch tasks. Keyed by
 /// `request_id` so a subsequent `control_cancel_request` can abort
@@ -59,7 +95,7 @@ pub(crate) struct SkipCounters {
 /// to a session-visible error. A sparse bad frame still just skips.
 const UNPARSABLE_ESCALATE_AFTER: u64 = 50;
 
-/// What [`handle_line`] decided about one decoded line.
+/// What [`handle_line_with_abandoned`] decided about one decoded line.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LineOutcome {
     /// Handled normally; keep reading.
@@ -80,6 +116,7 @@ pub(crate) fn spawn_reader_task(
     mut subprocess: Subprocess,
     dispatch: ControlDispatchHandle,
     pending_controls: PendingControls,
+    abandoned_controls: AbandonedControls,
     events_tx: mpsc::UnboundedSender<Result<Message, Error>>,
     pre_init_messages: Vec<Message>,
     mut shutdown_rx: oneshot::Receiver<()>,
@@ -109,9 +146,10 @@ pub(crate) fn spawn_reader_task(
                         match line {
                             Ok(Some(line)) => {
                                 line_number += 1;
-                                if handle_line(
+                                if handle_line_with_abandoned(
                                     &dispatch,
                                     &pending_controls,
+                                    &abandoned_controls,
                                     &inflight,
                                     &events_tx,
                                     line_number,
@@ -159,9 +197,10 @@ pub(crate) fn spawn_reader_task(
 /// Process one decoded line. Returns [`LineOutcome::Stop`] only when
 /// the events channel has closed and the read loop should exit; a
 /// line that fails to decode is skipped and the loop continues.
-async fn handle_line(
+async fn handle_line_with_abandoned(
     dispatch: &ControlDispatchHandle,
     pending_controls: &PendingControls,
+    abandoned_controls: &AbandonedControls,
     inflight: &InflightDispatches,
     events_tx: &mpsc::UnboundedSender<Result<Message, Error>>,
     line_number: u64,
@@ -276,9 +315,20 @@ async fn handle_line(
                     );
                 Err(Error::message_parse(format!("control failed: {err}")))
             };
-            let mut pending = pending_controls.lock().await;
-            if let Some(tx) = pending.remove(&request_id) {
+            let sender = pending_controls.lock().await.remove(&request_id);
+            // Any answer clears a matching abandoned id, whether or not a
+            // live waiter was still registered, so the registry cannot
+            // outlive the answer it describes.
+            let abandoned_read = take_abandoned(abandoned_controls, &request_id);
+            if let Some(tx) = sender {
                 let _ = tx.send(outcome);
+            } else if abandoned_read {
+                tracing::debug!(
+                    target: crate::logging::targets::SDK_READER,
+                    event_name = "control_response_abandoned",
+                    %request_id,
+                    "control_response for an abandoned request - the waiter stopped waiting",
+                );
             } else {
                 tracing::warn!(
                     target: crate::logging::targets::SDK_READER,
@@ -327,9 +377,10 @@ fn control_request_id(line: &str) -> Option<String> {
 
 async fn close_subprocess(subprocess: &mut Subprocess) {
     if let Err(e) = subprocess.close().await {
-        // warn, not debug: `sdk.reader` is not raised to debug by the
-        // default directives or any diagnostics preset, so a debug event
-        // here is dropped at the filter on every shipped configuration.
+        // warn, not debug: a failed close is forge's own problem (a child
+        // that outlives its reader), which is the level's meaning; the
+        // reader target's default debug is for the cancel/abandoned
+        // bookkeeping, not this.
         tracing::warn!(
             target: crate::logging::targets::SDK_READER,
             error = %e,
@@ -366,6 +417,234 @@ pub(crate) fn new_shared_session_id() -> SharedSessionId {
 mod tests {
     use super::*;
     use crate::transport::process::SharedWriter;
+
+    /// `handle_line` for the decode/dispatch cases: each call gets a fresh
+    /// abandoned registry, because these cases exercise line handling, not
+    /// abandonment. The reader itself always passes the session's own.
+    async fn handle_line(
+        dispatch: &ControlDispatchHandle,
+        pending: &PendingControls,
+        inflight: &InflightDispatches,
+        events_tx: &mpsc::UnboundedSender<Result<Message, Error>>,
+        line_number: u64,
+        line: &str,
+        counters: &mut SkipCounters,
+    ) -> LineOutcome {
+        let abandoned: AbandonedControls = Arc::default();
+        handle_line_with_abandoned(
+            dispatch,
+            pending,
+            &abandoned,
+            inflight,
+            events_tx,
+            line_number,
+            line,
+            counters,
+        )
+        .await
+    }
+
+    /// One recorded event: its level, target and fields.
+    #[derive(Clone, Debug)]
+    struct Caught {
+        level: tracing::Level,
+        target: String,
+        fields: Vec<(String, String)>,
+    }
+
+    impl Caught {
+        fn field(&self, name: &str) -> Option<&str> {
+            self.fields.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<Caught>>>);
+
+    struct Fields(Vec<(String, String)>);
+
+    impl tracing::field::Visit for Fields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.push((field.name().to_owned(), format!("{value:?}")));
+        }
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.push((field.name().to_owned(), value.to_owned()));
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = Fields(Vec::new());
+            event.record(&mut fields);
+            self.0.lock().expect("capture").push(Caught {
+                level: *event.metadata().level(),
+                target: event.metadata().target().to_owned(),
+                fields: fields.0,
+            });
+        }
+    }
+
+    /// A late answer for a request whose waiter was dropped is consumed as
+    /// the abandoned read it is - at debug, on the reader target - instead
+    /// of lingering in the registry or warning about an unexpected answer.
+    #[tokio::test]
+    async fn a_late_answer_for_an_abandoned_request_is_consumed() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let (writer, _lines) = SharedWriter::test_stub();
+        let dispatch = ControlDispatchHandle::new(
+            Arc::new(writer),
+            None,
+            None,
+            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            HashMap::new(),
+            new_shared_session_id(),
+        );
+        let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
+        let abandoned: AbandonedControls = Arc::default();
+        record_abandoned(&abandoned, "req-late");
+        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let mut counters = SkipCounters::default();
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-late","response":{}}}"#;
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(capture.clone())
+            .with(tracing_subscriber::filter::LevelFilter::TRACE);
+        let _default = tracing::subscriber::set_default(subscriber);
+        let outcome = handle_line_with_abandoned(
+            &dispatch,
+            &pending,
+            &abandoned,
+            &inflight,
+            &events_tx,
+            1,
+            line,
+            &mut counters,
+        )
+        .await;
+        assert_eq!(outcome, LineOutcome::Continue);
+        assert!(
+            abandoned.lock().is_empty(),
+            "the late answer consumed its abandoned id instead of leaving it behind"
+        );
+        let events = capture.0.lock().expect("capture").clone();
+        let record = events
+            .iter()
+            .find(|event| {
+                event.field("message").is_some_and(|message| message.contains("abandoned request"))
+            })
+            .unwrap_or_else(|| panic!("the abandoned read is recorded: {events:?}"));
+        assert_eq!(
+            record.field("event_name"),
+            Some("control_response_abandoned"),
+            "the abandoned read names its own event: {record:?}"
+        );
+        assert_eq!(record.level, tracing::Level::DEBUG, "an abandoned read is debug: {record:?}");
+        assert_eq!(record.target, crate::logging::targets::SDK_READER);
+        assert!(
+            !events.iter().any(|event| event.level == tracing::Level::WARN),
+            "an abandoned read must not warn: {events:?}"
+        );
+    }
+
+    /// An answer clears any matching abandoned id even when a live waiter
+    /// was still registered, so the registry cannot outlive its answer.
+    #[tokio::test]
+    async fn an_abandoned_id_with_a_live_sender_is_cleared_by_its_answer() {
+        let (writer, _lines) = SharedWriter::test_stub();
+        let dispatch = ControlDispatchHandle::new(
+            Arc::new(writer),
+            None,
+            None,
+            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            HashMap::new(),
+            new_shared_session_id(),
+        );
+        let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, rx) = oneshot::channel();
+        pending.lock().await.insert("req-both".to_owned(), tx);
+        let abandoned: AbandonedControls = Arc::default();
+        record_abandoned(&abandoned, "req-both");
+        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let mut counters = SkipCounters::default();
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-both","response":{}}}"#;
+        let outcome = handle_line_with_abandoned(
+            &dispatch,
+            &pending,
+            &abandoned,
+            &inflight,
+            &events_tx,
+            1,
+            line,
+            &mut counters,
+        )
+        .await;
+        assert_eq!(outcome, LineOutcome::Continue);
+        assert!(pending.lock().await.is_empty(), "the live waiter's entry is consumed");
+        assert!(
+            abandoned.lock().is_empty(),
+            "the abandoned record is cleared by the answer it described"
+        );
+        let answered = rx.await.expect("the live waiter receives the answer");
+        assert!(answered.is_ok(), "the answer is delivered to the live waiter: {answered:?}");
+    }
+
+    /// An answer for no live waiter and no abandoned record is still the
+    /// unexpected response the WARN exists for.
+    #[tokio::test]
+    async fn an_unexplained_control_response_still_warns() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let (writer, _lines) = SharedWriter::test_stub();
+        let dispatch = ControlDispatchHandle::new(
+            Arc::new(writer),
+            None,
+            None,
+            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            HashMap::new(),
+            new_shared_session_id(),
+        );
+        let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
+        let abandoned: AbandonedControls = Arc::default();
+        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let mut counters = SkipCounters::default();
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-stray","response":{}}}"#;
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(capture.clone())
+            .with(tracing_subscriber::filter::LevelFilter::TRACE);
+        let _default = tracing::subscriber::set_default(subscriber);
+        let outcome = handle_line_with_abandoned(
+            &dispatch,
+            &pending,
+            &abandoned,
+            &inflight,
+            &events_tx,
+            1,
+            line,
+            &mut counters,
+        )
+        .await;
+        assert_eq!(outcome, LineOutcome::Continue);
+        let events = capture.0.lock().expect("capture").clone();
+        let record = events
+            .iter()
+            .find(|event| {
+                event
+                    .field("message")
+                    .is_some_and(|message| message.contains("unexpected control_response"))
+            })
+            .unwrap_or_else(|| panic!("a stray answer still warns: {events:?}"));
+        assert_eq!(record.level, tracing::Level::WARN);
+        assert_eq!(record.target, crate::logging::targets::SDK_READER);
+    }
 
     /// A heartbeat is delivered as its own frame: the read loop continues
     /// and the message reaches the events channel, so it can cross to a

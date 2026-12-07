@@ -64,6 +64,16 @@ describe('a share into a running app', () => {
     expect(get(currentRoute).name).toBe('share');
   });
 
+  /// **Words alone open the sheet too** (#3221 review): a caller that
+  /// forwards only file shares would leave a text share never opening.
+  it('opens the sheet on a words-only share the shell pushes', async () => {
+    globals['__TAURI_INTERNALS__'] = {};
+    await push({ files: [], text: 'look at this' });
+
+    expect(get(pendingShare)?.text).toBe('look at this');
+    expect(get(currentRoute).name).toBe('share');
+  });
+
   it('replaces an open sheet in place rather than pushing a second entry', async () => {
     globals['__TAURI_INTERNALS__'] = {};
     goTo({ name: 'share' });

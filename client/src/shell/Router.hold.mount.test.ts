@@ -279,6 +279,25 @@ describe('the microphone hold at the router', () => {
     expect(shell.holds, 'the home draws no mic, so there is nothing to keep warm').toEqual([]);
   });
 
+  /**
+   * **The share sheet's seat is picked inside the page**, so the router holds
+   * no device for it - but the sheet usually mounts after another app's share
+   * put forge in the background, and the page's own press must not meet a
+   * stale hide the router never cleared (#3193).
+   */
+  it('clears a stale hide on the share sheet without holding a device', () => {
+    shell.holds.length = 0;
+    shell.hidden.length = 0;
+
+    draw({ name: 'share' });
+
+    expect(shell.holds, 'the sheet picks its own seat, so no device is held here').toEqual([]);
+    expect(
+      shell.hidden,
+      'the visible reading is stated, which is what clears a stale hide',
+    ).toEqual([false]);
+  });
+
   it('draws the voice switch on [tts] alone, with dictation not offered', () => {
     // The switch is speech out only, so a dictation engine that is not ready
     // must not hide it: the mic is how the user speaks, and this control only

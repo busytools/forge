@@ -111,6 +111,29 @@ pub trait SlackHost: Send + Sync {
     /// backlog instead of a fresh seed.
     fn clear_watermark(&self, workspace: &str, conversation: &str);
 
+    /// Whether this conversation answered `channel_not_found` (or
+    /// `invalid_channel_id`) and the directory has not named it since.
+    /// **Per conversation, never the workspace's**: one left channel must
+    /// not keep every other conversation's read from being attempted, and
+    /// it must not be retried every pass forever. The subscription that
+    /// names it is the user's and is left alone.
+    fn conversation_gone(&self, workspace: &str, conversation: &str) -> bool;
+
+    /// Record or clear a conversation's `channel_not_found` verdict. **Two
+    /// things clear it**: a fresh directory walk naming the conversation,
+    /// whichever caller asked for the walk, and a new watch created for it
+    /// (both watch paths clear, so a re-subscribe retries rather than
+    /// staying skipped for a conversation the directory never names).
+    fn set_conversation_gone(&self, workspace: &str, conversation: &str, gone: bool);
+
+    /// Keep gone verdicts only for the conversations `watched` names, and
+    /// drop the rest. Called once per pass with the conversations the pass
+    /// would watch: a conversation whose last watcher left (an unsubscribe,
+    /// or a followed thread pruned) is never named by the listing again, so
+    /// its verdict could never clear there, and the set would otherwise grow
+    /// with every subscribe/unsubscribe cycle.
+    fn retain_conversation_gone(&self, workspace: &str, watched: &HashSet<String>);
+
     /// The threads tracked for a conversation, each with the owners still
     /// subscribed to it and the participants that joined by posting. The
     /// host prunes while listing: an owner whose subscription is gone is
@@ -527,6 +550,34 @@ pub trait SlackApi: Send + Sync {
     /// The token's user's conversations, paged to the end, with the pages
     /// the walk spent - so the sweep's meter counts calls, not reads.
     async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError>;
+    /// `conversations.history`: one page of a conversation's messages,
+    /// newest first, with `oldest`/`newest` compared against each message's
+    /// own `ts`, never its edit stamp.
+    ///
+    /// **Two things this read path does not deliver today, and the bound
+    /// behind each:**
+    ///
+    /// - **A top-level edit below the conversation cursor.** The pass reads
+    ///   the newest page plus, when that page does not reach the cursor, a
+    ///   backlog walk from the cursor. Both are keyed on each message's own
+    ///   `ts`, never its edit stamp, so an edit to a message the cursor has
+    ///   passed is offered only while that message is still inside the
+    ///   newest page; an edit above the cursor is read wherever it lands,
+    ///   window or backlog. Slack does not hide it (a read walking back to
+    ///   the message's ts range would return it): the cursor is the pass's
+    ///   read position and the newest page its only reach below it. A
+    ///   thread reply's correction is reached by the thread's periodic whole
+    ///   read, which judges it against the edit watermark instead.
+    /// - **A deletion.** A deleted message is absent from history, so there
+    ///   is no frame to decide on at any read position. `message_changed`
+    ///   and `message_deleted` are Events API shapes; the push route is a
+    ///   separate decision.
+    ///
+    /// **An unreadable DM is skipped by its error, not by its identity.**
+    /// A listed IM/MPIM whose history answers `channel_not_found` or
+    /// `invalid_channel_id` is skipped with an info line on every pass: a
+    /// user token cannot read it, and the code has no evidence beyond the
+    /// error that it is any particular conversation.
     async fn history(
         &self,
         channel: &str,
@@ -1030,10 +1081,22 @@ fn followed_parent_of(message: &SlackHistoryMessage) -> Option<String> {
     message.thread_ts.clone().or_else(|| is_thread_parent(message).then(|| message.ts.clone()))
 }
 
+/// The edits one conversation block handed over, per parent and per
+/// destination: a correction's stamp is shared, but who has it is not. The
+/// batch reaches subscriptions only, while the thread walk also delivers to
+/// a row's participants and to a DM class's subscribers, so the advance is
+/// the OLDEST of each in-scope destination's NEWEST correction, and only
+/// when every destination has one at all. **That is not a proof every
+/// destination holds every correction**: a destination handed a newer
+/// correction but not an older one still has the older one cleared below its
+/// newest stamp (#3230), which is a filed residual of this gate rather than
+/// something the shared mark can express.
+type HandedEdits = HashMap<String, Vec<(SlackThreadOwner, String)>>;
+
 /// Record one message a conversation block handed to a subscription: the
-/// per-pass dedupe set, the thread's edit stamp, and the thread row the
-/// delivery anchors. Kept out of the delivery loop so the per-thread
-/// delivery high-water bookkeeping beside it stays readable.
+/// per-pass dedupe set, the thread's edit stamp per destination, and the
+/// thread row the delivery anchors. Kept out of the delivery loop so the
+/// per-thread delivery high-water bookkeeping beside it stays readable.
 fn hand_over_message(
     host: &dyn SlackHost,
     workspace: &str,
@@ -1041,33 +1104,35 @@ fn hand_over_message(
     subscription: &SlackSubscription,
     message: &SlackHistoryMessage,
     handed: &mut HashSet<(String, String, Option<String>, String)>,
-    handed_edits: &mut HashMap<String, String>,
+    handed_edits: &mut HandedEdits,
 ) {
+    let owner = SlackThreadOwner {
+        project: subscription.project.clone(),
+        team_role: subscription.team_role.clone(),
+    };
     handed.insert((
         conversation.to_owned(),
-        subscription.project.clone(),
-        subscription.team_role.clone(),
+        owner.project.clone(),
+        owner.team_role.clone(),
         message.ts.clone(),
     ));
     let Some(parent_ts) = followed_parent_of(message) else { return };
     if message.ts != parent_ts
         && let Some(edited) = message.edited.as_deref()
     {
-        let stamp = handed_edits.entry(parent_ts.clone()).or_default();
-        if edited > stamp.as_str() {
-            edited.clone_into(stamp);
+        // **The stamp is per destination.** One shared max would say every
+        // destination had the newest correction whenever any one did.
+        let handed_to = handed_edits.entry(parent_ts.clone()).or_default();
+        match handed_to.iter_mut().find(|(seen, _)| seen == &owner) {
+            Some((_, stamp)) => {
+                if edited > stamp.as_str() {
+                    edited.clone_into(stamp);
+                }
+            }
+            None => handed_to.push((owner.clone(), edited.to_owned())),
         }
     }
-    host.follow_thread(
-        workspace,
-        conversation,
-        &parent_ts,
-        SlackThreadOwner {
-            project: subscription.project.clone(),
-            team_role: subscription.team_role.clone(),
-        },
-        &message.ts,
-    );
+    host.follow_thread(workspace, conversation, &parent_ts, owner, &message.ts);
 }
 
 /// Whether a message is a thread's parent, which is what decides whose
@@ -1726,10 +1791,6 @@ pub(crate) struct SweepOutcome {
     /// Set when a call was throttled, so the caller backs off rather than
     /// hammering. A 429 is a report, not an error.
     pub rate_limited: Option<Duration>,
-    /// A conversation is gone from Slack's side: the pump folds this into
-    /// the glyph write, because the sweep returning `Ok` must not read as
-    /// a connected row over a conversation that can never deliver again.
-    pub conversation_gone: bool,
 }
 
 /// The exclusive read position just below `ts`.
@@ -1911,6 +1972,13 @@ async fn fetch_history(
 /// A thread's parent stays inside it, which is the only way the sweep can see
 /// that a thread has moved - `conversations.history` never returns a reply,
 /// and a parent the cursor has moved past is otherwise invisible for good.
+///
+/// **An edit to a message this page still holds is found here**, and the
+/// conversation cursor is the bound on what this route delivers: a message
+/// above the cursor is read (here or on the backlog walk), while an edit to
+/// a message the cursor has passed is offered only if the message is inside
+/// this newest page. That bound, and the delete gap (absent from history at
+/// any read position), are documented on [`SlackApi::history`].
 async fn fetch_recent(
     api: &dyn SlackApi,
     channel: &str,
@@ -2149,7 +2217,6 @@ pub(crate) async fn sweep(
     Ok(SweepOutcome {
         delivered: conversations.delivered + dms.delivered,
         rate_limited: conversations.rate_limited.or(dms.rate_limited),
-        conversation_gone: conversations.conversation_gone || dms.conversation_gone,
     })
 }
 
@@ -2251,18 +2318,18 @@ async fn sweep_pass(
             walk.conversations
         }
         Err(SlackError::RateLimited { retry_after, .. }) => {
-            return Ok(SweepOutcome {
-                delivered: 0,
-                rate_limited: Some(retry_after),
-                ..Default::default()
-            });
+            return Ok(SweepOutcome { delivered: 0, rate_limited: Some(retry_after) });
         }
         Err(error) => return Err(error),
     };
     // **The listing's own answers, before any synthetic entry joins them.**
     // A conversation appended below was not named by the directory, so its
     // class is unknown rather than "channel": the walk leaves a thread in an
-    // unnamed conversation untouched until a listing names its class.
+    // unnamed conversation untouched until a listing names its class. A
+    // fresh walk has already cleared the gone verdicts for the conversations
+    // it names, whichever caller asked for the walk, so a verdict still
+    // standing here means the last fresh walk did not name the conversation
+    // - or this call was served from the cache.
     let listed: HashSet<String> = conversations.iter().map(|held| held.id.clone()).collect();
     // A subscription can name a conversation the token's user never joined:
     // a mention pulled us into a public channel, and users.conversations is
@@ -2330,6 +2397,24 @@ async fn sweep_pass(
     // synthetic low-id conversation can be skipped for a whole cycle.
     conversations.sort_by(|left, right| left.id.cmp(&right.id));
 
+    // **A gone verdict outlives the reason it existed unless it is
+    // reconciled.** A conversation whose last watcher left (an unsubscribe,
+    // or a followed thread pruned) is never named by the listing again, so
+    // the verdict could never clear there and the set would grow with every
+    // subscribe/unsubscribe cycle. The set is in memory, so one pass is
+    // enough; no store write rides this.
+    if matches!(scope, SweepScope::Conversations) {
+        let watched: HashSet<String> = conversations
+            .iter()
+            .filter(|conversation| {
+                targets(&subscriptions, conversation)
+                    || followed.iter().any(|id| id == &conversation.id)
+            })
+            .map(|conversation| conversation.id.clone())
+            .collect();
+        host.retain_conversation_gone(workspace, &watched);
+    }
+
     let mut delivered = 0;
     // A throttled thread arms the pump's backoff without ending the sweep;
     // every other step's early return carries its own.
@@ -2338,7 +2423,6 @@ async fn sweep_pass(
     // a throttle or the history slice. The mark is written from this one
     // place, so an arm cannot return without leaving the place it stopped.
     let mut stopped_at: Option<String> = None;
-    let mut conversation_gone = false;
     let mut own = OwnIdentity { id: &user_id, name: None, asked: false };
 
     // **A throttled pass resumes where it stopped, never at the head of the
@@ -2508,6 +2592,20 @@ async fn sweep_pass(
         // already here, so both the batch's replies and the thread walk
         // below bypass the participation gate on it.
         let dm_class = conversation.is_im || conversation.is_mpim;
+        // **A conversation the directory has stopped naming is not retried
+        // forever.** A subscribed id stays (the subscription is the user's),
+        // but once Slack answers `channel_not_found` for it the read is
+        // skipped until a fresh directory walk names it or a new watch is
+        // created for it (the two releases; the host clears on a fresh walk
+        // and both watch paths clear). The workspace glyph is the pass's own
+        // outcome, never one conversation's: a left channel must not mark
+        // every other conversation's delivery down.
+        if host.conversation_gone(workspace, &conversation.id) {
+            // The idle prune still runs: a followed thread in a conversation
+            // that can never be read must expire with the rest.
+            let _ = host.followed_threads(workspace, &conversation.id);
+            continue;
+        }
         // A message can reach history before the post call returns and its
         // ts is ledgered. Skipping the conversation for this tick, and not
         // moving its cursor, is what keeps that window from delivering a
@@ -2573,6 +2671,12 @@ async fn sweep_pass(
                 window
             }
             Err(SlackError::RateLimited { retry_after, .. }) => {
+                // **A throttled window read is still a spent call** (see
+                // FetchFailure): Slack counted the attempt, so the budget
+                // record carries it like the cursor walk's and the replies
+                // arms' failures do. The slice needs no charge here because
+                // the pass stops: nothing later consults it.
+                calls.history += 1;
                 // The pass stops here; the conversations behind this one were
                 // not read, so the next pass resumes at this conversation
                 // rather than at the head of the listing.
@@ -2592,9 +2696,15 @@ async fn sweep_pass(
                 calls.history += 1;
                 let gone = matches!(&error, SlackError::Api { error: api_error, .. }
                     if api_error == "channel_not_found" || api_error == "invalid_channel_id");
-                // A DM id a user token can never read - Slackbot's
-                // conversation answers channel_not_found forever - is a
-                // Slack quirk, not a dead channel, so it earns no glyph.
+                // **A listed DM whose history answers channel_not_found (or
+                // invalid_channel_id) is skipped, and the rule is the
+                // ERROR, not the identity.** The code cannot tell which
+                // conversation this is - the retained log shows a listed DM
+                // answering it on every pass, but nothing establishes which
+                // one - and a user token cannot read such a conversation
+                // either way. It earns no glyph and no per-conversation
+                // verdict: Slack lists that DM, so a verdict keyed on the
+                // listing would be cleared and retried every pass.
                 if gone && (conversation.is_im || conversation.is_mpim) {
                     tracing::info!(
                         target: "forge_tools::slack",
@@ -2609,11 +2719,26 @@ async fn sweep_pass(
                     let _ = host.followed_threads(workspace, &conversation.id);
                     continue;
                 }
-                // A conversation deleted on Slack's side is permanent. The
-                // flag rides the outcome: the pump owns the glyph, and a
-                // write here would be clobbered by its Ok arm.
+                // **A gone channel is recorded per conversation.** The
+                // subscription stays, but every later pass skips the read
+                // until a fresh directory walk names the conversation or a
+                // new watch is created for it; the glyph is the pass's
+                // outcome and must not follow this one conversation.
                 if gone {
-                    conversation_gone = true;
+                    if !host.conversation_gone(workspace, &conversation.id) {
+                        tracing::info!(
+                            target: "forge_tools::slack",
+                            event_name = "slack_conversation_gone",
+                            workspace,
+                            conversation = %conversation.id,
+                            %error,
+                            "a watched conversation is gone from Slack; its read is skipped until \
+                             a fresh directory walk names it or a new watch is created for it",
+                        );
+                    }
+                    host.set_conversation_gone(workspace, &conversation.id, true);
+                    let _ = host.followed_threads(workspace, &conversation.id);
+                    continue;
                 }
                 // Once per process, then at debug: an error episode would
                 // otherwise re-warn per conversation per pass. The kind is
@@ -3129,7 +3254,7 @@ async fn sweep_pass(
         let mut all_handed = true;
         // The thread watermark has to clear edits this batch hands over, or
         // the thread walk's next whole read offers the same correction again.
-        let mut handed_edits: HashMap<String, String> = HashMap::new();
+        let mut handed_edits: HandedEdits = HashMap::new();
         // The global `handed` set (declared before the pass) records which
         // (conversation, project, team_role, ts) pairs a block already
         // carried to a seat, so the thread walk does not hand the same
@@ -3361,7 +3486,78 @@ async fn sweep_pass(
         // wire's newest-first pages mean any advance jumps over everything
         // at and below the failure. Dedupe absorbs the re-delivery.
         if all_handed {
-            for (parent_ts, edited) in handed_edits {
+            // **One listing for the block, not one per corrected parent.**
+            // The rows are the same set for every parent, and the list is
+            // already the pruning read; a corrected parent is looked up in
+            // this snapshot.
+            let thread_rows = host.followed_threads(workspace, &conversation.id);
+            for (parent_ts, handed_to) in handed_edits {
+                // **The shared mark moves only as far as the oldest of each
+                // in-scope destination's newest correction, and only when
+                // every destination has one at all.** The batch reaches
+                // subscriptions; the thread walk also delivers to a row's
+                // participants and to a DM class's subscribers, and its
+                // per-destination filter reads this shared mark. Advancing
+                // on the batch's own destinations alone hid the correction
+                // from the rest until the delivery memory lapsed, and for a
+                // destination whose high-water already covered the reply,
+                // forever. **This still does not prove every destination
+                // holds every correction**: the `HandedEdits` doc above and
+                // #3230 say why.
+                let Some(thread) = thread_rows.iter().find(|thread| thread.parent_ts == parent_ts)
+                else {
+                    // The row the hand-off anchored is not readable: the
+                    // in-scope set cannot be proved covered, so the mark
+                    // holds and the walk re-offers the correction.
+                    continue;
+                };
+                let mut in_scope: Vec<SlackThreadOwner> = thread.owners.clone();
+                for participant in &thread.participants {
+                    if !in_scope.contains(participant) {
+                        in_scope.push(participant.clone());
+                    }
+                }
+                // **The class the WALK will use, not the listing's alone.**
+                // The walk reads `listed_dm_class.or(stored)`, so a
+                // conversation the directory does not name but whose row
+                // stored `dm_class = true` is walked as a DM, and the
+                // DirectMessages subscribers are destinations of its
+                // threads. Deriving the class from the listing entry alone
+                // left them out of the covered set, so the shared mark could
+                // advance past a correction they never received.
+                let walk_dm_class = listed
+                    .contains(&conversation.id)
+                    .then_some(conversation.is_im || conversation.is_mpim)
+                    .or(thread.dm_class);
+                if walk_dm_class == Some(true) {
+                    for subscription in subscriptions.iter().filter(|subscription| {
+                        matches!(subscription.target, SlackSubscriptionTarget::DirectMessages)
+                    }) {
+                        let owner = SlackThreadOwner {
+                            project: subscription.project.clone(),
+                            team_role: subscription.team_role.clone(),
+                        };
+                        if !in_scope.contains(&owner) {
+                            in_scope.push(owner);
+                        }
+                    }
+                }
+                // The advance is the OLDEST of the destinations' newest
+                // corrections, never the batch's max: one destination's
+                // newer stamp says nothing about another's older one. A
+                // destination handed a newer correction but not an older
+                // one still has the older one cleared, which is #3230.
+                let mut oldest: Option<&str> = None;
+                let mut covered = true;
+                for destination in &in_scope {
+                    let Some((_, stamp)) = handed_to.iter().find(|(owner, _)| owner == destination)
+                    else {
+                        covered = false;
+                        break;
+                    };
+                    oldest = Some(oldest.map_or(stamp.as_str(), |held| held.min(stamp.as_str())));
+                }
+                let Some(edited) = oldest.filter(|_| covered) else { continue };
                 let generation = match host.thread_generation(
                     workspace,
                     &conversation.id,
@@ -3397,12 +3593,12 @@ async fn sweep_pass(
                     }
                 };
                 let current = host.thread_edit_watermark(workspace, &conversation.id, &parent_ts);
-                if current.as_deref().is_none_or(|mark| is_newer(&edited, Some(mark))) {
+                if current.as_deref().is_none_or(|mark| is_newer(edited, Some(mark))) {
                     host.set_thread_edit_watermark(
                         workspace,
                         &conversation.id,
                         &parent_ts,
-                        &edited,
+                        edited,
                         generation,
                     );
                 }
@@ -3487,6 +3683,17 @@ async fn sweep_pass(
         if !(targets(&subscriptions, conversation) || holds_thread)
             || !in_scope(&subscriptions, conversation, scope, holds_thread)
         {
+            continue;
+        }
+        // **A gone conversation's threads are not walked either.** Slack
+        // answers `channel_not_found` for the conversation, so every
+        // `conversations.replies` call here would spend its slice on the
+        // same failure; the verdict is per conversation and covers both read
+        // paths, and it is released by a fresh directory walk naming the
+        // conversation or by a new watch for it. The list still runs so a
+        // row idle past the window expires.
+        if host.conversation_gone(workspace, &conversation.id) {
+            let _ = host.followed_threads(workspace, &conversation.id);
             continue;
         }
         for thread in host.followed_threads(workspace, &conversation.id) {
@@ -4374,7 +4581,7 @@ async fn sweep_pass(
         );
     }
 
-    Ok(SweepOutcome { delivered, rate_limited, conversation_gone })
+    Ok(SweepOutcome { delivered, rate_limited })
 }
 
 /// The watermark key for a workspace's whole mention stream. One cursor,
@@ -4545,11 +4752,7 @@ async fn sweep_mentions_pass(
                 // drop the older undelivered pages behind it. Re-delivery
                 // is the cheap failure.
                 flush_mention_deliveries(host, workspace, &mut delivered_hits);
-                return Ok(SweepOutcome {
-                    delivered,
-                    rate_limited: Some(retry_after),
-                    ..Default::default()
-                });
+                return Ok(SweepOutcome { delivered, rate_limited: Some(retry_after) });
             }
             Err(error) => {
                 flush_mention_deliveries(host, workspace, &mut delivered_hits);
@@ -4619,11 +4822,7 @@ async fn sweep_mentions_pass(
                     }
                     Err(SlackError::RateLimited { retry_after, .. }) => {
                         flush_mention_deliveries(host, workspace, &mut delivered_hits);
-                        return Ok(SweepOutcome {
-                            delivered,
-                            rate_limited: Some(retry_after),
-                            ..Default::default()
-                        });
+                        return Ok(SweepOutcome { delivered, rate_limited: Some(retry_after) });
                     }
                     Err(error) => {
                         flush_mention_deliveries(host, workspace, &mut delivered_hits);
@@ -4823,11 +5022,7 @@ async fn probe_threads_pass(
     let handle = match api.auth_test().await {
         Ok(auth) => auth.user,
         Err(SlackError::RateLimited { retry_after, .. }) => {
-            return Ok(SweepOutcome {
-                delivered: 0,
-                rate_limited: Some(retry_after),
-                ..Default::default()
-            });
+            return Ok(SweepOutcome { delivered: 0, rate_limited: Some(retry_after) });
         }
         Err(error) => return Err(error),
     };
@@ -4837,11 +5032,7 @@ async fn probe_threads_pass(
     let page = match api.search_messages(&query, MENTION_SEARCH_COUNT, None).await {
         Ok(page) => page,
         Err(SlackError::RateLimited { retry_after, .. }) => {
-            return Ok(SweepOutcome {
-                delivered: 0,
-                rate_limited: Some(retry_after),
-                ..Default::default()
-            });
+            return Ok(SweepOutcome { delivered: 0, rate_limited: Some(retry_after) });
         }
         Err(error) => return Err(error),
     };
@@ -5067,10 +5258,11 @@ pub async fn run_workspace_pump(
         .await
         {
             Ok(outcome) => {
-                // A dead conversation rides the outcome so the Ok arm
-                // writes the glyph down; an unconditional write here
-                // would flip it back up in the same tick.
-                host.set_connected(&workspace, !outcome.conversation_gone);
+                // **The glyph is the pass's own outcome.** One gone
+                // conversation is recorded per conversation and skipped on
+                // later passes; it must not hold every other conversation's
+                // delivery down.
+                host.set_connected(&workspace, true);
                 tracing::debug!(
                     target: "forge_tools::slack",
                     workspace = %workspace,
@@ -5355,9 +5547,12 @@ pub struct SlackHistoryMessage {
     /// new text and this object. `message_changed` and `message_deleted`
     /// are Events API shapes the sweep never sees, and a deleted message
     /// is simply absent from history - so deletion has no frame here to
-    /// decide on. An edit to a message the cursor has passed is reached by
-    /// the thread's periodic whole read, which judges it against the edit
-    /// watermark rather than the cursor.
+    /// decide on. A thread reply's correction below the cursor is reached
+    /// by the thread's periodic whole read, which judges it against the
+    /// edit watermark rather than the cursor; a top-level edit behind the
+    /// newest page is outside the one-page window the sweep reads, and
+    /// reaching it would take a read that walks back to its `ts` range (see
+    /// [`SlackApi::history`]).
     pub edited: Option<String>,
     /// Files shared on the message, ids and all.
     pub files: Vec<SlackFile>,
@@ -6874,8 +7069,16 @@ mod tests {
         reported_failures: std::sync::Mutex<HashSet<String>>,
         replies: std::sync::Mutex<HashMap<String, Vec<Vec<SlackHistoryMessage>>>>,
         watermarks: std::sync::Mutex<HashMap<String, String>>,
+        /// Conversations recorded gone (a `channel_not_found` the directory
+        /// has not cleared), keyed `workspace/conversation`.
+        gone_conversations: std::sync::Mutex<HashSet<String>>,
         connected: std::sync::Mutex<Option<bool>>,
         delivered: std::sync::Mutex<Vec<SlackMessage>>,
+        /// The in-memory delivery memory production keeps destination-side,
+        /// keyed `(project, role, conversation, ts, edited)`. A restart
+        /// clears it while the durable records survive, so a test can prove
+        /// a re-run is absorbed by the durable set rather than this cache.
+        delivered_memory: std::sync::Mutex<HashSet<subsystem::SlackDeliveryKey>>,
         /// The owner of each successful delivery, index-aligned with
         /// `delivered`.
         delivered_owners: std::sync::Mutex<Vec<SlackThreadOwner>>,
@@ -7323,6 +7526,22 @@ mod tests {
             self.thread_full_reads.lock().expect("lock").clear();
             self.thread_first_walks.lock().expect("lock").clear();
             self.thread_edit_watermarks.lock().expect("lock").clear();
+            // A gone conversation's verdict is in-memory in production, so a
+            // restart retries each such conversation once before the sweep
+            // marks it again.
+            self.gone_conversations.lock().expect("lock").clear();
+            // The delivery memory is process state too; the durable
+            // per-destination and seen sets are what a restart reads back.
+            self.delivered_memory.lock().expect("lock").clear();
+            // The directory cache is process state: a real restart starts
+            // empty and its first listing walk is fresh.
+            *self.conversations_cache.lock().expect("lock") = None;
+        }
+
+        /// Forget the in-memory delivery memory, the shape of its two-hour
+        /// span lapsing: a later run reads the durable records, not this.
+        fn forget_deliveries(&self) {
+            self.delivered_memory.lock().expect("lock").clear();
         }
 
         /// Make every sweep-mark read and write answer an error, the shape a
@@ -7471,6 +7690,33 @@ mod tests {
             self.watermarks.lock().expect("lock").remove(&format!("{workspace}/{conversation}"));
         }
 
+        fn conversation_gone(&self, workspace: &str, conversation: &str) -> bool {
+            self.gone_conversations
+                .lock()
+                .expect("lock")
+                .contains(&format!("{workspace}/{conversation}"))
+        }
+
+        fn set_conversation_gone(&self, workspace: &str, conversation: &str, gone: bool) {
+            let key = format!("{workspace}/{conversation}");
+            let mut gone_set = self.gone_conversations.lock().expect("lock");
+            if gone {
+                gone_set.insert(key);
+            } else {
+                gone_set.remove(&key);
+            }
+        }
+
+        fn retain_conversation_gone(&self, workspace: &str, watched: &HashSet<String>) {
+            let prefix = format!("{workspace}/");
+            self.gone_conversations.lock().expect("lock").retain(|key| {
+                match key.strip_prefix(&prefix) {
+                    Some(conversation) => watched.contains(conversation),
+                    None => true,
+                }
+            });
+        }
+
         fn set_connected(&self, _workspace: &str, connected: bool) {
             *self.connected.lock().expect("lock") = Some(connected);
         }
@@ -7541,6 +7787,25 @@ mod tests {
                 } else {
                     (messages.to_vec(), Vec::new())
                 };
+            // **The in-memory delivery memory, as production keeps it.** The
+            // same message to the same destination is a repeat, not a new
+            // hand-off; only what this call actually hands over is recorded,
+            // and a restart clears the memory while the durable records
+            // survive.
+            let send: Vec<SlackMessage> = {
+                let mut memory = self.delivered_memory.lock().expect("lock");
+                send.into_iter()
+                    .filter(|message| {
+                        memory.insert((
+                            project.to_owned(),
+                            team_role.map(str::to_owned),
+                            message.conversation.clone(),
+                            message.ts.clone(),
+                            message.edited.clone(),
+                        ))
+                    })
+                    .collect()
+            };
             self.batches.lock().expect("lock").push(send.clone());
             for message in &send {
                 self.delivered.lock().expect("lock").push(message.clone());
@@ -7867,7 +8132,7 @@ mod tests {
         async fn list_conversations_cached(
             &self,
             api: &dyn SlackApi,
-            _workspace: &str,
+            workspace: &str,
         ) -> Result<ConversationWalk, SlackError> {
             if let Some((at, conversations)) =
                 self.conversations_cache.lock().expect("lock").as_ref()
@@ -7878,6 +8143,16 @@ mod tests {
             let (conversations, pages) = api.list_conversations().await?;
             *self.conversations_cache.lock().expect("lock") =
                 Some((std::time::Instant::now(), conversations.clone()));
+            // A fresh walk clears the gone verdicts for the conversations it
+            // names, whichever caller asked for the walk.
+            let prefix = format!("{workspace}/");
+            let listed: HashSet<&str> = conversations.iter().map(|held| held.id.as_str()).collect();
+            self.gone_conversations.lock().expect("lock").retain(|key| {
+                match key.strip_prefix(&prefix) {
+                    Some(conversation) => !listed.contains(conversation),
+                    None => true,
+                }
+            });
             Ok(ConversationWalk { conversations, pages })
         }
 
@@ -8940,6 +9215,39 @@ mod tests {
         );
     }
 
+    /// **A first sight with no stored pass instant falls back to the poll
+    /// interval.** The seed is the previous pass derived from the clock, so
+    /// everything older than the interval is backlog and is not replayed;
+    /// baselining at the newest message instead would mark it read.
+    #[tokio::test]
+    async fn a_first_sight_without_an_instant_bounds_at_the_poll_interval() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        let old = slack_ts_ago(forge_primitives::slack::DEFAULT_POLL_SECONDS + 700);
+        let older = slack_ts_ago(forge_primitives::slack::DEFAULT_POLL_SECONDS + 800);
+        host.seed_history(
+            "D1",
+            vec![
+                history_message(&old, "U9", "long ago"),
+                history_message(&older, "U9", "longer ago"),
+            ],
+        );
+
+        sweep(&host, &host, "acme").await.expect("the sweep");
+
+        assert_eq!(host.delivered().len(), 0, "both predate the poll interval");
+        let mark = host.watermark("acme", "D1").expect("watermark").expect("a seed");
+        // The seed is now minus the DM scope's own clock, tightly: "now"
+        // would sit above the upper bound and the newest message below the
+        // lower one.
+        let poll = forge_primitives::slack::DEFAULT_DM_POLL_SECONDS;
+        let lower = slack_ts_ago(poll + 2);
+        let upper = slack_ts_ago(poll.saturating_sub(1));
+        assert!(
+            mark > lower && mark < upper,
+            "the seed is the interval's start, not the newest message or now: {mark}",
+        );
+    }
+
     /// **A DM created while forge was down keeps its opening.** The durable
     /// instant is before the conversation's creation, so the seed is
     /// `created_at` and everything the DM opened with is news - the case
@@ -9460,6 +9768,29 @@ mod tests {
         assert_eq!(
             host.watermark("acme", MENTION_CURSOR).expect("watermark"),
             Some("300.2".to_owned())
+        );
+    }
+
+    /// **The overlap's edge is strict.** A hit exactly at the floor (the
+    /// cursor minus 300 s) is outside it, and one microsecond newer is
+    /// inside: the floor is the oldest instant the overlap offers.
+    #[tokio::test]
+    async fn the_mention_overlap_floor_is_strict() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.set_watermark("acme", MENTION_CURSOR, "1700001000.000000");
+        host.seed_search(vec![
+            search_match("1700000700.000000", "C1", "at the floor <@U1>"),
+            search_match("1700000700.000001", "C1", "one microsecond inside <@U1>"),
+        ]);
+
+        sweep_mentions(&host, &host, "acme").await.expect("the sweep");
+
+        let delivered: Vec<String> =
+            host.delivered().into_iter().map(|message| message.ts).collect();
+        assert_eq!(
+            delivered,
+            vec!["1700000700.000001".to_owned()],
+            "the floor itself is outside the overlap",
         );
     }
 
@@ -10319,6 +10650,131 @@ mod tests {
             1,
             "the correction arrives once, not once per path: {:?}",
             host.delivered()
+        );
+    }
+
+    /// **A correction the batch handed to one subscription still reaches a
+    /// participant no subscription covers.** The batch delivers to
+    /// subscriptions only; the thread walk is the path to a participant.
+    /// Advancing the shared edit watermark on the batch's delivery moved it
+    /// past the correction for the walk's per-destination filter, and the
+    /// participant never saw it. The advance now requires every in-scope
+    /// destination to have a correction and takes the oldest of their newest
+    /// stamps; it is not a proof every destination holds every correction (a
+    /// destination handed a newer one but not an older one is #3230).
+    #[tokio::test]
+    async fn a_correction_the_batch_reached_one_subscription_for_still_reaches_a_participant() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        let seat = thread_owner("forge", Some("tester"));
+        let participant = thread_owner("worker", None);
+        host.set_watermark("acme", "C1", "050.0");
+        let parent = parent_with_latest_reply("100.0", 3, "250.0");
+        host.seed_history("C1", vec![parent.clone()]);
+        let mut corrected = reply("250.0", "100.0", "U8", "the answer, corrected");
+        corrected.edited = Some("990.0".to_owned());
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![parent, history_message("105.0", "U1", "the user's own reply"), corrected],
+        );
+        // The participant already holds a delivery high-water above the
+        // corrected reply, so only the edit stamp can re-offer it - and only
+        // if the batch did not move the shared mark past it.
+        host.seed_thread(
+            "acme",
+            "C1",
+            "100.0",
+            "250.0",
+            vec![seat.clone()],
+            vec![participant.clone()],
+        );
+        host.set_thread_delivery("acme", "C1", "100.0", &participant, "300.0", 0);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the conversation pass");
+
+        let delivered: Vec<(SlackMessage, SlackThreadOwner)> = host
+            .delivered()
+            .into_iter()
+            .zip(host.delivered_owners())
+            .filter(|(message, _)| message.ts == "250.0")
+            .collect();
+        assert!(
+            delivered.iter().any(|(message, owner)| {
+                message.edited.as_deref() == Some("990.0") && owner == &participant
+            }),
+            "the participant no batch block reached still receives the correction: {delivered:?}",
+        );
+        assert_eq!(
+            delivered
+                .iter()
+                .filter(|(message, owner)| {
+                    message.edited.as_deref() == Some("990.0") && owner == &seat
+                })
+                .count(),
+            1,
+            "the batch and the walk do not both hand it to the subscription: {delivered:?}",
+        );
+    }
+
+    /// **The advance's in-scope set matches the walk's destination set.**
+    /// A conversation the directory does not name, whose row stored
+    /// `dm_class = Some(true)`, is walked as a DM: the DirectMessages
+    /// subscribers are destinations of its threads. Deriving the class from
+    /// the listing entry alone left them out of the advance's covered set,
+    /// so the batch moved the shared edit mark past a correction the DM
+    /// subscriber never received.
+    #[tokio::test]
+    async fn a_stored_dm_class_keeps_the_advance_behind_the_dm_subscriber() {
+        let named = sub_conversation_owned_by("acme", "forge", Some("chan"), "C1");
+        let dm = sub_dm("acme");
+        let dm_owner = thread_owner("forge", None);
+        let host = FakeHost::with_subscriptions(vec![named, dm]);
+        host.set_watermark("acme", "C1", "050.0");
+        let parent = parent_with_latest_reply("100.0", 3, "250.0");
+        // Not in the directory: the entry the sweep appends carries no
+        // class, and the row's stored class is the only DM verdict.
+        host.seed_history_unlisted("C1", vec![parent.clone()]);
+        let mut corrected = reply("250.0", "100.0", "U8", "the answer, corrected");
+        corrected.edited = Some("990.0".to_owned());
+        host.seed_replies(
+            "C1",
+            "100.0",
+            vec![parent, history_message("105.0", "U1", "the user's own reply"), corrected],
+        );
+        host.seed_thread(
+            "acme",
+            "C1",
+            "100.0",
+            "250.0",
+            vec![thread_owner("forge", Some("chan"))],
+            Vec::new(),
+        );
+        host.threads.lock().expect("lock").get_mut("acme/C1/100.0").expect("the row").dm_class =
+            Some(true);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the conversation pass");
+
+        let delivered: Vec<(SlackMessage, SlackThreadOwner)> = host
+            .delivered()
+            .into_iter()
+            .zip(host.delivered_owners())
+            .filter(|(message, _)| message.ts == "250.0")
+            .collect();
+        assert!(
+            delivered.iter().any(|(message, owner)| {
+                message.edited.as_deref() == Some("990.0") && owner == &dm_owner
+            }),
+            "the DM subscriber the walk treats as a destination receives the correction: \
+             {delivered:?}",
         );
     }
 
@@ -11950,6 +12406,60 @@ mod tests {
         );
     }
 
+    /// **The window read's own 429 is a charged call.** The pass stops at
+    /// the conversation - a 429 is a report, not an error - but the attempt
+    /// is a call Slack counted, so the slice and the budget record carry it
+    /// as the cursor walk's and the replies arms' failures already do.
+    /// Without the charge a throttled pass under-reports its history calls
+    /// and the record reads as a pass that spent nothing.
+    #[tokio::test]
+    async fn a_window_read_429_charges_its_attempt() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "C1", SlackWatchMode::All),
+            sub_channel("acme", "C2", SlackWatchMode::All),
+        ]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![history_message("200.0", "U9", "news")]);
+        host.set_watermark("acme", "C2", "050.0");
+        host.seed_history("C2", vec![history_message("200.0", "U9", "news")]);
+        // The pass's first history call is C1's window, and it 429s.
+        host.rate_limit_history_at(0);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let outcome =
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+                .await
+                .expect("a 429 is not an error");
+
+        assert_eq!(
+            outcome.rate_limited,
+            Some(Duration::from_secs(1)),
+            "the throttle reaches the pump",
+        );
+        assert_eq!(host.history_calls(), 1, "the throttled window is the only call");
+        assert_eq!(
+            host.conversation_mark("conversations").as_deref(),
+            Some("C1"),
+            "the pass stops at the conversation whose window 429'd",
+        );
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let budget = log
+            .lines()
+            .find(|line| line.contains("slack_sweep_budget"))
+            .unwrap_or_else(|| panic!("the budget line is emitted: {log}"));
+        assert!(
+            budget.contains("conversations_history=1"),
+            "the throttled attempt is charged: {budget}",
+        );
+    }
+
     /// **The fake's cursor write is monotonic too, as the host's is.** A
     /// newer ts then an older one: the row keeps the newer, so a test
     /// relying on the fake cannot pass a backwards write production would
@@ -11977,6 +12487,61 @@ mod tests {
             host.thread_watermark("acme", "C1", "100.0").expect("read"),
             Some("300.0".to_owned()),
             "a stale write does not roll the fake's cursor back",
+        );
+    }
+
+    /// **The trait doc and the production cursor write state the same
+    /// relation.** The trait doc's parenthetical on the capped-high-water
+    /// case inverted its own antecedent once, against `subsystem.rs`'s
+    /// comment on the production write; the drift survived because nothing
+    /// read the two sentences together. The sentence both carry is the
+    /// relation a reword has to move in both files, so this test reddens on
+    /// the drift instead of the review round.
+    #[test]
+    fn the_thread_watermark_doc_states_the_production_relation() {
+        const RELATION: &str = "an earlier walk when its record is below them";
+        // **The window is a count of LINES, not bytes.** An offset computed
+        // from a character index can land inside a multi-byte character and
+        // panic on a slice, which a doc-only edit is exactly the kind to
+        // provoke.
+        let window = |source: &str, anchor: &str, after: bool| {
+            let lines: Vec<&str> = source.lines().collect();
+            let at = lines
+                .iter()
+                .position(|line| line.contains(anchor))
+                .unwrap_or_else(|| panic!("the declaration {anchor} is present"));
+            let (start, end) = if after {
+                (at, at.saturating_add(160).min(lines.len()))
+            } else {
+                (at.saturating_sub(60), at)
+            };
+            lines[start..end].join("\n")
+        };
+        // The window is the doc block above the declaration (and, for the
+        // production write, the body below it), never the whole file: the
+        // literal above would otherwise satisfy the search from this test's
+        // own text.
+        let doc = window(include_str!("slack.rs"), "fn set_thread_watermark(", false);
+        let production =
+            window(include_str!("slack/subsystem.rs"), "pub fn set_slack_thread_watermark(", true);
+        // The sentence is wrapped across source lines, so the comment
+        // markers and the wrapping are stripped before the comparison.
+        let sentence = |source: &str| {
+            source
+                .replace("///", " ")
+                .replace("//", " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert!(
+            sentence(&doc).contains(RELATION),
+            "the trait doc's capped-high-water parenthetical states the relation to the earlier \
+             walk",
+        );
+        assert!(
+            sentence(&production).contains(RELATION),
+            "the production cursor write states the same relation, or the two have drifted",
         );
     }
 
@@ -12482,7 +13047,15 @@ mod tests {
         )]);
         host.set_watermark("acme", "C1", "050.0");
         host.seed_history("C1", vec![]);
-        for parent in ["100.0", "200.0", "300.0", "400.0"] {
+        // Distinct ts per thread: a Slack ts identifies one message, and the
+        // destination memory keys on it, so a shared fixture ts would read
+        // as the same message in every thread.
+        for (parent, own, answer) in [
+            ("100.0", "110.1", "150.0"),
+            ("200.0", "210.1", "250.0"),
+            ("300.0", "310.1", "350.0"),
+            ("400.0", "410.1", "450.0"),
+        ] {
             host.follow_thread(
                 "acme",
                 "C1",
@@ -12495,8 +13068,8 @@ mod tests {
                 parent,
                 vec![
                     parent_with_replies(parent, 2),
-                    history_message("410.0", "U1", "the user's own reply"),
-                    reply("450.0", parent, "U8", "the answer"),
+                    history_message(own, "U1", "the user's own reply"),
+                    reply(answer, parent, "U8", "the answer"),
                 ],
             );
         }
@@ -14403,8 +14976,11 @@ mod tests {
         // already emits a debug line, so an unqualified count would pass
         // with the repeat silent.
         let first_pass_len = capture.0.lock().expect("lock").len();
-        // Reset the window so the batch path runs again and the repeat shows.
+        // Reset the window so the batch path runs again and the repeat shows,
+        // and let the delivery memory lapse: the failed generation read wrote
+        // no high-water, so a later run really does re-attempt both writes.
         host.set_watermark("acme", "C1", "050.0");
+        host.forget_deliveries();
         sweep(&host, &host, "acme").await.expect("the second pass");
 
         let bytes = capture.0.lock().expect("lock");
@@ -15936,23 +16512,27 @@ mod tests {
         );
     }
 
-    /// A conversation deleted on Slack's side never delivers again, and
-    /// the pump's Ok arm must not write the glyph straight back up after
-    /// the sweep has flipped it down - pinned through the PUMP, where the
-    /// clobbering happens, never through `sweep()` directly.
+    /// **One gone conversation does not take the workspace's glyph down.**
+    /// A subscribed channel Slack answers `channel_not_found` for is
+    /// recorded per conversation and skipped on later passes; the glyph is
+    /// the sweep's overall outcome, so the DM class beside it keeps
+    /// delivering on a connected row. Pinned through the PUMP, where the
+    /// glyph write happens.
     #[tokio::test]
-    async fn a_deleted_conversation_flips_the_glyph_down_through_the_pump() {
-        // The DM class is subscribed with news of its own, so its pass runs
-        // on the same workspace while the glyph is down: a DM pass that wrote
-        // the glyph back up would hide a dead conversation.
+    async fn a_gone_conversation_leaves_the_workspace_glyph_connected() {
         let host = Arc::new(FakeHost::with_subscriptions(vec![
             sub_channel("acme", "C1", SlackWatchMode::All),
             sub_dm("acme"),
         ]));
         FakeHost::set_api_self(&host);
         host.set_watermark("acme", "C1", "050.0");
-        host.set_watermark("acme", "D1", "050.0");
-        host.seed_history("D1", vec![history_message("200.0", "U9", "a dm")]);
+        // The window reaches back to the cursor, so the one-call slice at
+        // this test's 1 s clock needs no cursor walk.
+        host.set_watermark("acme", "D1", "100.0");
+        host.seed_history(
+            "D1",
+            vec![history_message("200.0", "U9", "a dm"), history_message("100.0", "U9", "old")],
+        );
         host.fail_history_with(
             "C1",
             SlackError::Api {
@@ -15964,19 +16544,24 @@ mod tests {
 
         let (tx, rx) = oneshot::channel();
         let pump = tokio::spawn(run_workspace_pump(host.clone(), "acme".to_owned(), 1, 1, rx));
-        // The pump's first tick fires after one interval; wait until the
-        // glyph write has landed.
+        // The DM pump's first pass runs at once and the conversation pump's
+        // writes the glyph after one interval; wait for both.
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            if host.connected().is_some() {
+            if !host.delivered().is_empty() && host.connected().is_some() {
                 break;
             }
         }
 
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "200.0"),
+            "the DM beside the gone channel still delivers: {:?}",
+            host.delivered(),
+        );
         assert_eq!(
             host.connected(),
-            Some(false),
-            "a dead conversation must not read as a connected row after a wired tick",
+            Some(true),
+            "a gone conversation is not the workspace's outcome",
         );
 
         tx.send(()).expect("signal shutdown");
@@ -15986,16 +16571,236 @@ mod tests {
             .expect("no panic");
     }
 
-    /// The Slackbot conversation answers channel_not_found to a user
-    /// token forever, a Slack quirk rather than a dead channel: a
-    /// workspace whose only sweep failure is that DM reads connected,
-    /// and its other DMs still deliver. Pinned through the PUMP, where
-    /// the glyph write happens.
+    /// **A gone conversation is recorded per conversation and skipped.**
+    /// The subscribed id stays - the subscription is the user's - but a
+    /// conversation the directory no longer names is not read every pass,
+    /// and the directory naming it again is the evidence that clears the
+    /// verdict.
     #[tokio::test]
-    async fn a_slackbot_dm_channel_not_found_leaves_the_glyph_connected() {
+    async fn a_gone_conversation_is_skipped_until_the_directory_names_it_again() {
+        let host = FakeHost::with_subscriptions(vec![
+            sub_channel("acme", "C1", SlackWatchMode::All),
+            sub_channel("acme", "C2", SlackWatchMode::All),
+        ]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.fail_history_with(
+            "C1",
+            SlackError::Api {
+                method: "conversations.history".to_owned(),
+                error: "channel_not_found".to_owned(),
+                needed: None,
+            },
+        );
+        // A participant keeps a followed thread alive in the gone
+        // conversation: its replies read would spend a call on the same
+        // failure, so the verdict covers the thread walk too.
+        host.seed_thread(
+            "acme",
+            "C1",
+            "100.0",
+            "150.0",
+            Vec::new(),
+            vec![thread_owner("forge", None)],
+        );
+        // A readable channel beside it: a gone conversation must not stop
+        // the pass, and its window reaches back to the cursor so it costs
+        // one call.
+        host.set_watermark("acme", "C2", "100.0");
+        host.seed_history(
+            "C2",
+            vec![
+                history_message("200.0", "U9", "the channel beside it"),
+                history_message("100.0", "U9", "old"),
+            ],
+        );
+        let c1_reads =
+            |host: &FakeHost| host.history_order().iter().filter(|id| id.as_str() == "C1").count();
+
+        sweep(&host, &host, "acme").await.expect("the first pass marks the conversation gone");
+        assert_eq!(c1_reads(&host), 1, "the first pass read it once");
+        assert!(
+            host.delivered()
+                .iter()
+                .any(|message| message.ts == "200.0" && message.conversation == "C2"),
+            "the gone conversation does not stop the pass at it: {:?}",
+            host.delivered(),
+        );
+
+        // News in the readable channel on the very pass that skips the gone
+        // one: a skip that stopped the loop would starve it.
+        host.seed_history(
+            "C2",
+            vec![
+                history_message("300.0", "U9", "later news"),
+                history_message("200.0", "U9", "the channel beside it"),
+                history_message("100.0", "U9", "old"),
+            ],
+        );
+        host.mirror_idle_prune();
+        sweep(&host, &host, "acme").await.expect("the second pass skips it");
+        assert_eq!(
+            c1_reads(&host),
+            1,
+            "the gone conversation is not read again: {:?}",
+            host.history_order(),
+        );
+        assert!(
+            host.delivered()
+                .iter()
+                .any(|message| message.ts == "300.0" && message.conversation == "C2"),
+            "the skip does not stop the pass: the channel behind it is read: {:?}",
+            host.delivered(),
+        );
+        assert_eq!(
+            host.replies_calls(),
+            0,
+            "and its followed thread is not walked: {:?}",
+            host.replies_oldest(),
+        );
+        assert!(
+            host.thread_cursor("acme", "C1", "100.0").is_none(),
+            "the skip branch still runs the idle prune",
+        );
+        assert!(
+            host.subscriptions("acme").iter().any(|sub| matches!(
+                &sub.target,
+                SlackSubscriptionTarget::Conversation { id, .. } if id == "C1"
+            )),
+            "the skipped conversation's subscription is left alone",
+        );
+
+        // A restart loses the in-memory verdict, as production does: the
+        // conversation is retried once, then skipped again.
+        host.restart();
+        sweep(&host, &host, "acme").await.expect("the retry after a restart");
+        assert_eq!(c1_reads(&host), 2, "the restart costs one more read");
+        sweep(&host, &host, "acme").await.expect("the pass after the retry");
+        assert_eq!(c1_reads(&host), 2, "and the verdict holds again");
+
+        // The directory names it again: the verdict clears and its news is
+        // swept. The listing cache is dropped so the walk sees the fresh
+        // directory, the way its TTL would expire in production, and Slack
+        // answers the read again.
+        host.seed_history("C1", vec![history_message("200.0", "U9", "back again")]);
+        host.history_errors.lock().expect("lock").remove("C1");
+        *host.conversations_cache.lock().expect("lock") = None;
+        sweep(&host, &host, "acme").await.expect("the third pass sweeps it");
+        assert!(
+            host.delivered()
+                .iter()
+                .any(|message| message.ts == "200.0" && message.conversation == "C1"),
+            "a conversation the directory lists again is swept: {:?}",
+            host.delivered(),
+        );
+        assert!(!host.conversation_gone("acme", "C1"), "the fresh listing cleared the verdict");
+    }
+
+    /// **A gone verdict is kept only for a conversation still watched.**
+    /// The set is in memory, and a conversation whose last watcher left is
+    /// never named by the listing again, so nothing else could clear it; a
+    /// pass drops it.
+    #[tokio::test]
+    async fn a_pass_drops_a_gone_verdict_no_watcher_names() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.set_conversation_gone("acme", "C1", true);
+        host.set_conversation_gone("acme", "C9", true);
+
+        sweep(&host, &host, "acme").await.expect("the pass");
+
+        assert!(host.conversation_gone("acme", "C1"), "the watched conversation keeps its verdict");
+        assert!(
+            !host.conversation_gone("acme", "C9"),
+            "the unwatched conversation's verdict is dropped",
+        );
+    }
+
+    /// **`invalid_channel_id` takes the same per-conversation gone path.**
+    /// The rule is the two error kinds, not `channel_not_found` alone.
+    #[tokio::test]
+    async fn an_invalid_channel_id_is_a_gone_verdict_too() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.fail_history_with(
+            "C1",
+            SlackError::Api {
+                method: "conversations.history".to_owned(),
+                error: "invalid_channel_id".to_owned(),
+                needed: None,
+            },
+        );
+
+        sweep(&host, &host, "acme").await.expect("the pass");
+
+        assert!(host.conversation_gone("acme", "C1"), "invalid_channel_id is a gone verdict");
+    }
+
+    /// **The DM carve-out covers both error kinds, not just
+    /// `channel_not_found`.** A listed DM answering `invalid_channel_id` is
+    /// skipped with no gone verdict, like the unreadable DM it is.
+    #[tokio::test]
+    async fn an_unreadable_dm_invalid_channel_id_is_skipped_without_a_verdict() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.seed_history("D1", vec![]);
+        host.set_watermark("acme", "D1", "050.0");
+        host.fail_history_with(
+            "D1",
+            SlackError::Api {
+                method: "conversations.history".to_owned(),
+                error: "invalid_channel_id".to_owned(),
+                needed: None,
+            },
+        );
+
+        let outcome = sweep(&host, &host, "acme").await.expect("the sweep");
+
+        assert_eq!(outcome.delivered, 0, "nothing is delivered from it");
+        assert!(!host.conversation_gone("acme", "D1"), "the DM carve-out earns no gone verdict");
+    }
+
+    /// **A fresh directory walk is one of the two releases of a gone
+    /// verdict, and a cached answer is not it.** (The other release is a new
+    /// watch for the conversation.) A cached answer is the same listing that
+    /// sent the conversation gone; clearing on it re-arms the retry and
+    /// spends a history call on stale evidence every pass until the cache
+    /// expires.
+    #[tokio::test]
+    async fn a_cached_listing_does_not_re_arm_a_gone_conversation() {
+        let host =
+            FakeHost::with_subscriptions(vec![sub_channel("acme", "C1", SlackWatchMode::All)]);
+        host.set_watermark("acme", "C1", "050.0");
+        host.seed_history("C1", vec![history_message("200.0", "U9", "news")]);
+        // Prime the directory cache with a clean pass.
+        sweep(&host, &host, "acme").await.expect("the priming pass");
+        let calls = host.history_calls();
+
+        host.set_conversation_gone("acme", "C1", true);
+        sweep(&host, &host, "acme").await.expect("the cached pass");
+        assert_eq!(
+            host.history_calls(),
+            calls,
+            "the cached listing does not re-arm the verdict and spend a read",
+        );
+        assert!(host.conversation_gone("acme", "C1"), "the verdict stands on stale evidence");
+
+        // A fresh walk names it: the verdict clears and the read runs.
+        *host.conversations_cache.lock().expect("lock") = None;
+        sweep(&host, &host, "acme").await.expect("the fresh pass");
+        assert!(!host.conversation_gone("acme", "C1"), "a fresh listing clears the verdict");
+        assert!(host.history_calls() > calls, "and the read runs again");
+    }
+
+    /// A listed DM whose history answers channel_not_found is skipped by
+    /// that error, not by any identity: a workspace whose only sweep
+    /// failure is that DM reads connected, and its other DMs still
+    /// deliver. Pinned through the PUMP, where the glyph write happens.
+    #[tokio::test]
+    async fn an_unreadable_dm_channel_not_found_leaves_the_glyph_connected() {
         let host = Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
         FakeHost::set_api_self(&host);
-        // The Slackbot-shaped DM: listed, watermarked, never readable.
+        // The unreadable DM: listed, watermarked, never readable.
         host.seed_history("D1", vec![]);
         host.set_watermark("acme", "D1", "050.0");
         host.fail_history_with(
@@ -16093,8 +16898,12 @@ mod tests {
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let outcome = sweep(&host, &host, "acme").await.expect("sweep");
-        assert!(!outcome.conversation_gone, "the quirk does not flip the glyph");
+        sweep(&host, &host, "acme").await.expect("sweep");
+        assert!(
+            !host.conversation_gone("acme", "D1"),
+            "the quirk is not a gone-channel verdict: Slack lists the DM, so a verdict keyed on \
+             the listing would be cleared and retried every pass",
+        );
 
         let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
         assert!(log.contains("D1"), "the skip names the conversation: {log}");

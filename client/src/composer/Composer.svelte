@@ -279,6 +279,11 @@
               ? 'feedback'
               : 'composer';
     },
+    // **The take's own start frame names its generation before the record
+    // may ever draw the take** (a busy seat's first whole read has not
+    // landed): the box that armed keeps it, so a carried re-hand still
+    // proves itself this page's.
+    onStarted: (seat, generation) => lineBox?.landing.noteTake(boxKey(seat), generation),
     onLine: (line) => {
       const target = lineBox ?? box;
       target.dictateLine = line;
@@ -1004,7 +1009,10 @@
     if (!owns) return;
     const held = composer.notice;
     if (held === null) {
-      box.landing.place(boxKey(slot), null);
+      // **The take's number rides the empty notice too**: the arm keeps it
+      // wherever the take is drawn, which is what proves a carried re-hand
+      // this take's own (#3193 review).
+      box.landing.place(boxKey(slot), null, composer.take?.generation ?? null);
       // The reactive half of the same memory: the row cannot read the
       // Landing's plain fields and re-render, and the notice's own row must
       // follow the words the moment they land here.

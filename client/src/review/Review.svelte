@@ -646,11 +646,18 @@
    * to the composer.
    */
   $effect(() => {
+    // **Whether this page's own take produced the words**, read before
+    // placing: the placement spends the arm, and the guard below is about a
+    // record re-hand this page has no claim on. A page's own carried landing
+    // arrives with no take in the record (the composer patch dropped it), so
+    // the guard must not read the take alone (#3193 review).
+    const armedHere = landing.armed;
     const words = landing.place(boxKey(slot), composer.notice, composer.take?.generation ?? null);
     // The arm the notice spent (or left standing) is what the seal reads.
     landingArmed = landing.armed;
     if (words === null) return;
     if (
+      !armedHere &&
       composer.take === null &&
       composer.notice?.kind === 'landed' &&
       composer.notice.carried === true

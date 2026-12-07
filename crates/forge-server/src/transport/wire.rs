@@ -2328,9 +2328,12 @@ pub const SUBSCRIBE_TURNS: u32 = 20;
 /// artefacts have to explain is placed by them rather than guessed at.
 ///
 /// **The slices are disjoint.** Each is taken around one read on the path,
-/// in the order the path runs them, so their sum against `open_ms` is the
-/// work that did not name itself; the seed is the transcript read only a
-/// cold seat pays, and the conversation total excludes it. The frame's own
+/// in the order the path runs them, and what these slices, the open's four
+/// waits (queue, prelude, queued, hold) and the snapshot's own two write
+/// numbers do not cover is `open_ms`'s remainder, logged as `unattributed_ms`
+/// rather than left to subtraction (#2992). The seed is the transcript read
+/// only a cold seat pays, and the conversation total excludes it. The frame's
+/// own
 /// record, `frame_write`, carries `prep_ms` (the record serialised and
 /// compressed into the bytes) and `write_ms` (the handoff to the connection's
 /// writer) - both inside `open_ms`, and split out of what the record's own
@@ -2342,6 +2345,13 @@ pub struct OpenTimings {
     pub seed_ms: f64,
     pub conversation_ms: f64,
     pub page_ms: f64,
+    /// The page read's wait for a blocking thread and the join back, apart
+    /// from the fold those brackets enclose. A starved machine parks the
+    /// spawn for seconds with work on neither side of it, which is where a
+    /// slow open's time can sit with no slice of its own (#2992). A fold that
+    /// failed, and a seat with no copy to read, leave this zero: their window
+    /// is `unattributed_ms`'s.
+    pub page_wait_ms: f64,
     pub encode_ms: f64,
     pub prologue_ms: f64,
     pub header_ms: f64,
@@ -3071,11 +3081,23 @@ async fn session(
     // itself: a mailbox seat's structured records made one page 70 MB (#2374).
     let cap = surface.tool_record_cap_bytes();
     let first_frame = surface.first_frame_cap_bytes();
+    // **The fold is timed inside its blocking task, so its wait for a thread
+    // and the join back are timed here.** On a starved machine the spawn can
+    // park for seconds, and that window belongs to neither side of the task:
+    // it landed in no slice at all until this one (#2992). The two are
+    // disjoint - `page_wait_ms` is the elapsed less the closure's own time.
+    let page_at = std::time::Instant::now();
     let read = match conversation {
         Some(held) => {
+            // **A test can park the read here** - after the window's clock
+            // and inside the arm that spawns - so `page_wait_ms` is driven
+            // rather than raced on a pool that is usually immediate. The hold
+            // is keyed by this seat, so a read for another one passes through.
+            #[cfg(any(test, feature = "testing"))]
+            state.conversations.pass_the_page_hold(slot).await;
             let seat = slot.clone();
             let capped = seat.clone();
-            tokio::task::spawn_blocking(move || {
+            match tokio::task::spawn_blocking(move || {
                 let at = std::time::Instant::now();
                 // **The record's conversation IS a page, cursor and all**
                 // (#2420): a client seeds its conversation from this answer
@@ -3107,20 +3129,36 @@ async fn session(
                 (page.turns, page.cursor, count, page_ms, covered)
             })
             .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(
-                    event_name = "transcript_fold_failed",
-                    %error,
-                    slot = %seat.display(),
-                    "the fold did not finish; the record is answered without it",
-                );
-                (Vec::new(), None, 0, 0.0, 0)
-            })
+            {
+                Ok(read) => Some(read),
+                // **A failed fold leaves its window to `unattributed_ms`.**
+                // Nothing in the page read completed, so no wait is named:
+                // `page_wait_ms` counts the spawn and the join of work that
+                // ran, and the panic's own time is not that work.
+                Err(error) => {
+                    tracing::warn!(
+                        event_name = "transcript_fold_failed",
+                        %error,
+                        slot = %seat.display(),
+                        "the fold did not finish; the record is answered without it",
+                    );
+                    None
+                }
+            }
         }
-        None => (Vec::new(), None, 0, 0.0, 0),
+        // **No copy, no task.** The no-copy arm answers an empty page, and
+        // naming the match's own dispatch as a wait would claim a blocking
+        // read that never ran; that window is `unattributed_ms`'s.
+        None => None,
     };
-    let (turns, cursor, compaction_count, page_ms, covered) = read;
-    timings.page_ms = page_ms;
+    let (turns, cursor, compaction_count, covered) = match read {
+        Some((turns, cursor, count, page_ms, covered)) => {
+            timings.page_ms = page_ms;
+            timings.page_wait_ms = slice_ms(page_at) - page_ms;
+            (turns, cursor, count, covered)
+        }
+        None => (Vec::new(), None, 0, 0),
+    };
     // **The answer's number is the copy's own**, not catch_up's pass: a seal
     // can reseed the copy after that check, and a pre-seal number would have
     // the client skip the new run's first frames as already drawn (#2443).

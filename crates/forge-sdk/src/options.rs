@@ -56,12 +56,15 @@ pub struct Options {
     pub auto_approve_tool: Option<AutoApproveToolPredicate>,
     /// In-process MCP servers. Each entry maps a server name (used in the
     /// `mcp__<server>__<tool>` prefix the model sees) to a built
-    /// [`McpServer`].
+    /// [`McpServer`]. Declared to the engine in the initialize
+    /// control_request's `sdkMcpServers`/`sdkMcpServerConfigs`, never in
+    /// `--mcp-config`. A name must not repeat within this list, and must
+    /// not also appear in [`Options::external_mcp_servers`].
     pub mcp_servers: Vec<(String, McpServer)>,
     /// External MCP servers - stdio / SSE / HTTP. Mirrors the non-SDK
-    /// variants of the CLI's `ClaudeAgentOptions.mcp_servers`
-    ///. Registered alongside in-process servers in
-    /// the `--mcp-config` JSON.
+    /// variants of the CLI's `ClaudeAgentOptions.mcp_servers`. These, and
+    /// only these, ride the `--mcp-config` JSON; a name must not also
+    /// appear in [`Options::mcp_servers`].
     pub external_mcp_servers: std::collections::HashMap<String, forge_primitives::McpServerConfig>,
     /// Registered hooks. Empty by default.
     pub hooks: Hooks,
@@ -111,6 +114,26 @@ pub struct Options {
     /// lines without a trailing newline (the SDK strips it before
     /// invoking).
     pub tee_outbound: Option<WireTee>,
+}
+
+impl Options {
+    /// The first MCP server name declared more than once, if any. Each
+    /// name is one registration in one place - in-process servers in the
+    /// initialize declaration, external ones in `--mcp-config` - so a name
+    /// repeated within `mcp_servers`, or present in both sets, is refused.
+    /// A repeated in-process name would otherwise be silently collapsed:
+    /// one entry would shadow the other and one server would be
+    /// unreachable. Shared by the argv and spawn doors so the rule is
+    /// enforced and documented once.
+    pub(crate) fn conflicting_mcp_server_name(&self) -> Option<&str> {
+        let mut seen = std::collections::HashSet::with_capacity(self.mcp_servers.len());
+        for (name, _) in &self.mcp_servers {
+            if !seen.insert(name.as_str()) || self.external_mcp_servers.contains_key(name) {
+                return Some(name.as_str());
+            }
+        }
+        None
+    }
 }
 
 impl Default for Options {

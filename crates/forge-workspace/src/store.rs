@@ -71,6 +71,19 @@ pub fn path_for(app_support: &Path, config_dir: &Path) -> std::path::PathBuf {
 /// Handle to the machine-local redb database.
 pub struct Db {
     inner: redb::Database,
+    /// Test-only cost observer: how many rows a whole-project history read
+    /// has walked, so a test can prove a targeted path does not take that
+    /// read. Per-`Db`, so parallel tests cannot see each other's counts.
+    #[cfg(test)]
+    project_history_rows: std::sync::atomic::AtomicUsize,
+    /// Test-only failure injection: make a park-and-ask write fail, so the
+    /// failed path can be driven against a live store.
+    #[cfg(test)]
+    fail_park_writes: std::sync::atomic::AtomicBool,
+    /// Test-only failure injection inside the park's transaction, after the
+    /// row upsert: proves the row cannot land without its ask.
+    #[cfg(test)]
+    fail_park_after_upsert: std::sync::atomic::AtomicBool,
 }
 
 impl Db {
@@ -80,7 +93,35 @@ impl Db {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let inner = redb::Database::create(path)
             .with_context(|| format!("open redb database at {}", path.display()))?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            #[cfg(test)]
+            project_history_rows: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            fail_park_writes: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_park_after_upsert: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Test-only: make every park-and-ask write fail until switched off.
+    #[cfg(test)]
+    pub(crate) fn fail_park_writes_for_test(&self, fail: bool) {
+        self.fail_park_writes.store(fail, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Test-only: fail the park's transaction after its row upsert, so the
+    /// rollback of the row itself is observable.
+    #[cfg(test)]
+    pub(crate) fn fail_park_after_upsert_for_test(&self, fail: bool) {
+        self.fail_park_after_upsert.store(fail, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Test-only: rows the whole-project history read has walked on this
+    /// database.
+    #[cfg(test)]
+    pub(crate) fn project_history_rows(&self) -> usize {
+        self.project_history_rows.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(crate) fn database(&self) -> &redb::Database {

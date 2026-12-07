@@ -681,6 +681,25 @@ pub struct Workspace {
     /// `pause_next_reload`.
     #[cfg(any(test, feature = "testing"))]
     reload_pause: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    /// Test-only: a hook the chase runs between a nudge's park write and
+    /// the send's re-check, so a test can interleave another seat's move
+    /// exactly where the code cannot hold the task lock.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) chase_interleave: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test-only: the instants the chase loop's pass should read, one per
+    /// `sweep_now` call, so a test can drive its two captures apart and
+    /// prove which one the pass stamps with.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) sweep_clock: Mutex<std::collections::VecDeque<std::time::SystemTime>>,
+    /// Test-only cost observer: task rows cloned by `tasks_for_project`,
+    /// so a test can prove a targeted path never takes that read.
+    #[cfg(test)]
+    pub(crate) task_row_clones: std::sync::atomic::AtomicUsize,
+    /// Test-only wall clock: a synthetic instant the write paths stamp
+    /// with, so a test can drive a sweep at a synthetic time and still have
+    /// the park stamped at the moment it is written.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) wall_clock: Mutex<Option<std::time::SystemTime>>,
     /// The `[systemone]` decision client, built at boot when the section
     /// is present and enabled; the session MCP servers are handed a
     /// facade over it. `None` keeps the systemone tools out of every
@@ -2711,6 +2730,14 @@ impl Workspace {
             reload_serial: Mutex::new(()),
             #[cfg(any(test, feature = "testing"))]
             reload_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            chase_interleave: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            sweep_clock: Mutex::new(std::collections::VecDeque::new()),
+            #[cfg(test)]
+            task_row_clones: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(any(test, feature = "testing"))]
+            wall_clock: Mutex::new(None),
             systemone: parking_lot::RwLock::new(systemone),
             voice: std::sync::OnceLock::new(),
             voice_preview_error: std::sync::Mutex::new(None),
@@ -13362,6 +13389,73 @@ mod tests {
             }
             assert!(said, "{named} was not said on the service line");
         }
+    }
+
+    /// **A drop into Waiting on a row with no wait is refused on the
+    /// service line.** The board's move runs the same commit path as the
+    /// tool, so the card stays where it was and the line says why rather
+    /// than landing a waiting row the approve and the answer both refuse
+    /// (#3260 review).
+    #[tokio::test]
+    async fn a_board_drop_into_waiting_on_a_plain_row_says_why() {
+        use forge_primitives::tasks::{Task, TaskId, TaskStatus};
+        let dir = tempdir().expect("tempdir");
+        let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-board-drop-waiting");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        ws.push_task(Task {
+            id: TaskId::from("t-1"),
+            project_name: "proj".to_owned(),
+            subject: "the plain row".to_owned(),
+            active_form: None,
+            detail: None,
+            status: TaskStatus::Pending,
+            kind: forge_primitives::tasks::TaskKind::Finite,
+            owner: None,
+            parent: None,
+            waiting_on: None,
+            request: None,
+            estimate: None,
+            cadence: None,
+            rank: None,
+            verify: None,
+            attested: None,
+            reserved: None,
+            links: Vec::new(),
+            evidence: None,
+            version: 0,
+            archived_at: None,
+            created_at: std::time::SystemTime::UNIX_EPOCH,
+            updated_at: std::time::SystemTime::UNIX_EPOCH,
+        });
+
+        ws.dispatch(Command::TaskMove {
+            project: "proj".to_owned(),
+            id: "t-1".to_owned(),
+            to: TaskStatus::Waiting,
+            place: None,
+        })
+        .expect("app-level commands are accepted");
+        let mut said = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let crate::protocol::SessionUpdate::ServiceStatus { message, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && message.contains("refused a move")
+            {
+                said = Some(message);
+            }
+        }
+        let said = said.expect("the refusal is said on the service line");
+        for clause in ["refused a move", "holds a wait", "tasks__wait"] {
+            assert!(said.contains(clause), "the line owes {clause:?}: {said}");
+        }
+        assert_eq!(
+            ws.tasks_for_project("proj")[0].status,
+            TaskStatus::Pending,
+            "the drop did not land",
+        );
     }
 
     /// **A drag carries its place**: a move with a `place` lands the row at

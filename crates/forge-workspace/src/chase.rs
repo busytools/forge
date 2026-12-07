@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use forge_primitives::tasks::{
-    By, ChaseRung, Task, TaskChase, TaskId, TaskStatus, TaskTransition, WaitingKind,
+    By, ChaseRung, Task, TaskChase, TaskId, TaskStatus, TaskTransition, Waiting, WaitingKind,
 };
 use tracing::Instrument;
 
@@ -117,6 +117,14 @@ fn durable_last_named(fired: &[TaskChase], label: &str) -> Option<SystemTime> {
 /// as the longest age, so a skewed stamp never silences a rung.
 fn since_secs(at: SystemTime, now: SystemTime) -> u64 {
     now.duration_since(at).map_or(u64::MAX, |d| d.as_secs())
+}
+
+/// How long `now` is after `at`, as a message words it: a stamp in the
+/// future - a backwards clock step - reads as 0s rather than the
+/// saturating age the gate counts with, so no message prints an absurd
+/// number.
+fn age_words(at: SystemTime, now: SystemTime) -> String {
+    fmt_secs(now.duration_since(at).map_or(0, |d| d.as_secs()))
 }
 
 /// Whether `rung` already fired for `id` and this subject - an estimate
@@ -264,10 +272,15 @@ pub(crate) fn crossings(
                 task_id: Some(id.clone()),
                 subject: Some(estimate.secs.to_string()),
                 seat: row.task.owner.clone(),
+                // No part of these words names an addressee: the ladder
+                // sends them to the lead when the owner is not live, so a
+                // second-person state claim or question about the owner's
+                // intent would be false there. The park itself is what the
+                // sweep wrote and checked.
                 text: format!(
-                    "task board: \"{}\" has worked {} against an estimate of {}. It is parked \
-                     waiting on you: rescope it, split it, or close it with the reason - or move \
-                     it back in progress if it is still the work you meant.",
+                    "task board: \"{}\" has worked {} against an estimate of {}. It is parked: \
+                     rescope it, split it, or close it with the reason - or move it back in \
+                     progress if the row is still wanted.",
                     row.task.subject,
                     fmt_secs(row.worked_secs),
                     estimate.words,
@@ -294,12 +307,13 @@ pub(crate) fn crossings(
                 subject: Some(estimate.secs.to_string()),
                 seat: Some(lead.clone()),
                 text: format!(
-                    "task board: \"{}\" passed its estimate of {} and the re-plan ask is \
-                     unanswered; it is at {}. Rescope it, reassign it, or close it with the \
-                     reason.",
+                    "task board: \"{}\" passed its estimate of {} - it is at {} and the \
+                     re-plan ask was raised {} ago. Rescope it, reassign it, or close it with \
+                     the reason.",
                     row.task.subject,
                     estimate.words,
                     fmt_secs(row.worked_secs),
+                    age_words(asked, now),
                 ),
             });
         }
@@ -461,9 +475,13 @@ pub(crate) fn crossings(
                 task_id: Some(id.clone()),
                 subject: None,
                 seat: blocker.task.owner.clone(),
+                // No addressee: the ladder hands these words to the lead
+                // when the blocker has no live owner, and "your row" would
+                // be false there. The blocker is named in the third person,
+                // as the nudge names its row.
                 text: format!(
-                    "task board: \"{}\" has waited {} on your row \"{}\" - end it, unblock it, \
-                     or say why it has to stay open.",
+                    "task board: \"{}\" has waited {} on \"{}\" - end it, unblock it, or say why \
+                     it has to stay open.",
                     row.task.subject,
                     fmt_secs(row.task.wait_age_secs(now).unwrap_or(row.updated_secs_ago)),
                     blocker.task.subject,
@@ -688,27 +706,191 @@ impl Workspace {
         }
     }
 
-    /// Record one fired chase, durably, so the rung never repeats.
-    fn record_chase(&self, chase: &TaskChase) {
+    /// Park an overrun row and log the ask that names it, in one critical
+    /// section and one transaction.
+    ///
+    /// The row, its status transition and the chase entry land together:
+    /// a failed or killed write leaves none of them, so no park ever stands
+    /// with no ask to follow it, and no writer can move the row between the
+    /// park and its record. `subject` is the estimate the crossing names; a
+    /// row whose estimate moved on is not the row it can park. Returns
+    /// whether the park and its record both landed - when they did not, the
+    /// next sweep derives the same ask again.
+    ///
+    /// The park is stamped with the instant it is written, taken here after
+    /// the re-checks, not with the sweep's earlier clock: a move stamped
+    /// after the pass began but applied before this write must sort before
+    /// the park, or the history reads an interval that never closed.
+    fn park_overrun(
+        &self,
+        project: &str,
+        id: &TaskId,
+        subject: Option<&str>,
+        chase: &TaskChase,
+    ) -> bool {
+        let mut tasks = self.tasks.lock();
+        let Some(index) =
+            tasks.iter().position(|task| task.project_name == project && task.id == *id)
+        else {
+            return false;
+        };
+        let held = &tasks[index];
+        if held.status != TaskStatus::InProgress {
+            return false;
+        }
+        if let Some(subject) = subject {
+            let current = held
+                .estimate
+                .as_ref()
+                .filter(|estimate| estimate.secs > 0)
+                .map(|estimate| estimate.secs.to_string());
+            if current.as_deref() != Some(subject) {
+                return false;
+            }
+        }
+        // The park's own instant, taken under the row lock after the checks:
+        // one stamp for the row, its wait, its transition and its ask.
+        let at = self.wall_now();
+        let mut parked = held.clone();
+        parked.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Resource),
+            detail: Some(
+                "over its estimate: re-plan it - rescope, split, or close it with the reason"
+                    .to_owned(),
+            ),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: true,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(at),
+        });
+        parked.status = TaskStatus::Waiting;
+        parked.version = parked.version.saturating_add(1);
+        parked.updated_at = at;
+        // The park stops the clock: worked_secs is the sum of in_progress
+        // intervals, and a park with no transition would keep accruing for
+        // as long as the row waited.
+        let transition = TaskTransition {
+            task_id: parked.id.clone(),
+            project_name: project.to_owned(),
+            from: Some(TaskStatus::InProgress),
+            to: TaskStatus::Waiting,
+            at,
+            by: By::System,
+        };
         let guard = self.db.lock();
-        let Some(db) = guard.as_ref() else { return };
+        let Some(db) = guard.as_ref() else { return false };
+        // The ask carries the same instant as the park it names.
+        let mut chase = chase.clone();
+        chase.at = at;
+        if let Err(error) = crate::store::task_chases::append_park(db, &parked, &transition, &chase)
+        {
+            tracing::error!(
+                target: "forge_workspace::chase",
+                event_name = "chase_park_write_failed",
+                %project,
+                task_id = %id.as_str(),
+                %error,
+                "parking an overrun row with its ask failed; neither is written and the \
+                 next sweep asks again",
+            );
+            return false;
+        }
+        tasks[index] = parked;
+        drop(guard);
+        drop(tasks);
+        self.announce_tasks_changed(project);
+        true
+    }
+
+    /// Whether the row still holds what an escalation crossing names, and
+    /// its log entry, in one critical section.
+    ///
+    /// The task lock is held from the row read through the append, and it
+    /// is the lock every task move takes: a completion between the check
+    /// and the write cannot forget the row's asks and then receive an
+    /// escalation for them. The worked time comes from the row's own
+    /// transitions, not a whole-board read; the crossing came from a board
+    /// read, so the row may have moved since.
+    fn escalate_and_log(
+        &self,
+        project: &str,
+        id: &TaskId,
+        subject: Option<&str>,
+        chase: &TaskChase,
+        now: SystemTime,
+    ) -> bool {
+        let Some(subject) = subject else { return false };
+        let tasks = self.tasks.lock();
+        let Some(task) = tasks.iter().find(|task| task.project_name == project && task.id == *id)
+        else {
+            return false;
+        };
+        if task.status.is_terminal() {
+            return false;
+        }
+        let Some(estimate) = task.estimate.as_ref().filter(|estimate| estimate.secs > 0) else {
+            return false;
+        };
+        if estimate.secs.to_string() != subject {
+            return false;
+        }
+        let guard = self.db.lock();
+        let Some(db) = guard.as_ref() else { return false };
+        let history =
+            crate::store::task_history::list_for_task(db, project, id).unwrap_or_default();
+        let worked = crate::board::worked_secs_of(task, &history, now);
+        let over = task.kind == forge_primitives::tasks::TaskKind::Finite && worked > estimate.secs;
+        if !escalation_armed(task, over) {
+            return false;
+        }
         if let Err(error) = crate::store::task_chases::append(db, std::slice::from_ref(chase)) {
             tracing::error!(
                 target: "forge_workspace::chase",
                 %error,
-                "persisting a fired chase failed; the rung may fire again next pass",
+                "persisting an escalation failed; it may fire again next pass",
             );
+            return false;
+        }
+        true
+    }
+
+    /// Record one fired chase, durably, so the rung never repeats. Returns
+    /// whether the log holds it: the caller must not send an ask whose
+    /// record was lost, and a park whose ask was lost must not stand.
+    fn record_chase(&self, chase: &TaskChase) -> bool {
+        let guard = self.db.lock();
+        let Some(db) = guard.as_ref() else { return false };
+        match crate::store::task_chases::append(db, std::slice::from_ref(chase)) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::error!(
+                    target: "forge_workspace::chase",
+                    %error,
+                    "persisting a fired chase failed; the rung may fire again next pass",
+                );
+                false
+            }
         }
     }
 
-    /// Deliver one crossing, after writing the state its ask names.
+    /// Deliver one crossing, after writing the state its ask names and the
+    /// record that keeps its rung from firing again.
     ///
     /// The crossings came from a board read, and the row may have moved
     /// since: the estimate nudge is a park before it is a message, and the
     /// escalation is true only while its row still holds the ask. A
-    /// crossing whose state no longer holds is neither sent nor recorded,
-    /// so an ask never names a park the board does not show and a stale
-    /// escalation cannot age a new one. Returns whether a seat was reached.
+    /// crossing whose state no longer holds is not sent: the nudge's park
+    /// and record stand together and the send re-checks the park, and the
+    /// escalation logs only while its row still holds the ask. Both overrun
+    /// asks write their state and their log entry in one critical section,
+    /// so neither can be split from the other by a failure or a concurrent
+    /// move. Returns whether a seat was reached.
     fn deliver_crossing(
         &self,
         deliver: &dyn Deliver,
@@ -717,66 +899,66 @@ impl Workspace {
         crossing: &Crossing,
         now: SystemTime,
     ) -> bool {
-        match crossing.rung {
-            ChaseRung::EstimateNudge => {
-                let parked = crossing
-                    .task_id
-                    .as_ref()
-                    .is_some_and(|id| self.park_overrun(project, id).is_some());
-                if !parked {
-                    return false;
-                }
-            }
-            ChaseRung::Escalate => {
-                let holds = crossing.task_id.as_ref().is_some_and(|id| {
-                    self.escalation_still_holds(project, id, crossing.subject.as_deref(), now)
-                });
-                if !holds {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-        let target = ladder(crossing, lead, |seat| self.seat_is_live(seat));
-        // A held prompt is accepted for the seat's successor: the seat was
-        // reached, and the words run there.
-        let delivered = target
-            .as_ref()
-            .is_some_and(|target| deliver.to_seat(target, &crossing.text).accepted());
-        self.record_chase(&TaskChase {
+        let chase = TaskChase {
             task_id: crossing.task_id.clone(),
             subject: crossing.subject.clone(),
             project_name: project.to_owned(),
             rung: crossing.rung,
             at: now,
-        });
-        delivered
-    }
-
-    /// Whether the row still holds what an escalation crossing names: it is
-    /// being worked, or still waiting in the chase's own park, its worked
-    /// time still passes the estimate, and that is the estimate the
-    /// crossing's subject names. The crossing came from a board read, so
-    /// the row may have moved since.
-    fn escalation_still_holds(
-        &self,
-        project: &str,
-        id: &TaskId,
-        subject: Option<&str>,
-        now: SystemTime,
-    ) -> bool {
-        let Some(subject) = subject else { return false };
-        let rows = self.board_rows(project, now, crate::board::DEFAULT_STALE_SECS);
-        let Some(row) = rows.iter().find(|row| row.task.id == *id) else { return false };
-        let Some(estimate) = row.task.estimate.as_ref().filter(|estimate| estimate.secs > 0) else {
-            return false;
         };
-        if estimate.secs.to_string() != subject {
+        let ready = match crossing.rung {
+            ChaseRung::EstimateNudge => crossing.task_id.as_ref().is_some_and(|id| {
+                self.park_overrun(project, id, crossing.subject.as_deref(), &chase)
+            }),
+            ChaseRung::Escalate => crossing.task_id.as_ref().is_some_and(|id| {
+                self.escalate_and_log(project, id, crossing.subject.as_deref(), &chase, now)
+            }),
+            _ => self.record_chase(&chase),
+        };
+        if !ready {
             return false;
         }
-        let over = row.task.kind == forge_primitives::tasks::TaskKind::Finite
-            && row.worked_secs > estimate.secs;
-        escalation_armed(&row.task, over)
+        // Test-only: another seat's move can land here, between the park
+        // write and the send's re-check; the sweep holds no lock then. The
+        // hook is taken before it runs, so the slot's guard is released
+        // rather than held across the closure.
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let hook = self.chase_interleave.lock().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        // A seat can move the row after the park lands and before the words
+        // leave, so the send is worth only while the park the message names
+        // still stands. The check sits here rather than under the lock
+        // across `to_seat`: a delivery dispatches into a session queue and
+        // must not hold the task lock. A move after this instant is the
+        // board's newest truth; the log entry stands, and the escalation
+        // follows it only while the row still holds the ask - in progress,
+        // or in this chase's own park.
+        if crossing.rung == ChaseRung::EstimateNudge
+            && !crossing.task_id.as_ref().is_some_and(|id| self.chase_park_stands(project, id))
+        {
+            return false;
+        }
+        let target = ladder(crossing, lead, |seat| self.seat_is_live(seat));
+        // A held prompt is accepted for the seat's successor: the seat was
+        // reached, and the words run there.
+        target.as_ref().is_some_and(|target| deliver.to_seat(target, &crossing.text).accepted())
+    }
+
+    /// Whether the row still holds the park a nudge wrote: the chase's
+    /// marker on a waiting row, with the owner not having parked it.
+    fn chase_park_stands(&self, project: &str, id: &TaskId) -> bool {
+        self.tasks
+            .lock()
+            .iter()
+            .find(|task| task.project_name == project && task.id == *id)
+            .is_some_and(|task| {
+                task.status == TaskStatus::Waiting
+                    && task.waiting_on.as_ref().is_some_and(|wait| wait.replan && !wait.parked)
+            })
     }
 
     /// Forget one worker's naming: its slate cleared, so the record goes
@@ -837,6 +1019,33 @@ impl Workspace {
         delivered
     }
 
+    /// The instant a sweep pass runs at: the wall clock, unless a test has
+    /// queued instants to drive the loop's two captures apart.
+    fn sweep_now(&self) -> SystemTime {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(at) = self.sweep_clock.lock().pop_front() {
+            return at;
+        }
+        SystemTime::now()
+    }
+
+    /// The wall-clock instant a write stamps with: the real clock, unless a
+    /// test has fixed a synthetic one, which the sweep helper does so a
+    /// synthetic pass still stamps its writes at the pass's instant.
+    fn wall_now(&self) -> SystemTime {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(at) = *self.wall_clock.lock() {
+            return at;
+        }
+        SystemTime::now()
+    }
+
+    /// Test-only: fix the wall clock writes stamp with.
+    #[cfg(test)]
+    pub(crate) fn set_test_wall_clock(&self, at: Option<SystemTime>) {
+        *self.wall_clock.lock() = at;
+    }
+
     /// Spawn the chase sweep: a background pass every
     /// [`CHASE_INTERVAL_SECS`] that delivers the crossings. The registry
     /// makes a second call a no-op; started once at boot. Mirrors
@@ -857,7 +1066,7 @@ impl Workspace {
                     let Some(workspace) = weak.upgrade() else {
                         return;
                     };
-                    let now = SystemTime::now();
+                    let now = workspace.sweep_now();
                     // The retention rides the same beat: a terminal tree
                     // leaves the live set once its window has passed,
                     // without anyone asking it to.
@@ -873,6 +1082,10 @@ impl Workspace {
                     // pull-request links on the same beat; a project with
                     // none does nothing here.
                     workspace.refresh_connectors(now).await;
+                    // The sweep's own clock is captured after the refresh:
+                    // a chase stamped from an earlier instant would predate
+                    // the state it records by however long the refresh ran.
+                    let now = workspace.sweep_now();
                     let delivered = workspace
                         .chase_sweep(&PromptDeliver { workspace: Arc::clone(&workspace) }, now);
                     if delivered > 0 {
@@ -979,6 +1192,17 @@ mod tests {
         }
     }
 
+    /// One chase entry, as the sweep stamps it.
+    fn chase(rung: ChaseRung, id: &str, subject: Option<&str>, at: u64) -> TaskChase {
+        TaskChase {
+            task_id: Some(TaskId::from(id)),
+            subject: subject.map(str::to_owned),
+            project_name: PROJECT.to_owned(),
+            rung,
+            at: epoch(at),
+        }
+    }
+
     fn running_over_estimate(ws: &Workspace, id: &str, owner: Option<&str>) {
         let mut row = task(id, TaskStatus::InProgress);
         row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
@@ -1013,6 +1237,9 @@ mod tests {
     }
 
     fn sweep(ws: &Arc<Workspace>, deliver: &dyn Deliver, now: u64) -> usize {
+        // A write made during the pass stamps with the pass's synthetic
+        // instant, so the timeline the test asserts stays one clock.
+        ws.set_test_wall_clock(Some(epoch(now)));
         ws.chase_sweep(deliver, epoch(now))
     }
 
@@ -1069,9 +1296,56 @@ mod tests {
         .expect("history");
     }
 
+    /// A delivery record a test can read its messages back from.
+    trait Says {
+        fn seen(&self) -> &Mutex<Vec<(SessionSlot, String)>>;
+    }
+
+    impl Says for Recording {
+        fn seen(&self) -> &Mutex<Vec<(SessionSlot, String)>> {
+            &self.seen
+        }
+    }
+
+    /// A delivery that reads the workspace at the instant `to_seat` is
+    /// called: the park a nudge names is asserted at the send, not after
+    /// the sweep returns.
+    #[derive(Default)]
+    struct AtSend {
+        ws: Option<Arc<Workspace>>,
+        seen: Mutex<Vec<(SessionSlot, String)>>,
+        parked_at_send: Mutex<Vec<bool>>,
+    }
+
+    impl AtSend {
+        fn for_workspace(ws: &Arc<Workspace>) -> Self {
+            Self { ws: Some(Arc::clone(ws)), ..Self::default() }
+        }
+    }
+
+    impl Says for AtSend {
+        fn seen(&self) -> &Mutex<Vec<(SessionSlot, String)>> {
+            &self.seen
+        }
+    }
+
+    impl Deliver for AtSend {
+        fn to_seat(&self, slot: &SessionSlot, text: &str) -> Delivery {
+            let parked = self.ws.as_ref().is_some_and(|ws| {
+                ws.tasks_for_project(PROJECT).iter().any(|task| {
+                    task.status == TaskStatus::Waiting
+                        && task.waiting_on.as_ref().is_some_and(|wait| wait.replan && !wait.parked)
+                })
+            });
+            self.parked_at_send.lock().push(parked);
+            self.seen.lock().push((slot.clone(), text.to_owned()));
+            Delivery::Delivered
+        }
+    }
+
     /// How many delivered messages carry `needle`.
-    fn says(deliver: &Recording, needle: &str) -> usize {
-        deliver.seen.lock().iter().filter(|(_, text)| text.contains(needle)).count()
+    fn says(deliver: &impl Says, needle: &str) -> usize {
+        deliver.seen().lock().iter().filter(|(_, text)| text.contains(needle)).count()
     }
 
     /// The fixture is over its estimate at `now`, so a rung that declines
@@ -1289,8 +1563,8 @@ mod tests {
 
         // The ask lands at once; the escalation waits the cadence from it.
         sweep(&ws, &deliver, 200);
-        assert_eq!(says(&deliver, "parked waiting on you"), 1, "{:?}", deliver.seen.lock());
-        assert_eq!(says(&deliver, "the re-plan ask is unanswered"), 0, "not yet");
+        assert_eq!(says(&deliver, "It is parked:"), 1, "{:?}", deliver.seen.lock());
+        assert_eq!(says(&deliver, "the re-plan ask was raised"), 0, "not yet");
         assert!(
             ws.chases_for_project(PROJECT)
                 .iter()
@@ -1308,7 +1582,7 @@ mod tests {
         // One second inside the cadence is still too soon.
         sweep(&ws, &deliver, 200 + CHASE_CADENCE_SECS - 1);
         assert_eq!(
-            says(&deliver, "the re-plan ask is unanswered"),
+            says(&deliver, "the re-plan ask was raised"),
             0,
             "inside the cadence: {:?}",
             deliver.seen.lock(),
@@ -1320,16 +1594,68 @@ mod tests {
         );
         sweep(&ws, &deliver, 200 + CHASE_CADENCE_SECS);
         assert_eq!(
-            says(&deliver, "the re-plan ask is unanswered"),
+            says(&deliver, "the re-plan ask was raised"),
             1,
             "the lead hears once the ask waited: {:?}",
             deliver.seen.lock(),
         );
+        // The owner has answered by moving it back in progress, so the
+        // words must not call them silent: they name the row's state and
+        // the ask's age, the two facts the gate reads. The age and the
+        // worked figure are the real ones, not a constant: the ask fired at
+        // 200 and the sweep is one cadence later, and the parse closed the
+        // worked interval at the park.
+        let seen = deliver.seen.lock();
+        assert!(
+            seen.iter()
+                .filter(|(_, text)| text.contains("the re-plan ask was raised"))
+                .all(|(_, text)| !text.contains("unanswered")),
+            "the escalation claims no answer the gate never read: {seen:?}",
+        );
+        assert!(
+            seen.iter().any(|(_, text)| text.contains("the re-plan ask was raised 30m ago")),
+            "the age is the ask's own: {seen:?}",
+        );
+        assert!(
+            seen.iter().any(|(_, text)| text.contains("it is at 3m")),
+            "and the worked figure is the row's: {seen:?}",
+        );
+        drop(seen);
         sweep(&ws, &deliver, 200 + 4 * CHASE_CADENCE_SECS);
         assert_eq!(
-            says(&deliver, "the re-plan ask is unanswered"),
+            says(&deliver, "the re-plan ask was raised"),
             1,
             "and the chase stops after that, however long the overrun holds",
+        );
+    }
+
+    /// A backwards clock step never prints an absurd age: an ask stamped
+    /// after the sweep's own clock still fires the gate - the saturation is
+    /// what keeps a skew from silencing a rung - but its words say 0s.
+    #[test]
+    fn the_escalation_words_clamp_a_future_ask_to_zero() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        running_over_estimate(&ws, "t-1", None);
+        ws.record_chase(&chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 1_000));
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, 500), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        assert!(
+            seen.iter().any(|(_, text)| text.contains("the re-plan ask was raised 0s ago")),
+            "the words clamp the future stamp: {seen:?}",
+        );
+        assert!(
+            seen.iter().all(|(_, text)| !text.contains("5124095576030431h")),
+            "and never print the saturating age: {seen:?}",
+        );
+        // A second worked figure on a different fixture: the value is the
+        // row's own, not a constant shared with the 3m cadence case.
+        assert!(
+            seen.iter().any(|(_, text)| text.contains("it is at 8m")),
+            "the worked figure is the row's own: {seen:?}",
         );
     }
 
@@ -1357,7 +1683,7 @@ mod tests {
         let wait = held.waiting_on.as_ref().expect("a wait holds");
         assert!(wait.replan, "the park is the chase's own");
         assert!(!wait.parked, "not the owner's deferral");
-        assert_eq!(says(&deliver, "the re-plan ask is unanswered"), 0, "not yet");
+        assert_eq!(says(&deliver, "the re-plan ask was raised"), 0, "not yet");
         // The park closed the row's in-progress interval, so the row is
         // still over when the escalation's cadence comes due.
         assert_over_at(&ws, "t-1", 200 + CHASE_CADENCE_SECS);
@@ -1384,8 +1710,12 @@ mod tests {
         let seen = deliver.seen.lock();
         assert!(
             seen.iter().any(|(seat, text)| seat == &SessionSlot::lead("TestOrg", PROJECT)
-                && text.contains("the re-plan ask is unanswered")),
+                && text.contains("the re-plan ask was raised")),
             "the escalation reaches the lead: {seen:?}",
+        );
+        assert!(
+            !seen.iter().any(|(_, text)| text.contains("unanswered")),
+            "the message claims no answer the gate never read: {seen:?}",
         );
         assert!(
             !seen.iter().any(|(_, text)| text.contains("has waited")),
@@ -1412,7 +1742,7 @@ mod tests {
         let deliver = Recording::default();
 
         sweep(&ws, &deliver, 200);
-        assert_eq!(says(&deliver, "parked waiting on you"), 1, "{:?}", deliver.seen.lock());
+        assert_eq!(says(&deliver, "It is parked:"), 1, "{:?}", deliver.seen.lock());
         // The owner restates the estimate below the frozen worked time and
         // leaves the row in the park: still over, but the ask names the old
         // estimate, so neither the nudge nor the escalation can fire.
@@ -1447,7 +1777,7 @@ mod tests {
         );
         drop(seen);
         assert_eq!(
-            says(&deliver, "the re-plan ask is unanswered"),
+            says(&deliver, "the re-plan ask was raised"),
             0,
             "the old ask cannot escalate the new estimate",
         );
@@ -1575,7 +1905,7 @@ mod tests {
 
         // The real ask lands and parks the row.
         sweep(&ws, &deliver, 200);
-        assert_eq!(says(&deliver, "parked waiting on you"), 1, "{:?}", deliver.seen.lock());
+        assert_eq!(says(&deliver, "It is parked:"), 1, "{:?}", deliver.seen.lock());
         // The owner converts the wait to the user's own backlog.
         ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
             task.waiting_on = Some(Waiting {
@@ -1600,7 +1930,7 @@ mod tests {
 
         sweep(&ws, &deliver, 200 + CHASE_CADENCE_SECS);
         assert_eq!(
-            says(&deliver, "the re-plan ask is unanswered"),
+            says(&deliver, "the re-plan ask was raised"),
             0,
             "a user wait is never escalated: {:?}",
             deliver.seen.lock(),
@@ -1628,7 +1958,7 @@ mod tests {
 
         // The real ask lands and parks the row.
         sweep(&ws, &deliver, 200);
-        assert_eq!(says(&deliver, "parked waiting on you"), 1, "{:?}", deliver.seen.lock());
+        assert_eq!(says(&deliver, "It is parked:"), 1, "{:?}", deliver.seen.lock());
         // The owner converts the wait to a dependency on another row, kept
         // fresh so the blocker's own stuck rung stays out of the count.
         let blocker_slot = SessionSlot::worker("TestOrg", PROJECT, "w-blocker");
@@ -1668,9 +1998,16 @@ mod tests {
         assert_eq!(seen.len(), before + 1, "exactly one more message");
         let (seat, text) = seen.last().expect("the message");
         assert_eq!(seat, &blocker_slot, "the blocker's owner hears it");
-        assert!(text.contains("on your row"), "the wait rung names the blocker: {text}");
+        assert!(
+            text.contains("on \"subject t-blocker\""),
+            "the wait rung names the blocker: {text}",
+        );
+        assert!(
+            !text.contains("your"),
+            "and no part of it addresses the reader as the blocker's author: {text}",
+        );
         drop(seen);
-        assert_eq!(says(&deliver, "the re-plan ask is unanswered"), 0, "and no escalation is said");
+        assert_eq!(says(&deliver, "the re-plan ask was raised"), 0, "and no escalation is said");
         assert!(
             ws.chases_for_project(PROJECT).iter().all(|chase| chase.rung != ChaseRung::Escalate),
             "no escalation is logged for a dependency wait: {:?}",
@@ -1819,7 +2156,7 @@ mod tests {
 
         // The real ask lands and parks the row.
         sweep(&ws, &deliver, 200);
-        assert_eq!(says(&deliver, "parked waiting on you"), 1, "{:?}", deliver.seen.lock());
+        assert_eq!(says(&deliver, "It is parked:"), 1, "{:?}", deliver.seen.lock());
         // The owner parks the chase's own wait as their deferral.
         ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
             if let Some(wait) = task.waiting_on.as_mut() {
@@ -1956,7 +2293,12 @@ mod tests {
         ws.seed_test_task(row);
 
         assert!(
-            ws.park_overrun(PROJECT, &TaskId::from("t-1")).is_none(),
+            !ws.park_overrun(
+                PROJECT,
+                &TaskId::from("t-1"),
+                None,
+                &chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 200),
+            ),
             "a row off in_progress is left alone",
         );
         let held = ws
@@ -1974,18 +2316,41 @@ mod tests {
             "a refused park writes no history: {:?}",
             ws.history_for_project(PROJECT),
         );
+        assert!(
+            ws.chases_for_project(PROJECT).is_empty(),
+            "and no ask is logged for a park that did not land: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
     }
 
     /// An in-progress row is parked, and the wait says the chase wrote it.
+    /// The row, its transition and the ask are one write: with the park in
+    /// place, all three are on the store - a park can never stand alone.
     #[test]
     fn park_overrun_parks_an_in_progress_row() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         running_over_estimate(&ws, "t-1", None);
+        // The park stamps the instant it is written; fix it so the test can
+        // name it.
+        ws.set_test_wall_clock(Some(epoch(200)));
 
-        let parked = ws.park_overrun(PROJECT, &TaskId::from("t-1")).expect("the row is parked");
-        assert_eq!(parked.status, TaskStatus::Waiting, "the park moved it");
-        let wait = parked.waiting_on.as_ref().expect("a wait holds");
+        assert!(
+            ws.park_overrun(
+                PROJECT,
+                &TaskId::from("t-1"),
+                Some("10"),
+                &chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 200),
+            ),
+            "the row is parked and its ask logged",
+        );
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(held.status, TaskStatus::Waiting, "the park moved it");
+        let wait = held.waiting_on.as_ref().expect("a wait holds");
         assert_eq!(wait.kind, Some(WaitingKind::Resource), "the owner must act");
         assert!(wait.replan, "the chase wrote it");
         assert!(!wait.parked, "not the owner's deferral");
@@ -1993,11 +2358,22 @@ mod tests {
         let recorded = history
             .iter()
             .find(|transition| {
-                transition.task_id == TaskId::from("t-1") && transition.to == TaskStatus::Waiting
+                transition.task_id == TaskId::from("t-1")
+                    && transition.to == TaskStatus::Waiting
+                    && transition.at == epoch(200)
             })
-            .expect("the park is in the history");
+            .expect("the park is in the history, stamped when it was written");
         assert_eq!(recorded.from, Some(TaskStatus::InProgress), "it closes the worked interval");
         assert_eq!(recorded.by, By::System, "the core wrote the park");
+        assert!(
+            ws.chases_for_project(PROJECT).iter().any(|held| {
+                held.rung == ChaseRung::EstimateNudge
+                    && held.task_id == Some(TaskId::from("t-1"))
+                    && held.at == epoch(200)
+            }),
+            "the ask landed with the park, at the same stamp: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
         let stored = {
             let guard = ws.db.lock();
             crate::store::tasks::list(guard.as_ref().expect("db")).expect("the store reads")
@@ -2008,6 +2384,616 @@ mod tests {
             .expect("the parked row is persisted");
         assert_eq!(stored.status, TaskStatus::Waiting, "the store holds the park");
         assert!(stored.waiting_on.as_ref().expect("a wait holds").replan, "and its marker");
+    }
+
+    /// **The park is stamped when it is written, not with the pass's
+    /// earlier clock.** A move that lands after the pass began sorts before
+    /// the park, so the history reads the work up to the park and not an
+    /// interval that never closed.
+    #[test]
+    fn a_move_after_the_pass_clock_sorts_before_the_park() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        running_over_estimate(&ws, "t-1", None);
+        // The pass captured its clock here.
+        ws.set_test_wall_clock(Some(epoch(200)));
+        // Another seat moves the row out and back in after that capture;
+        // its transitions are stamped with the real clock. A row entering
+        // `waiting` states the wait it holds, so the waypoint carries one
+        // the move back in drops.
+        for status in [TaskStatus::Waiting, TaskStatus::InProgress] {
+            ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
+                task.status = status;
+                if status == TaskStatus::Waiting {
+                    task.waiting_on = Some(Waiting {
+                        kind: Some(WaitingKind::Resource),
+                        detail: Some("another seat's waypoint".to_owned()),
+                        on: None,
+                        verification: false,
+                        parked: false,
+                        replan: false,
+                        question: None,
+                        due: None,
+                        acknowledged_at: None,
+                        snoozed: None,
+                        expired_at: None,
+                        since: Some(epoch(200)),
+                    });
+                }
+            })
+            .expect("no refusal")
+            .expect("the row is there");
+        }
+        // The park takes a later instant of its own.
+        let park_at = SystemTime::now() + Duration::from_secs(1);
+        ws.set_test_wall_clock(Some(park_at));
+
+        assert!(ws.park_overrun(
+            PROJECT,
+            &TaskId::from("t-1"),
+            Some("10"),
+            &chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 200),
+        ));
+        let history = ws.history_for_project(PROJECT);
+        assert_eq!(
+            history.iter().map(|transition| transition.at).max(),
+            Some(park_at),
+            "the park is the newest transition, not the pass's earlier clock",
+        );
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(
+            held.waiting_on.as_ref().and_then(|wait| wait.since),
+            Some(park_at),
+            "and the wait carries the same instant",
+        );
+    }
+
+    /// The crossing's subject is checked with the park: an estimate
+    /// restated since the board read names an overrun the row no longer
+    /// has, so the park is refused and the ask with it.
+    #[test]
+    fn park_overrun_refuses_an_estimate_the_ask_does_not_name() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        running_over_estimate(&ws, "t-1", None);
+        assert!(
+            !ws.park_overrun(
+                PROJECT,
+                &TaskId::from("t-1"),
+                Some("30"),
+                &chase(ChaseRung::EstimateNudge, "t-1", Some("30"), 200),
+            ),
+            "the row's estimate is 10s, not the crossing's 30s",
+        );
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(held.status, TaskStatus::InProgress, "the row is left as it stands");
+        assert!(held.waiting_on.is_none(), "no park is written for a refused ask");
+
+        // The control: the subject the row's estimate names still parks it.
+        assert!(
+            ws.park_overrun(
+                PROJECT,
+                &TaskId::from("t-1"),
+                Some("10"),
+                &chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 200),
+            ),
+            "the matching ask parks the row",
+        );
+    }
+
+    /// The escalation gate takes the targeted history read: delivering an
+    /// escalation walks no rows of the whole-project read, while a board
+    /// read - the path it replaced - does.
+    #[test]
+    fn the_escalation_gate_walks_no_whole_project_history() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        running_over_estimate(&ws, "t-1", None);
+        // A second row's history, so a whole-project read has rows to walk.
+        append_transition(&ws, "t-2", TaskStatus::Pending, TaskStatus::InProgress, 10);
+        ws.record_chase(&chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 100));
+        let walked = || {
+            let guard = ws.db.lock();
+            guard.as_ref().expect("db").project_history_rows()
+        };
+        let before = walked();
+        let crossing = Crossing {
+            rung: ChaseRung::Escalate,
+            task_id: Some(TaskId::from("t-1")),
+            subject: Some("10".to_owned()),
+            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            text: "task board: \"subject t-1\" passed its estimate of 10s.".to_owned(),
+        };
+
+        assert!(
+            ws.deliver_crossing(
+                &Recording::default(),
+                &SessionSlot::lead("TestOrg", PROJECT),
+                PROJECT,
+                &crossing,
+                epoch(2_000),
+            ),
+            "the escalation holds and is logged",
+        );
+        assert_eq!(walked(), before, "the gate walks no whole-project history rows");
+
+        // The control: the board read is the path it replaced, and it moves
+        // the counter.
+        let _ = ws.board_rows(PROJECT, epoch(2_000), WINDOW);
+        assert!(walked() > before, "a board read walks the project's history");
+    }
+
+    /// The escalation gate takes no whole-project row read either: it locks
+    /// the row set and reads its one row, cloning nothing, while the board
+    /// read it replaced starts from `tasks_for_project` and clones them.
+    #[test]
+    fn the_escalation_gate_clones_no_project_rows() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        running_over_estimate(&ws, "t-1", None);
+        let mut other = task("t-2", TaskStatus::Pending);
+        other.updated_at = epoch(10);
+        ws.seed_test_task(other);
+        ws.record_chase(&chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 100));
+        let before = ws.cloned_task_rows();
+        let crossing = Crossing {
+            rung: ChaseRung::Escalate,
+            task_id: Some(TaskId::from("t-1")),
+            subject: Some("10".to_owned()),
+            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            text: "task board: \"subject t-1\" passed its estimate of 10s.".to_owned(),
+        };
+
+        assert!(
+            ws.deliver_crossing(
+                &Recording::default(),
+                &SessionSlot::lead("TestOrg", PROJECT),
+                PROJECT,
+                &crossing,
+                epoch(2_000),
+            ),
+            "the escalation holds and is logged",
+        );
+        assert_eq!(ws.cloned_task_rows(), before, "the gate clones no project rows");
+
+        // The control: the board read is the path it replaced, and it clones
+        // the project's rows.
+        let _ = ws.board_rows(PROJECT, epoch(2_000), WINDOW);
+        assert!(ws.cloned_task_rows() > before, "a board read clones the project's rows");
+    }
+
+    /// The send-time check reads the park the message names: it stands while
+    /// the chase's marker sits on a waiting row the owner has not parked,
+    /// and any of those moving takes it down.
+    #[test]
+    fn the_send_check_reads_the_park_the_message_names() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        running_over_estimate(&ws, "t-1", None);
+        assert!(ws.park_overrun(
+            PROJECT,
+            &TaskId::from("t-1"),
+            Some("10"),
+            &chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 200),
+        ));
+        assert!(
+            ws.chase_park_stands(PROJECT, &TaskId::from("t-1")),
+            "the park the words name stands after the write",
+        );
+        ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
+            task.status = TaskStatus::InProgress;
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        assert!(
+            !ws.chase_park_stands(PROJECT, &TaskId::from("t-1")),
+            "a moved row no longer holds the park",
+        );
+
+        // The wait itself, not only the status: the chase's marker must sit
+        // on a waiting row the owner has not parked.
+        assert!(ws.park_overrun(
+            PROJECT,
+            &TaskId::from("t-1"),
+            Some("10"),
+            &chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 300),
+        ));
+        ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
+            if let Some(wait) = task.waiting_on.as_mut() {
+                wait.parked = true;
+            }
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        assert!(
+            !ws.chase_park_stands(PROJECT, &TaskId::from("t-1")),
+            "a wait the owner parked is not the park the nudge wrote",
+        );
+        ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
+            if let Some(wait) = task.waiting_on.as_mut() {
+                wait.parked = false;
+            }
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        assert!(
+            ws.chase_park_stands(PROJECT, &TaskId::from("t-1")),
+            "un-parked, the chase's own park stands again",
+        );
+        ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
+            if let Some(wait) = task.waiting_on.as_mut() {
+                wait.replan = false;
+            }
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        assert!(
+            !ws.chase_park_stands(PROJECT, &TaskId::from("t-1")),
+            "a wait without the chase's marker is not its park",
+        );
+    }
+
+    /// A seat that moves the row between the park write and the send takes
+    /// the nudge down with it: the send re-checks the park the words name.
+    #[test]
+    fn a_move_between_the_park_and_the_send_drops_the_nudge() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _owner_rx = ws.install_testing_stub(&owner);
+        running_over_estimate(&ws, "t-1", Some("w-1"));
+        let mover = Arc::clone(&ws);
+        *ws.chase_interleave.lock() = Some(Box::new(move || {
+            mover
+                .update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
+                    task.status = TaskStatus::InProgress;
+                })
+                .expect("no refusal")
+                .expect("the row is there");
+        }));
+        let deliver = Recording::default();
+
+        assert_eq!(
+            sweep(&ws, &deliver, 200),
+            0,
+            "a park that no longer stands sends nothing: {:?}",
+            deliver.seen.lock(),
+        );
+        assert!(deliver.seen.lock().is_empty(), "no words leave: {:?}", deliver.seen.lock());
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(held.status, TaskStatus::InProgress, "the owner's move stands");
+        assert!(
+            ws.chases_for_project(PROJECT)
+                .iter()
+                .any(|chase| chase.rung == ChaseRung::EstimateNudge),
+            "the ask that fired is still logged: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+    }
+
+    /// A nudge whose chase record cannot be written writes nothing at all.
+    ///
+    /// The park is a state the board draws and the message names, and the
+    /// escalation follows the ask's own record. The park, its transition
+    /// and the ask are one write, so a failed one leaves the row exactly as
+    /// it stood and the next sweep derives the same ask again - no park
+    /// ever waits with nothing to escalate it. No store is installed here,
+    /// a boot that could not read the board, which is one real way the
+    /// append fails.
+    #[test]
+    fn a_nudge_whose_chase_record_cannot_be_written_writes_nothing() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project(PROJECT, "/tmp/tp-chase");
+        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _owner_rx = ws.install_testing_stub(&owner);
+        let mut row = task("t-1", TaskStatus::InProgress);
+        row.owner = Some(owner.clone());
+        row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
+        row.updated_at = epoch(100);
+        ws.seed_test_task(row);
+        let crossing = Crossing {
+            rung: ChaseRung::EstimateNudge,
+            task_id: Some(TaskId::from("t-1")),
+            subject: Some("10".to_owned()),
+            seat: Some(owner),
+            text: "task board: \"subject t-1\" has worked 20s against an estimate of 10s."
+                .to_owned(),
+        };
+        let deliver = Recording::default();
+
+        assert!(
+            !ws.deliver_crossing(
+                &deliver,
+                &SessionSlot::lead("TestOrg", PROJECT),
+                PROJECT,
+                &crossing,
+                epoch(200),
+            ),
+            "an ask whose record was lost is not a delivery",
+        );
+        assert!(deliver.seen.lock().is_empty(), "nothing is said: {:?}", deliver.seen.lock());
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(
+            held.status,
+            TaskStatus::InProgress,
+            "the failed write left the row as it stood: no park stands with nothing to escalate it",
+        );
+        assert!(held.waiting_on.is_none(), "no wait is left behind: {:?}", held.waiting_on);
+        assert!(
+            ws.history_for_project(PROJECT).is_empty(),
+            "and no park transition was written: {:?}",
+            ws.history_for_project(PROJECT),
+        );
+        assert!(
+            ws.chases_for_project(PROJECT).is_empty(),
+            "nor an ask: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+    }
+
+    /// A live-store write failure leaves the row, its history and the log
+    /// untouched - one transaction, so no park can land without its ask -
+    /// and the next sweep derives and lands the same ask once the store
+    /// takes writes again.
+    #[test]
+    fn a_failed_park_write_leaves_the_row_and_the_log_untouched() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _owner_rx = ws.install_testing_stub(&owner);
+        running_over_estimate(&ws, "t-1", Some("w-1"));
+        let deliver = Recording::default();
+        let history_before = ws.history_for_project(PROJECT);
+        {
+            let guard = ws.db.lock();
+            guard.as_ref().expect("db").fail_park_writes_for_test(true);
+        }
+
+        assert_eq!(sweep(&ws, &deliver, 200), 0, "the failed write delivers nothing");
+        assert!(deliver.seen.lock().is_empty(), "and says nothing: {:?}", deliver.seen.lock());
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(held.status, TaskStatus::InProgress, "the row is exactly as it stood");
+        assert!(held.waiting_on.is_none(), "no park is written");
+        assert_eq!(
+            ws.history_for_project(PROJECT),
+            history_before,
+            "no park transition is written",
+        );
+        assert!(ws.chases_for_project(PROJECT).is_empty(), "and no ask is logged");
+
+        // The store takes writes again: the next sweep derives the same ask.
+        {
+            let guard = ws.db.lock();
+            guard.as_ref().expect("db").fail_park_writes_for_test(false);
+        }
+        assert_eq!(
+            sweep(&ws, &deliver, 230),
+            1,
+            "the re-derived ask lands: {:?}",
+            deliver.seen.lock(),
+        );
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(held.status, TaskStatus::Waiting, "the park lands");
+        assert!(held.waiting_on.as_ref().expect("a wait holds").replan, "the chase's park");
+        assert!(
+            ws.chases_for_project(PROJECT).iter().any(|held| held.rung == ChaseRung::EstimateNudge),
+            "and its ask is logged: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+    }
+
+    /// A failure inside the park transaction after the row upsert rolls the
+    /// row back with the rest: the store holds the row exactly as it stood,
+    /// so a row can never land without its ask.
+    #[test]
+    fn a_failure_after_the_row_upsert_rolls_the_whole_park_back() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _owner_rx = ws.install_testing_stub(&owner);
+        running_over_estimate(&ws, "t-1", Some("w-1"));
+        let deliver = Recording::default();
+        let history_before = ws.history_for_project(PROJECT);
+        let stored_before = {
+            let guard = ws.db.lock();
+            crate::store::tasks::list(guard.as_ref().expect("db")).expect("the store reads")
+        };
+        {
+            let guard = ws.db.lock();
+            guard.as_ref().expect("db").fail_park_after_upsert_for_test(true);
+        }
+
+        assert_eq!(sweep(&ws, &deliver, 200), 0, "the failed transaction delivers nothing");
+        let stored = {
+            let guard = ws.db.lock();
+            crate::store::tasks::list(guard.as_ref().expect("db")).expect("the store reads")
+        };
+        assert_eq!(stored, stored_before, "the row upsert rolled back with the transaction");
+        assert_eq!(
+            ws.history_for_project(PROJECT),
+            history_before,
+            "and no park transition landed",
+        );
+        assert!(ws.chases_for_project(PROJECT).is_empty(), "and no ask is logged");
+
+        // The store takes writes again: the same ask lands whole.
+        {
+            let guard = ws.db.lock();
+            guard.as_ref().expect("db").fail_park_after_upsert_for_test(false);
+        }
+        assert_eq!(
+            sweep(&ws, &deliver, 230),
+            1,
+            "the re-derived ask lands: {:?}",
+            deliver.seen.lock(),
+        );
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(held.status, TaskStatus::Waiting, "the park lands");
+        assert!(
+            ws.chases_for_project(PROJECT).iter().any(|held| held.rung == ChaseRung::EstimateNudge),
+            "with its ask",
+        );
+    }
+
+    /// **Record before send, for every rung.** A rung whose log entry
+    /// cannot be written sends nothing - the record is what keeps it from
+    /// repeating - and the queue stall stands for the rungs that keep no
+    /// state of their own.
+    #[test]
+    fn a_rung_whose_record_cannot_be_written_sends_nothing() {
+        let dir = tempdir().expect("tempdir");
+        // No store: the chase log cannot be written.
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project(PROJECT, "/tmp/tp-chase");
+        let _lead_rx = live_lead(&ws);
+        let crossing = Crossing {
+            rung: ChaseRung::QueueStall,
+            task_id: None,
+            subject: None,
+            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            text: "task board: \"a queued row\" has been ready and unowned - dispatch it."
+                .to_owned(),
+        };
+        let deliver = Recording::default();
+
+        assert!(
+            !ws.deliver_crossing(
+                &deliver,
+                &SessionSlot::lead("TestOrg", PROJECT),
+                PROJECT,
+                &crossing,
+                epoch(200),
+            ),
+            "an unlogged rung is not a delivery",
+        );
+        assert!(deliver.seen.lock().is_empty(), "and nothing leaves: {:?}", deliver.seen.lock());
+    }
+
+    /// The log entry and the park both stand when the message leaves: an
+    /// ask is never delivered without the record that stops it repeating,
+    /// and never names a park the board does not show. The message's own
+    /// `to_seat` reads both, so the assertion is the moment of the send,
+    /// not the sweep's return.
+    #[test]
+    fn a_chase_is_logged_before_its_message_is_sent() {
+        struct StateAtDelivery {
+            ws: Arc<Workspace>,
+            logged: Mutex<Option<bool>>,
+            parked: Mutex<Option<bool>>,
+        }
+        impl Deliver for StateAtDelivery {
+            fn to_seat(&self, _slot: &SessionSlot, _text: &str) -> Delivery {
+                let logged = self
+                    .ws
+                    .chases_for_project(PROJECT)
+                    .iter()
+                    .any(|chase| chase.rung == ChaseRung::EstimateNudge);
+                let parked = self
+                    .ws
+                    .tasks_for_project(PROJECT)
+                    .into_iter()
+                    .find(|task| task.id == TaskId::from("t-1"))
+                    .is_some_and(|task| {
+                        task.status == TaskStatus::Waiting
+                            && task
+                                .waiting_on
+                                .as_ref()
+                                .is_some_and(|wait| wait.replan && !wait.parked)
+                    });
+                *self.logged.lock() = Some(logged);
+                *self.parked.lock() = Some(parked);
+                Delivery::Delivered
+            }
+        }
+
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _owner_rx = ws.install_testing_stub(&owner);
+        let mut row = task("t-1", TaskStatus::InProgress);
+        row.owner = Some(owner.clone());
+        row.estimate = Some(Estimate { words: "10s".to_owned(), secs: 10 });
+        row.updated_at = epoch(100);
+        ws.seed_test_task(row);
+        let crossing = Crossing {
+            rung: ChaseRung::EstimateNudge,
+            task_id: Some(TaskId::from("t-1")),
+            subject: Some("10".to_owned()),
+            seat: Some(owner),
+            text: "task board: \"subject t-1\" has worked 20s against an estimate of 10s."
+                .to_owned(),
+        };
+        let deliver = StateAtDelivery {
+            ws: Arc::clone(&ws),
+            logged: Mutex::new(None),
+            parked: Mutex::new(None),
+        };
+
+        assert!(ws.deliver_crossing(
+            &deliver,
+            &SessionSlot::lead("TestOrg", PROJECT),
+            PROJECT,
+            &crossing,
+            epoch(200),
+        ));
+        assert_eq!(
+            *deliver.logged.lock(),
+            Some(true),
+            "the record is on the log before the message leaves",
+        );
+        assert_eq!(
+            *deliver.parked.lock(),
+            Some(true),
+            "the park the words name stands at the moment they leave",
+        );
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(held.status, TaskStatus::Waiting, "the nudge's park is a state");
+        assert!(held.waiting_on.as_ref().expect("a wait holds").replan, "the chase's own park");
+        assert!(
+            ws.chases_for_project(PROJECT).iter().any(|chase| {
+                chase.rung == ChaseRung::EstimateNudge && chase.task_id == Some(TaskId::from("t-1"))
+            }),
+            "the ask is logged: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
     }
 
     /// The nudge is a park before it is a message: when the row moved off
@@ -2066,6 +3052,52 @@ mod tests {
         );
     }
 
+    /// **The nudge's subject reaches the park.** A crossing naming an
+    /// estimate the row no longer holds neither parks nor logs; dropping
+    /// the argument from the call would park the row regardless.
+    #[test]
+    fn a_nudge_crossing_with_a_stale_estimate_subject_is_dropped() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _owner_rx = ws.install_testing_stub(&owner);
+        running_over_estimate(&ws, "t-1", Some("w-1"));
+        let crossing = Crossing {
+            rung: ChaseRung::EstimateNudge,
+            task_id: Some(TaskId::from("t-1")),
+            subject: Some("30".to_owned()),
+            seat: Some(owner),
+            text: "task board: \"subject t-1\" has worked 20s against an estimate of 30s."
+                .to_owned(),
+        };
+        let deliver = Recording::default();
+
+        assert!(
+            !ws.deliver_crossing(
+                &deliver,
+                &SessionSlot::lead("TestOrg", PROJECT),
+                PROJECT,
+                &crossing,
+                epoch(200),
+            ),
+            "the stale subject is not the row's ask",
+        );
+        assert!(deliver.seen.lock().is_empty(), "nothing is said");
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(held.status, TaskStatus::InProgress, "and the row is not parked");
+        assert!(held.waiting_on.is_none(), "no wait is written");
+        assert!(
+            ws.chases_for_project(PROJECT).is_empty(),
+            "and no ask is logged: {:?}",
+            ws.chases_for_project(PROJECT),
+        );
+    }
+
     /// The escalation is only true while its row still holds the ask: a row
     /// that ended between the board read and the write is not escalated.
     #[test]
@@ -2084,8 +3116,8 @@ mod tests {
             task_id: Some(TaskId::from("t-1")),
             subject: Some("10".to_owned()),
             seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
-            text: "task board: \"subject t-1\" passed its estimate of 10s and the re-plan ask \
-                   is unanswered."
+            text: "task board: \"subject t-1\" passed its estimate of 10s - it is at 2m and \
+                   the re-plan ask was raised 30m ago."
                 .to_owned(),
         };
         let deliver = Recording::default();
@@ -2105,6 +3137,150 @@ mod tests {
             ws.chases_for_project(PROJECT).is_empty(),
             "and nothing is logged: {:?}",
             ws.chases_for_project(PROJECT),
+        );
+    }
+
+    /// The escalation gate reads the one row and its own transitions: a row
+    /// whose worked time sits in two in-progress intervals still holds the
+    /// ask, exactly as the board reads it - and an estimate the crossing
+    /// does not name is not that ask.
+    #[test]
+    fn the_escalation_gate_reads_the_rows_own_worked_time() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _owner_rx = ws.install_testing_stub(&owner);
+        let mut row = task("t-1", TaskStatus::InProgress);
+        // 55s: over the SUM of the row's two intervals (10 + 50), but over
+        // neither interval alone, nor over the 10s since its last touch.
+        row.estimate = Some(Estimate { words: "55s".to_owned(), secs: 55 });
+        row.owner = Some(owner);
+        row.updated_at = epoch(190);
+        ws.seed_test_task(row);
+        append_transition(&ws, "t-1", TaskStatus::Pending, TaskStatus::InProgress, 10);
+        append_transition(&ws, "t-1", TaskStatus::InProgress, TaskStatus::Waiting, 20);
+        append_transition(&ws, "t-1", TaskStatus::Waiting, TaskStatus::InProgress, 150);
+        ws.record_chase(&TaskChase {
+            task_id: Some(TaskId::from("t-1")),
+            subject: Some("55".to_owned()),
+            project_name: PROJECT.to_owned(),
+            rung: ChaseRung::EstimateNudge,
+            at: epoch(100),
+        });
+        let crossing = |subject: &str| Crossing {
+            rung: ChaseRung::Escalate,
+            task_id: Some(TaskId::from("t-1")),
+            subject: Some(subject.to_owned()),
+            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            text: "task board: \"subject t-1\" passed its estimate of 55s.".to_owned(),
+        };
+        let deliver = Recording::default();
+
+        // The fixture only passes on the SUM: 10s in the first interval,
+        // 50s into the second, and 10s since the last touch - each alone
+        // under the 55s estimate, and only 10 + 50 over it. Swapping the
+        // sum for the touch age reds the delivery below.
+        assert!(
+            ws.deliver_crossing(
+                &deliver,
+                &SessionSlot::lead("TestOrg", PROJECT),
+                PROJECT,
+                &crossing("55"),
+                epoch(200),
+            ),
+            "the row's own intervals still hold the ask",
+        );
+        assert_eq!(says(&deliver, "passed its estimate"), 1, "{:?}", deliver.seen.lock());
+        assert!(
+            !ws.deliver_crossing(
+                &deliver,
+                &SessionSlot::lead("TestOrg", PROJECT),
+                PROJECT,
+                &crossing("30"),
+                epoch(201),
+            ),
+            "an estimate the crossing does not name is not the ask",
+        );
+        assert_eq!(says(&deliver, "passed its estimate"), 1, "and nothing more is said");
+    }
+
+    /// **The escalation gate reads worked time with the row's status.** A
+    /// waiting chase park whose history ends in an in-progress transition
+    /// (the stamps inverted against the applied order) must not count that
+    /// tail, or the gate finds the row over and escalates work that was
+    /// never done. The in-progress control counts the tail and escalates.
+    #[test]
+    fn the_escalation_gate_counts_no_open_tail_on_a_waiting_park() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _lead_rx = live_lead(&ws);
+        let mut row = task("t-1", TaskStatus::Waiting);
+        row.estimate = Some(Estimate { words: "50s".to_owned(), secs: 50 });
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Resource),
+            detail: Some(
+                "over its estimate: re-plan it - rescope, split, or close it with the reason"
+                    .to_owned(),
+            ),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: true,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(10)),
+        });
+        row.updated_at = epoch(10);
+        ws.seed_test_task(row);
+        append_transition(&ws, "t-1", TaskStatus::Pending, TaskStatus::InProgress, 10);
+        append_transition(&ws, "t-1", TaskStatus::InProgress, TaskStatus::Waiting, 20);
+        // Applied after the wait, stamped before it: the tail sorts last.
+        append_transition(&ws, "t-1", TaskStatus::Waiting, TaskStatus::InProgress, 30);
+        let crossing = Crossing {
+            rung: ChaseRung::Escalate,
+            task_id: Some(TaskId::from("t-1")),
+            subject: Some("50".to_owned()),
+            seat: Some(SessionSlot::lead("TestOrg", PROJECT)),
+            text: "task board: \"subject t-1\" passed its estimate of 50s.".to_owned(),
+        };
+        let deliver = Recording::default();
+
+        // 10s of closed work; the 170s tail belongs to a wait.
+        assert!(
+            !ws.deliver_crossing(
+                &deliver,
+                &SessionSlot::lead("TestOrg", PROJECT),
+                PROJECT,
+                &crossing,
+                epoch(200),
+            ),
+            "a waiting park is not over on the tail alone",
+        );
+        assert!(deliver.seen.lock().is_empty(), "nothing is said");
+        assert!(
+            ws.chases_for_project(PROJECT).iter().all(|chase| chase.rung != ChaseRung::Escalate),
+            "and nothing is logged",
+        );
+
+        // The same row in progress really is over: the tail is worked time.
+        ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
+            task.status = TaskStatus::InProgress;
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+        assert!(
+            ws.deliver_crossing(
+                &deliver,
+                &SessionSlot::lead("TestOrg", PROJECT),
+                PROJECT,
+                &crossing,
+                epoch(200),
+            ),
+            "in progress, the tail counts and the row escalates",
         );
     }
 
@@ -2422,24 +3598,33 @@ mod tests {
             },
         );
         running_over_estimate(&ws, "t-1", Some("w-1"));
-        let deliver = Recording::default();
+        let deliver = AtSend::for_workspace(&ws);
 
         assert_eq!(sweep(&ws, &deliver, 100), 1, "one nudge");
+        assert_eq!(
+            *deliver.parked_at_send.lock(),
+            vec![true],
+            "the park the words name stands at the send",
+        );
         let seen = deliver.seen.lock();
         assert_eq!(seen.len(), 1, "exactly one message: {seen:?}");
         assert_eq!(seen[0].0, SessionSlot::worker("TestOrg", PROJECT, "w-1"));
         assert!(seen[0].1.contains("subject t-1"), "the message names the row: {}", seen[0].1);
         assert!(
-            seen[0].1.contains("It is parked waiting on you: rescope it, split it, or close it"),
+            seen[0].1.contains("It is parked: rescope it, split it, or close it"),
             "the ask names the re-plan the overrun owes: {}",
             seen[0].1,
         );
         drop(seen);
+        let held = &ws.tasks_for_project(PROJECT)[0];
         assert_eq!(
-            ws.tasks_for_project(PROJECT)[0].status,
+            held.status,
             TaskStatus::Waiting,
             "the ask is a state: the row is parked waiting on its owner",
         );
+        let wait = held.waiting_on.as_ref().expect("the park holds");
+        assert!(wait.replan, "the park is the chase's own");
+        assert!(!wait.parked, "and not the owner's deferral");
 
         assert_eq!(sweep(&ws, &deliver, 140), 0, "the rung never repeats");
         assert_eq!(deliver.seen.lock().len(), 1, "and nothing more was said");
@@ -2452,14 +3637,37 @@ mod tests {
         let ws = fixture(dir.path());
         let _lead_rx = live_lead(&ws);
         running_over_estimate(&ws, "t-1", Some("gone"));
-        let deliver = Recording::default();
+        let deliver = AtSend::for_workspace(&ws);
 
         sweep(&ws, &deliver, 100);
-        let seen = deliver.seen.lock();
+        let parked_at_send = deliver.parked_at_send.lock();
         assert!(
-            seen.iter().any(|(seat, _)| seat == &SessionSlot::lead("TestOrg", PROJECT)),
-            "the lead hears it: {seen:?}",
+            !parked_at_send.is_empty() && parked_at_send.iter().all(|parked| *parked),
+            "the park the words name stands when the lead hears them: {parked_at_send:?}",
         );
+        drop(parked_at_send);
+        let seen = deliver.seen.lock();
+        let (_, words) = seen
+            .iter()
+            .find(|(seat, _)| seat == &SessionSlot::lead("TestOrg", PROJECT))
+            .expect("the lead hears it");
+        assert!(words.contains("It is parked:"), "the park is named: {words}");
+        assert!(
+            !words.contains("you"),
+            "no part of the words addresses the lead as the owner: {words}",
+        );
+        drop(seen);
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        assert_eq!(
+            held.status,
+            TaskStatus::Waiting,
+            "the message names a park that landed, whoever hears it",
+        );
+        assert!(held.waiting_on.as_ref().expect("a wait holds").replan, "the chase's own park");
     }
 
     /// Every seat asleep: the rungs still fire into the log - the mark
@@ -2625,7 +3833,7 @@ mod tests {
         let seen = deliver.seen.lock();
         let stalled = seen
             .iter()
-            .find(|(_, text)| text.contains("on your row"))
+            .find(|(_, text)| text.contains("on \"subject t-blocker\""))
             .unwrap_or_else(|| panic!("no dependency chase: {seen:?}"));
         assert_eq!(stalled.0, blocker_slot, "the blocker's owner hears it");
         assert!(
@@ -2706,7 +3914,7 @@ mod tests {
             "no estimate nudge: {seen:?}",
         );
         assert_eq!(
-            seen.iter().filter(|(_, text)| text.contains("the re-plan ask is unanswered")).count(),
+            seen.iter().filter(|(_, text)| text.contains("the re-plan ask was raised")).count(),
             0,
             "no escalation: {seen:?}",
         );
@@ -2956,17 +4164,42 @@ mod tests {
         );
     }
 
-    /// A wait the owner re-states identically keeps the chase's marker and
-    /// its start; a different wait is a new wait and clears the marker.
+    /// The markers travel with the wait, not the seat that restates it. An
+    /// identical restate keeps the chase's `replan` and the owner's
+    /// `parked` together, so a deferral is not silently cleared; a wait
+    /// whose words changed is a new wait that carries neither.
     #[test]
-    fn a_restated_identical_wait_keeps_the_chase_marker() {
+    fn a_restated_identical_wait_keeps_both_markers() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
         running_over_estimate(&ws, "t-1", Some("w-1"));
-        let parked = ws.park_overrun(PROJECT, &TaskId::from("t-1")).expect("the row is parked");
-        let wait = parked.waiting_on.clone().expect("a wait holds");
+        assert!(
+            ws.park_overrun(
+                PROJECT,
+                &TaskId::from("t-1"),
+                Some("10"),
+                &chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 200),
+            ),
+            "the row is parked and its ask logged",
+        );
+        let wait = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .and_then(|task| task.waiting_on)
+            .expect("a wait holds");
         assert!(wait.replan);
+        assert!(!wait.parked, "the chase writes no deferral");
+
+        // The owner parks the chase's own wait as their deferral.
+        ws.update_task(PROJECT, &TaskId::from("t-1"), By::System, |task| {
+            if let Some(wait) = task.waiting_on.as_mut() {
+                wait.parked = true;
+            }
+        })
+        .expect("no refusal")
+        .expect("the row is there");
 
         let restated = ws
             .wait_task(
@@ -2974,12 +4207,16 @@ mod tests {
                 &TaskId::from("t-1"),
                 &owner,
                 WaitingKind::Resource,
-                wait.detail,
+                wait.detail.clone(),
                 None,
             )
             .expect("the owner may restate its wait");
         let restated_wait = restated.waiting_on.as_ref().expect("a wait holds");
         assert!(restated_wait.replan, "the same wait is still the chase's");
+        assert!(
+            restated_wait.parked,
+            "and the owner's deferral is not lost to the restate: {restated_wait:?}",
+        );
         assert_eq!(restated_wait.since, wait.since, "and it keeps its start");
 
         let changed = ws
@@ -2994,6 +4231,7 @@ mod tests {
             .expect("the owner may change its wait");
         let changed_wait = changed.waiting_on.as_ref().expect("a wait holds");
         assert!(!changed_wait.replan, "a different wait is not the chase's");
+        assert!(!changed_wait.parked, "and it carries no deferral it did not state");
 
         // A plain wait re-stated identically is still not the chase's: the
         // marker is minted by the park, never by a restate.
@@ -3031,7 +4269,7 @@ mod tests {
 
     /// A closed row's estimate ask is answered by its end: the logged rungs
     /// go with it, so a reopen with the same estimate asks again rather
-    /// than reading a stale ask as unanswered.
+    /// than treating a stale ask as still standing.
     #[test]
     fn a_reopened_row_asks_again_for_the_same_estimate() {
         let dir = tempdir().expect("tempdir");
@@ -3043,7 +4281,7 @@ mod tests {
         let deliver = Recording::default();
 
         sweep(&ws, &deliver, 200);
-        assert_eq!(says(&deliver, "parked waiting on you"), 1, "{:?}", deliver.seen.lock());
+        assert_eq!(says(&deliver, "It is parked:"), 1, "{:?}", deliver.seen.lock());
         // Both estimate rungs stand in the log: a forget narrowed to the
         // nudge would leave the escalation behind for the reopen to age.
         let subject = ws
@@ -3141,7 +4379,7 @@ mod tests {
         let deliver = Recording::default();
 
         sweep(&ws, &deliver, 200);
-        assert_eq!(says(&deliver, "parked waiting on you"), 1, "{:?}", deliver.seen.lock());
+        assert_eq!(says(&deliver, "It is parked:"), 1, "{:?}", deliver.seen.lock());
         // The owner's re-plan raises the estimate above the worked time the
         // park froze, and leaves the row in the park.
         let now = 200 + WINDOW + 1;
@@ -3190,7 +4428,7 @@ mod tests {
         running_over_estimate(&ws, "t-1", Some("w-1"));
         let deliver = Recording::default();
         sweep(&ws, &deliver, 200);
-        assert_eq!(says(&deliver, "parked waiting on you"), 1, "{:?}", deliver.seen.lock());
+        assert_eq!(says(&deliver, "It is parked:"), 1, "{:?}", deliver.seen.lock());
         assert!(
             ws.chases_for_project(PROJECT)
                 .iter()
@@ -3209,6 +4447,63 @@ mod tests {
                     && chase.rung != ChaseRung::Escalate),
             "the expiration answered the ask: {:?}",
             ws.chases_for_project(PROJECT),
+        );
+    }
+
+    /// **The sweep's pass runs at the instant captured after the connector
+    /// refresh**, not the one before it. The queued clock drives the loop's
+    /// two captures apart; the park, its transition and the ask carry the
+    /// instant the park is written, which is at or after the second capture
+    /// and never the pre-refresh one.
+    #[tokio::test(start_paused = true)]
+    async fn the_sweep_stamps_after_the_connector_refresh() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project(PROJECT, "/tmp/tp-chase");
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("open db");
+        ws.install_db_for_test(db);
+        let owner = SessionSlot::worker("TestOrg", PROJECT, "w-1");
+        let _owner_rx = ws.install_testing_stub(&owner);
+        running_over_estimate(&ws, "t-1", Some("w-1"));
+        ws.sweep_clock.lock().extend([epoch(100), epoch(200)]);
+        ws.start_chase_sweep();
+        // Let the member register its interval before the clock moves, or
+        // its first deadline would be measured from the advanced instant.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_secs(CHASE_INTERVAL_SECS + 1)).await;
+        for _ in 0..40 {
+            tokio::task::yield_now().await;
+            if !ws.chases_for_project(PROJECT).is_empty() {
+                break;
+            }
+        }
+
+        let chase = ws
+            .chases_for_project(PROJECT)
+            .into_iter()
+            .find(|chase| chase.rung == ChaseRung::EstimateNudge)
+            .expect("the sweep fired the nudge");
+        assert!(
+            chase.at >= epoch(200),
+            "the park stamps its write instant, at or after the pass's own clock: {:?}",
+            chase.at,
+        );
+        let held = ws
+            .tasks_for_project(PROJECT)
+            .into_iter()
+            .find(|task| task.id == TaskId::from("t-1"))
+            .expect("the row is there");
+        let since =
+            held.waiting_on.as_ref().and_then(|wait| wait.since).expect("the park is stamped");
+        assert_eq!(held.updated_at, since, "the row, its wait and its ask carry one instant");
+        assert_eq!(chase.at, since, "the ask carries the same instant as the park");
+        assert!(
+            ws.history_for_project(PROJECT)
+                .iter()
+                .any(|transition| transition.to == TaskStatus::Waiting && transition.at == since),
+            "and so does its transition",
         );
     }
 

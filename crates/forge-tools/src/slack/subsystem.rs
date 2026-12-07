@@ -718,6 +718,12 @@ pub struct Slack {
     /// been reported, so a persistent failure says so once rather than on
     /// every park.
     slack_thread_failures: Mutex<HashSet<(String, String, String)>>,
+    /// Conversations that answered `channel_not_found` and that the
+    /// directory has not named since, keyed `(workspace, conversation)`.
+    /// In memory: a restart retries each once, which is the cheap direction,
+    /// and the mark only decides whether the read is attempted - the
+    /// subscription and the user's own records are untouched.
+    slack_gone_conversations: Mutex<HashSet<(String, String)>>,
     /// When each followed thread was last read whole, keyed
     /// `(workspace, conversation, parent ts)`. In memory: a restart costs one
     /// extra whole read per thread, which is cheaper than a schema.
@@ -797,6 +803,7 @@ impl Slack {
             slack_draft_user_failures: Mutex::new(HashSet::new()),
             slack_sweep_mark_failures: Mutex::new(HashSet::new()),
             slack_thread_failures: Mutex::new(HashSet::new()),
+            slack_gone_conversations: Mutex::new(HashSet::new()),
             slack_thread_full_reads: Mutex::new(HashMap::new()),
             slack_thread_first_walks: Mutex::new(HashMap::new()),
             slack_unclassified_threads: Mutex::new(HashMap::new()),
@@ -903,6 +910,17 @@ impl Slack {
         self.slack_conversations
             .lock()
             .insert(workspace.to_owned(), (Instant::now(), conversations.clone()));
+        // **A fresh walk clears the gone verdicts for what it names,
+        // whichever caller asked for the walk.** The tool path refreshes the
+        // directory too, so keying the clear on the sweep's own page count
+        // let continuous tool traffic keep a live conversation skipped
+        // forever behind a zero-page cache hit.
+        {
+            let listed: HashSet<&str> = conversations.iter().map(|held| held.id.as_str()).collect();
+            self.slack_gone_conversations.lock().retain(|(held_workspace, conversation)| {
+                held_workspace != workspace || !listed.contains(conversation.as_str())
+            });
+        }
         Ok(ConversationWalk { conversations, pages })
     }
 
@@ -1702,6 +1720,17 @@ impl Slack {
         // instant reads as expired and the fresh row's first partial read
         // persists a page cursor ahead of replies nobody has delivered.
         self.slack_unclassified_threads.lock().remove(&key);
+    }
+
+    /// **A new watch is a reason to try a conversation again.** Its gone
+    /// verdict came from an earlier read; a conversation the directory never
+    /// names (a channel the user is not in) would otherwise stay skipped for
+    /// the new subscription's whole life. Both watch paths call this, so the
+    /// clear cannot drift out of one of them.
+    fn clear_gone_verdict_on_watch(&self, workspace: &str, conversation: &str) {
+        self.slack_gone_conversations
+            .lock()
+            .remove(&(workspace.to_owned(), conversation.to_owned()));
     }
 
     /// Clear a scope's persisted thread resume mark when it names a thread
@@ -2534,6 +2563,11 @@ impl Slack {
         // The mention-pulled conversation joins the conversation scope, so
         // a DM-scope resume mark naming a thread here is now unreachable.
         self.clear_thread_resume_naming(workspace, conversation);
+        // The same watch, through the mention path: a verdict from an
+        // earlier read must not skip the subscription this mention just
+        // created, and the directory never names a conversation the user is
+        // not in, so nothing else would clear it.
+        self.clear_gone_verdict_on_watch(workspace, conversation);
         true
     }
 
@@ -2650,6 +2684,7 @@ impl Slack {
         // chat moves it off the DM class's walk; a thread resume mark the
         // DM scope left pointing into it would never be reached again.
         self.clear_thread_resume_naming(workspace, conversation);
+        self.clear_gone_verdict_on_watch(workspace, conversation);
         sub
     }
 
@@ -3286,6 +3321,32 @@ impl SlackHost for SlackSubsystemHost {
         slack.clear_slack_watermark(workspace, conversation);
     }
 
+    fn conversation_gone(&self, workspace: &str, conversation: &str) -> bool {
+        let Some(slack) = self.0.upgrade() else { return false };
+        slack
+            .slack_gone_conversations
+            .lock()
+            .contains(&(workspace.to_owned(), conversation.to_owned()))
+    }
+
+    fn set_conversation_gone(&self, workspace: &str, conversation: &str, gone: bool) {
+        let Some(slack) = self.0.upgrade() else { return };
+        let key = (workspace.to_owned(), conversation.to_owned());
+        let mut set = slack.slack_gone_conversations.lock();
+        if gone {
+            set.insert(key);
+        } else {
+            set.remove(&key);
+        }
+    }
+
+    fn retain_conversation_gone(&self, workspace: &str, watched: &HashSet<String>) {
+        let Some(slack) = self.0.upgrade() else { return };
+        slack.slack_gone_conversations.lock().retain(|(held_workspace, conversation)| {
+            held_workspace != workspace || watched.contains(conversation)
+        });
+    }
+
     fn followed_threads(&self, workspace: &str, conversation: &str) -> Vec<SlackFollowedThread> {
         let Some(slack) = self.0.upgrade() else { return Vec::new() };
         slack.slack_followed_threads(workspace, conversation)
@@ -3798,6 +3859,22 @@ mod tests {
         SlackThreadOwner { project: project.to_owned(), team_role: team_role.map(str::to_owned) }
     }
 
+    /// One conversation as a directory walk returns it.
+    fn listing(id: &str) -> SlackConversation {
+        SlackConversation {
+            id: id.to_owned(),
+            name: Some(id.to_lowercase()),
+            is_channel: true,
+            is_private: false,
+            is_im: false,
+            is_mpim: false,
+            is_archived: false,
+            user: None,
+            purpose: None,
+            topic: None,
+        }
+    }
+
     /// A sink for a test that asserts what a warn line carries.
     #[derive(Clone, Default)]
     struct LogCapture(std::sync::Arc<Mutex<Vec<u8>>>);
@@ -3893,6 +3970,8 @@ mod tests {
         /// How long a listing walk takes, so a witness can make two callers
         /// overlap on the single-flight lock.
         delay: std::sync::Mutex<Option<Duration>>,
+        /// The listing the walk answers with.
+        listed: std::sync::Mutex<Vec<SlackConversation>>,
     }
 
     impl CountingApi {
@@ -3913,7 +3992,7 @@ mod tests {
                 tokio::time::sleep(delay).await;
             }
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok((Vec::new(), 1))
+            Ok((self.listed.lock().expect("lock").clone(), 1))
         }
 
         async fn history(
@@ -4889,6 +4968,64 @@ mod tests {
             h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the walk");
         assert_eq!(again.pages, 1, "past the TTL the next read walks");
         assert_eq!(api.calls(), 3);
+    }
+
+    /// **A fresh listing walk clears the gone verdicts for what it names,
+    /// whichever caller asked for it.** The tool path uses this same walk,
+    /// so continuous tool traffic cannot keep a live conversation skipped
+    /// behind a zero-page cache hit.
+    #[tokio::test]
+    async fn a_fresh_listing_walk_clears_the_gone_verdict() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        api.listed.lock().expect("lock").push(listing("C1"));
+        h.slack.slack_gone_conversations.lock().insert(("acme".to_owned(), "C1".to_owned()));
+        h.slack.slack_gone_conversations.lock().insert(("acme".to_owned(), "C9".to_owned()));
+        // Another workspace's verdict for the same conversation id: the
+        // clear is per workspace.
+        h.slack.slack_gone_conversations.lock().insert(("beta".to_owned(), "C1".to_owned()));
+
+        let walk = h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the walk");
+
+        assert_eq!(walk.pages, 1, "the cold cache walked");
+        let gone = h.slack.slack_gone_conversations.lock();
+        assert!(
+            !gone.contains(&("acme".to_owned(), "C1".to_owned())),
+            "the listing named it, so the verdict clears",
+        );
+        assert!(
+            gone.contains(&("acme".to_owned(), "C9".to_owned())),
+            "a conversation the listing does not name keeps its verdict",
+        );
+        assert!(
+            gone.contains(&("beta".to_owned(), "C1".to_owned())),
+            "another workspace's verdict for the same id is untouched",
+        );
+    }
+
+    /// **The cache-hit path does not clear a gone verdict.** Only a fresh
+    /// walk is evidence; a cached answer is the same listing that sent the
+    /// conversation gone, and clearing on it would re-arm the retry for the
+    /// whole TTL.
+    #[tokio::test]
+    async fn the_cached_listing_does_not_clear_a_gone_verdict() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        api.listed.lock().expect("lock").push(listing("C1"));
+        let first =
+            h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the walk");
+        assert_eq!(first.pages, 1, "the cold cache walked");
+        let calls = api.calls();
+
+        h.slack.slack_gone_conversations.lock().insert(("acme".to_owned(), "C1".to_owned()));
+        let hit = h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the hit");
+
+        assert_eq!(hit.pages, 0, "the cache answered");
+        assert_eq!(api.calls(), calls, "no extra walk behind the hit");
+        assert!(
+            h.slack.slack_gone_conversations.lock().contains(&("acme".to_owned(), "C1".to_owned())),
+            "a cache hit is not evidence and does not clear the verdict",
+        );
     }
 
     /// **A cache miss is single-flight.** Two callers arriving together -
@@ -6678,7 +6815,10 @@ mod tests {
             .as_secs();
         let days_ago = |days: u64| format!("{}.{:06}", now - days * 24 * 60 * 60, 0);
         let theirs = days_ago(15);
-        let ancient = days_ago(60);
+        // Just inside and just past four 14-day windows: a 2x or 3x factor
+        // would drop the 55-day row, and a 5x one would keep the 57-day row.
+        let inside = days_ago(55);
+        let ancient = days_ago(57);
         let quiet = days_ago(16);
         // Written straight into the store: `follow_thread` refuses a seed
         // past the window, so a row for the prune to judge can only arrive
@@ -6697,6 +6837,9 @@ mod tests {
             .set_thread("acme", "C1", &theirs, &row(&theirs, true))
             .expect("a participating row idle past the window");
         store
+            .set_thread("acme", "C1", &inside, &row(&inside, true))
+            .expect("a participating row just inside its long window");
+        store
             .set_thread("acme", "C1", &ancient, &row(&ancient, true))
             .expect("a participating row past its long window");
         store
@@ -6708,6 +6851,10 @@ mod tests {
         assert!(
             threads.iter().any(|thread| thread.parent_ts == theirs),
             "a participating row idle past the workspace window survives: {threads:?}",
+        );
+        assert!(
+            threads.iter().any(|thread| thread.parent_ts == inside),
+            "a row just inside four windows survives, pinning the factor: {threads:?}",
         );
         assert!(
             !threads.iter().any(|thread| thread.parent_ts == ancient),
@@ -7288,6 +7435,82 @@ mod tests {
         );
         drop(second);
         assert!(host.post_in_flight("acme", "C789").is_none(), "the last one clears the mark");
+    }
+
+    /// **A gone conversation's verdict is per workspace and per
+    /// conversation, and the directory naming it clears it.** The mark
+    /// decides only whether the sweep attempts the read: it is not a record
+    /// of the user's subscription, so another channel or another workspace
+    /// is untouched.
+    #[test]
+    fn a_gone_conversation_verdict_is_per_conversation_and_clears() {
+        let h = harness();
+        let host = SlackSubsystemHost::new(&h.slack);
+
+        assert!(!host.conversation_gone("acme", "C1"), "no verdict before a read fails");
+        host.set_conversation_gone("acme", "C1", true);
+        assert!(host.conversation_gone("acme", "C1"), "the failed conversation is marked");
+        assert!(!host.conversation_gone("acme", "C2"), "another conversation is untouched");
+        assert!(!host.conversation_gone("beta", "C1"), "and another workspace's C1");
+
+        host.set_conversation_gone("acme", "C1", false);
+        assert!(
+            !host.conversation_gone("acme", "C1"),
+            "the directory naming it clears the verdict",
+        );
+    }
+
+    /// **A new watch retries a conversation an earlier watch found gone.**
+    /// The verdict came from the earlier read, not the subscription being
+    /// created now; keeping it would skip the new subscription forever for a
+    /// conversation the directory never names.
+    #[test]
+    fn watching_a_gone_conversation_again_clears_the_verdict() {
+        let h = harness();
+        let host = SlackSubsystemHost::new(&h.slack);
+        host.set_conversation_gone("acme", "C1", true);
+
+        h.slack.watch_slack_conversation("acme", "forge", None, "C1", SlackWatchMode::All, false);
+
+        assert!(!host.conversation_gone("acme", "C1"), "the new watch clears the old verdict");
+    }
+
+    /// **The mention-pull watch clears a gone verdict too.** A conversation
+    /// pulled in by a mention is never named by the directory (the user is
+    /// not in it), so only this clear can release a verdict from an earlier
+    /// watch; both watch paths share it.
+    #[test]
+    fn an_auto_subscribed_gone_conversation_clears_the_verdict() {
+        let h = harness();
+        h.slack.add_slack_subscription(sub_mentions_for("forge", None), false);
+        let host = SlackSubsystemHost::new(&h.slack);
+        host.set_conversation_gone("acme", "C1", true);
+
+        assert!(
+            h.slack.auto_subscribe_slack_conversation("acme", "C1", "150.0", None),
+            "the mention pulls the conversation in",
+        );
+        assert!(!host.conversation_gone("acme", "C1"), "the auto-subscribe clears the old verdict");
+    }
+
+    /// **The production host keeps only the watched workspace's gone
+    /// verdicts.** A no-op retain would leave every unwatched verdict
+    /// standing, and an inverted workspace predicate would drop the watched
+    /// ones and keep the rest.
+    #[test]
+    fn the_production_host_retains_only_watched_gone_verdicts() {
+        let h = harness();
+        let host = SlackSubsystemHost::new(&h.slack);
+        host.set_conversation_gone("acme", "C1", true);
+        host.set_conversation_gone("acme", "C2", true);
+        host.set_conversation_gone("beta", "C1", true);
+
+        let watched: HashSet<String> = ["C1".to_owned()].into_iter().collect();
+        host.retain_conversation_gone("acme", &watched);
+
+        assert!(host.conversation_gone("acme", "C1"), "the watched verdict stays");
+        assert!(!host.conversation_gone("acme", "C2"), "the unwatched verdict is dropped");
+        assert!(host.conversation_gone("beta", "C1"), "another workspace is untouched");
     }
 
     /// A mark past the request timeout is expired, not obeyed: a stalled

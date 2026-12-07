@@ -418,9 +418,14 @@
    * to the composer.
    */
   $effect(() => {
+    // **Whether this page's own take produced the words**, read before
+    // placing: the placement spends the arm, and the guard below is about a
+    // record re-hand this page has no claim on (#3193 review).
+    const armedHere = landing.armed;
     const words = landing.place(boxKey(slot), composer.notice, composer.take?.generation ?? null);
     if (words === null) return;
     if (
+      !armedHere &&
       composer.take === null &&
       composer.notice?.kind === 'landed' &&
       composer.notice.carried === true

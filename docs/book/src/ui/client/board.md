@@ -87,7 +87,7 @@ stay in the regions below it.
 ### Needs you
 
 The rows waiting on the reader, as cards - looks first, because a look is a
-finished row nobody can close until it is given, then every ask by its
+row nobody can close until it is given, then every ask by its
 wait's own age whichever kind it is. **A row waiting on the reader is
 blocked on them**, not annotated: the wait is the row's blocker, and the
 board is the non-immediate channel for it - an ask needed now goes to the
@@ -129,7 +129,9 @@ stays either way.
 **Every card carries its lifecycle in words, and the words are the
 person's.** A deadline chip names the default that runs if the ask is
 ignored and when - `escalate at 14:02`, `expire at 14:02`, `reask at
-14:02`; never approve, and every ask and look carries one. An ask the
+14:02`; never approve. Every ask and look is minted with one; a
+status-only revive of a wait whose deadline was spent clears it, so that
+card carries none until a timer is stated. An ask the
 reader has seen says `seen` in the meta line, and one that stood unanswered
 past the drive's reminder says `seen, forgotten`; one they deferred says
 `snoozed`; all keep their card, because hiding it would be the board
@@ -328,7 +330,12 @@ the command: another lane is a move carrying its place (`task_move`), a
 position inside its own lane is a re-rank by drop position (`task_rank`), and
 a seat chip is an assignment (`task_assign`). A lane's whole column takes the
 drop, an empty one included, and the place the drop chose is the priority the
-row keeps on either path. A press that never passes six pixels is a click,
+row keeps on either path. A drop into the Waiting lane states no wait by
+itself: a row minted `verify: user` holding no wait lands parked on the user's
+look, any other row is refused, because a waiting row holds a wait and the
+wait is stated with `tasks__wait`, and a row that still holds its wait keeps
+it - the drop revives that wait, never the look. A press that never passes six
+pixels is a click,
 which opens the row's own page. A dropped card lands where it was put at once
 and the wire's own snapshot reconciles it a moment later; it animates into
 place unless the reader has asked for reduced motion.

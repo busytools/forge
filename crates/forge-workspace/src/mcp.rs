@@ -467,35 +467,35 @@ pass, never left completed; a landed \
 child of an epic - open or already terminal - is completed and left terminal so \
 the epic can read `to close` (a verify=user child parks in waiting on the user \
 first). Read it \
-with tasks__list; tasks__get reads a row. Claim an unassigned row; \
+with tasks__list. Claim an unassigned row; \
 one in progress per worker. \
 Keep your row true: tasks__update on every \
 change - the update is your alive signal, and every write names its \
 version - and attach the PR at once. When blocked, tasks__wait: `kind` is \
 user (a question for the user, minted only by the lead - a hold they \
 asked for, something ambiguous after the decision model, peers and your \
-own review, or a look they should give when they return), dependency \
+own review, or a review they should give when they return), dependency \
 (another task - put its id \
 in `on`), resource (an account, CI or a machine), or lead (a worker's \
 block on its lead); a user ask's `ask` \
 is decision, clarification, exception or teaching. Acknowledge and snooze \
 are the person's acts: no tool writes \
 either. A lead who can continue but wants \
-the person's look raises the same wait - prose is not a surface. **Urgency**: \
+the person's review raises the same wait - prose is not a surface. **Urgency**: \
 an ask needed now goes to the person; anything else is a wait - a row waiting \
 on the person is blocked on them. File what \
-you find at once with tasks__create, under your epic, except a \
+you find with tasks__create, under your epic, except a \
 defect in the cut's own scope, which the authoring worker or spawned fix \
 worker fixes rather than filing; pre-existing/out-of-scope defects file as \
 issues; nothing else \
-is deferred. A verify=user row \
-cannot complete until the user approves \
-it, and that gate is minted on the row - never inherited from an epic, whose \
-own gate governs only its own completion; a look the user gave in chat is \
-completed by the lead with tasks__approve and the approval \
-quoted (never a decision, which is the user's to answer); completing the \
-ROOT row of an epic closes it and archives the tree. \
-The chase asks an over-estimate owner once; answer with an update.";
+is deferred. A verify=user row's \
+completion waits on the user's look: completing it parks it in waiting, and a \
+move into waiting on a row holding no wait mints the same park; the lead \
+records the quoted look with tasks__approve (never a decision: the user's to \
+answer), and that gate is minted on the row - never inherited from an epic, \
+whose own gate governs only its own completion; completing the ROOT row of an \
+epic closes it and archives the tree. \
+Chase an over-estimate owner once; answer with an update.";
 
 #[cfg(test)]
 mod tests {
@@ -606,6 +606,58 @@ mod tests {
         }
     }
 
+    /// **The served catalogue carries every field a wait can carry.** The
+    /// lead's ask, its question and a dependency's `on` were reported as
+    /// never reaching the server (2026-11-29), so what a session is
+    /// offered is pinned here, for both session kinds, the same way
+    /// `evidence` is. A field missing from this list is one a call cannot
+    /// carry: some are optional and a write without them lands, but the
+    /// ones a shape needs - `question`, `on`, `version` - are refused with
+    /// nowhere to put them, while a missing `ask` reads as a decision.
+    #[tokio::test]
+    async fn the_served_catalogue_offers_every_tasks_wait_field() {
+        for kind in [SessionKind::Worker, SessionKind::Lead] {
+            let server = forge_server(kind);
+            let request: forge_sdk::mcp::protocol::JsonRpcRequest =
+                serde_json::from_value(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/list",
+                }))
+                .expect("a tools/list request");
+            let response =
+                server.dispatch(&request).await.expect("an id-bearing request is answered");
+            let result = serde_json::to_value(response.result.expect("tools/list succeeds"))
+                .expect("serializes");
+            let entry = result["tools"]
+                .as_array()
+                .expect("a tools array")
+                .iter()
+                .find(|entry| entry["name"] == "tasks__wait")
+                .unwrap_or_else(|| panic!("tasks__wait is served for {kind:?}"));
+            let properties = &entry["inputSchema"]["properties"];
+            for field in [
+                "id", "kind", "detail", "on", "ask", "question", "options", "class", "due",
+                "default", "version",
+            ] {
+                assert!(
+                    properties.get(field).is_some(),
+                    "tasks__wait serves `{field}` for {kind:?}: {entry}",
+                );
+            }
+            assert_eq!(
+                entry["inputSchema"]["required"],
+                serde_json::json!(["id", "kind", "version"]),
+                "what the wait requires is served too ({kind:?})",
+            );
+            assert_eq!(
+                properties["ask"]["enum"],
+                serde_json::json!(["decision", "clarification", "exception", "teaching"]),
+                "the ask kinds are served ({kind:?})",
+            );
+        }
+    }
+
     /// The board contract is where a session first learns that
     /// `kind: user` routes to the person, so the test for parking there
     /// rides the same line: without it the contract teaches the route and
@@ -615,7 +667,7 @@ mod tests {
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
                 "a hold they asked for, something ambiguous after the decision model, peers and \
-                 your own review, or a look they should give when they return"
+                 your own review, or a review they should give when they return"
             ),
             "the parking test rides the kind: user clause, channels and bar together",
         );
@@ -626,7 +678,7 @@ mod tests {
         );
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "A lead who can continue but wants the person's look raises the same wait - \
+                "A lead who can continue but wants the person's review raises the same wait - \
                  prose is not a surface"
             ),
             "the at-convenience channel rides the same rule: {TASK_BOARD_INSTRUCTIONS}",
@@ -635,6 +687,27 @@ mod tests {
             TASK_BOARD_INSTRUCTIONS.contains("lead (a worker's block on its lead)"),
             "the wait-kind list names every kind, the lead's included: {TASK_BOARD_INSTRUCTIONS}",
         );
+    }
+
+    /// The look's sequence is in the always-on block (#3260 review): a
+    /// session that reads only the session-start instructions learns that
+    /// a verify=user row reaches the look by completing it (the gate
+    /// parks it) or by a move into waiting (which mints the same park),
+    /// and that tasks__approve records the quote.
+    #[test]
+    fn the_task_instructions_name_the_look_sequence() {
+        for clause in [
+            "A verify=user row's completion waits on the user's look",
+            "completing it parks it in waiting, and a move into waiting on a row holding no \
+             wait mints the same park",
+            "records the quoted look with tasks__approve",
+        ] {
+            assert!(
+                TASK_BOARD_INSTRUCTIONS.contains(clause),
+                "the instructions do not name the look sequence ({clause}): \
+                 {TASK_BOARD_INSTRUCTIONS}",
+            );
+        }
     }
 
     /// The person's own acts stay the person's: a session that read only

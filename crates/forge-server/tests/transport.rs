@@ -12543,10 +12543,11 @@ async fn a_windowed_connect_still_gives_the_walk_its_floor() {
 
 /// Every record this process's subscriber writes, installed on first use.
 ///
-/// **One process per test under nextest**, so a global subscriber is this
-/// test's own; under a shared-process runner a second install is a no-op
-/// and the one buffer still receives this test's records, which is all the
-/// assertion below reads.
+/// **The buffer is process-wide.** One process per test under nextest makes
+/// it this test's own; under a shared-process runner every test's records
+/// land here together, so an assertion that must read only its own selects
+/// them by something the socket alone carries (its peer) rather than by
+/// count or first match.
 static CAPTURED: std::sync::OnceLock<Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
 
 struct CaptureSink(Arc<Mutex<Vec<u8>>>);
@@ -12599,7 +12600,44 @@ fn captured() -> String {
 #[tokio::test]
 async fn a_session_subscribe_logs_its_own_open_timings() {
     install_capture();
-    let (url, _fleet, _state) = a_server_with_state().await;
+    let root = tempfile::tempdir().expect("a temp dir");
+    let upstream = tempfile::tempdir().expect("an upstream");
+    let fleet = Fleet::in_dir_with_server_and_env(root.path(), &[("TestOrg", &["proj"])], "", &[])
+        .expect("the fleet builds");
+    // **A real repository on a non-default branch.** The review read at the
+    // bottom only fetches a base and re-scans a tree when the branch layer is
+    // drawn; over a plain directory both slices are the guard's microseconds.
+    let repo = root.path().join("proj");
+    std::fs::create_dir_all(&repo).expect("the project directory");
+    a_repo_with_a_stale_base(&repo, upstream.path());
+    // **The seat answers with a HELD conversation.** Without one the encode's
+    // page read takes its no-copy arm, and `page_wait_ms` measures no task's
+    // window at all (#2992).
+    fleet
+        .seed_transcript(
+            "TestOrg",
+            "proj",
+            "lead",
+            &[r#"{"type":"user","uuid":"u-row","message":{"role":"user","content":"a row"}}"#],
+        )
+        .expect("the transcript seeds");
+    // **No `fleet.start`**: a sessionless seat's review read waits for its own
+    // base check, which is what puts the fetch inside the read.
+    let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+    fleet.hold_conversation(&state, "TestOrg", "proj", "lead").expect("the seat's window is held");
+    // **A tested hold in the page read's window.** A healthy blocking pool is
+    // immediate, so without it a `page_wait_ms` wired to a constant would pass
+    // every assertion below.
+    let page_hold = Arc::new(forge_server::transport::conversation::PageHold::default());
+    state.conversations.hold_the_page(&lead_seat(), Arc::clone(&page_hold));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let updates = state.surface.subscribe_mirror();
+    let served = Arc::clone(&state);
+    tokio::spawn(async move {
+        let _ = forge_server::transport::serve(served, listener, updates).await;
+    });
+    let url = format!("ws://{addr}/socket");
     let mut socket = connect(&url).await;
     // The address this test's own socket is attached from, which is what
     // both lines have to name.
@@ -12609,6 +12647,11 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
         }
         _ => panic!("the test's client is a plain socket"),
     };
+    // **This test's own records.** The capture is process-wide, so under a
+    // shared-process runner another test's open for the same slot can sit in
+    // the same buffer; the socket peer is what tells them apart.
+    let needle = format!("\"peer\":\"{peer}\"");
+    let mine = |line: &&str| line.contains(&needle);
     send(
         &mut socket,
         ClientMessage::Subscribe {
@@ -12618,13 +12661,22 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
         },
     )
     .await;
+    // The encode parks in the page window; the wait between the hold's
+    // arrival and its release is time the record must carry.
+    tokio::time::timeout(std::time::Duration::from_secs(10), page_hold.entered.notified())
+        .await
+        .expect("the page read reaches its hold");
+    let held_at = std::time::Instant::now();
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    page_hold.release.add_permits(1);
+    let held_ms = held_at.elapsed().as_secs_f64() * 1000.0;
     let (subject, _data, _passed) = snapshot_answering(&mut socket).await;
     assert!(matches!(subject, Subject::Session(_)), "the answer is the seat's own snapshot");
 
     let caught = captured();
     let line = caught
         .lines()
-        .find(|line| line.contains("\"session_open\""))
+        .find(|line| line.contains("\"session_open\"") && mine(line))
         .unwrap_or_else(|| panic!("a session subscribe must log its open; caught: {caught}"));
     let parsed: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
     assert_eq!(parsed["event_name"], "session_open");
@@ -12646,6 +12698,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
         "seed_ms",
         "conversation_ms",
         "page_ms",
+        "page_wait_ms",
         "cards_ms",
         "work_ms",
         "base_ms",
@@ -12655,10 +12708,13 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
         "tree_reviews_ms",
         "state_ms",
         "index_ms",
+        "resume_ms",
         "tail_ms",
         "encode_ms",
     ];
-    for field in slices {
+    // `queue_ms` is the fourth wait, and it is summed into the closing
+    // arithmetic below, so it takes the same check as the slices.
+    for field in ["queue_ms"].into_iter().chain(slices) {
         assert!(parsed.get(field).is_some(), "the line carries {field}: {line}");
         assert!(
             parsed[field].as_f64().is_some_and(|ms| ms >= 0.0),
@@ -12688,7 +12744,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
     // The write's own record, carrying the fields the open no longer does.
     let line = caught
         .lines()
-        .find(|line| line.contains("\"frame_write\""))
+        .find(|line| line.contains("\"frame_write\"") && mine(line))
         .unwrap_or_else(|| panic!("the open's frame logs its own write; caught: {caught}"));
     let write: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
     assert_eq!(write["event_name"], "frame_write");
@@ -12714,20 +12770,32 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
         "the write's number is smaller than the open's, which a whole-open value would not be: \
          {write} beside {parsed}",
     );
-    // **The slices are disjoint, so they cannot exceed the open they split.**
-    // Every one is taken around one read in the order the path runs them, on
-    // the open's own clock; a slice measured from the wrong start (the whole
-    // open, or a span another slice already counted) pushes this sum past
-    // `open_ms`, which is the one thing the line's arithmetic has to hold to.
-    let accounted: f64 = slices
+    // **The slices are disjoint, and the remainder is a field rather than a
+    // subtraction (#2992).** Every slice is taken around one read in the order
+    // the path runs them, on the open's own clock, and `unattributed_ms` is
+    // what those slices and the write's two numbers do not cover: together
+    // they must add back up to `open_ms`. A slice measured from the wrong
+    // start (the whole open, or a span another slice already counted) reds
+    // here, and so does a remainder left to a reader to infer.
+    let accounted = slices
         .iter()
         .map(|field| parsed[field].as_f64().expect("a slice is a number"))
         .sum::<f64>()
+        + parsed["queue_ms"].as_f64().expect("queue_ms is a number")
         + write["prep_ms"].as_f64().expect("prep_ms is a number")
         + write["write_ms"].as_f64().expect("write_ms is a number");
+    let unattributed = parsed["unattributed_ms"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("the line carries its unattributed remainder: {line}"));
+    // **The raw remainder, not a clamped one** (#2992): a deficit is the
+    // double-count this record exists to expose, so it may only be float
+    // noise, never made unrepresentable.
+    assert!(unattributed >= -1e-3, "the remainder is not a deficit beyond rounding: {line}");
     assert!(
-        accounted <= parsed["open_ms"].as_f64().expect("open_ms is a number") + 1e-6,
-        "the slices account for no more than the open they split: {accounted} against {parsed}",
+        (accounted + unattributed - parsed["open_ms"].as_f64().expect("open_ms is a number")).abs()
+            <= 1e-3,
+        "the waits, the slices, the write's two numbers and unattributed_ms close on open_ms: \
+         {accounted} + {unattributed} against {parsed}",
     );
     // The sum is one-sided on its own: all-zero slices would satisfy it. The
     // two reads the fixture actually takes must be work, or a slice wired to a
@@ -12740,12 +12808,79 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
         write["prep_ms"].as_f64().is_some_and(|ms| ms > 0.0),
         "the frame's serialisation is work on the path: {write}",
     );
+    // **The page read is the held conversation's own cut, and its wait is the
+    // window this test drove.** Both are named by the record: a slice wired
+    // to zero, to `page_ms`, or to the whole open reds here.
+    assert!(
+        parsed["page_ms"].as_f64().is_some_and(|ms| ms > 0.0),
+        "the held conversation's page cut is work on the path: {line}",
+    );
+    let page_wait = parsed["page_wait_ms"].as_f64().expect("page_wait_ms is a number");
+    assert!(
+        page_wait >= held_ms - 1.0,
+        "the page read's wait carries the {held_ms:.1} ms this test held it: {line}",
+    );
+
+    // **The Review page's read goes through the same line.** Its base fetch
+    // and pinned scan are the two slices an ordinary read leaves empty
+    // (#2685), so the record is exercised with `review: true`.
+    send(
+        &mut socket,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: true,
+        },
+    )
+    .await;
+    let (subject, _data, _passed) = snapshot_answering(&mut socket).await;
+    assert!(matches!(subject, Subject::Session(_)), "the review read answers the seat");
+    // A read served off the loop logs after handing its frame to the writer,
+    // so one more round trip proves its line is written before this reads the
+    // capture.
+    send(
+        &mut socket,
+        ClientMessage::Subscribe { what: Subject::Usage, answering: true, review: false },
+    )
+    .await;
+    let _ = snapshot_answering(&mut socket).await;
+    let caught = captured();
+    let opens: Vec<serde_json::Value> = caught
+        .lines()
+        .filter(|line| line.contains("\"session_open\"") && mine(line))
+        .map(|line| serde_json::from_str(line).expect("the line is JSON"))
+        .collect();
+    // **Exactly one line per whole read**, so the review read is the second by
+    // position rather than whichever line happened to be last: a review read
+    // that logged nothing would otherwise leave the ordinary line to satisfy
+    // these assertions.
+    assert_eq!(
+        opens.len(),
+        2,
+        "one line per whole read - the ordinary open and the review's: {caught}"
+    );
+    let review = &opens[1];
+    assert_eq!(
+        review["slot"], "TestOrg/proj/lead",
+        "the second line is the review read's: {caught}"
+    );
+    // **The review read's two empty-on-an-ordinary-read slices carry its
+    // work.** The fetch is a git child (whole ms) and the pinned scan is a
+    // local re-read; over a plain directory the same fields read 0.00075 and
+    // 0.000292 - the guard's own microseconds - so the lower bound is what
+    // tells work from a walk that never ran.
+    for field in ["base_ms", "rescan_ms"] {
+        assert!(
+            review[field].as_f64().is_some_and(|ms| ms >= 1.0),
+            "the review read's {field} is the work it does: {review}",
+        );
+    }
 
     // The attach's own record, beside them, for the clients that never open
     // (a declare) and for the address before an open fails.
     let line = caught
         .lines()
-        .find(|line| line.contains("\"client_subscribed\""))
+        .find(|line| line.contains("\"client_subscribed\"") && mine(line))
         .unwrap_or_else(|| panic!("a session subscribe names its client; caught: {caught}"));
     let subscribed: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
     assert_eq!(subscribed["event_name"], "client_subscribed");
@@ -12755,6 +12890,47 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
         subscribed["peer"], parsed["peer"],
         "the attach and the open name the same client: {subscribed} beside {parsed}",
     );
+}
+
+/// **A seat with no copy names no page wait.** `page_wait_ms` brackets a
+/// blocking task's spawn and join, and a seat with no conversation spawns
+/// none: the record must say zero rather than counting the encode's own
+/// dispatch as a wait that never happened (#2992).
+#[tokio::test]
+async fn a_no_copy_seat_logs_no_page_wait() {
+    install_capture();
+    let (url, _fleet, _state) = a_server_with_state().await;
+    let mut socket = connect(&url).await;
+    // **This test's own record.** The capture is process-wide; the socket
+    // peer is what tells this test's line from any running beside it.
+    let peer = match socket.get_ref() {
+        tokio_tungstenite::MaybeTlsStream::Plain(stream) => {
+            stream.local_addr().expect("the test client's address")
+        }
+        _ => panic!("the test's client is a plain socket"),
+    };
+    let needle = format!("\"peer\":\"{peer}\"");
+    let mine = |line: &&str| line.contains(&needle);
+    send(
+        &mut socket,
+        ClientMessage::Subscribe {
+            what: Subject::Session(lead_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (subject, _data, _passed) = snapshot_answering(&mut socket).await;
+    assert!(matches!(subject, Subject::Session(_)), "the answer is the seat's own snapshot");
+
+    let caught = captured();
+    let line = caught
+        .lines()
+        .find(|line| line.contains("\"session_open\"") && mine(line))
+        .unwrap_or_else(|| panic!("the open logs its line; caught: {caught}"));
+    let parsed: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
+    assert_eq!(parsed["page_ms"], 0.0, "no copy, no page cut: {line}");
+    assert_eq!(parsed["page_wait_ms"], 0.0, "and no blocking task, so no wait is named: {line}");
 }
 
 /// The server's browser fleet, stubbed at the port: frames and viewer state
