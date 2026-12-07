@@ -325,6 +325,7 @@ async fn handle_line_with_abandoned(
             } else if abandoned_read {
                 tracing::debug!(
                     target: crate::logging::targets::SDK_READER,
+                    event_name = "control_response_abandoned",
                     %request_id,
                     "control_response for an abandoned request - the waiter stopped waiting",
                 );
@@ -537,6 +538,11 @@ mod tests {
                 event.field("message").is_some_and(|message| message.contains("abandoned request"))
             })
             .unwrap_or_else(|| panic!("the abandoned read is recorded: {events:?}"));
+        assert_eq!(
+            record.field("event_name"),
+            Some("control_response_abandoned"),
+            "the abandoned read names its own event: {record:?}"
+        );
         assert_eq!(record.level, tracing::Level::DEBUG, "an abandoned read is debug: {record:?}");
         assert_eq!(record.target, crate::logging::targets::SDK_READER);
         assert!(
