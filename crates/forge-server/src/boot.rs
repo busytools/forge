@@ -374,8 +374,8 @@ fn agent_failure_consequence() -> &'static str {
 /// which of the two happened rather than one sentence standing for both.
 fn skill_failure_consequence(name: &str) -> &'static str {
     match name {
-        "handoff" => "a handoff turn falls back to the prompt's own steps",
-        "review-loop" => "a review falls back to the charter's merge-gate rules",
+        "forge-handoff" => "a handoff turn falls back to the prompt's own steps",
+        "forge-review-loop" => "a review falls back to the charter's merge-gate rules",
         _ => "the skill may be missing or partly updated until a later boot writes it",
     }
 }
@@ -1227,7 +1227,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         install_shipped_skills(dir.path());
         std::fs::write(
-            forge_workspace::skill_dir(dir.path(), "wizard").join("SKILL.md"),
+            forge_workspace::skill_dir(dir.path(), "forge-wizard").join("SKILL.md"),
             b"edited",
         )
         .expect("edit");
@@ -1250,7 +1250,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         install_shipped_skills(dir.path());
         std::fs::write(
-            forge_workspace::skill_dir(dir.path(), "wizard").join("SKILL.md.tmp"),
+            forge_workspace::skill_dir(dir.path(), "forge-wizard").join("SKILL.md.tmp"),
             "half a write",
         )
         .expect("leftover");
@@ -1279,7 +1279,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         install_shipped_skills(dir.path());
-        let skill_dir = forge_workspace::skill_dir(dir.path(), "wizard");
+        let skill_dir = forge_workspace::skill_dir(dir.path(), "forge-wizard");
         std::fs::write(skill_dir.join("SKILL.md.tmp"), "half a write").expect("leftover");
         std::fs::set_permissions(&skill_dir, std::fs::Permissions::from_mode(0o555)).expect("mode");
         let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
@@ -1310,7 +1310,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let outside = tempfile::tempdir().expect("outside");
         std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
-        symlink(outside.path(), forge_workspace::skill_dir(dir.path(), "wizard")).expect("symlink");
+        symlink(outside.path(), forge_workspace::skill_dir(dir.path(), "forge-wizard")).expect("symlink");
 
         let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
         assert!(
