@@ -375,7 +375,7 @@ class RustConnection implements Connection {
     if (this.state !== 'open') return false;
     if (typeof what !== 'string') this.gate.askSent(what.session);
     this.bounds.arm(what, this.boundMs);
-    void invoke('client_refresh', { what }).catch((why: unknown) => {
+    void invoke('client_refresh', { what, instance: this.socket }).catch((why: unknown) => {
       report('a refresh could not reach the shell', why);
     });
     return true;
@@ -1057,7 +1057,16 @@ class RustConnection implements Connection {
     // pass that lands inside it.
     const stated = options?.review;
     this.bounds.arm(what, this.boundMs);
-    const payload = stated === undefined ? { what } : { what, review: stated };
+    // **The refresh names the page instance too.** It is not only a whole
+    // read: the shell unsubscribes and re-subscribes on the live socket and
+    // keeps a held entry for it, so a replaced page's late refresh would
+    // put an extra read - and a string entry the socket re-asks on every
+    // retry - on the connection the new page owns. No id yet is the ask a
+    // page makes before its dial answers, which the shell takes.
+    const payload =
+      stated === undefined
+        ? { what, instance: this.socket }
+        : { what, review: stated, instance: this.socket };
     void invoke('client_refresh', payload).catch((why: unknown) => {
       report('a refresh could not reach the shell', why);
     });

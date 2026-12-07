@@ -1317,19 +1317,33 @@ impl Bridge {
         }
     }
 
+    /// Ask again for a subject for a stamped page ask, or drop it. The gate
+    /// and the mutation are one lock, as on [`Bridge::subscribe_if`].
+    ///
+    /// **`None` is the ask a page makes before its dial answers** (a bound
+    /// retry on a store still loading), which has no instance to name; it is
+    /// taken as stated.
+    pub fn refresh_if(&self, instance: Option<u64>, what: &Value, review: Option<bool>) -> bool {
+        let mut state = self.lock();
+        if let Some(instance) = instance
+            && !Self::live(&state, instance)
+        {
+            return false;
+        }
+        Self::refresh_in(&mut state, what, review);
+        true
+    }
+
     /// Ask again for a subject the page already holds: the core answers with
     /// a snapshot, which replaces the record whole. **The declaration is the
     /// held one**: a refresh with flags of its own would escalate a seat
     /// watched without them, and the core parks turns on whatever answered.
-    ///
-    /// **Deliberately not stamped with the page instance.** A refresh moves
-    /// no reader and no record lifetime, and it is the one ask the page may
-    /// make before its dial answers (a bound retry on a store still loading),
-    /// so a stale-instance drop here would trade a leaked reader for a lost
-    /// refresh. The worst a replaced page's late refresh can do is one whole
-    /// read the live page would have asked for anyway.
     pub fn refresh(&self, what: &Value, review: Option<bool>) {
         let mut state = self.lock();
+        Self::refresh_in(&mut state, what, review);
+    }
+
+    fn refresh_in(state: &mut State, what: &Value, review: Option<bool>) {
         let key = records::subject_key(what);
         // **A refresh that states no scope keeps the held one.** The page's
         // own re-ask says which read it wants; a bound's retry for a store

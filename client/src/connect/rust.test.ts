@@ -316,12 +316,16 @@ describe('what the shell is told', () => {
     connection.unsubscribe(subject);
     expect(invoke).toHaveBeenCalledWith('client_unsubscribe', { what: subject, instance: SOCKET });
     connection.refresh(subject, { review: true });
-    expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, review: true });
+    expect(invoke).toHaveBeenCalledWith('client_refresh', {
+      what: subject,
+      review: true,
+      instance: SOCKET,
+    });
     // **A re-ask that says nothing keeps the shell's held scope.** The bound's
     // retry for a store still loading has no page to ask, and the shell is
     // what remembers which kind of read that store was.
     connection.refresh(subject);
-    expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject });
+    expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET });
   });
 
   /**
@@ -1073,7 +1077,7 @@ describe('frames from the bridge', () => {
     expect(
       invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
       'one whole read per gap',
-    ).toEqual([['client_refresh', { what: 'extensions' }]]);
+    ).toEqual([['client_refresh', { what: 'extensions', instance: SOCKET }]]);
   });
 
   /**
@@ -1168,7 +1172,7 @@ describe('frames from the bridge', () => {
 
     vi.advanceTimersByTime(1_000);
     await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject }),
+      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET }),
     );
     expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
 
@@ -1179,6 +1183,7 @@ describe('frames from the bridge', () => {
     vi.advanceTimersByTime(5_000);
     expect(invoke, 'an answered read is not re-asked').not.toHaveBeenCalledWith('client_refresh', {
       what: subject,
+      instance: SOCKET,
     });
   });
 
@@ -1225,7 +1230,7 @@ describe('frames from the bridge', () => {
     connection.relist(subject);
     vi.advanceTimersByTime(1_000);
     await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject }),
+      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET }),
     );
   });
 
@@ -1252,7 +1257,7 @@ describe('frames from the bridge', () => {
     await vi.waitFor(() =>
       expect(invoke, 'a review read is presumed lost at the pass').toHaveBeenCalledWith(
         'client_refresh',
-        { what: subject },
+        { what: subject, instance: SOCKET },
       ),
     );
   });
@@ -1278,7 +1283,10 @@ describe('frames from the bridge', () => {
     // The bound fires while connecting: the refresh cannot go, so the timer dies.
     vi.advanceTimersByTime(5_000);
     await vi.waitFor(() =>
-      expect(invoke).not.toHaveBeenCalledWith('client_refresh', { what: subject }),
+      expect(invoke).not.toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        instance: SOCKET,
+      }),
     );
 
     // The connection opens: the bound must be re-armed for the still-loading subject.
@@ -1294,7 +1302,7 @@ describe('frames from the bridge', () => {
     // The re-armed bound asks again now that the socket is open.
     vi.advanceTimersByTime(5_000);
     await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject }),
+      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET }),
     );
     expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
   });
@@ -1319,7 +1327,10 @@ describe('frames from the bridge', () => {
 
     vi.advanceTimersByTime(5_000);
     await vi.waitFor(() =>
-      expect(invoke).not.toHaveBeenCalledWith('client_refresh', { what: subject }),
+      expect(invoke).not.toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        instance: SOCKET,
+      }),
     );
     expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
   });

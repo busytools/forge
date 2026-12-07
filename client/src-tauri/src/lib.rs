@@ -174,13 +174,23 @@ mod commands {
         }
     }
 
+    /// **Stamped like the other asks** (`instance` is `null` for a page
+    /// that has not dialled yet): a refresh is not only a whole read - it
+    /// re-subscribes on the live socket and leaves a held entry the socket
+    /// re-asks on every retry - so a replaced page's late refresh is
+    /// dropped rather than laid on the live connection.
     #[tauri::command]
     pub fn client_refresh(
         bridge: tauri::State<'_, Arc<Bridge>>,
         what: Value,
         review: Option<bool>,
+        instance: Option<u64>,
     ) {
-        bridge.refresh(&what, review);
+        if !bridge.refresh_if(instance, &what, review) {
+            tauri_plugin_log::log::debug!(
+                "client_refresh_stale (event_name client_refresh_stale, instance {instance:?})"
+            );
+        }
     }
 
     /// Probe the link now: the page's half of a return from the background,
