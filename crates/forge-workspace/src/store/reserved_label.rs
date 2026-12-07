@@ -2332,7 +2332,17 @@ fn rewrite_seat_text(text: &str) -> String {
         let next_lower = next.map(str::to_ascii_lowercase);
         match lower.as_str() {
             "lead" | "leads" => {
-                if matches!(next_lower.as_deref(), Some("to" | "with" | "in")) {
+                if matches!(next_lower.as_deref(), Some("to" | "with")) {
+                    continue;
+                }
+                // `in` is kept only where it completes the `lead-in`
+                // compound: the source bytes between the two words carry
+                // the hyphen. "The lead in this project" is the seat.
+                if next_lower.as_deref() == Some("in")
+                    && words
+                        .get(index + 1)
+                        .is_some_and(|(next_start, _)| text[*end..*next_start].contains('-'))
+                {
                     continue;
                 }
                 let plural = lower == "leads";
@@ -2893,6 +2903,10 @@ mod tests {
             "Lead with the recommendation, never lead with a patch."
         );
         assert_eq!(rewrite_seat_text("a bold lead-in"), "a bold lead-in");
+        assert_eq!(
+            rewrite_seat_text("You are the lead in this project."),
+            "You are the orchestrator in this project."
+        );
         // A platform's or runtime's worker is not a forge seat.
         assert_eq!(
             rewrite_seat_text("The web worker and the web workers stay; the worker goes."),
