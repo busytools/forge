@@ -3651,6 +3651,80 @@ mod prod_facade_tests {
         );
     }
 
+    /// **A gated row that still holds its wait is revived with it, not
+    /// returned to the look** (#3260 review). A verify=user row asks the
+    /// person, the ask expires keeping its record, and a move back into
+    /// `waiting` revives the ask: its kind, its question and its record
+    /// stay, the spend is cleared, it is not a look - so the approve
+    /// refuses it.
+    #[test]
+    fn a_gated_row_that_still_holds_its_wait_revives_with_it() {
+        let (ws, facade, lead, _worker) = fixture();
+        let row = facade
+            .create_task(
+                &lead,
+                TaskDraft {
+                    verify: Some(Verify::User),
+                    ..draft("the gated ask", Some("lead"), None)
+                },
+            )
+            .expect("lead creates");
+        facade
+            .wait_task(
+                &lead,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                None,
+                Some(decision_ask("Which way?", &["this", "that"])),
+                row.version,
+            )
+            .expect("the lead asks the person");
+        ws.expire_ask("myproj", &row.id, SystemTime::now(), "the ask expired")
+            .expect("the ask expires");
+        let spent = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        assert_eq!(spent.status, TaskStatus::Canceled, "premise: the expiry canceled it");
+        assert!(
+            spent.waiting_on.as_ref().is_some_and(|wait| wait.expired_at.is_some()),
+            "premise: the spent wait is kept with its stamp",
+        );
+
+        let revived = facade
+            .update_task(
+                &lead,
+                &row.id,
+                TaskPatch {
+                    status: Some(TaskStatus::Waiting),
+                    version: Some(spent.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the move back into waiting revives the wait");
+        let wait = revived.waiting_on.as_ref().expect("the wait it held is revived");
+        assert_eq!(wait.kind, Some(WaitingKind::User), "the ask's kind: {revived:?}");
+        assert!(!wait.verification, "the revived wait is the ask, not the look: {revived:?}");
+        assert_eq!(wait.expired_at, None, "the spend does not ride the revive");
+        assert_eq!(
+            revived.request.as_ref().map(|request| request.question.as_str()),
+            Some("Which way?"),
+            "the ask's record and question stay: {revived:?}",
+        );
+
+        let refused = facade
+            .attest_task(&lead, &row.id, "looks right", revived.version)
+            .expect_err("a revived ask is not a look");
+        assert!(
+            matches!(&refused, TasksError::Refused(said)
+                if said.contains("not waiting on your look")),
+            "the approve refuses the revived ask: {refused:?}",
+        );
+    }
+
     /// No shape leaves a waiting row without a wait (#3260): on a row
     /// without the gate a status-only move into `waiting` states no wait
     /// the approve or the answer accepts, so the move is refused by name
