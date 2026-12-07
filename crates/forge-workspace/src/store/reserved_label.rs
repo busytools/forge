@@ -1759,8 +1759,16 @@ fn check_postcondition(txn: &redb::WriteTransaction, plan: &Plan) -> anyhow::Res
         }
     }
     let planned_values = planned_values(plan);
+    // A delivery-only thread's minted label exists nowhere in a rewritten
+    // record value: the re-keyed delivery key is the only row that names it.
+    let planned_delivery_keys: Vec<&[u8]> = plan
+        .slack_thread_deliveries
+        .iter()
+        .filter(|change| change.changed)
+        .map(|change| change.new_key.as_bytes())
+        .collect();
     for rename in plan.renamed.iter().filter(|rename| rename.table == "seat_rows") {
-        let mentions = planned_values.iter().any(|value| {
+        let mentions = planned_values.iter().chain(planned_delivery_keys.iter()).any(|value| {
             value
                 .windows(rename.new_label.len())
                 .any(|window| window == rename.new_label.as_bytes())
@@ -3383,6 +3391,41 @@ mod tests {
 
         let seat = read_session(&db, "Busytools", "forge", "orchestrator").expect("seat");
         assert_eq!(seat["session_id"], "s-seat", "the seat still names the orchestrator");
+    }
+
+    /// A thread that survives only as a Slack delivery high-water row still
+    /// mints its legacy label and completes: the label names it only in the
+    /// re-keyed delivery key, not in any rewritten record value, and the
+    /// postcondition must accept that as a mention rather than abort every
+    /// boot on a store it can never change.
+    #[test]
+    fn a_delivery_only_threads_rename_reaches_the_stamp() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "lead",
+            serde_json::json!({"session_id": "s-seat"}),
+        );
+        let old_key = "ws\u{0}C1\u{0}100.1\u{0}forge\u{0}1orchestrator";
+        seed_text_row(&db, SLACK_THREAD_DELIVERIES, old_key, "100.5");
+
+        let outcome = migrate_reserved_label(&db, &projects()).expect("migration completes");
+        assert_eq!(outcome.renamed.len(), 1, "the delivery-only thread is renamed");
+        let legacy = outcome.renamed[0].new_label.clone();
+        assert_eq!(legacy, "orchestrator-legacy-1");
+        assert!(
+            applied_at(&db).expect("read the stamp").is_some(),
+            "the migration must commit rather than abort on every boot"
+        );
+        assert!(read_text_row(&db, SLACK_THREAD_DELIVERIES, old_key).is_none());
+        let new_key = format!("ws\u{0}C1\u{0}100.1\u{0}forge\u{0}1{legacy}");
+        assert!(
+            read_text_row(&db, SLACK_THREAD_DELIVERIES, &new_key).is_some(),
+            "the delivery row follows its thread"
+        );
     }
 
     /// A renamed dynamic thread whose minted legacy label a pre-cut legal
