@@ -481,7 +481,7 @@ block on its lead); a user ask's `ask` \
 is decision, clarification, exception or teaching. Acknowledge and snooze \
 are the person's acts: no tool writes \
 either. A lead who can continue but wants \
-the person's look raises the same wait - prose is not a surface. **Urgency**: \
+the person's review raises the same wait - prose is not a surface. **Urgency**: \
 an ask needed now goes to the person; anything else is a wait - a row waiting \
 on the person is blocked on them. File what \
 you find with tasks__create, under your epic, except a \
@@ -678,7 +678,7 @@ mod tests {
         );
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
-                "A lead who can continue but wants the person's look raises the same wait - \
+                "A lead who can continue but wants the person's review raises the same wait - \
                  prose is not a surface"
             ),
             "the at-convenience channel rides the same rule: {TASK_BOARD_INSTRUCTIONS}",
