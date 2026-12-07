@@ -2332,22 +2332,34 @@ fn rewrite_seat_text(text: &str) -> String {
         let next_lower = next.map(str::to_ascii_lowercase);
         match lower.as_str() {
             "lead" | "leads" => {
-                // The prepositional verb senses: "leads to", "lead with",
-                // "leads into the next phase", through, toward, by.
-                if matches!(
-                    next_lower.as_deref(),
-                    Some("to" | "with" | "into" | "through" | "toward" | "towards" | "by")
-                ) {
-                    continue;
-                }
+                // `this` and `that` introduce the word as determiners only
+                // in front of the base form; in front of `leads` they are
+                // the subject of the verb ("this leads into the next
+                // phase").
+                let plural_verb = lower == "leads";
                 let article_before =
                     previous.map(str::to_ascii_lowercase).is_some_and(|word| {
-                        matches!(
-                            word.as_str(),
-                            "the" | "a" | "an" | "this" | "that" | "these" | "those" | "his"
-                                | "her" | "its" | "their" | "our" | "my" | "your"
-                        )
+                        match word.as_str() {
+                            "the" | "a" | "an" | "these" | "those" | "his" | "her" | "its"
+                            | "their" | "our" | "my" | "your" => true,
+                            "this" | "that" => !plural_verb,
+                            _ => false,
+                        }
                     });
+                // The prepositional verb senses: "leads to", "lead with",
+                // "leads into the next phase", through, toward, by. An
+                // article or possessive before the word makes it the seat
+                // noun instead: "the lead through the migration" moves,
+                // while "the path leads through the mountains" and "Lead
+                // through the change" keep.
+                if !article_before
+                    && matches!(
+                        next_lower.as_deref(),
+                        Some("to" | "with" | "into" | "through" | "toward" | "towards" | "by")
+                    )
+                {
+                    continue;
+                }
                 // `in` after an article or possessive is the seat noun and
                 // moves; introduced by nothing it is the imperative or a
                 // subject's verb ("Lead in a way that builds trust"), and a
@@ -2995,6 +3007,18 @@ mod tests {
         assert_eq!(
             rewrite_seat_text("Lead in a way that builds trust."),
             "Lead in a way that builds trust."
+        );
+        assert_eq!(
+            rewrite_seat_text("You are the lead through the migration."),
+            "You are the orchestrator through the migration."
+        );
+        assert_eq!(
+            rewrite_seat_text("the path leads through the mountains"),
+            "the path leads through the mountains"
+        );
+        assert_eq!(
+            rewrite_seat_text("Lead through the change."),
+            "Lead through the change."
         );
         // Transitive and prepositional verbs keep their word.
         assert_eq!(
