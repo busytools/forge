@@ -2058,6 +2058,13 @@ impl SessionTask {
                 };
                 let replacement =
                     matches!(&other, Command::NewSession { .. } | Command::ResumeSession { .. });
+                // **The build's own dispatch is marked on the command.**
+                // Matching the window's successor alone admitted any command
+                // naming that id, so a double-submitted `/resume <same-id>`
+                // dispatched a second replacement (#3225, R3). The mark is
+                // the predicate; the successor stays the cross-check.
+                let handoff_build =
+                    matches!(&other, Command::NewSession { handoff_build: true, .. });
                 let mut minted: Option<String> = None;
                 // **An occupant swap leaves the seat open with no turn in
                 // flight.** The successor starts parked; whichever prompt
@@ -2123,12 +2130,14 @@ impl SessionTask {
                             }
                             // **The handoff build's own successor dispatch.**
                             // Its window is already open and names this very
-                            // id, so the command is the in-flight replacement
-                            // rather than a second one.
+                            // id; the command carries the build's own mark,
+                            // so a user command naming the same id is still
+                            // a second replacement and is refused below.
                             Err(_)
-                                if adopted.is_some_and(|attempt| {
-                                    workspace.successor_is(&self.key, attempt, &successor)
-                                }) => {}
+                                if handoff_build
+                                    && adopted.is_some_and(|attempt| {
+                                        workspace.successor_is(&self.key, attempt, &successor)
+                                    }) => {}
                             Err(_) => {
                                 self.notice_to(
                                     &self.key,
@@ -5817,6 +5826,7 @@ mod tests {
             // Named so the test knows the successor the window waits for;
             // `/new` from a view mints it the same way.
             session_id: Some("new-session-id".to_owned()),
+            handoff_build: false,
         });
         assert!(
             matches!(
@@ -6712,6 +6722,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: Some("first-id".to_owned()),
+            handoff_build: false,
         });
         assert!(
             matches!(
@@ -6728,6 +6739,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: Some("second-id".to_owned()),
+            handoff_build: false,
         });
 
         assert!(
@@ -6746,6 +6758,69 @@ mod tests {
         assert!(
             notices.iter().any(|text| text.contains("already in flight on this seat")),
             "the refusal is named to the seat: {notices:?}",
+        );
+    }
+
+    /// **The handoff build's own successor dispatch is marked on the
+    /// command.** A user command naming the same successor id is still a
+    /// second replacement and is refused; only the build's own NewSession,
+    /// carrying its mark and matching the window's successor as the
+    /// cross-check, is admitted (#3225, R3).
+    #[tokio::test]
+    async fn a_second_command_naming_the_successor_is_refused_unless_the_build_marks_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "handoff-build-own");
+        let (mut task, mut update_rx, mut agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+        // The swap's window, opened at the decision and naming its successor.
+        let attempt = workspace
+            .open_replacement(&slot, crate::handoff::WindowKind::Handoff)
+            .expect("the seat is free");
+        assert!(workspace.set_successor(&slot, attempt, "same-id"));
+        task.domain.lock().adopted_attempt = Some(attempt);
+
+        // A user's `/resume same-id`, spelling the in-flight successor.
+        task.execute_command(Command::NewSession {
+            key: slot.clone(),
+            cwd: "/tmp/forge".to_owned(),
+            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+            session_id: Some("same-id".to_owned()),
+            handoff_build: false,
+        });
+        assert!(
+            agent_rx.try_recv().is_err(),
+            "a user command naming the successor is still a second replacement",
+        );
+        let mut notices = Vec::new();
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::Notice { text, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+            {
+                notices.push(text);
+            }
+        }
+        assert!(
+            notices.iter().any(|text| text.contains("already in flight on this seat")),
+            "and the refusal is named: {notices:?}",
+        );
+
+        // The build's own dispatch, marked and matching the window.
+        task.execute_command(Command::NewSession {
+            key: slot.clone(),
+            cwd: "/tmp/forge".to_owned(),
+            launch_settings: forge_agent::client::SessionLaunchSettings::default(),
+            session_id: Some("same-id".to_owned()),
+            handoff_build: true,
+        });
+        assert!(
+            matches!(
+                agent_rx.try_recv().ok(),
+                Some(forge_primitives::AgentCommand::NewSession { .. })
+            ),
+            "the marked build command is the in-flight replacement itself",
         );
     }
 
@@ -6772,6 +6847,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: Some("first-id".to_owned()),
+            handoff_build: false,
         });
         assert!(agent_rx.try_recv().is_ok(), "premise: the first replacement starts");
 
@@ -6780,6 +6856,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: None,
+            handoff_build: false,
         });
         assert!(agent_rx.try_recv().is_err(), "the refused /new starts nothing");
 
@@ -6817,6 +6894,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: Some("second-id".to_owned()),
+            handoff_build: false,
         });
 
         assert!(
@@ -7163,6 +7241,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: Some("new-session-id".to_owned()),
+            handoff_build: false,
         });
         assert!(agent_rx.try_recv().is_ok(), "premise: the respawn reaches the handle");
         task.execute_command(Command::Prompt {
@@ -7299,6 +7378,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: Some("new-session-id".to_owned()),
+            handoff_build: false,
         });
         assert!(agent_rx.try_recv().is_ok(), "premise: the respawn reaches the handle");
         task.execute_command(Command::Prompt {
@@ -7732,6 +7812,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: Some("new-session-id".to_owned()),
+            handoff_build: false,
         });
         assert!(agent_rx.try_recv().is_ok(), "premise: the respawn reaches the handle");
 
@@ -7899,12 +7980,14 @@ mod tests {
         workspace.set_successor(&slot, handoff, "new-session-id");
         task.domain.lock().adopted_attempt = Some(handoff);
         // The handoff build starts its successor through the same command a
-        // person's `/new` sends.
+        // person's `/new` sends, marked as the build's own so the seat
+        // admits it as the in-flight replacement.
         task.execute_command(Command::NewSession {
             key: slot.clone(),
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: Some("new-session-id".to_owned()),
+            handoff_build: true,
         });
         assert!(
             matches!(
@@ -10682,6 +10765,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: None,
+            handoff_build: false,
         });
 
         let Some(forge_primitives::AgentCommand::NewSession { launch_settings, .. }) =
@@ -10757,6 +10841,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: None,
+            handoff_build: false,
         });
 
         let Some(forge_primitives::AgentCommand::NewSession {
@@ -10854,6 +10939,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: None,
+            handoff_build: false,
         });
 
         let Some(forge_primitives::AgentCommand::NewSession { launch_settings, .. }) =
@@ -10891,6 +10977,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: None,
+            handoff_build: false,
         });
 
         let Some(forge_primitives::AgentCommand::NewSession { launch_settings, .. }) =
@@ -10924,6 +11011,7 @@ mod tests {
             cwd: "/tmp/forge".to_owned(),
             launch_settings: forge_agent::client::SessionLaunchSettings::default(),
             session_id: None,
+            handoff_build: false,
         });
 
         let Some(forge_primitives::AgentCommand::NewSession { launch_settings, .. }) =

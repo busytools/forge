@@ -310,6 +310,14 @@ pub enum Command {
         /// recorded, because its row names the pair before the spawn.
         #[serde(default)]
         session_id: Option<String>,
+        /// **The handoff build's own successor dispatch.** Set by
+        /// `run_handoff` when it dispatches the NewSession its window is
+        /// already open for: the seat's in-flight guard admits that command
+        /// rather than opening a second replacement. A user's `/new` or
+        /// `/resume` carries false, even when it names the same id, so a
+        /// double submission is still refused.
+        #[serde(default)]
+        handoff_build: bool,
     },
     ResumeSession {
         key: SessionSlot,

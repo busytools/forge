@@ -6864,7 +6864,13 @@ impl Workspace {
                 // **A replacement is not a sweep**: the slot stays and the
                 // previous occupant's tabs close before the new one starts.
                 self.replace_browser_seat(key);
-                Command::NewSession { key: key.clone(), cwd, launch_settings, session_id: None }
+                Command::NewSession {
+                    key: key.clone(),
+                    cwd,
+                    launch_settings,
+                    session_id: None,
+                    handoff_build: false,
+                }
             }
             // The brief is asked of the session: the same process the
             // automatic trigger runs, with the trigger being the person.
@@ -19780,6 +19786,7 @@ provider = "anthropic"
                 cwd: "/tmp".to_owned(),
                 launch_settings: auto_settings(),
                 session_id: None,
+                handoff_build: false,
             })
             .expect("dispatch new");
         workspace
@@ -19908,6 +19915,7 @@ provider = "anthropic"
                 cwd: "/tmp".to_owned(),
                 launch_settings: caller_settings(),
                 session_id: None,
+                handoff_build: false,
             })
             .expect("dispatch new");
         workspace
@@ -19977,6 +19985,7 @@ provider = "anthropic"
                     ..SessionLaunchSettings::default()
                 },
                 session_id: None,
+                handoff_build: false,
             })
             .expect("dispatch new");
 

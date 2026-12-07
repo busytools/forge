@@ -1785,6 +1785,7 @@ impl crate::Workspace {
             cwd: request.cwd,
             launch_settings: request.launch_settings,
             session_id: Some(request.to),
+            handoff_build: true,
         }) {
             self.clear_pending_brief(&request.slot);
             // Only the window this build opened is its to close: a seat taken
