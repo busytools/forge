@@ -453,7 +453,20 @@ class RustConnection implements Connection {
     // instance that makes it.** `client_connect` answers with the id the
     // shell stamps its reader bookkeeping with, and a subscribe sent before
     // that answer names no live instance, so the shell drops it (see `ask`).
-    const opened: unknown = await invoke('client_connect', { url });
+    let opened: unknown;
+    try {
+      opened = await invoke('client_connect', { url });
+    } catch (why: unknown) {
+      // **A dial that never answered carries nothing it held.** Every queued
+      // ask is a store whose read is never coming; each is told the way a
+      // rejected ask tells its subject, the queue goes, and the connection
+      // ends closed rather than leaving the page waiting on an id that will
+      // never exist.
+      this.failBeforeDial(why);
+      this.move('closed');
+      this.end();
+      return;
+    }
     this.socket = typeof opened === 'number' ? opened : null;
     if (this.closing) {
       // A connection given up before its dial answered: it was never drawn,
@@ -883,6 +896,22 @@ class RustConnection implements Connection {
   private flushBeforeDial(): void {
     if (this.socket === null) return;
     for (const entry of this.beforeDial.splice(0)) entry.send();
+  }
+
+  /**
+   * Tell the page the asks waiting for a dial that failed are not coming.
+   *
+   * Each is the loss a rejected invoke reports (see `ask`): dropped from the
+   * holds and told in the error frame its subject's own reader acts on. A
+   * leave or a release queued behind them asks for nothing and is dropped
+   * with them.
+   */
+  private failBeforeDial(why: unknown): void {
+    for (const entry of this.beforeDial.splice(0)) {
+      if (entry.command !== 'client_subscribe' && entry.command !== 'client_relist') continue;
+      this.held.delete(entry.key);
+      this.told(entry.what, why);
+    }
   }
 
   /**

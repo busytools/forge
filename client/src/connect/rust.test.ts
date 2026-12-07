@@ -304,6 +304,78 @@ describe('what the shell is told', () => {
     expect(connection.holds('home'), 'a cancelled ask is not held').toBe(false);
   });
 
+  /**
+   * **A dial that never answered carries nothing it held.** The shell has no
+   * connection, so every queued ask is a store whose read is never coming:
+   * each is told the way a rejected invoke tells its subject, and the
+   * connection ends closed rather than waiting on an id that will never
+   * exist.
+   */
+  it('tells the asks a rejected dial would have carried, and strands nothing', async () => {
+    const { connection, fail } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    fail(new Error('the shell refused the dial'));
+    await vi.waitFor(() => expect(connection.status()).toBe('closed'));
+    expect(connection.holds('home'), 'a failed dial left the ask claimed').toBe(false);
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_subscribe'),
+      'a queued ask crossed after the dial failed',
+    ).toEqual([]);
+  });
+
+  /**
+   * **A release takes every queued ask for its subject and still goes.** The
+   * shell may hold the subject from the page this one replaced, and only the
+   * release takes that watch and its record away; the subject's queued
+   * subscribe beside it never crosses.
+   */
+  it('a release before the dial drops the queued asks and still goes', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    connection.subscribe('home');
+    connection.release(subject);
+    answer(SOCKET);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_release', {
+        what: subject,
+        instance: SOCKET,
+      }),
+    );
+    const crossed = invoke.mock.calls.map(([command, args]) => [
+      command,
+      (args as { what?: unknown } | undefined)?.what,
+    ]);
+    expect(crossed, 'the released subject asked anyway').not.toContainEqual([
+      'client_subscribe',
+      subject,
+    ]);
+    expect(crossed, 'the other subject still asks').toContainEqual(['client_subscribe', 'home']);
+  });
+
+  /** A connection given up before its dial answers never flushes the queue. */
+  it('a close before the dial never flushes its queued asks', async () => {
+    const { connection, answer } = dialed();
+    await listening();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe('home');
+    connection.close();
+    answer(SOCKET);
+    // The dial's continuation runs on the microtask queue; a macrotask lands
+    // after it, so anything the flush tried to send is visible by here.
+    await new Promise((settle) => setTimeout(settle, 0));
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_subscribe'),
+      'a closed connection flushed an ask',
+    ).toEqual([]);
+  });
+
   it('a subscribe, an unsubscribe and a refresh each cross as their own command', async () => {
     const connection = await opened();
     connection.subscribe(subject, { answering: true, review: true });
