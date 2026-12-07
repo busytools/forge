@@ -15040,6 +15040,7 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: None,
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("a held prompt is an accepted prompt");
@@ -15168,6 +15169,7 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: None,
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the window holds it");
@@ -15839,6 +15841,7 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: Some("labourer".to_owned()),
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the window holds it");
@@ -15891,6 +15894,7 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: Some("labourer".to_owned()),
                     messages: second_claim,
+                    token: None,
                 }),
             )
             .expect("the second window holds it");

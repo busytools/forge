@@ -70,8 +70,8 @@ pub enum SlackDelivery {
 pub use tools::SlackTools;
 
 pub use subsystem::{
-    DraftResolution, PumpHttp, Slack, SlackEmit, SlackSeams, SlackStore, SlackSubsystemHost,
-    SlackUpdate, SlackWorkspaces, validate_configs,
+    DeliveryToken, DraftResolution, PumpHttp, Slack, SlackEmit, SlackSeams, SlackStore,
+    SlackSubsystemHost, SlackUpdate, SlackWorkspaces, validate_configs,
 };
 
 /// What a pump needs from the subsystem that owns its state. The clients,

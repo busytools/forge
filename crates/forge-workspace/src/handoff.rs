@@ -1154,6 +1154,12 @@ pub(crate) struct SlackHeldDelivery {
     pub project: String,
     pub team_role: Option<String>,
     pub messages: Vec<forge_primitives::slack::SlackMessage>,
+    /// The token a parked batch was committed under, when this delivery is
+    /// the drain of that park. A release then removes only marks still
+    /// carrying it, so a mark a later hand-off recorded for the same message
+    /// survives (#3225, M1). `None` for a delivery built from a fresh claim,
+    /// whose marks cannot have been replaced while it held them.
+    pub token: Option<forge_tools::slack::DeliveryToken>,
 }
 
 impl SlackHeldDelivery {
@@ -1174,6 +1180,7 @@ impl SlackHeldDelivery {
             &self.project,
             self.team_role.as_deref(),
             &self.messages,
+            self.token,
         );
     }
 }
@@ -3144,6 +3151,7 @@ fix the parser, then the client row.";
                     project: "forge".to_owned(),
                     team_role: Some("r5-domain".to_owned()),
                     messages: claimed,
+                    token: None,
                 },
             );
         workspace.settle_held_prompt(&slot, "slack-1", None);
@@ -3167,6 +3175,7 @@ fix the parser, then the client row.";
             project: "forge".to_owned(),
             team_role: Some("r5-hold".to_owned()),
             messages: claimed,
+            token: None,
         };
         workspace.settle_held_prompt(&slot, "slack-1", Some(&hold_claim));
 

@@ -3740,53 +3740,66 @@ impl SessionTask {
         }
     }
 
-    /// Deliver the Slack messages parked for this session's slot. Each
-    /// conversation's keeps its typed update and is re-dispatched as a
-    /// plain `Command::PromptUnder`, landing as an ordinary user turn whose
-    /// row draws at the CLI's `started`. Mirrors [`Self::deliver_parked_gotify`].
+    /// Deliver the Slack batches parked for this session's slot. Each batch
+    /// carries the identity its commit used; each conversation's group keeps
+    /// its typed update and is re-dispatched through the claiming door so the
+    /// claim is recorded on the domain and every later ending settles it,
+    /// landing as an ordinary user turn whose row draws at the CLI's
+    /// `started`. Mirrors [`Self::deliver_parked_gotify`].
     fn deliver_parked_slack(
         &self,
         workspace: &Arc<crate::Workspace>,
-        pending: Vec<forge_primitives::slack::SlackMessage>,
+        pending: Vec<crate::parked::ParkedSlack>,
     ) {
         if pending.is_empty() {
             return;
         }
-        // The parked bucket is flat, so regroup it into the per-conversation
-        // block each batch was read as.
-        let mut by_conversation: std::collections::BTreeMap<String, Vec<_>> =
-            std::collections::BTreeMap::new();
-        for message in pending {
-            by_conversation.entry(message.conversation.clone()).or_default().push(message);
-        }
-        for messages in by_conversation.into_values() {
-            let Some(first) = messages.first() else { continue };
-            let prose = crate::spawn::slack_bundle_to_prose(
-                &messages,
-                workspace.slack.slack_stale_after(&first.workspace),
-                std::time::SystemTime::now(),
-            );
-            let uuid = forge_sdk::request_id::next_prompt_id();
-            crate::spawn::push_slack_message_into_chat(workspace, &self.key, &prose, &uuid);
-            if let Err(err) = workspace.dispatch_workspace_prompt_under(
-                &self.key,
-                prose,
-                PromptSource::Slack,
-                &uuid,
-            ) {
-                // **The park's commit is withdrawn with the failed dispatch.**
-                // The delivery was marked Delivered when it parked; nothing
-                // took it now, so the marks go back and the next sweep
-                // re-offers the messages (#3225, W2).
-                let team_role = (!self.key.is_lead()).then(|| self.key.label());
-                workspace.slack.slack_delivery_release(self.key.project(), team_role, &messages);
-                tracing::warn!(
-                    target: "forge_workspace::session_task",
-                    slot = %self.key.display(),
-                    error = ?err,
-                    "deliver_parked_slack: dispatch failed; prompt dropped"
+        for batch in pending {
+            // Regroup each batch into the per-conversation block it was read
+            // as, keeping the stored identity and token on every dispatch.
+            let mut by_conversation: std::collections::BTreeMap<String, Vec<_>> =
+                std::collections::BTreeMap::new();
+            for message in batch.messages {
+                by_conversation.entry(message.conversation.clone()).or_default().push(message);
+            }
+            for messages in by_conversation.into_values() {
+                let Some(first) = messages.first() else { continue };
+                let prose = crate::spawn::slack_bundle_to_prose(
+                    &messages,
+                    workspace.slack.slack_stale_after(&first.workspace),
+                    std::time::SystemTime::now(),
                 );
-                crate::spawn::send_dispatch_turn_error(workspace, self.key.clone(), &err);
+                let uuid = forge_sdk::request_id::next_prompt_id();
+                crate::spawn::push_slack_message_into_chat(workspace, &self.key, &prose, &uuid);
+                // **The drain records the park's claim on the domain.** The
+                // delivery was marked Delivered when it parked, and the
+                // dispatcher records a claim built from the stored identity
+                // and token; a refused or failed route releases it, and any
+                // in-task ending (cancel, refused, discarded,
+                // ConnectionFailed, teardown) settles it through
+                // `settle_slack_claim`. A local release here would be a
+                // second one (#3225, B, M1).
+                let claim = crate::handoff::SlackHeldDelivery {
+                    project: batch.project.clone(),
+                    team_role: batch.team_role.clone(),
+                    messages,
+                    token: Some(batch.token),
+                };
+                if let Err(err) = workspace.dispatch_workspace_prompt_claiming(
+                    &self.key,
+                    prose,
+                    PromptSource::Slack,
+                    &uuid,
+                    Some(claim),
+                ) {
+                    tracing::warn!(
+                        target: "forge_workspace::session_task",
+                        slot = %self.key.display(),
+                        error = ?err,
+                        "deliver_parked_slack: dispatch failed; prompt dropped"
+                    );
+                    crate::spawn::send_dispatch_turn_error(workspace, self.key.clone(), &err);
+                }
             }
         }
     }
@@ -6164,6 +6177,7 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-carry".to_owned()),
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the window holds it");
@@ -6247,6 +6261,7 @@ mod tests {
                         project: "forge".to_owned(),
                         team_role: Some("double-route".to_owned()),
                         messages: claimed,
+                        token: None,
                     }),
                 },
             )
@@ -6301,6 +6316,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("cancel-claim".to_owned()),
                 messages: claimed,
+                token: None,
             },
         );
 
@@ -6359,6 +6375,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("routed-held".to_owned()),
                 messages: claimed,
+                token: None,
             },
         );
         let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
@@ -6421,6 +6438,7 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-route-teardown".to_owned()),
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the window holds it");
@@ -6478,6 +6496,7 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("carry-no-frames".to_owned()),
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the window holds it");
@@ -6569,6 +6588,7 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-abort-handback".to_owned()),
                     messages: claimed,
+                    token: None,
                 }),
             },
         );
@@ -6614,10 +6634,12 @@ mod tests {
         );
     }
 
-    /// **A parked delivery's failed drain withdraws the park's commit.** The
-    /// bucket's marks were committed when it parked; a dispatch that fails on
-    /// the drain used to drop the message behind a Delivered mark. The marks
-    /// now go back so the next sweep re-offers it (#3225, W2).
+    /// **A parked delivery's failed drain withdraws the park's commit, once.**
+    /// The drain dispatches through the claiming door, so the dispatcher
+    /// records the park's claim and releases it on its own Err; the removed
+    /// local release would have been a second one (#3225, B, W2, M1). The
+    /// marks go back so the next sweep re-offers the message, and the park is
+    /// already drained.
     #[tokio::test]
     async fn a_parked_deliverys_failed_drain_releases_its_marks() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -6635,18 +6657,79 @@ mod tests {
             Some("park-drain"),
             vec![message.clone()],
         );
-        workspace.slack.slack_delivery_commit(
+        let token = workspace.slack.slack_delivery_commit(
             "forge",
             Some("park-drain"),
             std::slice::from_ref(&message),
         );
 
-        task.deliver_parked_slack(&workspace, vec![message.clone()]);
+        task.deliver_parked_slack(
+            &workspace,
+            vec![crate::parked::ParkedSlack {
+                project: "forge".to_owned(),
+                team_role: Some("park-drain".to_owned()),
+                messages: vec![message.clone()],
+                token,
+            }],
+        );
 
         let (pending, held) =
             workspace.slack.slack_delivery_claim("forge", Some("park-drain"), vec![message]);
         assert_eq!(pending.len(), 1, "the failed drain gives the marks back");
         assert!(held.is_empty(), "and leaves nothing in flight");
+        assert!(
+            workspace.take_parked_for_slot(&slot).slack.is_empty(),
+            "the drain consumed the park; the dispatcher's Err is the only release",
+        );
+    }
+
+    /// **A drained park's marks are released when the task dies before the
+    /// CLI starts the prompt.** The drain dispatches through the claiming
+    /// door, so the park's claim is recorded on the domain; the task's
+    /// teardown gives every unsettled claim back, and the next sweep
+    /// re-offers the message. Before the drain recorded a claim, the marks
+    /// stayed Delivered under a prompt that never ran (#3225, B).
+    #[tokio::test]
+    async fn a_drained_parks_marks_are_released_when_the_task_dies_before_started() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::worker("TestOrg", "forge", "drain-death");
+        let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("drain-death"),
+            vec![message.clone()],
+        );
+        let token = workspace.slack.slack_delivery_commit("forge", Some("drain-death"), &claimed);
+
+        task.deliver_parked_slack(
+            &workspace,
+            vec![crate::parked::ParkedSlack {
+                project: "forge".to_owned(),
+                team_role: Some("drain-death".to_owned()),
+                messages: claimed,
+                token,
+            }],
+        );
+        // Premise: the drain recorded the park's claim, so a sweep does not
+        // re-offer it while the prompt waits to start.
+        let (pending, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("drain-death"),
+            vec![message.clone()],
+        );
+        assert!(pending.is_empty(), "premise: the drain recorded the claim");
+
+        // The task ends before the CLI starts the prompt.
+        drop(task);
+
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("drain-death"), vec![message]);
+        assert_eq!(pending.len(), 1, "teardown released the park's mark, so a sweep re-offers it");
+        assert!(held.is_empty(), "and nothing is left in flight");
     }
 
     /// **A held prompt's failed route ends it once and gives its claim
@@ -6678,6 +6761,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("route-fail-settle".to_owned()),
                 messages: claimed,
+                token: None,
             },
         );
         // The re-hold: the window's copy, which carries no claim.
@@ -6749,6 +6833,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("w3-claim".to_owned()),
                 messages: claimed,
+                token: None,
             },
         );
         task.execute_command(Command::PromptUnder {
@@ -6803,6 +6888,7 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-release".to_owned()),
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the window holds it");
@@ -6908,7 +6994,8 @@ mod tests {
         let old = workspace.mint_session_teardown(&slot).expect("not shutting down");
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.teardown_done = Some(old);
-        workspace.park_slack(&slot, vec![slack_message("100.000001", "parked while spawning")]);
+        workspace
+            .park_slack_for_test(&slot, vec![slack_message("100.000001", "parked while spawning")]);
         let _successors = workspace.mint_session_teardown(&slot).expect("not shutting down");
 
         drop(task);
@@ -6924,7 +7011,10 @@ mod tests {
         let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         let mut task = task;
         task.teardown_done = Some(current);
-        workspace.park_slack(&slot, vec![slack_message("100.000002", "parked on a dying seat")]);
+        workspace.park_slack_for_test(
+            &slot,
+            vec![slack_message("100.000002", "parked on a dying seat")],
+        );
         drop(task);
         assert!(
             workspace.take_parked_for_slot(&slot).slack.is_empty(),
@@ -6951,7 +7041,8 @@ mod tests {
                 None,
             )
             .expect("the window holds it");
-        workspace.park_slack(&slot, vec![slack_message("100.000001", "parked while asleep")]);
+        workspace
+            .park_slack_for_test(&slot, vec![slack_message("100.000001", "parked while asleep")]);
         let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
         task.domain.lock().adopted_attempt = Some(attempt);
 
@@ -7004,6 +7095,7 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("adopted-close".to_owned()),
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the window holds it");
@@ -7069,6 +7161,7 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: None,
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the window holds it");
@@ -7494,6 +7587,7 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("fresh-id-close".to_owned()),
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the window holds it");
@@ -7561,6 +7655,7 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-teardown".to_owned()),
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the window holds it");
@@ -7864,6 +7959,7 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("resumed-window".to_owned()),
                     messages: claimed,
+                    token: None,
                 }),
             )
             .expect("the pre-connect window holds it");
@@ -8476,6 +8572,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("r6-claim".to_owned()),
                 messages: claimed,
+                token: None,
             },
         );
         while update_rx.try_recv().is_ok() {}
@@ -11832,7 +11929,7 @@ mod tests {
         let session_key = SessionSlot::lead("TestOrg", "slack-drain");
         let domain =
             Arc::new(parking_lot::Mutex::new(DomainSession::new(session_key.clone(), None)));
-        workspace.park_slack(
+        workspace.park_slack_for_test(
             &session_key,
             vec![forge_primitives::slack::SlackMessage {
                 workspace: "acme".to_owned(),
@@ -11916,7 +12013,7 @@ mod tests {
         workspace.seed_test_project("slack-rekey", "/tmp/slack-rekey");
         let slot = SessionSlot::lead("TestOrg", "slack-rekey");
         let domain = Arc::new(parking_lot::Mutex::new(DomainSession::new(slot.clone(), None)));
-        workspace.park_slack(&slot, vec![buffered_slack("buffered while asleep")]);
+        workspace.park_slack_for_test(&slot, vec![buffered_slack("buffered while asleep")]);
 
         let (handle, _agent_cmd_rx) = Agent::testing_stub();
         let (_cmd_tx, command_rx) =
@@ -12984,7 +13081,7 @@ mod tests {
         );
         workspace.command_senders.lock().insert(key.clone(), cmd_tx);
         workspace.register_domain_session(key.clone(), Some(Arc::clone(&handle)));
-        workspace.park_slack(&test_slot(), vec![buffered_slack("parked while spawning")]);
+        workspace.park_slack_for_test(&test_slot(), vec![buffered_slack("parked while spawning")]);
 
         let mut task = SessionTask {
             key: key.clone(),

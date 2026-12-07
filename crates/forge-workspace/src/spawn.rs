@@ -1109,6 +1109,7 @@ pub(crate) fn deliver_slack_block(
                 project: project.to_owned(),
                 team_role: team_role.map(str::to_owned),
                 messages: pending.clone(),
+                token: None,
             };
             match workspace.dispatch_workspace_prompt_claiming(
                 &worker_key,
@@ -1168,9 +1169,18 @@ pub(crate) fn deliver_slack_block(
         // it), and it is parked for the worker's slot, drained by its own
         // first `Connected`. The slot carries the worker's own org and
         // project, so a project dropped from forge.toml since its spawn still
-        // keys correctly.
-        workspace.slack.slack_delivery_commit(project, team_role, &pending);
-        workspace.park_slack(&worker_key, pending);
+        // keys correctly. **The park carries the identity this commit used**,
+        // so the drain and the expiry release the same marks (#3225, C).
+        let token = workspace.slack.slack_delivery_commit(project, team_role, &pending);
+        workspace.park_slack(
+            &worker_key,
+            crate::parked::ParkedSlack {
+                project: project.to_owned(),
+                team_role: team_role.map(str::to_owned),
+                messages: pending,
+                token,
+            },
+        );
         return outcome(dispatched, held);
     }
 
@@ -1186,6 +1196,7 @@ pub(crate) fn deliver_slack_block(
             project: project.to_owned(),
             team_role: team_role.map(str::to_owned),
             messages: pending.clone(),
+            token: None,
         };
         match workspace.dispatch_workspace_prompt_claiming(
             &target_key,
@@ -1243,12 +1254,25 @@ pub(crate) fn deliver_slack_block(
                 project = %project,
                 "slack delivery target gone from forge.toml; leaving it for the next sweep",
             );
-            workspace.slack.slack_delivery_release(project, team_role, &pending);
+            workspace.slack.slack_delivery_release(project, team_role, &pending, None);
             return SlackDelivery::Failed;
         };
 
-        workspace.slack.slack_delivery_commit(project, team_role, &pending);
-        workspace.park_slack(&crate::SessionSlot::lead(&view.org, &view.name), pending);
+        // **The park carries the identity this commit used.** A
+        // fall-through delivery for a subscription's team role is parked on
+        // the project's lead slot, so the release must key from the
+        // subscription's role and this commit's token, never from the slot
+        // it landed on (#3225, C, M1).
+        let token = workspace.slack.slack_delivery_commit(project, team_role, &pending);
+        workspace.park_slack(
+            &crate::SessionSlot::lead(&view.org, &view.name),
+            crate::parked::ParkedSlack {
+                project: project.to_owned(),
+                team_role: team_role.map(str::to_owned),
+                messages: pending,
+                token,
+            },
+        );
 
         if let Err(err) = workspace.dispatch(Command::SpawnProject {
             project_name: project.to_owned(),
@@ -4232,6 +4256,7 @@ provider = "anthropic"
             project: "forge".to_owned(),
             team_role: Some("tester".to_owned()),
             messages: claimed,
+            token: None,
         };
         let result = ws.dispatch_workspace_prompt_claiming(
             &worker_key,
@@ -6852,7 +6877,7 @@ heal_stable = "30s"
         write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
         let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace"));
         ws.seed_test_ready_account("Stargate");
-        ws.park_slack(
+        ws.park_slack_for_test(
             &crate::SessionSlot::lead("Default", "missing"),
             vec![slack_msg("parked while asleep")],
         );
@@ -6901,7 +6926,7 @@ heal_stable = "30s"
     fn a_failed_project_spawn_expires_the_parked_payloads() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("overlayonly", "/tmp/slack-overlay-only");
-        ws.park_slack(
+        ws.park_slack_for_test(
             &crate::SessionSlot::lead("TestOrg", "overlayonly"),
             vec![slack_msg("parked while asleep")],
         );
@@ -6920,6 +6945,44 @@ heal_stable = "30s"
             0,
             "the failed spawn records the messages parked for that project's lead",
         );
+    }
+
+    /// **A fall-through park is released under the identity it was committed
+    /// with.** A subscription's team-role delivery whose worker is gone is
+    /// committed under `Some(role)` and parked on the project's lead slot; a
+    /// failed lead spawn releases it there. Deriving the key from the parking
+    /// slot (the lead, so `None`) released the wrong mark and left the real
+    /// one Delivered, so the next sweep never re-offered the message
+    /// (#3225, C).
+    #[test]
+    fn a_fall_through_park_releases_under_its_stored_team_role() {
+        let (ws, _rx) = Workspace::testing_stub();
+        let lead_slot = crate::SessionSlot::lead("TestOrg", "forge");
+        let message = slack_msg("parked for a gone worker");
+        let (claimed, _) =
+            ws.slack.slack_delivery_claim("forge", Some("reviewer"), vec![message.clone()]);
+        let token = ws.slack.slack_delivery_commit("forge", Some("reviewer"), &claimed);
+        ws.park_slack(
+            &lead_slot,
+            crate::parked::ParkedSlack {
+                project: "forge".to_owned(),
+                team_role: Some("reviewer".to_owned()),
+                messages: claimed,
+                token,
+            },
+        );
+
+        // The lead's spawn fails, and the caller's expiry is what records the
+        // loss for the bucket it was parked on.
+        ws.expire_parked_for_slot(
+            &lead_slot,
+            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+        );
+
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("forge", Some("reviewer"), vec![message]);
+        assert_eq!(pending.len(), 1, "the mark is released under the stored team role");
+        assert!(held.is_empty(), "and is not left in flight");
     }
 
     /// A delivery whose dispatch fails must not echo: `false` tells the sweep
@@ -11517,7 +11580,7 @@ provider = "anthropic"
         entry.slot = worker_key.clone();
         workspace.insert_live_worker(&project, entry);
         workspace.register_domain_session(worker_key.clone(), None);
-        workspace.park_slack(&worker_key, vec![slack_msg("buffered while spawning")]);
+        workspace.park_slack_for_test(&worker_key, vec![slack_msg("buffered while spawning")]);
 
         handle_close_worker(&workspace, &project, "reviewer");
 
