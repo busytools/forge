@@ -414,6 +414,12 @@ pub fn thread_row_index(db: &Db) -> anyhow::Result<Vec<ThreadRowIndex>> {
             continue;
         };
         let (org, project, label) = key.value();
+        // A label the reserved-label migration minted keeps a pre-cut
+        // thread's history; it is not a thread the launchpad may offer or
+        // the boot wave may start.
+        if label.starts_with(super::reserved_label::LEGACY_PREFIX) {
+            continue;
+        }
         out.push(ThreadRowIndex {
             org: org.to_owned(),
             project: project.to_owned(),

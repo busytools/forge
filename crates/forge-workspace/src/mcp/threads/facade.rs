@@ -80,6 +80,11 @@ pub enum ThreadSpawnError {
     /// (threads MCP uses it as an addressing target for the thread's
     /// own orchestrator - see [`ORCHESTRATOR_LABEL`]).
     ReservedLabel,
+    /// `label` carries the `orchestrator-legacy-` prefix the reserved-label
+    /// migration mints for a renamed pre-cut thread. `record_thread_row`
+    /// upserts by label, so a second thread under it would overwrite the
+    /// migrated seat's durable row.
+    LegacyLabel { label: String },
     /// `label` carries a slash. claude rewrites one before deriving its
     /// worktree path and branch, so forge's own composition from the raw
     /// label names a directory and a branch claude never uses (#1603).
@@ -466,6 +471,10 @@ impl ThreadSpawnError {
                 "label '{ORCHESTRATOR_LABEL}' is reserved - agents__send_message uses it as \
                  the addressing keyword for the caller's project's own agent. Pick a different label."
             ),
+            Self::LegacyLabel { label } => format!(
+                "label '{label}' carries the reserved 'orchestrator-legacy-' prefix that a \
+                 store migration mints for a renamed pre-cut thread. Pick a different label."
+            ),
             Self::LabelWithPathSeparator => {
                 "label must not contain a slash ('/'): claude rewrites it in the worktree name, \
                  so forge's path and branch would point somewhere it never creates. Pick a label \
@@ -496,17 +505,20 @@ impl ThreadSpawnError {
 /// MCP tool, the command bus and the socket cannot disagree about which
 /// labels mint a thread.
 pub(crate) fn validate_thread_label(label: &str) -> Result<(), ThreadSpawnError> {
-    if label.trim().is_empty() {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
         return Err(ThreadSpawnError::EmptyLabel);
     }
-    if label.trim() == ORCHESTRATOR_LABEL {
+    if trimmed == ORCHESTRATOR_LABEL {
         return Err(ThreadSpawnError::ReservedLabel);
     }
     // A spawn may not name a label the migration minted: `record_thread_row`
     // upserts by label, so a second thread under it would overwrite the
-    // migrated seat's durable row.
-    if label.trim().starts_with(crate::store::reserved_label::LEGACY_PREFIX) {
-        return Err(ThreadSpawnError::ReservedLabel);
+    // migrated seat's durable row. The refusal names the attempted label
+    // rather than the seat, because neither the prefix nor the label is the
+    // seat's own name.
+    if trimmed.starts_with(crate::store::reserved_label::LEGACY_PREFIX) {
+        return Err(ThreadSpawnError::LegacyLabel { label: trimmed.to_owned() });
     }
     if label.contains('/') {
         return Err(ThreadSpawnError::LabelWithPathSeparator);
@@ -1549,8 +1561,15 @@ mod mock_tests {
         // prefix would upsert over the migrated seat's durable row.
         assert!(matches!(
             validate_thread_spawn(true, "orchestrator-legacy-1", "c"),
-            Err(ThreadSpawnError::ReservedLabel)
+            Err(ThreadSpawnError::LegacyLabel { .. })
         ));
+        let refused = validate_thread_spawn(true, "orchestrator-legacy-1", "c")
+            .expect_err("the prefix is refused")
+            .message();
+        assert!(
+            refused.contains("orchestrator-legacy-1"),
+            "the refusal names the attempted label: {refused}"
+        );
         // claude rewrites a slash before deriving the worktree's path and
         // branch, so a label carrying one names a directory and a branch
         // forge would never find (#1603).

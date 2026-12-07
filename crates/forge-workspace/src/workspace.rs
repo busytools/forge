@@ -10249,6 +10249,9 @@ impl Workspace {
         Ok(crate::store::sessions::list_for_project(db, &org, &project)?
             .into_iter()
             .filter(|row| row.label != forge_primitives::ORCHESTRATOR_LABEL)
+            // A label the reserved-label migration minted keeps its old
+            // thread's history; the wave must not restart it.
+            .filter(|row| !row.label.starts_with(crate::store::reserved_label::LEGACY_PREFIX))
             .collect())
     }
 
@@ -23977,6 +23980,46 @@ mod thread_respawn_tests {
             !labels.contains(&"ghostworktree".to_owned()),
             "the launchpad must read the row's gitness, not the project's filesystem; \
              offered {labels:?}",
+        );
+    }
+
+    /// A label the reserved-label migration minted keeps a pre-cut thread's
+    /// history; it is not a thread the boot wave may restart or the launchpad
+    /// may offer. Both readers answer from the same row projection, so both
+    /// are asserted here.
+    #[test]
+    fn a_migrated_legacy_label_is_not_a_startable_thread() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let db_dir = tempfile::tempdir().expect("db dir");
+        workspace.install_db_for_test(
+            crate::store::Db::open(&db_dir.path().join("db.redb")).expect("open db"),
+        );
+        let project_root = tempfile::tempdir().expect("project root");
+        workspace.seed_test_project(
+            "proj-x",
+            project_root.path().to_str().expect("the temp path is utf8"),
+        );
+        let project_key = workspace.project_key_for_name("proj-x").expect("seeded project");
+        workspace.seed_test_thread_row(&project_key, "kept");
+        workspace.seed_test_thread_row(&project_key, "orchestrator-legacy-1");
+
+        let rows: Vec<String> = workspace
+            .thread_rows_for_project(&project_key)
+            .into_iter()
+            .map(|row| row.label)
+            .collect();
+        assert!(rows.contains(&"kept".to_owned()), "a live row is still a thread: {rows:?}");
+        assert!(
+            !rows.contains(&"orchestrator-legacy-1".to_owned()),
+            "a migrated label must not re-spawn: {rows:?}"
+        );
+
+        let offered = workspace.thread_labels_by_project();
+        let labels = offered.get(&project_key).cloned().unwrap_or_default();
+        assert!(labels.contains(&"kept".to_owned()), "the launchpad still offers live rows: {labels:?}");
+        assert!(
+            !labels.contains(&"orchestrator-legacy-1".to_owned()),
+            "the launchpad must not offer a migrated label: {labels:?}"
         );
     }
 
