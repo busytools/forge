@@ -6939,14 +6939,37 @@ mod tests {
             Some(1),
             "a relist adds no reader",
         );
-        assert!(bridge.unsubscribe_if(live, &json!("home")));
-        assert!(
-            !bridge.lock().held.contains_key("home"),
-            "the last reader's leave released the watch",
+
+        // **A held watch survives the stale doors untouched.** The stale
+        // asks above ran against an empty map; these run against a live
+        // watch and pin that a stale unsubscribe or release moves neither
+        // the reader count, nor the record, nor the wire.
+        assert!(bridge.subscribe_if(live, json!("home"), true, false));
+        bridge.lock().records.snapshot(&json!("home"), json!({ "fleet": [] }));
+        assert!(bridge.lock().records.read("home").is_some(), "precondition: a record is held");
+        assert!(!bridge.unsubscribe_if(stale, &json!("home")));
+        assert!(!bridge.release_if(stale, &json!("home")));
+        assert_eq!(
+            bridge.lock().held.get("home").map(|watch| watch.readers),
+            Some(2),
+            "a stale door moved the reader count",
         );
+        assert!(bridge.lock().records.read("home").is_some(), "a stale release took the record");
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &json!("home")),
+            3,
+            "the two live subscribes and the relist's frame crossed, nothing stale: {heard:?}",
+        );
+
+        // The live instance's calls do what the stale ones could not.
+        assert!(bridge.unsubscribe_if(live, &json!("home")));
+        assert_eq!(bridge.lock().held.get("home").map(|watch| watch.readers), Some(1));
         assert!(
             bridge.release_if(live, &json!("home")),
-            "a release is taken even with nothing held"
+            "a release is always taken when its instance is live",
         );
+        assert!(!bridge.lock().held.contains_key("home"), "the release kept the watch");
+        assert!(bridge.lock().records.read("home").is_none(), "the release kept the record");
     }
 }
