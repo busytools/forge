@@ -5020,6 +5020,10 @@ mod prod_facade_tests {
         assert_eq!(stored.estimate.as_ref().map(|e| e.secs), Some(172_800));
         assert_eq!(stored.rank, Some(3), "rank moves");
         assert_eq!(stored.verify, Some(forge_primitives::tasks::Verify::User), "verify moves");
+        assert!(
+            stored.waiting_on.as_ref().is_some_and(|wait| wait.verification),
+            "the same patch's waiting + verify=user minted the look park: {stored:?}",
+        );
 
         // The same target twice stays one link, and remove takes it off.
         facade
