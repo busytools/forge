@@ -474,7 +474,7 @@ change - the update is your alive signal, and every write names its \
 version - and attach the PR at once. When blocked, tasks__wait: `kind` is \
 user (a question for the user, minted only by the lead - a hold they \
 asked for, something ambiguous after the decision model, peers and your \
-own review, or a look they should give when they return), dependency \
+own review, or a review they should give when they return), dependency \
 (another task - put its id \
 in `on`), resource (an account, CI or a machine), or lead (a worker's \
 block on its lead); a user ask's `ask` \
@@ -667,7 +667,7 @@ mod tests {
         assert!(
             TASK_BOARD_INSTRUCTIONS.contains(
                 "a hold they asked for, something ambiguous after the decision model, peers and \
-                 your own review, or a look they should give when they return"
+                 your own review, or a review they should give when they return"
             ),
             "the parking test rides the kind: user clause, channels and bar together",
         );
