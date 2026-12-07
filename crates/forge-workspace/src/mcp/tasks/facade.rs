@@ -3649,11 +3649,11 @@ mod prod_facade_tests {
         );
     }
 
-    /// No shape leaves a waiting row with no door (#3260): on a row
+    /// No shape leaves a waiting row without a wait (#3260): on a row
     /// without the gate a status-only move into `waiting` states no wait
-    /// and no door would accept the row, so the move is refused by name
-    /// and the row stays where it was. The refusal names the door that
-    /// does state a wait.
+    /// the approve or the answer accepts, so the move is refused by name
+    /// and the row stays where it was; an edit or owner write lands, and
+    /// the owner states the wait with `tasks__wait`.
     #[test]
     fn a_status_only_move_to_waiting_on_a_plain_row_is_refused_naming_the_wait_door() {
         let (ws, facade, lead, _worker) = fixture();
@@ -3675,6 +3675,19 @@ mod prod_facade_tests {
                 assert!(
                     said.contains("holds a wait") && said.contains("tasks__wait"),
                     "the refusal names what waiting means and its door: {said}",
+                );
+                // The sentence must be true for the case it fires in: an
+                // edit and an owner write DO land (the transition-keyed
+                // rule), and the wait door accepts an owned row, so the
+                // refusal says which doors refuse and how the row is
+                // repaired rather than claiming no door accepts it.
+                assert!(
+                    said.contains("no approve or answer accepts it until a wait is stated")
+                        && said.contains(
+                            "an edit or owner write lands, and its owner states the wait \
+                             with `tasks__wait`"
+                        ),
+                    "the refusal says which doors refuse and how the row is repaired: {said}",
                 );
                 // The recipe must be true per kind: a lead wait takes no
                 // `detail` and its ask is the `question` (the wait door

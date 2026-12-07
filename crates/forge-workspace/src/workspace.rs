@@ -13201,7 +13201,8 @@ mod tests {
     /// **A drop into Waiting on a row with no wait is refused on the
     /// service line.** The board's move runs the same commit path as the
     /// tool, so the card stays where it was and the line says why rather
-    /// than landing a waiting row no door accepts (#3260 review).
+    /// than landing a waiting row the approve and the answer both refuse
+    /// (#3260 review).
     #[tokio::test]
     async fn a_board_drop_into_waiting_on_a_plain_row_says_why() {
         use forge_primitives::tasks::{Task, TaskId, TaskStatus};

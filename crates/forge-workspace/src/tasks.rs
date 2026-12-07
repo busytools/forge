@@ -183,11 +183,12 @@ pub(crate) enum MoveError {
     /// give: neither an ask nor a verification park, it would draw as a
     /// card with no door. Every park on the user is one or the other.
     BareUserWait,
-    /// A status-only move into `waiting` states no wait: the row would
-    /// hold no door, because neither the approve, the answer nor the wait
-    /// accepts a waiting row whose wait is unstated. On a row bound
-    /// `verify: user` the move mints the look park instead, so this
-    /// refusal is the rows without the gate.
+    /// A status-only move into `waiting` states no wait: the approve and
+    /// the answer both refuse a waiting row until one is stated, while an
+    /// edit or owner write lands and the owner states the wait with
+    /// `tasks__wait`. On a row bound `verify: user` the move mints the
+    /// look park instead, so this refusal is the rows without the gate
+    /// moving into waiting.
     DoorlessWait,
     /// A teaching's policy note could not be stored, so the answer was not
     /// recorded: a success that leaves the lesson on nothing is not one.
@@ -730,12 +731,13 @@ impl std::fmt::Display for MoveError {
             ),
             Self::DoorlessWait => write!(
                 f,
-                "a row in `waiting` holds a wait, and a status-only move states none: no door \
-                 accepts the row until one is stated. State it with `tasks__wait` - a \
-                 dependency names its row in `on`; a resource carries its kind and `detail`; \
-                 the lead's answer carries its `question`; an ask on the user carries `ask` \
-                 and `question`. A row minted `verify: \"user\"` needs no wait stated: a move \
-                 into `waiting` parks it on the user's look, and `tasks__approve` records it"
+                "a row in `waiting` holds a wait, and a status-only move states none: no \
+                 approve or answer accepts it until a wait is stated; an edit or owner write \
+                 lands, and its owner states the wait with `tasks__wait` - a dependency names \
+                 its row in `on`; a resource carries its kind and `detail`; the lead's answer \
+                 carries its `question`; an ask on the user carries `ask` and `question`. A \
+                 row minted `verify: \"user\"` needs no wait stated: a move into `waiting` \
+                 parks it on the user's look, and `tasks__approve` records it"
             ),
             Self::PolicyWriteFailed(class) => write!(
                 f,
@@ -4069,8 +4071,9 @@ mod tests {
     }
 
     /// A drag into `waiting` states no wait of its own (#3260): on a
-    /// verify=user row it mints the look park, and on any other row it is
-    /// refused, because a waiting row with no wait accepts no door.
+    /// verify=user row holding no wait it mints the look park, and on any
+    /// other row it is refused, because the approve and the answer both
+    /// refuse a waiting row until a wait is stated.
     #[test]
     fn a_user_drag_into_waiting_states_a_wait_or_is_refused() {
         let dir = tempdir().expect("tempdir");
