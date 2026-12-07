@@ -155,8 +155,10 @@ conformance:
 
 # The orchestrator/thread rename gate (spec 03 section 7). The identifier
 # greps are hard gates; the whole-word remainder prints for review against the
-# generic senses and the documented exceptions. Run it after any merge, so a
-# stale seat word cannot ride in unnoticed.
+# generic senses and the documented exceptions. The script's planted-word
+# control runs first and fails the gate when the patterns stop matching, so a
+# clean run states the sweep can still go red. It runs in `just check` and in
+# CI's rename sweep job.
 rename-sweep:
     scripts/rename-sweep.sh
 
@@ -1219,8 +1221,8 @@ check-feature-configs:
 # The gate's steps, in the order a verdict reports them, and the four
 # independent groups `check` runs concurrently. Every step belongs to
 # exactly one group; `check` refuses to start if the two disagree.
-check_steps := "fmt-check unicode-punct-check ui-word-count script-tests agent-evals-static client-tauri-fmt client-format client-lint client-typecheck client-test client-tauri-clippy client-tauri-test client-android-warnings clippy test-all doctest doc"
-check_groups := "fast|fmt-check unicode-punct-check ui-word-count script-tests agent-evals-static;rust|clippy test-all doctest doc;client|client-format client-lint client-typecheck client-test;shell|client-tauri-fmt client-tauri-clippy client-tauri-test client-android-warnings"
+check_steps := "fmt-check unicode-punct-check rename-sweep ui-word-count script-tests agent-evals-static client-tauri-fmt client-format client-lint client-typecheck client-test client-tauri-clippy client-tauri-test client-android-warnings clippy test-all doctest doc"
+check_groups := "fast|fmt-check unicode-punct-check rename-sweep ui-word-count script-tests agent-evals-static;rust|clippy test-all doctest doc;client|client-format client-lint client-typecheck client-test;shell|client-tauri-fmt client-tauri-clippy client-tauri-test client-android-warnings"
 
 # Full pre-commit / pre-PR verification loop, in four independent groups run
 # concurrently: the fast checks, the Rust workspace, the client web steps

@@ -7,7 +7,16 @@
 # generic senses in 03 section 2 plus the exceptions in 04 section 6, which a
 # regex cannot decide.
 #
+# **The gate proves it can fail.** Before the greps run, a planted-word
+# control builds a throwaway repository, runs a copy of this script there and
+# requires exit 0 on a clean tree, then plants an old seat word in a tracked
+# file and requires a nonzero exit. The control is the negative this gate
+# needs: a broken pattern that matches nothing reads exactly like a clean
+# tree. `RENAME_SWEEP_CONTROL=0` skips it for a debugging run only; the gate
+# itself sets that variable for the child copy.
+#
 # Exclusions encoded here, each an 04 section 6 row:
+# - the script itself, whose own patterns and prose name the old words
 # - the recorded old-version captures under crates/forge-test-harness/baselines
 # - the migration code that must name the old forms to rewrite them
 # - the client's spawn-failure parser, which reads the old prefix on purpose
@@ -16,12 +25,43 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+self=':(exclude)scripts/rename-sweep.sh'
+
+control() {
+  local root
+  root=$(mktemp -d "${TMPDIR:-/tmp}/rename-sweep-control.XXXXXX")
+  mkdir -p "$root/scripts"
+  cp "$0" "$root/scripts/rename-sweep.sh"
+  git -C "$root" init -q
+  printf 'fn clean() {}\n' >"$root/clean.rs"
+  git -C "$root" add -A
+  if ! RENAME_SWEEP_CONTROL=0 "$root/scripts/rename-sweep.sh" >/dev/null 2>&1; then
+    printf 'FAIL planted-word control: the gate failed a clean tree\n'
+    rm -rf "$root"
+    return 1
+  fi
+  printf 'fn planted() { let _ = SessionKind::Lead; }\n' >"$root/planted.rs"
+  git -C "$root" add -A
+  if RENAME_SWEEP_CONTROL=0 "$root/scripts/rename-sweep.sh" >/dev/null 2>&1; then
+    printf 'FAIL planted-word control: the gate passed a planted old word\n'
+    rm -rf "$root"
+    return 1
+  fi
+  rm -rf "$root"
+  printf 'ok   planted-word control\n'
+}
+
 fail=0
+if [ "${RENAME_SWEEP_CONTROL:-1}" = "1" ]; then
+  control || fail=1
+fi
+
 check() {
   local label=$1
   shift
   local out
   out=$(git grep -n "$@" -- \
+    "$self" \
     ':(exclude)crates/forge-test-harness/baselines' \
     ':(exclude)crates/forge-workspace/src/store/reserved_label.rs' \
     ':(exclude)client/src/chat/units.ts' \
@@ -40,10 +80,11 @@ check 'SessionKind and the reserved label' \
 check 'the Worker* type family' \
   -E 'Worker(Status|Entry|Liveness|Tree|Ref|Facade|Capacity|CapSource|Spawn|Despawn|Update|Deliver|Target|Row|Tag)'
 check 'the old snake_case wire keys' \
-  'worker_status_changed|worker_spawn_failed_notice|close_worker|spawn_worker|despawn_worker'
+  -E 'worker_status_changed|worker_spawn_failed_notice|close_worker|spawn_worker|despawn_worker'
 check 'the old wait and evidence keys' \
-  'lead_verified|lead_verification|kind: "lead"|WaitingKind::Lead'
+  -E 'lead_verified|lead_verification|kind: "lead"|WaitingKind::Lead'
 old_field=$(git grep -n 'live_workers' -- \
+  "$self" \
   ':(exclude)crates/forge-test-harness/baselines' \
   ':(exclude)crates/forge-workspace/src/store/reserved_label.rs' \
   ':(exclude)crates/forge-server/src/transport.rs' || true)
@@ -64,7 +105,7 @@ fi
 
 printf '\nwhole-word remainder (review against 03 s2 and 04 s6):\n'
 git grep -nwE 'lead|leads|Lead|LEAD|worker|workers|Worker|WORKER' -- \
-  ':(exclude)crates/forge-test-harness/baselines' | wc -l
+  "$self" ':(exclude)crates/forge-test-harness/baselines' || true
 
 if [ "$fail" -ne 0 ]; then
   printf '\nrename sweep FAILED\n'

@@ -109,8 +109,10 @@ just check
 ```
 
 That runs four independent groups concurrently: the fast checks
-(`cargo fmt --check`, the Unicode punctuation gate, the book's client-page
-word-count gate, the scripts' own tests, `script-tests`: the release
+(`cargo fmt --check`, the Unicode punctuation gate, the
+orchestrator/thread rename sweep `rename-sweep` with its planted-word
+control, the book's client-page word-count gate, the scripts' own tests,
+`script-tests`: the release
 manifest's, the client-dependency bootstrap's, the client-quit script's,
 the main-checkout preflight's, the check-group orchestrator's, the book's
 client-page word-count test's, the client-wasm check's,
