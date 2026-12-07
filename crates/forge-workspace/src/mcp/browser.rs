@@ -15,8 +15,8 @@
 //! **The family is any-caller, and it is not a toggleable one.** The browser
 //! is one machine-global one, not a scope like reviews or crons: every
 //! session may drive it, with one exception - `browser_end_host` belongs to a
-//! project's lead, because it ends a host every session on the profile
-//! shares, and a worker is refused by name. A workspace with no fleet answers
+//! project's orchestrator, because it ends a host every session on the profile
+//! shares, and a thread is refused by name. A workspace with no fleet answers
 //! the no-host refusal rather than pretending the surface is absent.
 //!
 //! **The tool carries no logic.** It forwards the call to the fleet and
@@ -98,14 +98,14 @@ impl Tool for BrowserTool {
     async fn call(&self, input: ToolInput) -> ToolOutput {
         let started = std::time::Instant::now();
         let outcome = match (self.spec.name, self.slot.is_orchestrator()) {
-            // **The end-host door is the lead's**: it takes every session's
-            // tabs on the profile, so a worker asks its lead rather than
+            // **The end-host door is the orchestrator's**: it takes every session's
+            // tabs on the profile, so a thread asks its orchestrator rather than
             // ending a host other sessions are using. The refusal is an
             // outcome like any other, so the record below counts it.
             ("browser_end_host", false) => {
-                Err("browser_end_host is the project lead's: it ends the browser host shared by \
+                Err("browser_end_host is the project orchestrator's: it ends the browser host shared by \
                  every session on the profile this project resolves to, including sessions in \
-                 other projects. Ask your lead to call it."
+                 other projects. Ask your orchestrator to call it."
                     .to_owned())
             }
             ("browser_hand_off", _) => self.hand_off(input.value).await,
@@ -398,38 +398,38 @@ mod tests {
         );
     }
 
-    /// **The end-host door belongs to the lead.** It ends the browser host
-    /// every session on the profile shares, so a worker is refused in words
-    /// and the fleet is never asked; the project's lead is the caller that
+    /// **The end-host door belongs to the orchestrator.** It ends the browser host
+    /// every session on the profile shares, so a thread is refused in words
+    /// and the fleet is never asked; the project's orchestrator is the caller that
     /// can take every session's tabs.
     #[tokio::test]
-    async fn the_end_host_door_is_the_leads_and_reaches_the_fleet() {
+    async fn the_end_host_door_is_the_orchestrators_and_reaches_the_fleet() {
         let mock = Arc::new(MockBrowserFacade::new());
-        let worker = BrowserTool {
+        let thread = BrowserTool {
             spec: spec_named("browser_end_host"),
             facade: Arc::clone(&mock) as Arc<dyn BrowserFacade>,
             slot: seat(),
         };
 
-        let out = worker.call(ToolInput { value: json!({}) }).await;
+        let out = thread.call(ToolInput { value: json!({}) }).await;
 
-        assert!(out.is_error, "a worker cannot end a host other sessions are using");
+        assert!(out.is_error, "a thread cannot end a host other sessions are using");
         assert!(mock.calls.lock().is_empty(), "the fleet is never asked");
         let refusal = match out.blocks.as_slice() {
             [ToolOutputBlock::Text { text }] => text.clone(),
             other => panic!("the refusal is one text block: {other:?}"),
         };
-        assert!(refusal.contains("lead"), "the refusal names who can end it: {refusal}");
+        assert!(refusal.contains("orchestrator"), "the refusal names who can end it: {refusal}");
 
-        let lead = BrowserTool {
+        let orchestrator = BrowserTool {
             spec: spec_named("browser_end_host"),
             facade: Arc::clone(&mock) as Arc<dyn BrowserFacade>,
             slot: SessionSlot::orchestrator("TestOrg", "test-project"),
         };
 
-        let out = lead.call(ToolInput { value: json!({}) }).await;
+        let out = orchestrator.call(ToolInput { value: json!({}) }).await;
 
-        assert!(!out.is_error, "the lead's call reaches the fleet: {:?}", out.blocks);
+        assert!(!out.is_error, "the orchestrator's call reaches the fleet: {:?}", out.blocks);
         assert_eq!(
             mock.calls.lock().as_slice(),
             [("browser_end_host".to_owned(), json!({}))],
@@ -471,7 +471,7 @@ mod tests {
     }
 
     /// **A refused door leaves its trace.** The call record is what makes a
-    /// refusal visible after the fact, so the lead gate runs below it.
+    /// refusal visible after the fact, so the orchestrator gate runs below it.
     #[tokio::test]
     async fn a_refused_end_host_call_is_recorded() {
         use tracing_subscriber::layer::SubscriberExt as _;
@@ -487,7 +487,7 @@ mod tests {
 
         let out = tool.call(ToolInput { value: json!({}) }).await;
 
-        assert!(out.is_error, "the worker is refused");
+        assert!(out.is_error, "the thread is refused");
         let records = caught.0.lock();
         assert!(
             records.iter().any(|(level, target, fields)| {

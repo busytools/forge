@@ -13,7 +13,7 @@ use crate::Workspace;
 use crate::crons::IST_OFFSET_MINUTES;
 use crate::mcp::peers::types::{MessageId, WrappedKind, WrappedPrompt, seat_name};
 use crate::protocol::Command;
-use crate::workspace::DYNAMIC_WORKER_RESTART_NOTE;
+use crate::workspace::DYNAMIC_THREAD_RESTART_NOTE;
 use policy::{HealPolicy, SeatFacts};
 
 /// How the supervisor brings a seat back. Production dispatches through
@@ -389,7 +389,7 @@ impl SeatRestart for WorkspaceRestart {
             // reads, and the spawn is told it may not open a closed seat.
             let resume_kick = match state {
                 Some(crate::store::sessions::SeatState::InTurn) => {
-                    Some(crate::workspace::LEAD_RESTART_NOTE.to_owned())
+                    Some(crate::workspace::ORCHESTRATOR_RESTART_NOTE.to_owned())
                 }
                 _ => None,
             };
@@ -457,7 +457,7 @@ async fn restart_worker(
 /// re-spawn; a crash must not put a seat back to work that was not working.
 fn heal_resume_kick(row: &crate::store::sessions::SessionRecord) -> Option<String> {
     if matches!(row.seat_state, Some(crate::store::sessions::SeatState::InTurn)) {
-        row.resume_kick.clone().or_else(|| Some(DYNAMIC_WORKER_RESTART_NOTE.to_owned()))
+        row.resume_kick.clone().or_else(|| Some(DYNAMIC_THREAD_RESTART_NOTE.to_owned()))
     } else {
         None
     }
@@ -576,7 +576,7 @@ mod tests {
         bare.resume_kick = None;
         assert_eq!(
             heal_resume_kick(&bare).as_deref(),
-            Some(DYNAMIC_WORKER_RESTART_NOTE),
+            Some(DYNAMIC_THREAD_RESTART_NOTE),
             "and falls back to the generic note",
         );
         assert_eq!(

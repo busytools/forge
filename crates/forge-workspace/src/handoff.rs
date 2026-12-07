@@ -809,7 +809,7 @@ fn judgment_opening() -> String {
 
 /// What the turn is told to do: run the skill, then exit through the tool.
 const JUDGMENT_BODY: &str = "\
-Invoke the handoff skill and follow it. It completes this session's learnings \
+Invoke the forge-handoff skill and follow it. It completes this session's learnings \
 into memory, records what is still running and hands it over so the new session \
 can continue it, then calls `agents__handoff` with the note. If this environment \
 has no such skill, do those three steps from this prompt: memory first, then \
@@ -887,13 +887,12 @@ const REVIEW_LOOP_FILES: &[(&str, &str)] = &[("SKILL.md", REVIEW_LOOP_SKILL)];
 
 /// Every skill forge installs at boot.
 ///
-/// **Handoff stays first and keeps its installed path.** Its directory and
-/// bytes are what an existing config dir already holds and what the handoff
-/// prompt invokes; the wizard is a second directory beside it.
+/// **Handoff stays first.** It is the skill the seat's own handoff prompt
+/// invokes; the wizard is a second directory beside it.
 const SHIPPED_SKILLS: &[ShippedSkill] = &[
-    ShippedSkill { name: "handoff", files: HANDOFF_FILES, retired: &[] },
-    ShippedSkill { name: "wizard", files: WIZARD_FILES, retired: &[] },
-    ShippedSkill { name: "review-loop", files: REVIEW_LOOP_FILES, retired: &[] },
+    ShippedSkill { name: "forge-handoff", files: HANDOFF_FILES, retired: &[] },
+    ShippedSkill { name: "forge-wizard", files: WIZARD_FILES, retired: &[] },
+    ShippedSkill { name: "forge-review-loop", files: REVIEW_LOOP_FILES, retired: &[] },
 ];
 
 /// The skills forge installs at boot.
@@ -2904,7 +2903,7 @@ fix the parser, then the client row.";
             "the order is stated: memory, hand over, exit",
         );
         assert!(
-            prompt.find("Invoke the handoff skill").expect("the skill is named")
+            prompt.find("Invoke the forge-handoff skill").expect("the skill is named")
                 < prompt.find("Write the continuation").expect("the contract follows"),
             "the skill runs before the note's contract",
         );
@@ -2980,7 +2979,7 @@ fix the parser, then the client row.";
     /// **The shipped skill is the maintainer's handoff skill, plus the forge additions.**
     /// Their memory step, their handoff document and their index line are their text
     /// and stay verbatim. The forge additions are the closing section, the
-    /// seat split that sends a worker to its own file, and - since the
+    /// seat split that sends a thread to its own file, and - since the
     /// handoff-shape cut - the note's shape clauses: the bounded decisions
     /// slot, the anchored next action, no restated branch or PID, and the
     /// word target beside the trim.
@@ -2990,9 +2989,12 @@ fix the parser, then the client row.";
         let flat = SKILL.split_whitespace().collect::<Vec<_>>().join(" ");
         for (clause, why) in [
             ("## Step 1 - Memory first (REQUIRED, before any handoff text)", "their memory step"),
-            ("## Where the handoff goes: lead or worker", "the seat decides the destination"),
-            ("workers/<label>.md` in the same memory directory", "a worker writes its own file"),
-            ("A worker writes no index line", "a worker writes no index line"),
+            (
+                "## Where the handoff goes: orchestrator or thread",
+                "the seat decides the destination",
+            ),
+            ("threads/<label>.md` in the same directory", "a thread writes its own file"),
+            ("A thread writes no index line", "a thread writes no index line"),
             ("update it in place and delete superseded narration", "in-place updates"),
             (
                 "Cross-project patterns or workarounds -> TIL files (`til/`), no need to ask.",
@@ -3036,12 +3038,12 @@ fix the parser, then the client row.";
                 "account for what this session started and what it is handing over",
                 "the note accounts for what the session started",
             ),
-            ("every other live worker, from `agents__list`, by label and slot", "workers"),
-            ("a live worker takes `agents__send_message`", "a worker's resume"),
+            ("every other live thread, from `agents__list`, by label and slot", "threads"),
+            ("a live thread takes `agents__send_message`", "a thread's resume"),
             (
-                "a failed one is the lead's to spawn again with `agents__spawn` and \
+                "a failed one is the orchestrator's to spawn again with `agents__spawn` and \
                  `resume_session: true`, reusing the charter `agents__list` reports",
-                "a failed worker's resume",
+                "a failed thread's resume",
             ),
             ("a restarting one is already being healed", "a restarting worker's heal"),
             (
@@ -3081,7 +3083,7 @@ fix the parser, then the client row.";
                 "the split between durable state and the session's children",
             ),
             ("Verify before you wait", "the successor checks liveness"),
-            ("before the successor waits on any worker the note names", "the liveness check"),
+            ("before the successor waits on any thread the note names", "the liveness check"),
             ("Leave nothing unfinished unrecorded", "unfinished work is named, not dropped"),
             ("the guard against forge's trim is 400 words", "the word target stays as the guard"),
             (
@@ -3098,13 +3100,13 @@ fix the parser, then the client row.";
         for heading in ["Where it stood", "Pointers", "Done means"] {
             assert!(!flat.contains(heading), "the shipped skill prescribes '{heading}' again");
         }
-        // **The workers are carried in the note; only crons and rows are
-        // queries.** A workers bullet deferred to the query contradicts the
+        // **The threads are carried in the note; only crons and rows are
+        // queries.** A threads bullet deferred to the query contradicts the
         // contract and the study's live-children line.
         assert!(
             !flat.contains("`agents__list` rather than printing them")
                 && !flat.contains("successor queries the rest"),
-            "the workers bullet defers to a query the note is meant to carry",
+            "the threads bullet defers to a query the note is meant to carry",
         );
         // **The skill's cap and the code's cap are one number.** The asset is
         // prose and cannot interpolate the constant, so the two are pinned
@@ -3164,7 +3166,7 @@ fix the parser, then the client row.";
     fn the_judgment_prompt_names_no_path() {
         let prompt = judgment_prompt();
         assert!(
-            prompt.contains("Invoke the handoff skill"),
+            prompt.contains("Invoke the forge-handoff skill"),
             "the compiled-in prompt is the real one, not an empty string",
         );
         for (token, why) in [
@@ -3189,8 +3191,8 @@ fix the parser, then the client row.";
         let names: Vec<&str> = shipped_skills().iter().map(|skill| skill.name).collect();
         assert_eq!(
             names,
-            ["handoff", "wizard", "review-loop"],
-            "the shipped set is handoff, wizard and the review loop"
+            ["forge-handoff", "forge-wizard", "forge-review-loop"],
+            "the shipped set is forge-handoff, forge-wizard and forge-review-loop"
         );
 
         for skill in shipped_skills() {
@@ -3212,7 +3214,7 @@ fix the parser, then the client row.";
             }
         }
         assert_eq!(
-            std::fs::read(skill_path(dir.path(), "handoff")).expect("read"),
+            std::fs::read(skill_path(dir.path(), "forge-handoff")).expect("read"),
             SKILL.as_bytes(),
             "handoff's installed bytes are still its own asset",
         );
@@ -3226,7 +3228,7 @@ fix the parser, then the client row.";
         for skill in shipped_skills() {
             install_skill(dir.path(), skill).expect("install");
         }
-        let handoff = skill_path(dir.path(), "handoff");
+        let handoff = skill_path(dir.path(), "forge-handoff");
         let before = std::fs::metadata(&handoff).expect("stat").modified().expect("mtime");
         for skill in shipped_skills() {
             assert_eq!(
@@ -3246,12 +3248,12 @@ fix the parser, then the client row.";
         bytes[last] ^= 0x01;
         std::fs::write(&handoff, &bytes).expect("one byte off");
         assert_eq!(
-            install_skill(dir.path(), skill_named("wizard")).expect("install"),
+            install_skill(dir.path(), skill_named("forge-wizard")).expect("install"),
             InstallOutcome::Unchanged,
             "the other skill is untouched",
         );
         assert_eq!(
-            install_skill(dir.path(), skill_named("handoff")).expect("install"),
+            install_skill(dir.path(), skill_named("forge-handoff")).expect("install"),
             InstallOutcome::Replaced,
         );
         assert_eq!(
@@ -3270,9 +3272,9 @@ fix the parser, then the client row.";
     fn the_sweep_takes_only_its_own_temps_and_retired_names() {
         let dir = tempfile::tempdir().expect("tempdir");
         let retired =
-            ShippedSkill { name: "wizard", files: WIZARD_FILES, retired: &["old-stage.sh"] };
+            ShippedSkill { name: "forge-wizard", files: WIZARD_FILES, retired: &["old-stage.sh"] };
         install_skill(dir.path(), &retired).expect("install");
-        let root = skill_dir(dir.path(), "wizard");
+        let root = skill_dir(dir.path(), "forge-wizard");
         std::fs::write(root.join("SKILL.md.tmp"), "half a write").expect("temp");
         std::fs::write(root.join("old-stage.sh"), "#!/bin/sh\n").expect("retired");
         std::fs::write(root.join("note.md"), "mine").expect("user file");
@@ -3298,7 +3300,7 @@ fix the parser, then the client row.";
     fn a_name_the_asset_still_ships_is_never_swept() {
         let dir = tempfile::tempdir().expect("tempdir");
         let retired =
-            ShippedSkill { name: "wizard", files: WIZARD_FILES, retired: &["template.sh"] };
+            ShippedSkill { name: "forge-wizard", files: WIZARD_FILES, retired: &["template.sh"] };
         install_skill(dir.path(), &retired).expect("install");
         assert_eq!(
             install_skill(dir.path(), &retired).expect("install"),
@@ -3306,7 +3308,7 @@ fix the parser, then the client row.";
             "a shipped file listed as retired is still not swept",
         );
         assert!(
-            skill_dir(dir.path(), "wizard").join("template.sh").exists(),
+            skill_dir(dir.path(), "forge-wizard").join("template.sh").exists(),
             "the shipped file is there",
         );
     }
@@ -3316,9 +3318,9 @@ fix the parser, then the client row.";
     #[test]
     fn a_shipped_skill_sweeps_nothing_it_did_not_retire() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("wizard");
+        let wizard = skill_named("forge-wizard");
         install_skill(dir.path(), wizard).expect("install");
-        let user_file = skill_dir(dir.path(), "wizard").join("old-stage.sh");
+        let user_file = skill_dir(dir.path(), "forge-wizard").join("old-stage.sh");
         std::fs::write(&user_file, "#!/bin/sh\n").expect("user file");
         assert_eq!(
             install_skill(dir.path(), wizard).expect("install"),
@@ -3333,9 +3335,9 @@ fix the parser, then the client row.";
     #[test]
     fn a_deleted_file_comes_back_on_the_next_install() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("wizard");
+        let wizard = skill_named("forge-wizard");
         install_skill(dir.path(), wizard).expect("install");
-        let template = skill_dir(dir.path(), "wizard").join("template.sh");
+        let template = skill_dir(dir.path(), "forge-wizard").join("template.sh");
         std::fs::remove_file(&template).expect("delete");
         assert_eq!(install_skill(dir.path(), wizard).expect("install"), InstallOutcome::Replaced);
         assert_eq!(std::fs::read(&template).expect("read"), WIZARD_TEMPLATE.as_bytes());
@@ -3347,9 +3349,9 @@ fix the parser, then the client row.";
     #[test]
     fn a_second_install_rewrites_only_the_file_that_differs() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("wizard");
+        let wizard = skill_named("forge-wizard");
         install_skill(dir.path(), wizard).expect("install");
-        let root = skill_dir(dir.path(), "wizard");
+        let root = skill_dir(dir.path(), "forge-wizard");
         let template = root.join("template.sh");
         let before = std::fs::metadata(&template).expect("stat").modified().expect("mtime");
         let skill_md = root.join("SKILL.md");
@@ -3369,11 +3371,11 @@ fix the parser, then the client row.";
     fn an_unreadable_skill_file_is_an_error_and_leaves_the_bytes_alone() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
-        let skill_md = skill_path(dir.path(), "handoff");
+        let skill_md = skill_path(dir.path(), "forge-handoff");
         std::fs::create_dir_all(skill_md.parent().expect("parent")).expect("dir");
         std::fs::write(&skill_md, b"mine").expect("write");
         std::fs::set_permissions(&skill_md, std::fs::Permissions::from_mode(0o000)).expect("mode");
-        let result = install_skill(dir.path(), skill_named("handoff"));
+        let result = install_skill(dir.path(), skill_named("forge-handoff"));
         // Restore before asserting, so the tempdir can clean up either way.
         std::fs::set_permissions(&skill_md, std::fs::Permissions::from_mode(0o644)).expect("mode");
 
@@ -3392,9 +3394,9 @@ fix the parser, then the client row.";
     fn a_failed_sweep_does_not_fail_the_install() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("wizard");
+        let wizard = skill_named("forge-wizard");
         install_skill(dir.path(), wizard).expect("install");
-        let root = skill_dir(dir.path(), "wizard");
+        let root = skill_dir(dir.path(), "forge-wizard");
         let leftover = root.join("SKILL.md.tmp");
         std::fs::write(&leftover, "half a write").expect("temp");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).expect("mode");
@@ -3415,9 +3417,9 @@ fix the parser, then the client row.";
     #[test]
     fn a_staged_write_that_fails_leaves_every_file_as_it_was() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("wizard");
+        let wizard = skill_named("forge-wizard");
         install_skill(dir.path(), wizard).expect("install");
-        let root = skill_dir(dir.path(), "wizard");
+        let root = skill_dir(dir.path(), "forge-wizard");
         let skill_md = root.join("SKILL.md");
         let template = root.join("template.sh");
         let edited = b"edited by the person".to_vec();
@@ -3440,9 +3442,9 @@ fix the parser, then the client row.";
         let outside = tempfile::tempdir().expect("outside");
         std::fs::write(outside.path().join("SKILL.md.tmp"), "half a write").expect("leftover");
         std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
-        symlink(outside.path(), skill_dir(dir.path(), "wizard")).expect("symlink");
+        symlink(outside.path(), skill_dir(dir.path(), "forge-wizard")).expect("symlink");
 
-        let error = install_skill(dir.path(), skill_named("wizard")).expect_err("refused");
+        let error = install_skill(dir.path(), skill_named("forge-wizard")).expect_err("refused");
         assert_eq!(
             error.kind(),
             std::io::ErrorKind::InvalidInput,
@@ -3485,10 +3487,10 @@ fix the parser, then the client row.";
             .find_map(|line| line.strip_prefix("name:"))
             .map(str::trim)
             .expect("the skill declares its name");
-        assert_eq!(name, "wizard");
+        assert_eq!(name, "forge-wizard");
         assert_eq!(
             skill_path(Path::new("/tmp/cfg"), name),
-            Path::new("/tmp/cfg").join("skills").join("wizard").join("SKILL.md"),
+            Path::new("/tmp/cfg").join("skills").join("forge-wizard").join("SKILL.md"),
             "the install directory is the frontmatter's name",
         );
         // **Pinned on the words, not the wrap**: the file is prose, and a
@@ -3507,7 +3509,10 @@ fix the parser, then the client row.";
                 "the \
               vault is conditional on the family",
             ),
-            ("If the family was withheld from this session, ask your lead", "the withheld family"),
+            (
+                "If the family was withheld from this session, ask your orchestrator",
+                "the withheld family",
+            ),
             ("If forge has no `[vault]` configured", "the unconfigured vault"),
             ("`ask_secret` in the terminal", "then hidden entry"),
             ("Never ask for a secret in chat", "no secret in chat"),
@@ -3517,10 +3522,10 @@ fix the parser, then the client row.";
             ("`vault__fill`", "the in-place typing path"),
             ("`gh variable`", "the CI destination set"),
             ("`wizards/<slug>.md`", "the stage file a handoff resumes"),
-            ("a worker in its own `workers/<label>.md`", "the seat rule in the opening"),
-            ("a worker keeps it in its own `workers/<label>.md`", "the seat rule"),
+            ("a thread in its own `threads/<label>.md`", "the seat rule in the opening"),
+            ("a thread keeps it in its own `threads/<label>.md`", "the seat rule"),
             ("if confirm \"Delete the old webhook?\"", "the confirm idiom"),
-            ("the `handoff` skill's", "the handoff pointer, not a copy of it"),
+            ("the `forge-handoff` skill's", "the handoff pointer, not a copy of it"),
             ("never invent UI steps", "the no-invented-UI boundary"),
         ] {
             let clause = clause.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -3542,10 +3547,10 @@ fix the parser, then the client row.";
     #[test]
     fn the_shipped_skills_assume_no_local_environment() {
         for (skill, text) in [
-            ("handoff", SKILL),
-            ("wizard", WIZARD_SKILL),
-            ("wizard template", WIZARD_TEMPLATE),
-            ("review-loop", REVIEW_LOOP_SKILL),
+            ("forge-handoff", SKILL),
+            ("forge-wizard", WIZARD_SKILL),
+            ("forge-wizard template", WIZARD_TEMPLATE),
+            ("forge-review-loop", REVIEW_LOOP_SKILL),
         ] {
             for (token, why) in [
                 ("~/.claude", "a path in one machine's home"),
@@ -3563,13 +3568,35 @@ fix the parser, then the client row.";
 
     /// The `forge-*` compounds the eval runner's guidance check allows
     /// (`GUIDANCE_COMPOUNDS` in `evals/agents/run.py`), because they name the
-    /// project rather than an agent type. The two shipped-surface guards must
-    /// agree, or a surface passes one and fails the other.
-    const GUIDANCE_COMPOUNDS: [&str; 4] =
-        ["forge-driven", "forge-reserved", "forge-sdk", "forge-specific"];
+    /// project rather than an agent type. **Every shipped skill is a
+    /// `forge-*` name too**, and a shipped skill may name its neighbours; a
+    /// skill token is not an agent type, so the surface guard allows the set.
+    const GUIDANCE_COMPOUNDS: [&str; 21] = [
+        "forge-driven",
+        "forge-reserved",
+        "forge-sdk",
+        "forge-specific",
+        "forge-handoff",
+        "forge-wizard",
+        "forge-review-loop",
+        "forge-router",
+        "forge-orchestrate",
+        "forge-thread",
+        "forge-build",
+        "forge-review",
+        "forge-cut-brief",
+        "forge-thread-lifecycle",
+        "forge-board-sweep",
+        "forge-peer-handoff",
+        "forge-incident-triage",
+        "forge-spec",
+        "forge-plan-audit",
+        "forge-anchor",
+        "forge-land",
+    ];
 
     /// The commands forge ships, so a slash reference to one is not foreign.
-    const SHIPPED_COMMANDS: [&str; 3] = ["handoff", "wizard", "review-loop"];
+    const SHIPPED_COMMANDS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
 
     /// The first path segments a shipped skill may name. Without these a
     /// `/tmp` in prose reads as a slash command.
@@ -3677,8 +3704,8 @@ fix the parser, then the client row.";
     #[test]
     fn the_review_loop_skill_names_only_shipped_agents_and_no_local_environment() {
         assert!(
-            REVIEW_LOOP_SKILL.starts_with("---\nname: review-loop\n"),
-            "the compiled-in asset is the review-loop skill, not an empty string",
+            REVIEW_LOOP_SKILL.starts_with("---\nname: forge-review-loop\n"),
+            "the compiled-in asset is the forge-review-loop skill, not an empty string",
         );
         let violations = shipped_surface_violations(REVIEW_LOOP_SKILL);
         assert!(
@@ -3739,9 +3766,9 @@ fix the parser, then the client row.";
     fn the_review_loop_skill_reviews_before_the_push() {
         for (clause, why) in [
             (
-                "A lead runs the loop on every worker's local head before the reviewed head is \
-                 pushed by the lead",
-                "the loop's moment is the local head, the push the lead's",
+                "A thread runs this loop on its own cut before hand-over. The orchestrator runs \
+                 only the anchor track",
+                "the loop's moment is the thread's own cut before hand-over",
             ),
             (
                 "Reviewers read the local head from the shared object database (`git show \
@@ -3756,26 +3783,27 @@ fix the parser, then the client row.";
             ),
             (
                 "its base is `git merge-base <head> origin/HEAD`, else `git merge-base <head> \
-                 @{upstream}`, else HEAD~1 - the lead records in the verdict which rung fired, \
-                 since HEAD~1 turns a multi-commit cut into a one-commit diff and the size gate \
-                 reads that diff - and the reviewed diff is `git diff <base>...<head>`. \
-                 `origin/HEAD` is the project's integration branch as the project states it; \
-                 where it declares another, the lead uses that branch, and a PR in hand names \
-                 its `baseRefOid`. The commands run in the worker's worktree for a \
-                 worker-authored cut, the lead's own checkout for a lead-authored one, and any \
-                 checkout of the repo the PR lives in for a PR in hand",
-                "the lead names the rung that fired; the commands' checkout is scoped",
+                 @{upstream}`, else HEAD~1 - the thread records the verdict's rung, since \
+                 HEAD~1 turns a multi-commit cut into a one-commit diff and the size gate reads \
+                 that diff - and the reviewed diff is `git diff <base>...<head>`. `origin/HEAD` \
+                 is the project's integration branch as the project states it; where it \
+                 declares another, the orchestrator uses that branch, and a PR in hand names \
+                 its `baseRefOid`. The commands run in the thread's worktree for a \
+                 thread-authored cut, the orchestrator's own checkout for an orchestrator-authored \
+                 one, and any checkout of the repo the PR lives in for a PR in hand",
+                "the thread names the rung that fired; the commands' checkout is scoped",
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
                 "where it carries a push-and-merge override - an explicit override the user \
-                 recorded in the project's CLAUDE.md or its project memory that lets the lead \
-                 push and merge without a per-action ask - the reviewed SHA is pushed exactly",
+                 recorded in the project's CLAUDE.md or its project memory that lets the \
+                 orchestrator push and merge without a per-action ask - the reviewed SHA is \
+                 pushed exactly",
                 "the push-and-merge class is named, defined and carries the reviewed SHA",
             ),
             (
-                "where it carries none, the cut stays local: the lead puts the reviewed head \
-                 and its evidence to the user - the cut's board row, or the look door where \
+                "where it carries none, the cut stays local: the orchestrator puts the reviewed \
+                 head and its evidence to the user - the cut's board row, or the look door where \
                  the cut has one - and the push waits on that answer",
                 "the no-override class puts the reviewed head to the user",
             ),
@@ -3790,50 +3818,53 @@ fix the parser, then the client row.";
             ),
             (
                 "For a PR already in hand, the PR exists and the reviewed SHA is its head, \
-                 either way; with an override the clean step updates its body, never opens \
-                 one, and without one the user's word gates the merge, not a push; a refusal \
-                 closes the cut",
-                "the PR and its head hold either way, the override scopes only the clean step",
+                 either way; with an override the forge-anchor leaf pushes the reviewed head \
+                 and the clean step updates its body, never opens one, and without one the \
+                 user's word gates the merge, not a push; a refusal closes the cut",
+                "the PR and its head hold either way, the forge-anchor leaf pushes under an \
+                 override",
             ),
             (
                 "CI at the reviewed head is the verify step, under the project's push policy",
                 "the Verify section is written under the policy",
             ),
             (
-                "then the reviewed SHA is pushed exactly and the PR opened with its body from \
-                 a file recording that SHA, and the checks are read at that SHA",
+                "then the forge-anchor leaf pushes exactly the reviewed SHA and opens the PR \
+                 with its body from a file recording that SHA, and the checks are read at that \
+                 SHA",
                 "the override class pushes the reviewed SHA and reads CI at it",
             ),
             (
                 "For a PR already in hand: the PR exists and the reviewed SHA is its head; \
-                 with an override the reviewed head - including fix commits - is pushed to the \
-                 PR's head branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
-                 the clean step updates its body, never opens one, and the checks are read at \
-                 that SHA; without one the user's word gates the merge, not a push; a refusal \
-                 closes the cut",
+                 with an override the forge-anchor leaf pushes the reviewed head - including \
+                 fix commits - to the PR's head branch (`git -C <repo> push origin \
+                 <sha>:refs/heads/<headRefName>`), the clean step updates its body, never opens \
+                 one, and the checks are read at that SHA; without one the user's word gates \
+                 the merge, not a push; a refusal closes the cut",
                 "the Verify section carries the PR-in-hand split and its refusal",
             ),
             (
-                "to the branch the worker reported for a cut not yet pushed, opening its PR \
-                 (`gh -R` names the repo, or the cwd where the checkout is), and to the PR's \
-                 head branch for a PR already in hand, updating its body, never opening one",
-                "the fix's push targets the reported branch or the PR's head, never a new PR",
+                "The orchestrator pushes exactly the reviewed SHA under the project's push \
+                 policy, reads CI at that SHA, anchors the result, puts the deferred findings \
+                 to the user and prepares the merge the user presses",
+                "the fix owner hands over and the orchestrator pushes under the policy",
             ),
             (
-                "For a cut not yet pushed, under the project's push policy, the lead pushes \
-                 exactly that SHA (`git -C <repo> push origin <sha>:refs/heads/<branch>`) and \
-                 opens the PR (`gh -R` names the repo, or the cwd where the checkout is); for \
-                 a PR already in hand, the lead pushes the reviewed head - including fix \
-                 commits - to its `headRefName` (`git -C <repo> push origin \
-                 <sha>:refs/heads/<headRefName>`), updates the body, never opens one; a \
-                 working-tree diff is never pushed, so its WIP commit stays local",
+                "For a cut not yet pushed, under the project's push policy, the forge-anchor \
+                 leaf pushes exactly that SHA (`git -C <repo> push origin \
+                 <sha>:refs/heads/<branch>`) and opens the PR (`gh -R` names the repo, or the \
+                 cwd where the checkout is); for a PR already in hand, the forge-anchor leaf \
+                 pushes the reviewed head - including fix commits - to its `headRefName` \
+                 (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), updates the body, \
+                 never opens one; a working-tree diff is never pushed, so its WIP commit stays \
+                 local",
                 "the Rounds close carries the three cut classes",
             ),
             (
                 "where it carries none, the loop ends clean at the local head and the push, the \
-                 PR and CI wait for the user's review or word - the lead puts the reviewed head \
-                 and its evidence to the user, the cut's board row or the look door where the \
-                 cut has one, and for a feature cut that answer is the one its \
+                 PR and CI wait for the user's review or word - the orchestrator puts the \
+                 reviewed head and its evidence to the user, the cut's board row or the look door \
+                 where the cut has one, and for a feature cut that answer is the one its \
                  `verify: user` look takes - the look is a gate, and one user answer clears \
                  it and the push together",
                 "the Verify section states the no-override class and its user round",
@@ -3886,28 +3917,26 @@ fix the parser, then the client row.";
                 "a change after the push re-runs the loop",
             ),
             (
-                "The worker lives until the PR that carries the reviewed head merges, or the \
-                 cut closes. For a cut not yet pushed in a project with no override, the push \
-                 itself waits on the user's word, and a refusal closes the cut; for a PR \
-                 already in hand under no override, the user's word gates the merge; a refusal \
-                 closes the cut",
-                "one endpoint and its refusal: the carrying PR's merge or the cut's close",
+                "The thread lives until the PR that carries the reviewed head merges, or the \
+                 cut closes",
+                "one endpoint: the carrying PR's merge or the cut's close",
             ),
             (
-                "The lead hands each finding over naming the file and line, the defect, the \
-                 failure scenario and the fix direction",
-                "the lead hands the findings to the worker that built the cut",
+                "The thread reproduces every finding its reviewers file, naming the file and \
+                 line, the defect, the failure scenario and the fix direction, at every severity \
+                 and nit",
+                "the thread reproduces its reviewers' findings",
             ),
             (
-                "For a worker-authored cut with no PR yet, the branch is the one the worker \
-                 reported - by default its `worktree-<label>`, confirmed in the report; a \
-                 lead-authored branch is the lead's own; for a PR already in hand, the branch \
-                 is its `headRefName`",
+                "For a thread-authored cut with no PR yet, the branch is the one the thread \
+                 reported - by default its `worktree-<label>`, confirmed in the report; an \
+                 orchestrator-authored branch is the orchestrator's own; for a PR already in \
+                 hand, the branch is its `headRefName`",
                 "the branch default is scoped by authorship and by a PR in hand",
             ),
             (
-                "The ledger lives on the cut's task row - the board row the lead mints for the \
-                 cut",
+                "The ledger lives on the cut's task row - the board row the orchestrator mints \
+                 for the cut",
                 "the ledger's row is named, not defined by itself",
             ),
             (
@@ -3929,14 +3958,15 @@ fix the parser, then the client row.";
                 "the PR opens from the repo and cwd it names",
             ),
             (
-                "the fix owner implements it, and the lead reviews the fix",
-                "the worker implements and the lead reviews",
+                "contested with the anchor quoted; the judge rules it, and if the judge cannot \
+                 rule, the orchestrator decides",
+                "the thread fixes; the judge rules a dispute, the orchestrator an unrulable one",
             ),
         ] {
             assert!(
                 REVIEW_LOOP_SKILL.contains(clause),
-                "the review-loop skill does not state the review-before-push order ({why}): \
-                 {clause}",
+                "the forge-review-loop skill does not state the review-before-push order \
+                 ({why}): {clause}",
             );
         }
         for retired in [
@@ -3963,7 +3993,7 @@ fix the parser, then the client row.";
     }
 
     /// The 2026-12-05 sweep promoted the dispatch provenance rules: a
-    /// subagent inherits the lead's cwd and its shell cwd resets between
+    /// subagent inherits the thread's cwd and its shell cwd resets between
     /// Bash calls, so every command must carry the repo itself; a report
     /// without its repo and head is not a review, and an empty return is
     /// UNRUN rather than clean.
@@ -3976,7 +4006,7 @@ fix the parser, then the client row.";
                 "the durable repo pin",
             ),
             (
-                "a subagent inherits the lead's working directory and its shell cwd resets \
+                "a subagent inherits the thread's working directory and its shell cwd resets \
                  between Bash calls, so an opening `cd <absolute repo path>` is a convenience \
                  that pins only the first call",
                 "why a one-time cd is not enough",
@@ -4002,6 +4032,67 @@ fix the parser, then the client row.";
                 REVIEW_LOOP_SKILL.contains(clause),
                 "the review-loop skill drops '{clause}' ({why})",
             );
+        }
+    }
+
+    /// **The anchor track is a bounded look, not a round.** It reads the
+    /// reviewed SHA once, checks the ledger closed and the deferred list
+    /// accounted for, and rules the merge ready - the orchestrator's half of
+    /// the loop, which the thread never runs.
+    #[test]
+    fn the_review_skill_carries_the_anchor_track() {
+        assert!(
+            REVIEW_LOOP_SKILL.contains("## Anchor track"),
+            "the anchor track has its own section",
+        );
+        for (clause, why) in [
+            ("Read the diff once", "the look is one read of the reviewed SHA"),
+            ("the deferred list", "the deferred list is part of the anchor"),
+            (
+                "The orchestrator runs only the anchor track, on the reviewed head the thread \
+                 hands over",
+                "the anchor track is the orchestrator's half",
+            ),
+        ] {
+            assert!(
+                REVIEW_LOOP_SKILL.contains(clause),
+                "the forge-review-loop skill drops '{clause}' ({why})",
+            );
+        }
+    }
+
+    /// **A new head after a look does not start another round.** It gets the
+    /// orchestrator's fresh bounded read in both surfaces, so an anchor that
+    /// finds a fix does not quietly re-open the adversarial loop.
+    #[test]
+    fn the_anchor_finding_does_not_start_a_round() {
+        assert!(
+            REVIEW_LOOP_SKILL
+                .contains("the new head gets the fresh bounded read, never another round"),
+            "the review skill's anchor finding starts no round",
+        );
+        assert!(
+            crate::spawn::DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("gets the orchestrator's fresh bounded read, not a new round"),
+            "the charter's anchor finding starts no round",
+        );
+    }
+
+    /// **A shipped skill body stays a procedure a session can hold.** The
+    /// bound applies to every asset forge installs, so a skill that grows
+    /// past it is split rather than shipped.
+    #[test]
+    fn every_shipped_skill_body_is_under_500_lines() {
+        for skill in shipped_skills() {
+            for (file, contents) in skill.files {
+                assert!(
+                    contents.lines().count() < 500,
+                    "{}/{} is {} lines, past the 500-line bound",
+                    skill.name,
+                    file,
+                    contents.lines().count(),
+                );
+            }
         }
     }
 

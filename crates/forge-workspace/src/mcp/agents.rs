@@ -1,8 +1,8 @@
 //! The `agents__*` family - one address space for every forge session.
 //!
-//! A target is a slot: `(org, project, label)`, with `lead` reserved
-//! for a project's own agent. Three verbs reach any slot from any
-//! session; the rest act on the caller's own project and are lead-only.
+//! A target is a slot: `(org, project, label)`, with `orchestrator` reserved
+//! for a project's own agent. Four verbs reach any slot from any
+//! session; the rest act on the caller's own project and are orchestrator-only.
 
 pub mod facade;
 pub mod target;
@@ -25,7 +25,7 @@ use crate::mcp::threads::facade::{
 };
 use crate::protocol::SessionChoice;
 
-/// Attach the three any-caller verbs to an existing
+/// Attach the four any-caller verbs to an existing
 /// [`McpServerBuilder`](forge_sdk::mcp::server::McpServerBuilder).
 pub(crate) fn add_shared_tools(
     builder: forge_sdk::mcp::server::McpServerBuilder,
@@ -78,7 +78,7 @@ fn target_error_message(err: &TargetError, known: &[PeerStatus]) -> String {
     match err {
         TargetError::Malformed { component } => format!(
             "the target's {component} is empty. Address an agent as (org, project, label), \
-             where label names a worker and may be omitted for a project's own agent."
+             where label names a thread and may be omitted for a project's own agent."
         ),
         TargetError::UnknownProject { org, project } => format!(
             "no project '{project}' is configured under org '{org}'. Call agents__list with \
@@ -100,15 +100,15 @@ struct TargetArgs {
 
 /// The name and org an envelope carries for the session that sent it,
 /// derived from that session's own slot: the project for a project's own
-/// agent, `project/label` for a worker, with the org beside it.
+/// agent, `project/label` for a thread, with the org beside it.
 ///
 /// Derived rather than delegated to an engine, because one identity has to
 /// hold on every path - the two engines answered this differently, the
 /// in-project one by label and the cross-project one by project, so a
-/// single worker rendered as two senders depending on which path carried
-/// its message. The label is what keeps a worker distinguishable from its
-/// own lead at all: without it a worker messaging another project carried
-/// the bare project name, which is exactly what its lead sends.
+/// single thread rendered as two senders depending on which path carried
+/// its message. The label is what keeps a thread distinguishable from its
+/// own orchestrator at all: without it a thread messaging another project carried
+/// the bare project name, which is exactly what its orchestrator sends.
 fn sender_identity(slot: &SessionSlot) -> (String, String) {
     (crate::mcp::peers::types::seat_name(slot), slot.org().to_owned())
 }
@@ -121,7 +121,7 @@ impl TargetArgs {
         let (Some(org), Some(project)) = (self.org.as_deref(), self.project.as_deref()) else {
             return Err(
                 "a message needs a target: pass `org` and `project`, and `label` to reach a \
-                 worker rather than the project's own agent. Call agents__list with \
+                 thread rather than the project's own agent. Call agents__list with \
                  `all_projects: true` to see who you can reach."
                     .to_owned(),
             );
@@ -157,7 +157,7 @@ impl Tool for Handoff {
          \
          forge writes the ground truth itself - the seat, the working directory, the branch and \
          HEAD at the swap, the role, how much of the tree is uncommitted, and the transcript \
-         path; the live state (the board, the workers, the crons and the files) is queried, not \
+         path; the live state (the board, the threads, the crons and the files) is queried, not \
          printed - and the note you pass becomes the judgment half of the brief, delivered as \
          the new session's first turn and drawn as its handoff procedure row. \
          The chat opens fresh with that row: the previous conversation goes with the seat that \
@@ -279,19 +279,19 @@ impl Tool for List {
     fn description(&self) -> &'static str {
         "List the agents you can reach, one row per seat, each addressed \
          by its slot (org, project, label). By default this lists YOUR \
-         project's own agent and its workers - the set a session acts \
+         project's own agent and its threads - the set a session acts \
          with. Pass `all_projects: true` to list every configured \
          project, or `project` to name one. A project's own agent has \
-         label 'lead'; its workers each sit under their own label. \
+         label 'orchestrator'; its threads each sit under their own label. \
          \
          A project's own agent is reachable whether or not it is \
          currently running: a sleeping project's agent is spawned by the \
          first message it receives, which is true of another \
          project's agent - your own is already up if you are reading \
-         this. A worker row must be live for the message to land. \
+         this. A thread row must be live for the message to land. \
          \
          Rows differ in what they carry - a project's agent reports its \
-         path and liveness, a worker reports its charter, current \
+         path and liveness, a thread reports its charter, current \
          activity and session id. Every row carries the slot to pass \
          back to agents__send_message. \
          \
@@ -312,7 +312,7 @@ impl Tool for List {
          changes. \
          \
          An empty array means your project has no own agent or live \
-         workers, or that your project could not be resolved, or that \
+         threads, or that your project could not be resolved, or that \
          this run could not read the roster. \
          \
          Takes no arguments for your own project; pass `project` to name \
@@ -330,7 +330,7 @@ impl Tool for List {
                 },
                 "all_projects": {
                     "type": "boolean",
-                    "description": "Optional. Set true to list every configured project instead of your own. Off by default: your own project's agent and workers are the set a session acts with, and every project at once is more than a first read fits.",
+                    "description": "Optional. Set true to list every configured project instead of your own. Off by default: your own project's agent and threads are the set a session acts with, and every project at once is more than a first read fits.",
                 },
             },
             "additionalProperties": false,
@@ -371,11 +371,11 @@ impl Tool for List {
                 Err(err) => return tool_error(err),
             }
         }
-        for worker in self.dispatcher.workers().list_all_threads() {
-            if filter.is_some_and(|name| name != worker.slot.project()) {
+        for thread in self.dispatcher.workers().list_all_threads() {
+            if filter.is_some_and(|name| name != thread.slot.project()) {
                 continue;
             }
-            match row(&worker.slot, &worker) {
+            match row(&thread.slot, &thread) {
                 Ok(row) => rows.push(row),
                 Err(err) => return tool_error(err),
             }
@@ -408,12 +408,12 @@ impl Tool for SendMessage {
 
     fn description(&self) -> &'static str {
         "Send a message to another forge agent - its own agent, or a \
-         named worker - and return immediately. The target is a slot: \
+         named thread - and return immediately. The target is a slot: \
          `org` and `project` name it, and `label` names the seat inside \
          that project. Omit `label` to reach the project's own agent; \
-         set it to a worker's label to reach that worker. Run \
+         set it to a thread's label to reach that thread. Run \
          agents__list with `all_projects: true` for a label in any \
-         project, or `project` for one; a worker is addressed by its \
+         project, or `project` for one; a thread is addressed by its \
          slot. \
          \
          Every message is the same kind of thing, including a reply: to \
@@ -431,7 +431,7 @@ impl Tool for SendMessage {
          this tool. \
          \
          A work package handed to another project lands on that \
-         project's board: the lead that accepts it builds the epic and \
+         project's board: the orchestrator that accepts it builds the epic and \
          its phase rows at acceptance, unprompted, before dispatching any \
          of it. Expect that of a package you send, and do the same for \
          one you accept. \
@@ -439,14 +439,14 @@ impl Tool for SendMessage {
          A request addressed to another project's own agent is delivered \
          to that project's agent, spawning it first if it was sleeping, \
          so expect extra latency on the first message to a sleeping \
-         project. A request addressed to a worker reaches it only while \
-         that worker is live; if the label is gone the call fails \
+         project. A request addressed to a thread reaches it only while \
+         that thread is live; if the label is gone the call fails \
          immediately and names the label. \
          \
          A `sent` status means the queue ACCEPTED the message, not that \
          the target read it - a target that is alive but wedged still \
          returns sent, so confirm real work happened by an answer or an \
-         observable artifact rather than by the ack. For a worker (in \
+         observable artifact rather than by the ack. For a thread (in \
          your project or another) and for your own project's agent, a \
          message that reached no session is an error naming what \
          happened, never a `sent`, and a target mid-turn is not \
@@ -486,7 +486,7 @@ impl Tool for SendMessage {
                 },
                 "label": {
                     "type": "string",
-                    "description": "Optional. Which seat inside the project: a worker's label, or 'lead' for the project's own agent. Omit for the project's own agent. Case-sensitive; if several workers share a label, the latest-spawned receives the message.",
+                    "description": "Optional. Which seat inside the project: a thread's label, or 'orchestrator' for the project's own agent. Omit for the project's own agent. Case-sensitive; if several threads share a label, the latest-spawned receives the message.",
                 },
                 "message": {
                     "type": "string",
@@ -534,23 +534,23 @@ impl Tool for SendMessage {
 }
 
 /// Build a standalone `forge` MCP server carrying the whole `agents__*`
-/// family as a lead sees it. The wire-conformance harness drives the
+/// family as an orchestrator sees it. The wire-conformance harness drives the
 /// surface through this against mock facades.
 #[cfg(any(test, feature = "testing"))]
 pub fn build_server(
     peers: Arc<dyn WorkspaceFacade>,
-    workers: Arc<dyn ThreadFacade>,
+    threads: Arc<dyn ThreadFacade>,
     slot: SessionSlot,
 ) -> forge_sdk::mcp::server::McpServer {
-    let dispatcher = Arc::new(AgentDispatcher::new(peers, workers.clone()));
+    let dispatcher = Arc::new(AgentDispatcher::new(peers, threads.clone()));
     let builder = forge_sdk::mcp::server::McpServerBuilder::new("forge", env!("CARGO_PKG_VERSION"));
     let builder = add_shared_tools(builder, dispatcher, slot.clone());
-    add_orchestrator_tools(builder, workers, slot).build()
+    add_orchestrator_tools(builder, threads, slot).build()
 }
 
-/// Attach the four lead-only verbs to an existing
+/// Attach the four orchestrator-only verbs to an existing
 /// [`McpServerBuilder`](forge_sdk::mcp::server::McpServerBuilder).
-/// Each acts on the caller's own project, so a worker has no project to
+/// Each acts on the caller's own project, so a thread has no project to
 /// act on and is not offered the surface.
 pub(crate) fn add_orchestrator_tools(
     builder: forge_sdk::mcp::server::McpServerBuilder,
@@ -571,17 +571,17 @@ fn format_spawn_error(err: &ThreadSpawnError) -> String {
 fn format_despawn_error(err: &ThreadDespawnError) -> String {
     match err {
         ThreadDespawnError::NotOrchestratorCaller => {
-            "agents__despawn is lead-only; this session is a worker. Only the project lead may despawn workers.".to_owned()
+            "agents__despawn is orchestrator-only; this session is a thread. Only the project orchestrator may despawn threads.".to_owned()
         }
         ThreadDespawnError::EmptyLabel => "label must be non-empty after trim".to_owned(),
         ThreadDespawnError::UnknownCallerProject => {
             "could not resolve caller to a known project (forge bug)".to_owned()
         }
         ThreadDespawnError::UnknownLabel { label, project_key } => format!(
-            "no live worker with label '{label}' in project '{project_key}'. Call agents__list for your project's live workers."
+            "no live thread with label '{label}' in project '{project_key}'. Call agents__list for your project's live threads."
         ),
         ThreadDespawnError::DispatchFailed { message } => {
-            format!("worker despawn failed: {message}")
+            format!("thread despawn failed: {message}")
         }
     }
 }
@@ -592,17 +592,17 @@ fn format_update_error(err: &ThreadUpdateError) -> String {
             "could not resolve caller to a known project (forge bug)".to_owned()
         }
         ThreadUpdateError::NoSuchThread { label, project_key } => format!(
-            "no dynamic worker '{label}' in project '{project_key}'. agents__update revises a \
-             worker created by agents__spawn, so if you meant to create one, spawn it first."
+            "no dynamic thread '{label}' in project '{project_key}'. agents__update revises a \
+             thread created by agents__spawn, so if you meant to create one, spawn it first."
         ),
-        ThreadUpdateError::StoreFailed { message } => format!("worker update failed: {message}"),
+        ThreadUpdateError::StoreFailed { message } => format!("thread update failed: {message}"),
     }
 }
 
-/// `agents__spawn` - lead-only. Allocates a new session in the caller's
+/// `agents__spawn` - orchestrator-only. Allocates a new session in the caller's
 /// project, threading `charter` through the new session's system-prompt
 /// addendum, then returns the assigned `session_id` and `tag`
-/// (`forge:worker:<label>`).
+/// (`forge:thread:<label>`).
 pub(crate) struct Spawn {
     pub(crate) facade: Arc<dyn ThreadFacade>,
     pub(crate) slot: SessionSlot,
@@ -652,48 +652,50 @@ impl Tool for Spawn {
     }
 
     fn description(&self) -> &'static str {
-        "Spawn a new worker session inside YOUR project (lead-only). \
-         The worker is a full forge session - its own engine subprocess, \
+        "Open a new thread session inside YOUR project (orchestrator-only). \
+         The thread is a full forge session - its own engine subprocess, \
          own chat view, own permissions - addressable from your session \
          by its label, via agents__send_message with your own \
-         org and project. `charter` is the worker's mission, threaded \
+         org and project. `charter` is the thread's mission, threaded \
          into the new session's system prompt, and defines what that \
-         worker is. PROVIDE `kick` TO START THE WORKER IMMEDIATELY: \
-         the kick is delivered as the worker's first user-turn the moment \
+         thread is. PROVIDE `kick` TO START THE THREAD IMMEDIATELY: \
+         the kick is delivered as the thread's first user-turn the moment \
          it connects, so it begins working at once. WITHOUT a kick the \
-         worker sits idle until you send it an agents__send_message - a \
+         thread sits idle until you send it an agents__send_message - a \
          'begin now' line in the charter does NOT run on its own, so pass \
          `kick` for any ad-hoc spawn you want to start now. Returns the \
-         worker's \
-         session_id and tag (`forge:worker:<label>`), whether the session \
-         was resumed or started fresh, the worker's own row (the same \
+         thread's \
+         session_id and tag (`forge:thread:<label>`), whether the session \
+         was resumed or started fresh, the thread's own row (the same \
          shape agents__list draws for it), and the worktree it landed in \
-         when the project is a git repo. A spawned worker is \
+         when the project is a git repo. A spawned thread is \
          DURABLE: it survives forge restarts and is automatically \
-         re-spawned, resuming where it left off. A worker whose turn was \
+         re-spawned, resuming where it left off. A thread whose turn was \
          cut off by the restart is told to continue; one that was idle \
          when forge stopped is resumed parked, with nothing delivered, so \
          a job you did not want restarted does not restart itself. It \
          comes back this way until you explicitly despawn it with \
-         agents__despawn (or close its row in the Projects pane). A worker whose worktree has gone is not re-spawned \
+         agents__despawn (or close its row in the Projects pane). A thread whose worktree has gone is not re-spawned \
          automatically - its resume would have nowhere to start - so it \
          stops being offered until the worktree is back; passing \
          `resume_session` recreates that worktree and brings it back. \
-         DESPAWNED A WORKER WHOSE CONTEXT YOU STILL WANT? Re-spawn \
+         DESPAWNED A THREAD WHOSE CONTEXT YOU STILL WANT? Re-spawn \
          the same label with `resume_session` set and its `cwd` \
          restated when the spawn named one: it resumes the label's \
          most recent prior session instead of starting fresh. When the \
          label has no prior session a fresh one starts and the response \
          says which session it landed on. \
-         PASS `resume_kick` FOR A LONG-LIVED WORKER whose restart \
+         PASS `resume_kick` FOR A LONG-LIVED THREAD whose restart \
          needs specific steps - re-read a file, catch up a queue, check \
          what was mid-run - rather than that generic continue; it \
-         replaces the restart note for a worker whose turn was cut off. \
-         Omit it and the generic note is what an interrupted worker gets; \
-         a worker that was idle resumes with neither. A worker cannot ask \
-         the user anything directly - it has no AskUserQuestion - and \
-         reaches them through you instead; PASS `interactive` only for a \
-         worker the user asked to talk to directly. Give the worker the \
+         replaces the restart note for a thread whose turn was cut off. \
+         Omit it and the generic note is what an interrupted thread gets; \
+         a thread that was idle resumes with neither. `interactive` \
+         defaults to true; a thread talks to the user for its own work. \
+         Pass false only for a thread that never talks to the user - a \
+         pure sweep or measurement - and say why. A thread with \
+         `interactive: false` has no `AskUserQuestion`; a thread with it \
+         keeps the direct channel. Give the thread the \
          whole cut to land. A work cut - one feature, one issue, one fix \
          - lands whole: one branch, one review, one look, one merge. \
          Never slice it into pieces that land one after another, and \
@@ -701,68 +703,68 @@ impl Tool for Spawn {
          is the one that cut is owed: a feature waits for the user's own \
          look before merge; a fix merges after the review loop as usual. \
          So spawn one per distinct piece of work, and despawn once the \
-         worker has handed over what you spawned it to produce: a \
-         merged PR, or equally a reviewed local head (the worker lives until the \
+         thread has handed over what you spawned it to produce: a \
+         merged PR, or equally a reviewed local head (the thread lives until the \
          PR that carries the reviewed head merges, or the cut closes; for a cut \
          not yet pushed in a project with no override, the push itself waits on \
          the user's word, and a refusal closes the cut; for a PR already in hand \
          under no override, the user's word gates the merge; a refusal closes the cut), a \
          written report, an answered \
-         question, a finished sweep - a worker whose output is not a PR has \
-         no merge to wait for and still needs closing. A forgotten worker keeps \
-         coming back on every restart. At most one live worker per \
+         question, a finished sweep - a thread whose output is not a PR has \
+         no merge to wait for and still needs closing. A forgotten thread keeps \
+         coming back on every restart. At most one live thread per \
          label - if one already exists, this errors and you should \
          message it with agents__send_message instead of spawning \
-         again. A git worker's worktree is shared across every project of \
+         again. A git thread's worktree is shared across every project of \
          one repository, not scoped to your project: one label maps to one \
          `worktree-<label>` branch and one directory, so another project's \
-         worker under the same repository holding that label (even one that \
+         thread under the same repository holding that label (even one that \
          has crashed - its row is closed before its tree is reused), or a \
          directory that is a declared project's own checkout, refuses this \
-         spawn. The label 'lead' is reserved (it addresses a project's \
+         spawn. The label 'orchestrator' is reserved (it addresses a project's \
          own agent) and rejected here. Use agents__list to see your \
-         project's current worker pool. `mcp_families` selects which \
-         MCP families this worker gets: the families the argument lists \
+         project's current thread pool. `mcp_families` selects which \
+         MCP families this thread gets: the families the argument lists \
          are granted, and `review` is always on in addition (the \
          agents__* verbs are always on and cannot be listed). \
          Omit it, or pass an empty list, and the \
-         worker gets every family on a fresh spawn. Pass a list and it gets \
-         those plus `review`; each withheld family is named in the worker's own prompt \
-         so it knows what it does not have - a worker without systemone \
+         thread gets every family on a fresh spawn. Pass a list and it gets \
+         those plus `review`; each withheld family is named in the thread's own prompt \
+         so it knows what it does not have - a thread without systemone \
          is told to route decisions to you. The choice is stored on the \
-         worker and survives restarts; revise it with agents__update. On \
+         thread and survives restarts; revise it with agents__update. On \
          a resume or re-spawn that states no `mcp_families`, the \
-         worker's stored selection applies; stating one then revises \
-         it. `cwd` - WHICH TREE THE WORKER RUNS IN. A worker's git \
+         thread's stored selection applies; stating one then revises \
+         it. `cwd` - WHICH TREE THE THREAD RUNS IN. A thread's git \
          worktree is created in the repository `cwd` names. Omit `cwd` \
-         for a worker whose work belongs to YOUR project: it runs in \
+         for a thread whose work belongs to YOUR project: it runs in \
          your project's own repo, which is the default and the right \
-         choice for almost every spawn. Pass `cwd` when the worker's \
+         choice for almost every spawn. Pass `cwd` when the thread's \
          work belongs to a DIFFERENT repository - a port repo, a \
          sibling checkout, another tree your project does not own - \
          and pass that repo's root: an absolute or `~`-prefixed path; \
-         a subdirectory resolves to its repo root. A port worker \
+         a subdirectory resolves to its repo root. A port thread \
          spawned without `cwd` lands in your project's worktree and \
-         edits the wrong tree, so when the worker's branch belongs in \
+         edits the wrong tree, so when the thread's branch belongs in \
          another repo, `cwd` is required. A path inside a project \
          declared in forge.toml is refused when it is your own or \
          another project's: another project is driven by its own \
          agent, so message it instead; for your own project, omit \
          `cwd`. The resolved root is recorded on the \
-         worker's row, so a resume of a worker whose row still exists \
+         thread's row, so a resume of a thread whose row still exists \
          lands back in it; a despawn deletes that row, so state the \
          tree again when the spawn named one. While the row exists \
          a DIFFERENT tree on a `resume_session` is refused - move a \
-         worker between trees by despawning and spawning fresh. PICK \
+         thread between trees by despawning and spawning fresh. PICK \
          THE ENGINE FOR THIS ONE \
-         WORKER WITH `engine`: `cli` runs the `claude` CLI, and `forge` \
+         THREAD WITH `engine`: `cli` runs the `claude` CLI, and `forge` \
          runs the certified `claude-headless` port (it must be \
          installed on PATH). The built-in engine is `forge`. A stated \
          value beats the project's `engine` in forge.toml, which beats \
          its org's, and omitting the argument falls through to them on a \
-         fresh spawn; a resume of a worker whose \
+         fresh spawn; a resume of a thread whose \
          row records an engine takes that instead. The choice is stored \
-         on the worker, so its \
+         on the thread, so its \
          restart and heal, and a `resume_session` while its row still \
          exists, come back on the same engine even if the project's key \
          changes meanwhile; a resume that states one revises it. A despawn \
@@ -772,7 +774,7 @@ impl Tool for Spawn {
          default included - with an error naming what chose it, never \
          falling back to `claude`. This tool errors if \
          called \
-         from a worker session; only the project lead may spawn."
+         from a thread session; only the project orchestrator may spawn."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -785,41 +787,41 @@ impl Tool for Spawn {
             "properties": {
                 "label": {
                     "type": "string",
-                    "description": "Identifier you will use to address this worker later, as the `label` of an agents__send_message target. Non-empty after trim. At most one live worker per label - reusing a label with a live worker is rejected.",
+                    "description": "Identifier you will use to address this thread later, as the `label` of an agents__send_message target. Non-empty after trim. At most one live thread per label - reusing a label with a live thread is rejected.",
                 },
                 "charter": {
                     "type": "string",
-                    "description": "The worker's mission, threaded into the new session's system prompt. This is what defines the worker, so say what it is responsible for and how it should work. Non-empty after trim.",
+                    "description": "The thread's mission, threaded into the new session's system prompt. This is what defines the thread, so say what it is responsible for and how it should work. Non-empty after trim.",
                 },
                 "kick": {
                     "type": "string",
-                    "description": "Optional first-turn message delivered to the worker the moment it connects, so it STARTS WORKING IMMEDIATELY (equivalent to sending an agents__send_message right after spawn). STRONGLY RECOMMENDED for ad-hoc spawns: WITHOUT a kick the worker sits idle until you send it an agents__send_message - a 'begin now' line in the charter does NOT run on its own. Omit only when you intend to drive the worker yourself with a later agents__send_message.",
+                    "description": "Optional first-turn message delivered to the thread the moment it connects, so it STARTS WORKING IMMEDIATELY (equivalent to sending an agents__send_message right after spawn). STRONGLY RECOMMENDED for ad-hoc spawns: WITHOUT a kick the thread sits idle until you send it an agents__send_message - a 'begin now' line in the charter does NOT run on its own. Omit only when you intend to drive the thread yourself with a later agents__send_message.",
                 },
                 "resume_kick": {
                     "type": "string",
-                    "description": "Optional re-orient message delivered when this worker is RESUMED after a forge restart with a turn that was cut off, in place of the generic 'continue where you left off' note. A worker that was idle when forge stopped resumes with nothing delivered, so this is never handed to a seat that was not working. For a LONG-LIVED worker whose restart needs specific steps - re-read a file, catch up a queue, check whether something was mid-run before re-running it - rather than a generic continue. Stored at spawn rather than delivered now; the first turn of a fresh spawn is `kick`. Non-empty after trim when provided - to keep the generic restart note, OMIT the argument rather than passing an empty string, which is rejected.",
+                    "description": "Optional re-orient message delivered when this thread is RESUMED after a forge restart with a turn that was cut off, in place of the generic 'continue where you left off' note. A thread that was idle when forge stopped resumes with nothing delivered, so this is never handed to a seat that was not working. For a LONG-LIVED thread whose restart needs specific steps - re-read a file, catch up a queue, check whether something was mid-run before re-running it - rather than a generic continue. Stored at spawn rather than delivered now; the first turn of a fresh spawn is `kick`. Non-empty after trim when provided - to keep the generic restart note, OMIT the argument rather than passing an empty string, which is rejected.",
                 },
                 "interactive": {
                     "type": "boolean",
-                    "description": "Set true ONLY when the user asked for a worker they will talk to DIRECTLY and will have its row open. It keeps the built-in AskUserQuestion tool, which every other worker is denied: a worker's question renders in its own row, which nobody is usually watching, and an answer that does arrive is indistinguishable from a decision the user actually made - so a worker can attribute a choice to the user in good faith that the user never saw. Defaults to false, which is right for any worker you are spawning on your own initiative; that worker reaches the user through you, via its agents__send_message to you. This is fixed at spawn - changing it means despawning the worker and spawning it again.",
+                    "description": "Optional. Defaults to true. A thread talks to the user for its own work; pass false only for a thread that never talks to the user - a pure sweep or measurement - and say why. A thread with `interactive: false` has no `AskUserQuestion`; a thread with it keeps the direct channel. This is fixed at spawn - changing it means despawning the thread and spawning it again.",
                 },
                 "resume_session": {
                     "type": "boolean",
-                    "description": "Set true to RESUME this label's most recent prior session instead of starting fresh, so the old conversation arrives as history and the worker continues where it left off. The natural move after despawning a worker whose context you still want: re-spawn the same label with this set and its `cwd` restated when the spawn named one. The session is resolved from what the label is registered under, or from its own transcripts by worker tag once that is gone; if there is none to resume, a fresh one starts and the response says which happened. A live worker on the same label is still rejected; despawn or close it first. A git worker's worktree is recreated if despawn removed it, so the resumed session lands back in its run directory when the row still exists, when the resume states the same tree again with `cwd`, or when the worker was spawned without `cwd` and so always ran in the caller's project; only a worker spawned with a `cwd` starts fresh after a despawn that does not restate it, in the caller's project where its old conversation is not found.",
+                    "description": "Set true to RESUME this label's most recent prior session instead of starting fresh, so the old conversation arrives as history and the thread continues where it left off. The natural move after despawning a thread whose context you still want: re-spawn the same label with this set and its `cwd` restated when the spawn named one. The session is resolved from what the label is registered under, or from its own transcripts by thread tag once that is gone; if there is none to resume, a fresh one starts and the response says which happened. A live thread on the same label is still rejected; despawn or close it first. A git thread's worktree is recreated if despawn removed it, so the resumed session lands back in its run directory when the row still exists, when the resume states the same tree again with `cwd`, or when the thread was spawned without `cwd` and so always ran in the caller's project; only a thread spawned with a `cwd` starts fresh after a despawn that does not restate it, in the caller's project where its old conversation is not found.",
                 },
                 "mcp_families": {
                     "type": "array",
                     "items": { "type": "string", "enum": families },
-                    "description": "The MCP families this worker gets: the families the argument lists are granted. Omit or pass an empty list for every family on a fresh spawn; a resume adopts the stored selection. `agents__*` is always on and cannot be listed. `review` is always on for every worker and cannot be withheld; listing it is accepted but redundant. Each withheld family is named in the worker's own prompt. What each gives the worker: `review` - read and answer reviews filed on its branch or under a document it handed off; always on, so a lead never withholds it. `cron` - schedule and manage durable work of its own; give it to any worker that needs a recurring or deferred task. `tasks` - claim, file and update rows on the project board; give it to any worker whose work is on the board. `gotify` - subscribe to and read Gotify notifications; give it to any worker that acts on them. `slack` - read Slack, subscribe, and post through held approval; give it to any worker that works in Slack. `systemone` - put a yes/no, a choice or a score to the decision model; give it to any worker that weighs decisions itself. `voice` - speak one utterance aloud to the person listening to this seat; give it to any worker whose replies someone should hear. `vault` - read and change credentials in the Vaultwarden vault, every call held for approval; give it to any worker that needs its own credentials.",
+                    "description": "The MCP families this thread gets: the families the argument lists are granted. Omit or pass an empty list for every family on a fresh spawn; a resume adopts the stored selection. `agents__*` is always on and cannot be listed. `review` is always on for every thread and cannot be withheld; listing it is accepted but redundant. Each withheld family is named in the thread's own prompt. What each gives the thread: `review` - read and answer reviews filed on its branch or under a document it handed off; always on, so an orchestrator never withholds it. `cron` - schedule and manage durable work of its own; give it to any thread that needs a recurring or deferred task. `tasks` - claim, file and update rows on the project board; give it to any thread whose work is on the board. `gotify` - subscribe to and read Gotify notifications; give it to any thread that acts on them. `slack` - read Slack, subscribe, and post through held approval; give it to any thread that works in Slack. `systemone` - put a yes/no, a choice or a score to the decision model; give it to any thread that weighs decisions itself. `voice` - speak one utterance aloud to the person listening to this seat; give it to any thread whose replies someone should hear. `vault` - read and change credentials in the Vaultwarden vault, every call held for approval; give it to any thread that needs its own credentials.",
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Optional. The repository tree the worker runs in. Omit it for a worker whose work belongs to YOUR project - it runs in your project's own repo, the default. Pass it when the worker's work belongs to a DIFFERENT repository (a port repo, a sibling checkout): pass that repo's root, absolute or `~`-prefixed; a bare relative path is refused and a subdirectory resolves to its repo root. A port worker spawned without `cwd` runs in your project's tree and edits the wrong repo. A path inside a project declared in forge.toml is refused when it is your own or another project's: another project is driven by its own agent, so message it instead; for your own project, omit `cwd`. Recorded on the worker's row, so a resume of a worker whose row still exists lands back in the same tree; while the row exists a DIFFERENT tree on a `resume_session` is refused - move a worker between trees by despawning and spawning fresh. A despawn deletes the row, so state the tree again when the spawn named one.",
+                    "description": "Optional. The repository tree the thread runs in. Omit it for a thread whose work belongs to YOUR project - it runs in your project's own repo, the default. Pass it when the thread's work belongs to a DIFFERENT repository (a port repo, a sibling checkout): pass that repo's root, absolute or `~`-prefixed; a bare relative path is refused and a subdirectory resolves to its repo root. A port thread spawned without `cwd` runs in your project's tree and edits the wrong repo. A path inside a project declared in forge.toml is refused when it is your own or another project's: another project is driven by its own agent, so message it instead; for your own project, omit `cwd`. Recorded on the thread's row, so a resume of a thread whose row still exists lands back in the same tree; while the row exists a DIFFERENT tree on a `resume_session` is refused - move a thread between trees by despawning and spawning fresh. A despawn deletes the row, so state the tree again when the spawn named one.",
                 },
                 "engine": {
                     "type": "string",
                     "enum": engines,
-                    "description": "Optional engine for THIS worker only. `cli` is the `claude` CLI; `forge` is the certified `claude-headless` port, which must be installed on PATH and is the built-in when nothing names one. Omit it and, on a fresh spawn, the project's `engine` in forge.toml applies, else its org's, else the built-in `forge`; a resume of a worker whose row records an engine takes that instead. A stated value outranks all of them, and it is recorded on the worker: its restart and heal, and a `resume_session` while its row still exists, come back on the same engine even if the project's key changes meanwhile. A resume that states one revises it; a despawn deletes the row, so a spawn after a despawn states the engine again or takes the project's key. A machine without `claude-headless` fails a spawn that names `forge` with an error naming this argument, never falling back to `claude`; the omitted default needs the port too, and fails naming the built-in.",
+                    "description": "Optional engine for THIS thread only. `cli` is the `claude` CLI; `forge` is the certified `claude-headless` port, which must be installed on PATH and is the built-in when nothing names one. Omit it and, on a fresh spawn, the project's `engine` in forge.toml applies, else its org's, else the built-in `forge`; a resume of a thread whose row records an engine takes that instead. A stated value outranks all of them, and it is recorded on the thread: its restart and heal, and a `resume_session` while its row still exists, come back on the same engine even if the project's key changes meanwhile. A resume that states one revises it; a despawn deletes the row, so a spawn after a despawn states the engine again or takes the project's key. A machine without `claude-headless` fails a spawn that names `forge` with an error naming this argument, never falling back to `claude`; the omitted default needs the port too, and fails naming the built-in.",
                 },
             },
             "required": ["label", "charter"],
@@ -853,7 +855,7 @@ impl Tool for Spawn {
                 None => {
                     return tool_error(format!(
                         "engine must be one of {}; got '{value}'. Omit it to leave the choice \
-                         to the worker's record on a resume, or to the project's `engine` key \
+                         to the thread's record on a resume, or to the project's `engine` key \
                          (else its org's) on a fresh spawn.",
                         forge_agent::client::Engine::ACCEPTED,
                     ));
@@ -891,7 +893,7 @@ impl Tool for Spawn {
                 if let Some(worktree) = &reply.worktree {
                     body["worktree"] = serde_json::Value::String(worktree.clone());
                 }
-                // The row `agents__list` draws for this worker, so a caller
+                // The row `agents__list` draws for this thread, so a caller
                 // reads the spawn's own record rather than making a second
                 // call to learn the same fields. A row the registry has not
                 // landed yet is simply absent.
@@ -900,19 +902,19 @@ impl Tool for Spawn {
                 // label alone: a Failed row is deliberately kept under its
                 // label so a re-spawn can recover, so a label lookup lands
                 // on the PREVIOUS occupant in exactly the failure-then-recover
-                // flow a lead is most likely reading - stale status and a
+                // flow an orchestrator is most likely reading - stale status and a
                 // dead session id beside the fresh one above it.
                 if let Some(status) =
-                    self.facade.list_threads(&self.slot).into_iter().find(|worker| {
-                        worker.label == label && worker.session_id == reply.session_id
+                    self.facade.list_threads(&self.slot).into_iter().find(|thread| {
+                        thread.label == label && thread.session_id == reply.session_id
                     })
-                    && let Ok(worker) = row(&status.slot, &status)
+                    && let Ok(thread) = row(&status.slot, &status)
                 {
-                    body["worker"] = worker;
+                    body["worker"] = thread;
                 }
                 if let Some(account) = &reply.rate_limited_account {
                     body["notice"] = serde_json::Value::String(format!(
-                        "assigned account '{account}' is currently rate-limited or bailed. The worker spawns anyway but may hit a 429 right away; free up an account or wait for a reset."
+                        "assigned account '{account}' is currently rate-limited or bailed. The thread spawns anyway but may hit a 429 right away; free up an account or wait for a reset."
                     ));
                 }
                 if let Some(warning) = &reply.durability_warning {
@@ -925,7 +927,7 @@ impl Tool for Spawn {
     }
 }
 
-/// `agents__despawn` - lead-only. Closes a worker by label and cleans
+/// `agents__despawn` - orchestrator-only. Closes a thread by label and cleans
 /// up its git worktree. A clean worktree is removed; a dirty one
 /// (uncommitted/untracked or unpushed commits) blocks the despawn
 /// unless `force`.
@@ -948,8 +950,8 @@ impl Tool for Despawn {
     }
 
     fn description(&self) -> &'static str {
-        "Despawn (close + clean up) a worker in YOUR project by label \
-         (lead-only). Kills the worker's engine subprocess, removes it \
+        "Despawn (close + clean up) a thread in YOUR project by label \
+         (orchestrator-only). Kills the thread's engine subprocess, removes it \
          from agents__list, AND cleans up its git worktree. A CLEAN \
          worktree is removed as \
          part of the despawn; a DIRTY one (uncommitted/untracked changes \
@@ -962,14 +964,14 @@ impl Tool for Despawn {
          reaches origin. force=true tears down and discards the \
          worktree's uncommitted/untracked changes. force does NOT \
          override a worktree shared with another project: because a \
-         repository's workers share one `<main>/.claude/worktrees/<label>` \
+         repository's threads share one `<main>/.claude/worktrees/<label>` \
          and one branch, a directory that is another project's checkout or \
-         another project's worker's tree refuses the despawn outright, \
-         whatever that worker's state. Never prune a worker's worktree by \
+         another project's thread's tree refuses the despawn outright, \
+         whatever that thread's state. Never prune a thread's worktree by \
          hand to reclaim disk - reclaim is the despawn's, and a tree \
          removed mid-cut loses its branch. Nothing is \
          ever silently discarded. The worktree-<label> branch claude \
-         created for the worker is deleted alongside the worktree, but \
+         created for the thread is deleted alongside the worktree, but \
          only when every commit on it is reachable from some other ref - \
          another branch, a tag, a remote-tracking ref, or a worktree's \
          HEAD, so a branch \
@@ -979,11 +981,11 @@ impl Tool for Despawn {
          optional worktree_cleanup_warning when the worktree removal \
          itself failed, and an optional branch_cleanup_warning when the \
          branch was kept) or {status:\"blocked\", reason}. This is how you \
-         PERMANENTLY remove a durable worker: a spawned worker otherwise \
+         PERMANENTLY remove a durable thread: a spawned thread otherwise \
          survives forge restarts and re-spawns automatically, so despawn \
-         is what makes it stop coming back. Closing the worker's row in \
-         the Projects pane does the same. Despawn once a worker has handed \
-         over what it was spawned to produce: a worker whose output is a \
+         is what makes it stop coming back. Closing the thread's row in \
+         the Projects pane does the same. Despawn once a thread has handed \
+         over what it was spawned to produce: a thread whose output is a \
          PR lives until that PR merges; one whose output is a reviewed \
          local head lives until the PR that carries the reviewed head \
          merges, or the cut closes; for a cut not yet pushed in a project with \
@@ -992,7 +994,7 @@ impl Tool for Despawn {
          user's word gates the merge; a refusal closes the cut; one \
          whose output is not a PR - a written report, an answered question - \
          has no merge to wait for and is done when it hands over. Errors if called from \
-         a worker session; only the project lead may despawn."
+         a thread session; only the project orchestrator may despawn."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -1001,7 +1003,7 @@ impl Tool for Despawn {
             "properties": {
                 "label": {
                     "type": "string",
-                    "description": "Worker label from agents__list to close. Non-empty after trim.",
+                    "description": "Thread label from agents__list to close. Non-empty after trim.",
                 },
                 "force": {
                     "type": "boolean",
@@ -1049,8 +1051,8 @@ impl Tool for Despawn {
     }
 }
 
-/// `agents__capacity` - lead-only aggregate read of the caller's
-/// project worker capacity. One JSON object rather than the per-worker
+/// `agents__capacity` - orchestrator-only aggregate read of the caller's
+/// project thread capacity. One JSON object rather than the per-thread
 /// snapshots `agents__list` returns.
 pub(crate) struct Capacity {
     pub(crate) facade: Arc<dyn ThreadFacade>,
@@ -1064,9 +1066,9 @@ impl Tool for Capacity {
     }
 
     fn description(&self) -> &'static str {
-        "Report the worker capacity of YOUR project (lead-only): the \
+        "Report the thread capacity of YOUR project (orchestrator-only): the \
          configured cap, how many slots are taken, and how many are free. \
-         A worker between heal attempts still holds its slot until its heal \
+         A thread between heal attempts still holds its slot until its heal \
          gives up. Use it before spawning to see whether a spawn would \
          hit the limit. The cap is the project's max_threads in \
          forge.toml when set, else forge's default; cap_source names \
@@ -1100,13 +1102,13 @@ impl Tool for Capacity {
     }
 }
 
-/// `agents__update` - lead-only. Revises the stored `charter`, `kick`
-/// and `resume_kick` of an EXISTING worker, keyed by
+/// `agents__update` - orchestrator-only. Revises the stored `charter`, `kick`
+/// and `resume_kick` of an EXISTING thread, keyed by
 /// `(project_key, label)` exactly as `agents__spawn` persisted it.
 ///
-/// Refuses when no row exists. A row is what makes a worker re-spawn on
-/// the next lead connect, so creating one here would mean revising a
-/// definition silently produces a worker.
+/// Refuses when no row exists. A row is what makes a thread re-spawn on
+/// the next orchestrator connect, so creating one here would mean revising a
+/// definition silently produces a thread.
 pub(crate) struct Update {
     pub(crate) facade: Arc<dyn ThreadFacade>,
     pub(crate) slot: SessionSlot,
@@ -1132,26 +1134,26 @@ impl Tool for Update {
     }
 
     fn description(&self) -> &'static str {
-        "Revise a worker's stored instructions without despawning it \
-         (lead-only). Replaces any of `charter`, `kick`, `resume_kick` and \
-         `mcp_families` on that worker's persisted record; a field you omit \
+        "Revise a thread's stored instructions without despawning it \
+         (orchestrator-only). Replaces any of `charter`, `kick`, `resume_kick` and \
+         `mcp_families` on that thread's persisted record; a field you omit \
          keeps its current value, and at least one must be supplied. TAKES \
-         EFFECT ON THE WORKER'S NEXT RESPAWN, NOT IMMEDIATELY - a session's \
+         EFFECT ON THE THREAD'S NEXT RESPAWN, NOT IMMEDIATELY - a session's \
          system prompt and tool list are fixed when the session spawns, so \
-         a running worker keeps what it started with; use \
+         a running thread keeps what it started with; use \
          agents__send_message to redirect it now. agents__list shows the \
          running session's spawn-time copy, not this stored record, so a \
          charter it prints can be older than what was stored; before \
          rewriting a charter that looks stale, recover the stored text from \
          the transcript that ran the update - your own session's, or an \
-         earlier lead session's, found by the worker's label - the `charter` \
+         earlier orchestrator session's, found by the thread's label - the `charter` \
          argument of the last `agents__update` call for that label that \
          supplied one - and edit from that, never from the list view. A charter set only at spawn has no update \
          call: the spawn's `charter` argument is then the record. \
-         `mcp_families` revises which MCP families the worker gets, \
+         `mcp_families` revises which MCP families the thread gets, \
          validated exactly as agents__spawn validates it: a list replaces \
          the stored selection, and an empty list restores every family. \
-         The worker must already exist: this never creates one, so spawn \
+         The thread must already exist: this never creates one, so spawn \
          it with agents__spawn first (which takes the same four texts). \
          Address it by the same `label` you spawned it with, as shown by \
          agents__list."
@@ -1165,24 +1167,24 @@ impl Tool for Update {
             "properties": {
                 "label": {
                     "type": "string",
-                    "description": "The worker to revise, as passed to agents__spawn and listed by agents__list. Non-empty after trim. Must already exist - this never creates a worker.",
+                    "description": "The thread to revise, as passed to agents__spawn and listed by agents__list. Non-empty after trim. Must already exist - this never creates a thread.",
                 },
                 "charter": {
                     "type": "string",
-                    "description": "Replacement mission text, threaded into the worker's system prompt on its next respawn. Omit to leave the stored charter unchanged. Non-empty after trim when provided.",
+                    "description": "Replacement mission text, threaded into the thread's system prompt on its next respawn. Omit to leave the stored charter unchanged. Non-empty after trim when provided.",
                 },
                 "kick": {
                     "type": "string",
-                    "description": "Replacement first-turn message used when this worker is spawned fresh. Omit to leave the stored kick unchanged. Non-empty after trim when provided.",
+                    "description": "Replacement first-turn message used when this thread is spawned fresh. Omit to leave the stored kick unchanged. Non-empty after trim when provided.",
                 },
                 "resume_kick": {
                     "type": "string",
-                    "description": "Replacement re-orient message delivered when this worker is resumed after a forge restart with a turn that was cut off, in place of the generic restart note. A worker that was idle when forge stopped resumes with nothing delivered. Omit to leave the stored value unchanged. Non-empty after trim when provided.",
+                    "description": "Replacement re-orient message delivered when this thread is resumed after a forge restart with a turn that was cut off, in place of the generic restart note. A thread that was idle when forge stopped resumes with nothing delivered. Omit to leave the stored value unchanged. Non-empty after trim when provided.",
                 },
                 "mcp_families": {
                     "type": "array",
                     "items": { "type": "string", "enum": families },
-                    "description": "Replacement MCP-family selection for this worker, validated as agents__spawn validates it. Omit to leave the stored selection unchanged; pass an empty list to restore every family. Takes effect on the next respawn. The families, and what each gives a worker, are listed on agents__spawn's `mcp_families` argument; read them there before narrowing. `review` is always on for every worker and cannot be withheld; listing it is accepted but redundant.",
+                    "description": "Replacement MCP-family selection for this thread, validated as agents__spawn validates it. Omit to leave the stored selection unchanged; pass an empty list to restore every family. Takes effect on the next respawn. The families, and what each gives a thread, are listed on agents__spawn's `mcp_families` argument; read them there before narrowing. `review` is always on for every thread and cannot be withheld; listing it is accepted but redundant.",
                 },
             },
             "required": ["label"],
@@ -1201,8 +1203,8 @@ impl Tool for Update {
         };
         if !caller_project.is_orchestrator {
             return tool_error(
-                "agents__update is lead-only; this session is a worker. Workers cannot revise \
-                 other workers."
+                "agents__update is orchestrator-only; this session is a thread. Threads cannot \
+                 revise other threads."
                     .to_owned(),
             );
         }
@@ -1279,55 +1281,55 @@ mod tests {
 
     struct Host {
         peers: Arc<MockWorkspaceFacade>,
-        workers: Arc<MockThreadFacade>,
+        threads: Arc<MockThreadFacade>,
         dispatcher: Arc<AgentDispatcher>,
     }
 
-    /// The lead of `acme`/`core` is a caller, and so is one of its workers;
-    /// `other`/`proj` runs a worker `w1`. Both callers resolve to the same
-    /// project, which is what makes a lead's call and a worker's call
+    /// The orchestrator of `acme`/`core` is a caller, and so is one of its threads;
+    /// `other`/`proj` runs a thread `w1`. Both callers resolve to the same
+    /// project, which is what makes an orchestrator's call and a thread's call
     /// comparable.
     fn host() -> Host {
         let peers = Arc::new(MockWorkspaceFacade::new());
         // The peers mock resolves identity by the caller's label rather
-        // than by its project, so the worker caller needs a project
-        // named after it. The lead's slot is already named `lead`, which
+        // than by its project, so the thread caller needs a project
+        // named after it. The orchestrator's slot is already named `orchestrator`, which
         // is what the mock looks for.
         peers.peers.lock().extend([
             configured("acme", "core"),
             configured("other", "proj"),
-            PeerStatus { name: worker_caller().label().to_owned(), ..configured("acme", "core") },
+            PeerStatus { name: thread_caller().label().to_owned(), ..configured("acme", "core") },
         ]);
-        let workers = Arc::new(MockThreadFacade::new());
+        let facade = Arc::new(MockThreadFacade::new());
         // `core` is the key both callers resolve to, so its own pool is
         // what `list` reads; `proj` is what a cross-project target
         // resolves against.
-        workers.workers.lock().insert(
+        facade.workers.lock().insert(
             "core".to_owned(),
-            vec![worker("acme", "core", "w1"), worker("acme", "core", "w2")],
+            vec![thread_status("acme", "core", "w1"), thread_status("acme", "core", "w2")],
         );
-        workers.workers.lock().insert("proj".to_owned(), vec![worker("other", "proj", "w1")]);
-        for (slot, is_orchestrator) in [(caller(), true), (worker_caller(), false)] {
-            workers.callers.lock().insert(
+        facade.workers.lock().insert("proj".to_owned(), vec![thread_status("other", "proj", "w1")]);
+        for (slot, is_orchestrator) in [(caller(), true), (thread_caller(), false)] {
+            facade.callers.lock().insert(
                 slot,
                 CallerProject { project_key: ProjectKey::new("core"), is_orchestrator },
             );
         }
         let dispatcher = AgentDispatcher::new(
             Arc::clone(&peers) as Arc<dyn WorkspaceFacade>,
-            Arc::clone(&workers) as Arc<dyn ThreadFacade>,
+            Arc::clone(&facade) as Arc<dyn ThreadFacade>,
         );
-        Host { peers, workers, dispatcher: Arc::new(dispatcher) }
+        Host { peers, threads: facade, dispatcher: Arc::new(dispatcher) }
     }
 
     fn caller() -> SessionSlot {
         SessionSlot::orchestrator("acme", "core")
     }
 
-    /// A worker on the lead's own team. Every shared verb has to work for
-    /// it as well as for the lead: the whole point of the merge is that a
-    /// worker's reach is the same.
-    fn worker_caller() -> SessionSlot {
+    /// A thread on the orchestrator's own team. Every shared verb has to work for
+    /// it as well as for the orchestrator: the whole point of the merge is that a
+    /// thread's reach is the same.
+    fn thread_caller() -> SessionSlot {
         SessionSlot::thread("acme", "core", "w2")
     }
 
@@ -1341,7 +1343,7 @@ mod tests {
         }
     }
 
-    fn worker(org: &str, project: &str, label: &str) -> ThreadStatus {
+    fn thread_status(org: &str, project: &str, label: &str) -> ThreadStatus {
         ThreadStatus {
             label: label.to_owned(),
             charter: format!("{label}'s charter"),
@@ -1381,7 +1383,7 @@ mod tests {
     /// over, and the note it carries is the brief's judgment half.
     #[tokio::test]
     async fn handoff_hands_the_callers_own_seat_over() {
-        for slot in [caller(), worker_caller()] {
+        for slot in [caller(), thread_caller()] {
             let host = host();
             let tool = Handoff { dispatcher: Arc::clone(&host.dispatcher), slot: slot.clone() };
             let output = tool
@@ -1484,14 +1486,14 @@ mod tests {
     /// The despawn trigger is shipped text a session reads at the moment it
     /// decides whether to despawn, and this description plus
     /// [`Despawn::description`] are two of its three homes (the third is
-    /// `lead_charter.md`). Both cases have to survive an edit here: a worker
+    /// `orchestrator_charter.md`). Both cases have to survive an edit here: a thread
     /// whose output is a PR lives until that PR merges, and one whose output
     /// is not a PR closes at handover.
     #[test]
     fn spawn_metadata_shape() {
         let host = host();
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         assert_eq!(tool.name(), "agents__spawn");
         assert!(
             tool.description().contains("no merge to wait for"),
@@ -1505,7 +1507,7 @@ mod tests {
         );
         assert!(
             tool.description().contains(
-                "a merged PR, or equally a reviewed local head (the worker lives until the PR \
+                "a merged PR, or equally a reviewed local head (the thread lives until the PR \
                  that carries the reviewed head merges, or the cut closes; for a cut not yet \
                  pushed in a project with no override, the push itself waits on the user's \
                  word, and a refusal closes the cut; for a PR already in hand under no \
@@ -1540,7 +1542,7 @@ mod tests {
             required.iter().any(|v| v == "charter"),
             "charter is required - there is no file to fall back to"
         );
-        // The engine argument is shipped text a lead reads at the call:
+        // The engine argument is shipped text an orchestrator reads at the call:
         // its precedence, its two values and its optionality are pinned,
         // so neither the prose nor the schema can drift from the resolver.
         assert!(
@@ -1569,7 +1571,7 @@ mod tests {
             "the engine stays optional: omitting it falls through to the config",
         );
         // **The values mean what the resolver reads.** A description that
-        // still said `default` ran the CLI would send a lead to a word the
+        // still said `default` ran the CLI would send an orchestrator to a word the
         // loader refuses, and a swapped meaning would send it to the wrong
         // binary; both surfaces are pinned.
         let schema_text = schema["properties"]["engine"]["description"]
@@ -1632,12 +1634,12 @@ mod tests {
         // stored selection, so the unconditional wording promises a reset
         // the spawn does not perform.
         assert!(
-            tool.description().contains("the worker gets every family on a fresh spawn"),
+            tool.description().contains("the thread gets every family on a fresh spawn"),
             "the top-level text scopes the default to a fresh spawn: {}",
             tool.description(),
         );
         // `review` comes with every selection, so neither text may read as
-        // "exactly those listed": a lead that believes it can withhold
+        // "exactly those listed": an orchestrator that believes it can withhold
         // review is the state this cut removes.
         assert!(
             tool.description().contains(
@@ -1651,7 +1653,7 @@ mod tests {
             "a named list no longer reads as exactly those: {}",
             tool.description(),
         );
-        // Each family names what a worker gets from it and who should have
+        // Each family names what a thread gets from it and who should have
         // it; `review` names its always-on state instead of a recipient.
         let families = schema["properties"]["mcp_families"]["description"]
             .as_str()
@@ -1687,50 +1689,50 @@ mod tests {
                 crate::mcp::McpFamily::Review => (
                     "read and answer reviews filed on its branch or under a document it handed \
                      off",
-                    "always on, so a lead never withholds it",
+                    "always on, so an orchestrator never withholds it",
                 ),
                 crate::mcp::McpFamily::Cron => (
                     "schedule and manage durable work of its own",
-                    "give it to any worker that needs a recurring or deferred task",
+                    "give it to any thread that needs a recurring or deferred task",
                 ),
                 crate::mcp::McpFamily::Tasks => (
                     "claim, file and update rows on the project board",
-                    "give it to any worker whose work is on the board",
+                    "give it to any thread whose work is on the board",
                 ),
                 crate::mcp::McpFamily::Gotify => (
                     "subscribe to and read Gotify notifications",
-                    "give it to any worker that acts on them",
+                    "give it to any thread that acts on them",
                 ),
                 crate::mcp::McpFamily::Slack => (
                     "read Slack, subscribe, and post through held approval",
-                    "give it to any worker that works in Slack",
+                    "give it to any thread that works in Slack",
                 ),
                 crate::mcp::McpFamily::Systemone => (
                     "put a yes/no, a choice or a score to the decision model",
-                    "give it to any worker that weighs decisions itself",
+                    "give it to any thread that weighs decisions itself",
                 ),
                 crate::mcp::McpFamily::Voice => (
                     "speak one utterance aloud to the person listening to this seat",
-                    "give it to any worker whose replies someone should hear",
+                    "give it to any thread whose replies someone should hear",
                 ),
                 crate::mcp::McpFamily::Vault => (
                     "read and change credentials in the Vaultwarden vault, every call held for approval",
-                    "give it to any worker that needs its own credentials",
+                    "give it to any thread that needs its own credentials",
                 ),
             };
             assert!(
                 families.contains(&format!("`{}` - {purpose}; {guidance}.", family.as_str())),
-                "the mcp_families description does not say what {} gives a worker, or who \
+                "the mcp_families description does not say what {} gives a thread, or who \
                  should have it: {families}",
                 family.as_str(),
             );
         }
-        // `review` is always on, so a lead reading this list must not come
+        // `review` is always on, so an orchestrator reading this list must not come
         // away thinking it can be withheld - and listing it must not read
         // as an error.
         assert!(
             families.contains(
-                "`review` is always on for every worker and cannot be withheld; listing it is \
+                "`review` is always on for every thread and cannot be withheld; listing it is \
                  accepted but redundant"
             ),
             "the top-level text says review cannot be withheld: {families}",
@@ -1738,7 +1740,7 @@ mod tests {
         // `agents__update` changes the same selection, so it points at the
         // spawn argument for the purposes instead of restating them.
         let update =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let update_schema = update.input_schema();
         assert_eq!(advertised(&update_schema), enum_names, "update advertises the enum's own list");
         let update_families = update_schema["properties"]["mcp_families"]["description"]
@@ -1750,7 +1752,7 @@ mod tests {
         );
         assert!(
             update_families.contains(
-                "`review` is always on for every worker and cannot be withheld; listing it is \
+                "`review` is always on for every thread and cannot be withheld; listing it is \
                  accepted but redundant"
             ),
             "and repeats the always-on rule, since it can revise the same selection: \
@@ -1820,7 +1822,7 @@ mod tests {
             project_key: "core".to_owned(),
         });
         assert!(
-            absent.contains("Call agents__list for your project's live workers"),
+            absent.contains("Call agents__list for your project's live threads"),
             "the despawn refusal scopes the roster it points at: {absent}",
         );
     }
@@ -1828,7 +1830,7 @@ mod tests {
     /// A `sent` is the queue's receipt, not the target's read, and a
     /// session replaced under an unread message loses it with no error.
     /// "Not read yet" keeps it from contradicting the held-delivery
-    /// guarantee above it; the action stays in the lead charter.
+    /// guarantee above it; the action stays in the orchestrator charter.
     #[test]
     fn send_description_carries_the_queued_message_restart_rule() {
         let host = host();
@@ -1847,7 +1849,7 @@ mod tests {
     fn despawn_metadata_shape() {
         let host = host();
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         assert_eq!(tool.name(), "agents__despawn");
         assert!(
             tool.description().contains("lives until that PR merges"),
@@ -1872,7 +1874,7 @@ mod tests {
             tool.description()
         );
         assert!(
-            tool.description().contains("Never prune a worker's worktree by hand to reclaim disk"),
+            tool.description().contains("Never prune a thread's worktree by hand to reclaim disk"),
             "the worktree is not a hand-reclaimable directory: {}",
             tool.description()
         );
@@ -1898,17 +1900,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_send_reaches_a_worker_in_another_project() {
-        // The reach the merge adds: today this takes two leads and a
+    async fn a_send_reaches_a_thread_in_another_project() {
+        // The reach the merge adds: today this takes two orchestrators and a
         // prose relay.
         let host = host();
         let output = call_send(&host, target("other", "proj", Some("w1")), "hi").await;
         assert!(!output.is_error, "cross-project send must land: {:?}", output.blocks);
-        assert_eq!(host.workers.deliver_to_project_calls.lock().len(), 1);
+        assert_eq!(host.threads.deliver_to_project_calls.lock().len(), 1);
     }
 
     #[tokio::test]
-    async fn a_send_at_a_projects_own_agent_reaches_that_projects_lead() {
+    async fn a_send_at_a_projects_own_agent_reaches_that_projects_orchestrator() {
         let host = host();
         let output = call_send(&host, target("other", "proj", None), "hi").await;
         assert!(!output.is_error, "send to another project's agent must land: {:?}", output.blocks);
@@ -1961,7 +1963,7 @@ mod tests {
         assert_eq!(
             slots,
             [("orchestrator", "proj"), ("w1", "proj")],
-            "the filter keeps that project's own agent and its worker"
+            "the filter keeps that project's own agent and its thread"
         );
         assert!(
             call_list(&host, caller(), None, true).await.len() > 1,
@@ -1971,11 +1973,11 @@ mod tests {
 
     /// A new session's first orientation call is this one, and the full
     /// cross-project list is what overflowed the read (#3030). The default
-    /// is the caller's own project, for a lead and a worker alike.
+    /// is the caller's own project, for an orchestrator and a thread alike.
     #[tokio::test]
     async fn list_defaults_to_the_callers_own_project() {
         let host = host();
-        for slot in [caller(), worker_caller()] {
+        for slot in [caller(), thread_caller()] {
             let rows = call_list(&host, slot, None, false).await;
             assert!(!rows.is_empty(), "the caller's own project is listed");
             assert!(
@@ -1984,7 +1986,7 @@ mod tests {
             );
             assert!(
                 rows.iter().any(|row| row["slot"]["label"] == "w1"),
-                "its own workers are rows: {rows:?}"
+                "its own threads are rows: {rows:?}"
             );
         }
     }
@@ -2042,9 +2044,9 @@ mod tests {
         let host = host();
         let tool = List { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
         for clause in [
-            "By default this lists YOUR project's own agent and its workers",
+            "By default this lists YOUR project's own agent and its threads",
             "Pass `all_projects: true` to list every configured project",
-            "An empty array means your project has no own agent or live workers",
+            "An empty array means your project has no own agent or live threads",
             "or that this run could not read the roster",
         ] {
             assert!(
@@ -2100,14 +2102,14 @@ mod tests {
         let row = rows
             .iter()
             .find(|row| row["slot"]["label"] == "w1" && row["slot"]["project"] == "core")
-            .unwrap_or_else(|| panic!("the caller's own worker is a row: {rows:?}"));
-        assert_eq!(row["charter"], "w1's charter", "a worker row carries its snapshot");
+            .unwrap_or_else(|| panic!("the caller's own thread is a row: {rows:?}"));
+        assert_eq!(row["charter"], "w1's charter", "a thread row carries its snapshot");
     }
 
-    /// The row the issue measured as missing: another project's live worker
+    /// The row the issue measured as missing: another project's live thread
     /// is listed under its own slot, not left to a side channel.
     #[tokio::test]
-    async fn list_carries_every_projects_live_workers_under_their_slots() {
+    async fn list_carries_every_projects_live_threads_under_their_slots() {
         let host = host();
         let rows = call_list(&host, caller(), None, true).await;
         let row = rows
@@ -2120,18 +2122,18 @@ mod tests {
                         "label": "w1",
                     })
             })
-            .unwrap_or_else(|| panic!("another project's worker is a row: {rows:?}"));
-        assert_eq!(row["charter"], "w1's charter", "a worker row carries its snapshot");
+            .unwrap_or_else(|| panic!("another project's thread is a row: {rows:?}"));
+        assert_eq!(row["charter"], "w1's charter", "a thread row carries its snapshot");
     }
 
     /// A Failed row is the only trace that a label exists, so the listing
     /// keeps it; a future `.filter(|w| w.is_live())` would drop it silently.
     #[tokio::test]
-    async fn list_keeps_a_failed_worker_row() {
+    async fn list_keeps_a_failed_thread_row() {
         let host = host();
-        let mut failed = worker("other", "proj", "crashed");
+        let mut failed = thread_status("other", "proj", "crashed");
         failed.status = ThreadLiveness::Failed;
-        host.workers.workers.lock().entry("proj".to_owned()).or_default().push(failed);
+        host.threads.workers.lock().entry("proj".to_owned()).or_default().push(failed);
         let rows = call_list(&host, caller(), None, true).await;
         assert!(
             rows.iter()
@@ -2141,9 +2143,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_project_without_live_workers_keeps_its_lead_row() {
+    async fn a_project_without_live_threads_keeps_its_orchestrator_row() {
         let host = host();
-        host.workers.workers.lock().remove("proj");
+        host.threads.workers.lock().remove("proj");
         let rows = call_list(&host, caller(), None, true).await;
         assert!(
             rows.iter().any(|row| row["slot"]["project"] == "proj"
@@ -2152,25 +2154,25 @@ mod tests {
         );
     }
 
-    /// A worker's own call, one per shared verb. The role-set tests pin that
-    /// a worker is OFFERED these three; these pin that they work when it calls
+    /// A thread's own call, one per shared verb. The role-set tests pin that
+    /// a thread is OFFERED these four; these pin that they work when it calls
     /// them, which is the reach the merge widened and which nothing else
-    /// exercises - every other test in this file runs as a lead.
+    /// exercises - every other test in this file runs as an orchestrator.
     #[tokio::test]
-    async fn a_worker_can_read_its_own_identity() {
+    async fn a_thread_can_read_its_own_identity() {
         let host = host();
-        let tool = Whoami { dispatcher: Arc::clone(&host.dispatcher), slot: worker_caller() };
+        let tool = Whoami { dispatcher: Arc::clone(&host.dispatcher), slot: thread_caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({}) }).await;
-        assert!(!output.is_error, "whoami must resolve a worker caller: {:?}", output.blocks);
+        assert!(!output.is_error, "whoami must resolve a thread caller: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["slot"]["label"], "w2");
         assert_eq!(parsed["slot"]["project"], "core");
     }
 
     #[tokio::test]
-    async fn a_worker_can_message_its_lead() {
+    async fn a_thread_can_message_its_orchestrator() {
         let host = host();
-        let tool = SendMessage { dispatcher: Arc::clone(&host.dispatcher), slot: worker_caller() };
+        let tool = SendMessage { dispatcher: Arc::clone(&host.dispatcher), slot: thread_caller() };
         let output = tool
             .call(ToolInput {
                 value: serde_json::json!({
@@ -2181,9 +2183,13 @@ mod tests {
                 }),
             })
             .await;
-        assert!(!output.is_error, "a worker's message to its lead must land: {:?}", output.blocks);
-        // The reserved label takes the lead path, and only that path:
-        // the worker path would look for a worker labelled `lead` in the
+        assert!(
+            !output.is_error,
+            "a thread's message to its orchestrator must land: {:?}",
+            output.blocks
+        );
+        // The reserved label takes the orchestrator path, and only that path:
+        // the thread path would look for a thread labelled `orchestrator` in the
         // caller's pool and refuse.
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["status"], "sent");
@@ -2197,31 +2203,31 @@ mod tests {
         // assertion below is therefore the release-profile kill; in debug
         // the panic is rustc's subtract-overflow and fires first.
         let host = host();
-        *host.workers.capacity_reply.lock() = Some(ThreadCapacity {
+        *host.threads.capacity_reply.lock() = Some(ThreadCapacity {
             project: "core".to_owned(),
             cap: 1,
             live: 3,
             cap_source: ThreadCapSource::Default,
         });
         let tool =
-            Capacity { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Capacity { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({}) }).await;
         assert!(!output.is_error, "capacity must answer: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["available"], 0, "a cap under the live count leaves no free slot");
     }
 
-    /// The spawn result echoes the worker's own row - compared whole
+    /// The spawn result echoes the thread's own row - compared whole
     /// against the row the `agents__list` call itself draws, so a trimmed
     /// subset or a row addressed by the caller's own slot cannot pass -
     /// plus where it landed; the resume outcome is a field, and the old
     /// `session` sentence is gone rather than sent beside it.
     #[tokio::test]
-    async fn spawn_echoes_the_worker_row_and_its_worktree() {
+    async fn spawn_echoes_the_thread_row_and_its_worktree() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
+        *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "reviewer-session".to_owned(),
-            tag: "forge:worker:reviewer".to_owned(),
+            tag: "forge:thread:reviewer".to_owned(),
             mcp_families: Some(vec!["tasks".to_owned(), "slack".to_owned()]),
             rate_limited_account: None,
             durability_warning: None,
@@ -2229,14 +2235,14 @@ mod tests {
             worktree: Some("/repo/.claude/worktrees/reviewer".to_owned()),
         }));
         // The live entry the spawn just created, as `agents__list` reads it.
-        host.workers
+        host.threads
             .workers
             .lock()
             .entry("core".to_owned())
             .or_default()
-            .push(worker("acme", "core", "reviewer"));
+            .push(thread_status("acme", "core", "reviewer"));
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
             .call(ToolInput {
@@ -2256,7 +2262,7 @@ mod tests {
         let row = listed
             .iter()
             .find(|row| row["slot"]["label"] == "reviewer")
-            .expect("agents__list draws a row for the worker");
+            .expect("agents__list draws a row for the thread");
         assert_eq!(
             parsed["worker"], *row,
             "the echo is the whole row agents__list draws, slot included",
@@ -2276,24 +2282,24 @@ mod tests {
     #[tokio::test]
     async fn spawn_echoes_the_occupant_it_landed_on_not_the_labels_previous_one() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
+        *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "fresh-session".to_owned(),
-            tag: "forge:worker:reviewer".to_owned(),
+            tag: "forge:thread:reviewer".to_owned(),
             mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
             session_choice: SessionChoice::Fresh,
             worktree: None,
         }));
-        let mut stale = worker("acme", "core", "reviewer");
+        let mut stale = thread_status("acme", "core", "reviewer");
         stale.status = ThreadLiveness::Failed;
         stale.session_id = "dead-session".to_owned();
         stale.diagnostic = Some("spawn failed".to_owned());
-        let mut fresh = worker("acme", "core", "reviewer");
+        let mut fresh = thread_status("acme", "core", "reviewer");
         fresh.session_id = "fresh-session".to_owned();
-        host.workers.workers.lock().insert("core".to_owned(), vec![stale, fresh]);
+        host.threads.workers.lock().insert("core".to_owned(), vec![stale, fresh]);
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
             .call(ToolInput {
@@ -2309,15 +2315,15 @@ mod tests {
         assert_eq!(parsed["worker"]["status"], "Running", "and it reads as the state it holds");
     }
 
-    /// A non-git project spawns its worker in the project root, so there is
+    /// A non-git project spawns its thread in the project root, so there is
     /// no worktree to name and the key is absent rather than pointing at a
     /// directory that is not one.
     #[tokio::test]
     async fn a_spawn_without_a_worktree_omits_the_path() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
+        *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
-            tag: "forge:worker:reviewer".to_owned(),
+            tag: "forge:thread:reviewer".to_owned(),
             mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
@@ -2325,7 +2331,7 @@ mod tests {
             worktree: None,
         }));
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
             .call(ToolInput {
@@ -2345,9 +2351,9 @@ mod tests {
     #[tokio::test]
     async fn a_resume_that_found_nothing_reports_itself_as_not_resumed() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
+        *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
-            tag: "forge:worker:reviewer".to_owned(),
+            tag: "forge:thread:reviewer".to_owned(),
             mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
@@ -2355,7 +2361,7 @@ mod tests {
             session_choice: SessionChoice::FreshWithoutPrior,
         }));
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
             .call(ToolInput {
@@ -2370,14 +2376,14 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_hands_the_kick_and_the_interactive_flag_to_the_facade() {
-        // `kick` is what starts a worker at all and `interactive` decides
+        // `kick` is what starts a thread at all and `interactive` decides
         // whether it keeps AskUserQuestion. Both are persisted, so
-        // defaulting either here is a worker that never starts or one
+        // defaulting either here is a thread that never starts or one
         // that can never ask its user anything.
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
+        *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
-            tag: "forge:worker:reviewer".to_owned(),
+            tag: "forge:thread:reviewer".to_owned(),
             mcp_families: None,
             rate_limited_account: None,
             durability_warning: None,
@@ -2385,7 +2391,7 @@ mod tests {
             session_choice: SessionChoice::Fresh,
         }));
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput {
                 value: serde_json::json!({
@@ -2397,18 +2403,20 @@ mod tests {
             })
             .await;
         assert!(!output.is_error, "the spawn must be answered: {:?}", output.blocks);
-        let calls = host.workers.spawn_calls.lock();
+        let calls = host.threads.spawn_calls.lock();
         assert_eq!(calls.len(), 1, "the facade saw the spawn");
         assert_eq!(calls[0].3.as_deref(), Some("start with the diff"), "the kick reaches it");
         assert!(calls[0].5, "the interactive flag reaches it");
     }
 
+    /// The interactive default is behaviour and contract at once: an
+    /// absent argument reaches the facade as true, and the schema says so.
     #[tokio::test]
-    async fn spawn_defaults_interactive_to_true_when_the_argument_is_absent() {
+    async fn the_spawn_defaults_interactive_true() {
         // A thread keeps `AskUserQuestion` unless the call says otherwise:
         // the user talks to threads directly for their own work.
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
+        *host.threads.spawn_reply.lock() = Some(Ok(ThreadSpawnReply {
             session_id: "s-1".to_owned(),
             tag: "forge:thread:reviewer".to_owned(),
             mcp_families: None,
@@ -2418,25 +2426,33 @@ mod tests {
             session_choice: SessionChoice::Fresh,
         }));
         let tool =
-            Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput {
                 value: serde_json::json!({ "label": "reviewer", "charter": "review the diff" }),
             })
             .await;
         assert!(!output.is_error, "the spawn must be answered: {:?}", output.blocks);
-        let calls = host.workers.spawn_calls.lock();
+        let calls = host.threads.spawn_calls.lock();
         assert_eq!(calls.len(), 1, "the facade saw the spawn");
         assert!(calls[0].5, "an absent interactive argument resolves to true");
+        let schema = tool.input_schema();
+        let interactive = schema["properties"]["interactive"]["description"]
+            .as_str()
+            .expect("the interactive argument carries a description");
+        assert!(
+            interactive.contains("Defaults to true."),
+            "the schema states the default: {interactive}",
+        );
     }
 
     #[tokio::test]
-    async fn a_workers_envelope_carries_its_label_beside_its_project() {
-        // Drop the label and a worker's envelope is the bare project name,
-        // which is exactly what its own lead sends - so a recipient cannot
+    async fn a_threads_envelope_carries_its_label_beside_its_project() {
+        // Drop the label and a thread's envelope is the bare project name,
+        // which is exactly what its own orchestrator sends - so a recipient cannot
         // tell the two apart at all.
         let host = host();
-        let tool = SendMessage { dispatcher: Arc::clone(&host.dispatcher), slot: worker_caller() };
+        let tool = SendMessage { dispatcher: Arc::clone(&host.dispatcher), slot: thread_caller() };
         let output = tool
             .call(ToolInput {
                 value: serde_json::json!({
@@ -2448,8 +2464,8 @@ mod tests {
             })
             .await;
         assert!(!output.is_error, "the send must land: {:?}", output.blocks);
-        let sent = host.workers.deliver_to_project_calls.lock();
-        assert_eq!(sent[0].wrapped.sender_name, "core/w2", "the envelope names the worker");
+        let sent = host.threads.deliver_to_project_calls.lock();
+        assert_eq!(sent[0].wrapped.sender_name, "core/w2", "the envelope names the thread");
         assert_eq!(sent[0].wrapped.sender_org, "acme", "and its org, not the project's");
     }
 
@@ -2461,7 +2477,7 @@ mod tests {
         // supplied field is named back rather than silently accepted.
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let empty = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
         assert!(empty.is_error, "an update naming no field is refused");
@@ -2470,7 +2486,7 @@ mod tests {
             "the refusal says what to supply: {}",
             text_of(&empty),
         );
-        assert!(host.workers.update_calls.lock().is_empty(), "nothing reached the facade");
+        assert!(host.threads.update_calls.lock().is_empty(), "nothing reached the facade");
 
         let supplied = tool
             .call(ToolInput {
@@ -2487,13 +2503,13 @@ mod tests {
     }
 
     /// The listing serves the running session's spawn-time charter, not
-    /// the stored record, so a lead rewriting a charter that looks stale
+    /// the stored record, so an orchestrator rewriting a charter that looks stale
     /// must not read the stored text off the list view.
     #[test]
     fn update_description_says_the_list_is_the_spawn_time_copy() {
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         for (clause, why) in [
             (
                 "agents__list shows the running session's spawn-time copy, not this stored \
@@ -2502,7 +2518,7 @@ mod tests {
             ),
             (
                 "recover the stored text from the transcript that ran the update - your own \
-                 session's, or an earlier lead session's, found by the worker's label - the \
+                 session's, or an earlier orchestrator session's, found by the thread's label - the \
                  `charter` argument of the last `agents__update` call for that label that \
                  supplied one - and edit from that, never from the list view",
                 "the stored text's recovery route names the transcript that ran the update and \
@@ -2524,20 +2540,20 @@ mod tests {
 
     #[tokio::test]
     async fn despawn_reports_a_blocked_worktree_as_a_result() {
-        // A dirty worktree leaves the worker live, so this is a result
+        // A dirty worktree leaves the thread live, so this is a result
         // the caller has to read and act on rather than a tool error.
         let host = host();
-        *host.workers.despawn_outcome.lock() =
+        *host.threads.despawn_outcome.lock() =
             Some(DespawnOutcome::Blocked { reason: "3 uncommitted files".to_owned() });
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
         assert!(!output.is_error, "a blocked despawn is not a tool error: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert_eq!(parsed["status"], "blocked");
         assert_eq!(parsed["reason"], "3 uncommitted files", "the reason reaches the caller");
         assert!(
-            !host.workers.despawn_calls.lock()[0].2,
+            !host.threads.despawn_calls.lock()[0].2,
             "an omitted force means the worktree is protected",
         );
     }
@@ -2545,12 +2561,12 @@ mod tests {
     #[tokio::test]
     async fn despawn_carries_a_cleanup_warning_into_the_result() {
         let host = host();
-        *host.workers.despawn_outcome.lock() = Some(DespawnOutcome::Despawned {
+        *host.threads.despawn_outcome.lock() = Some(DespawnOutcome::Despawned {
             worktree_cleanup_warning: Some("the directory lingers".to_owned()),
             branch_cleanup_warning: None,
         });
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput { value: serde_json::json!({ "label": "w1", "force": true }) })
             .await;
@@ -2565,7 +2581,7 @@ mod tests {
             parsed.get("branch_cleanup_warning").is_none(),
             "a warning that did not fire is absent, not null",
         );
-        assert!(host.workers.despawn_calls.lock()[0].2, "force reaches the facade");
+        assert!(host.threads.despawn_calls.lock()[0].2, "force reaches the facade");
     }
 
     #[tokio::test]
@@ -2575,7 +2591,7 @@ mod tests {
         // blanking a text the caller never meant to touch.
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput {
                 value: serde_json::json!({
@@ -2585,7 +2601,7 @@ mod tests {
             })
             .await;
         assert!(!output.is_error, "the update must succeed: {:?}", output.blocks);
-        let calls = host.workers.update_calls.lock();
+        let calls = host.threads.update_calls.lock();
         assert_eq!(calls.len(), 1, "the facade saw one update");
         assert_eq!(calls[0].1, "w1", "the label reaches the facade");
         assert_eq!(calls[0].2, None, "an omitted charter stays None");
@@ -2603,20 +2619,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_refuses_when_the_worker_does_not_exist() {
+    async fn update_refuses_when_the_thread_does_not_exist() {
         // Update revises a row; it must never create one, because a row is
-        // what re-spawns a worker at the next lead connect.
+        // what re-spawns a thread at the next orchestrator connect.
         let host = host();
-        *host.workers.update_result.lock() = Some(Err(ThreadUpdateError::NoSuchThread {
+        *host.threads.update_result.lock() = Some(Err(ThreadUpdateError::NoSuchThread {
             label: "ghost".to_owned(),
             project_key: "core".to_owned(),
         }));
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput { value: serde_json::json!({ "label": "ghost", "charter": "c" }) })
             .await;
-        assert!(output.is_error, "an absent worker is refused, not reported as revised");
+        assert!(output.is_error, "an absent thread is refused, not reported as revised");
         assert!(
             text_of(&output).contains("agents__spawn"),
             "the refusal points at spawn: {}",
@@ -2628,7 +2644,7 @@ mod tests {
     async fn update_refuses_a_field_that_is_empty_after_trim() {
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput { value: serde_json::json!({ "label": "w1", "kick": "  \n " }) })
             .await;
@@ -2638,7 +2654,7 @@ mod tests {
             "the refusal names the offending field: {}",
             text_of(&output),
         );
-        assert!(host.workers.update_calls.lock().is_empty(), "refused before touching the store");
+        assert!(host.threads.update_calls.lock().is_empty(), "refused before touching the store");
     }
 
     #[tokio::test]
@@ -2648,7 +2664,7 @@ mod tests {
         // label would be reported as a successful revision.
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool
             .call(ToolInput { value: serde_json::json!({ "label": "   ", "charter": "c" }) })
             .await;
@@ -2658,45 +2674,45 @@ mod tests {
             "the refusal names the label: {}",
             text_of(&output),
         );
-        assert!(host.workers.update_calls.lock().is_empty(), "refused before touching the store");
+        assert!(host.threads.update_calls.lock().is_empty(), "refused before touching the store");
     }
 
     #[tokio::test]
     async fn update_is_orchestrator_only() {
         let host = host();
         let tool = Update {
-            facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>,
-            slot: worker_caller(),
+            facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>,
+            slot: thread_caller(),
         };
         let output = tool
             .call(ToolInput { value: serde_json::json!({ "label": "w1", "charter": "c" }) })
             .await;
-        assert!(output.is_error, "a worker caller is refused");
-        assert!(host.workers.update_calls.lock().is_empty(), "refused before touching the store");
+        assert!(output.is_error, "a thread caller is refused");
+        assert!(host.threads.update_calls.lock().is_empty(), "refused before touching the store");
     }
 
     #[tokio::test]
-    async fn despawn_non_lead_caller_is_error() {
+    async fn despawn_non_orchestrator_caller_is_error() {
         let host = host();
         let tool = Despawn {
-            facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>,
-            slot: worker_caller(),
+            facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>,
+            slot: thread_caller(),
         };
         let output = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
-        assert!(output.is_error, "a worker caller is refused");
+        assert!(output.is_error, "a thread caller is refused");
         assert!(
-            text_of(&output).to_lowercase().contains("lead-only"),
+            text_of(&output).to_lowercase().contains("orchestrator-only"),
             "the refusal says why: {}",
             text_of(&output),
         );
-        assert!(host.workers.despawn_calls.lock().is_empty(), "refused before the facade");
+        assert!(host.threads.despawn_calls.lock().is_empty(), "refused before the facade");
     }
 
     #[tokio::test]
     async fn despawn_empty_label_is_error() {
         let host = host();
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({ "label": "   " }) }).await;
         assert!(output.is_error, "a blank label is refused");
         assert!(
@@ -2709,13 +2725,13 @@ mod tests {
     #[tokio::test]
     async fn despawn_unknown_label_is_error() {
         // The failure this pins: reporting `despawned` for a label that
-        // resolved to nothing tells a lead its worker is gone while it
+        // resolved to nothing tells an orchestrator its thread is gone while it
         // keeps coming back on the next reconnect.
         let host = host();
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({ "label": "ghost" }) }).await;
-        assert!(output.is_error, "a label with no live worker is refused, not reported as gone");
+        assert!(output.is_error, "a label with no live thread is refused, not reported as gone");
         assert!(
             text_of(&output).contains("ghost"),
             "the refusal names the label: {}",
@@ -2728,12 +2744,12 @@ mod tests {
         // The description promises this key, so a kept branch has to reach
         // the caller on an otherwise successful despawn.
         let host = host();
-        *host.workers.despawn_outcome.lock() = Some(DespawnOutcome::Despawned {
+        *host.threads.despawn_outcome.lock() = Some(DespawnOutcome::Despawned {
             worktree_cleanup_warning: None,
             branch_cleanup_warning: Some("branch 'worktree-w1' kept: 2 commits".to_owned()),
         });
         let tool =
-            Despawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
         let output = tool.call(ToolInput { value: serde_json::json!({ "label": "w1" }) }).await;
         assert!(!output.is_error, "a kept branch is not an error: {:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
@@ -2765,13 +2781,13 @@ mod tests {
     }
 
     fn spawn_tool(host: &Host) -> Spawn {
-        Spawn { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() }
+        Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() }
     }
 
     fn preloaded_reply(families: Option<Vec<String>>) -> ThreadSpawnReply {
         ThreadSpawnReply {
             session_id: "s-1".to_owned(),
-            tag: "forge:worker:reviewer".to_owned(),
+            tag: "forge:thread:reviewer".to_owned(),
             mcp_families: families,
             rate_limited_account: None,
             durability_warning: None,
@@ -2781,12 +2797,12 @@ mod tests {
     }
 
     /// A spawn's `cwd`, when stated, reaches the facade as the tree the
-    /// worker runs in - the facade resolves it, because a `~`-form or a
+    /// thread runs in - the facade resolves it, because a `~`-form or a
     /// repo subdirectory is not a directory the record can hold.
     #[tokio::test]
     async fn spawn_passes_the_stated_cwd_to_the_facade() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
+        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
         let tool = spawn_tool(&host);
 
         let output = tool
@@ -2801,7 +2817,7 @@ mod tests {
 
         assert!(!output.is_error, "{:?}", output.blocks);
         assert_eq!(
-            host.workers.spawn_calls.lock()[0].8.as_deref(),
+            host.threads.spawn_calls.lock()[0].8.as_deref(),
             Some("~/Projects/nazar"),
             "the stated cwd reaches the facade, which resolves it",
         );
@@ -2812,7 +2828,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_without_a_cwd_sends_none() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
+        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
         let tool = spawn_tool(&host);
 
         let output = tool
@@ -2821,23 +2837,23 @@ mod tests {
 
         assert!(!output.is_error, "{:?}", output.blocks);
         assert_eq!(
-            host.workers.spawn_calls.lock()[0].8,
+            host.threads.spawn_calls.lock()[0].8,
             None,
             "no cwd means the project's own path",
         );
     }
 
     /// The engine argument reaches the facade as the parsed choice: a
-    /// stated value wins for this one worker, and an absent argument is
+    /// stated value wins for this one thread, and an absent argument is
     /// `None` so the config keeps answering exactly as before. `cli` is
-    /// stated as a value, not dropped, because a worker told to run the
+    /// stated as a value, not dropped, because a thread told to run the
     /// CLI must stay on it after its project moves.
     #[tokio::test]
     async fn spawn_passes_the_stated_engine_and_omits_an_absent_one() {
         use forge_agent::client::Engine;
 
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
+        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
         let tool = spawn_tool(&host);
 
         for (stated, expected) in
@@ -2849,7 +2865,7 @@ mod tests {
             }
             let output = tool.call(ToolInput { value }).await;
             assert!(!output.is_error, "{stated:?}: {:?}", output.blocks);
-            let calls = host.workers.spawn_calls.lock();
+            let calls = host.threads.spawn_calls.lock();
             assert_eq!(
                 calls.last().expect("the call was recorded").9,
                 expected,
@@ -2881,15 +2897,15 @@ mod tests {
         for needed in ["claude", "cli", "forge"] {
             assert!(text.contains(needed), "the refusal names {needed}: {text}");
         }
-        assert!(host.workers.spawn_calls.lock().is_empty(), "nothing is dispatched");
+        assert!(host.threads.spawn_calls.lock().is_empty(), "nothing is dispatched");
     }
 
     /// The spawn argument reaches the facade in canonical wire order,
-    /// and the reply echoes exactly what the worker got.
+    /// and the reply echoes exactly what the thread got.
     #[tokio::test]
     async fn spawn_families_are_canonicalised_and_echoed() {
         let host = host();
-        *host.workers.spawn_reply.lock() =
+        *host.threads.spawn_reply.lock() =
             Some(Ok(preloaded_reply(Some(vec!["tasks".to_owned(), "slack".to_owned()]))));
         let tool = spawn_tool(&host);
 
@@ -2911,7 +2927,7 @@ mod tests {
             "the echo names the canonical order"
         );
         assert_eq!(
-            host.workers.spawn_calls.lock()[0].7,
+            host.threads.spawn_calls.lock()[0].7,
             Some(vec!["tasks".to_owned(), "slack".to_owned()]),
             "the facade gets the canonical list"
         );
@@ -2922,7 +2938,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_without_families_sends_none_and_omits_the_key() {
         let host = host();
-        *host.workers.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
+        *host.threads.spawn_reply.lock() = Some(Ok(preloaded_reply(None)));
         let tool = spawn_tool(&host);
 
         let output = tool
@@ -2932,7 +2948,7 @@ mod tests {
         assert!(!output.is_error, "{:?}", output.blocks);
         let parsed: serde_json::Value = serde_json::from_str(text_of(&output)).expect("JSON");
         assert!(parsed.get("mcp_families").is_none(), "no key when nothing is narrowed: {parsed}");
-        assert_eq!(host.workers.spawn_calls.lock()[0].7, None);
+        assert_eq!(host.threads.spawn_calls.lock()[0].7, None);
     }
 
     /// A name that is not selectable is refused before anything is
@@ -2956,7 +2972,7 @@ mod tests {
 
             assert!(output.is_error, "{bad} must refuse");
             assert!(text_of(&output).contains(needle), "{bad}: {}", text_of(&output));
-            assert!(host.workers.spawn_calls.lock().is_empty(), "{bad} persists nothing");
+            assert!(host.threads.spawn_calls.lock().is_empty(), "{bad} persists nothing");
         }
     }
 
@@ -2966,7 +2982,7 @@ mod tests {
     async fn update_families_replace_reset_or_stay() {
         let host = host();
         let tool =
-            Update { facade: Arc::clone(&host.workers) as Arc<dyn ThreadFacade>, slot: caller() };
+            Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
 
         let output = tool
             .call(ToolInput { value: serde_json::json!({"label": "w1", "mcp_families": ["cron"]}) })
@@ -2977,14 +2993,14 @@ mod tests {
             "the update names what changed: {}",
             text_of(&output)
         );
-        assert_eq!(host.workers.update_calls.lock()[0].5, Some(vec!["cron".to_owned()]));
+        assert_eq!(host.threads.update_calls.lock()[0].5, Some(vec!["cron".to_owned()]));
 
         let output = tool
             .call(ToolInput { value: serde_json::json!({"label": "w1", "mcp_families": []}) })
             .await;
         assert!(!output.is_error, "{:?}", output.blocks);
         assert_eq!(
-            host.workers.update_calls.lock()[1].5,
+            host.threads.update_calls.lock()[1].5,
             Some(Vec::new()),
             "empty list is the reset"
         );
@@ -2994,7 +3010,7 @@ mod tests {
             .await;
         assert!(!output.is_error, "{:?}", output.blocks);
         assert_eq!(
-            host.workers.update_calls.lock()[2].5,
+            host.threads.update_calls.lock()[2].5,
             None,
             "absent keeps the stored selection"
         );

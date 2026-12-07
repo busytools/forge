@@ -143,8 +143,8 @@ pub use views::{
 #[cfg(any(test, feature = "testing"))]
 pub use workspace::testing::set_seat_ring_cap;
 pub use workspace::{
-    BootWaveTarget, LEAD_RESTART_NOTE, PendingInteractionKind, PricingFetch, PricingFetcher,
-    SessionChipInfo, SessionChipState, SettingsSaveError, Workspace,
+    BootWaveTarget, ORCHESTRATOR_RESTART_NOTE, PendingInteractionKind, PricingFetch,
+    PricingFetcher, SessionChipInfo, SessionChipState, SettingsSaveError, Workspace,
 };
 
 // MCP (agents / peers / workers) public surface. The `mcp` module

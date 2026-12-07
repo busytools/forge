@@ -159,23 +159,24 @@ fn build_worker_extra_args(
     args
 }
 
-/// Charter every lead session is launched with.
-const DEFAULT_LEAD_CHARTER: &str = include_str!("spawn/lead_charter.md");
+/// Charter every orchestrator session is launched with.
+pub(crate) const DEFAULT_ORCHESTRATOR_CHARTER: &str = include_str!("spawn/orchestrator_charter.md");
 
-/// Stamp [`DEFAULT_LEAD_CHARTER`] onto the launch settings so every lead
-/// session carries one. No-op when a charter is already set - worker
-/// spawns supply their own and we never overwrite it.
+/// Stamp [`DEFAULT_ORCHESTRATOR_CHARTER`] onto the launch settings so every
+/// orchestrator session carries one. No-op when a charter is already set -
+/// thread spawns supply their own and we never overwrite it.
 pub(crate) fn apply_orchestrator_charter(settings: &mut SessionLaunchSettings) {
     if settings.charter.is_some() {
         return;
     }
-    settings.charter = Some(DEFAULT_LEAD_CHARTER.to_owned());
+    settings.charter = Some(DEFAULT_ORCHESTRATOR_CHARTER.to_owned());
 }
 
-/// Append the project's policy notes to a lead's charter - the lessons a
-/// teaching's answer recorded, one per class. **They are read at spawn**:
-/// a note written after a lead's spawn reaches that lead at its next spawn
-/// or through its own `tasks__policy` read, never in a running prompt.
+/// Append the project's policy notes to an orchestrator's charter - the
+/// lessons a teaching's answer recorded, one per class. **They are read at
+/// spawn**: a note written after an orchestrator's spawn reaches it at its
+/// next spawn or through its own `tasks__policy` read, never in a running
+/// prompt.
 pub(crate) fn append_policy_notes(
     settings: &mut SessionLaunchSettings,
     notes: &[crate::store::policy::PolicyNote],
@@ -6415,7 +6416,7 @@ heal_stable = "30s"
     /// and the same spawn with the section on does not.
     #[test]
     fn the_spawn_prompt_charter_follows_the_config_gate() {
-        let line = "This session has no `systemone__*` decision tools. When a decision is material and not obvious, route it to your lead instead of guessing.";
+        let line = "This session has no `systemone__*` decision tools. When a decision is material and not obvious, route it to your orchestrator instead of guessing.";
         let without = spawn_prompt_charter("charter", None, false, true, true);
         assert!(without.contains(line), "[systemone] off composes the line: {without}");
         let with = spawn_prompt_charter("charter", None, true, true, true);
@@ -11236,15 +11237,15 @@ provider = "anthropic"
 }
 
 #[cfg(test)]
-mod lead_charter_tests {
+mod orchestrator_charter_tests {
     use super::*;
 
     /// A lead with no charter set gets the bundled one.
     #[test]
-    fn lead_without_a_charter_gets_the_bundled_one() {
+    fn orchestrator_without_a_charter_gets_the_bundled_one() {
         let mut settings = SessionLaunchSettings::default();
         apply_orchestrator_charter(&mut settings);
-        assert_eq!(settings.charter.as_deref(), Some(DEFAULT_LEAD_CHARTER));
+        assert_eq!(settings.charter.as_deref(), Some(DEFAULT_ORCHESTRATOR_CHARTER));
     }
 
     /// An already-set charter (a worker spawn's inline persona) is
@@ -11298,11 +11299,11 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_closes_an_epic_on_delivered_children() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("closes as soon as its children are delivered"),
-            "the epic close reads the children's completion moment: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("closes as soon as its children are delivered"),
+            "the epic close reads the children's completion moment: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("closes as soon as its children are merged"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("closes as soon as its children are merged"),
             "the epic close must not wait on the merge the child's completion never requires",
         );
     }
@@ -11318,26 +11319,26 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_sends_a_worker_to_targeted_checks_and_ci() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "never the project's full local gate where the project has CI (CI is the full \
                  gate), and run that full local gate once before hand-over where the project has \
                  no CI"
             ),
             "the worker mission names targeted checks, CI as the gate and the no-CI \
-             exception: {DEFAULT_LEAD_CHARTER}",
+             exception: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
-                "Merge** on green - CI where the project has CI, else that full local gate"
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "Merge only on CI green at the reviewed SHA plus the anchor's clean look"
             ),
-            "the merge step names which gate green means: {DEFAULT_LEAD_CHARTER}",
+            "the merge step names which gate green means: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("full check/test command"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("full check/test command"),
             "the full local gate instruction must not come back",
         );
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("machine-wide"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("machine-wide"),
             "'machine-wide' names the deleted lock, not the rule",
         );
     }
@@ -11363,36 +11364,40 @@ mod lead_charter_tests {
                 "the open-cut class is defined where the margin line uses it",
             ),
             (
-                "where the project carries a push-and-merge override - an explicit override the \
-                 user recorded in the project's CLAUDE.md or its project memory that lets you \
-                 push and merge without a per-action ask",
+                "Where the project carries a push-and-merge override - an explicit override the \
+                 user recorded in the project's CLAUDE.md or its project memory that lets the \
+                 orchestrator push and merge without a per-action ask",
                 "the push-and-merge class is named and defined",
             ),
             (
-                "where it carries none, the cut stays local after convergence: you put the \
-                 reviewed head and its evidence to the user - the cut's board row, or the look \
-                 door where the cut has one - and the push waits on that answer",
-                "the no-override class puts the reviewed head to the user",
+                "Where it carries none, the sequence is the local-first anchor: hand-over -> \
+                 the anchor's bounded read on the LOCAL SHA (the diff and the ledger; no CI \
+                 claim yet)",
+                "the no-override class is the local-first anchor",
             ),
             (
                 "for a feature cut that answer is the one its `verify: user` look takes - the \
-                 look is a gate, and one user answer clears it and the push together",
-                "the user round is the feature's look",
+                 look is the gate and, in a project with no override, the word that clears the \
+                 push, not a second merge authorisation; for a fix, the word is the push's word",
+                "the user round is the feature's look and the fix's push word",
             ),
             (
-                "That is a cut not yet pushed - no push, PR or merge exists until the answer \
-                 comes",
+                "For a cut not yet pushed in a project with no override, the push itself waits \
+                 on the user's word, and a refusal closes the cut",
                 "the no-push rule is scoped to a cut not yet pushed",
             ),
             (
-                "A PR already in hand is its own case: the PR exists and the reviewed SHA is \
-                 its head, either way; with an override the clean step updates its body, never \
-                 opens one, and without one the user's word gates the merge, not a push; a \
-                 refusal closes the cut",
-                "the PR and its head hold either way, the override scopes only the clean step",
+                "For a PR already in hand the PR exists and the reviewed SHA is its head: with \
+                 an override the forge-anchor leaf pushes the reviewed head - including fix \
+                 commits - to the PR's head branch (`git -C <repo> push \
+                 origin <sha>:refs/heads/<headRefName>`), updates its body, never opens one, \
+                 and reads CI at that SHA; without one the user's word gates the merge, not a \
+                 push; a refusal closes the cut",
+                "the PR and its head hold either way, the forge-anchor leaf pushing under an \
+                 override",
             ),
             (
-                "(the worker lives until the PR that carries the reviewed head merges, or the \
+                "(the thread lives until the PR that carries the reviewed head merges, or the \
                  cut closes; for a cut not yet pushed in a project with no override, the push \
                  itself waits on the user's word, and a refusal closes the cut; for a PR \
                  already in hand under no override, the user's word gates the merge; a refusal \
@@ -11401,18 +11406,18 @@ mod lead_charter_tests {
             ),
             (
                 "report the local head SHA with its branch and repo (the default branch is the \
-                 worker's `worktree-<label>`, confirmed in the report)",
-                "the worker reports the branch and repo with the SHA",
+                 thread's `worktree-<label>`, confirmed in the report)",
+                "the thread reports the branch and repo with the SHA",
             ),
             (
-                "you push exactly the reviewed SHA (`git -C <repo> push origin \
+                "push exactly the reviewed SHA (`git -C <repo> push origin \
                  <sha>:refs/heads/<branch>`)",
                 "the override carries the reviewed SHA",
             ),
             (
-                "open the PR with its body from a file recording that SHA (`gh -R` names the \
-                 repo, or the cwd where the checkout is)",
-                "the PR opens from the body file, its repo and cwd named",
+                "open its PR with a body recording that SHA (`gh -R` names the repo, or the cwd \
+                 where the checkout is)",
+                "the PR opens from the body record, its repo and cwd named",
             ),
             (
                 "The push carries exactly the reviewed SHA, so the approval stays anchored to \
@@ -11420,12 +11425,12 @@ mod lead_charter_tests {
                 "the approval's anchor is the reviewed SHA",
             ),
             (
-                "Anything that changes after the push makes that head unreviewed, and the loop \
+                "anything that changes after the push makes that head unreviewed, and the loop \
                  re-runs before merge",
                 "a change after the push re-runs the loop",
             ),
             (
-                "The worker lives until the PR that carries the reviewed head merges, or the \
+                "The thread lives until the PR that carries the reviewed head merges, or the \
                  cut closes. For a cut not yet pushed in a project with no override, the push \
                  itself waits on the user's word, and a refusal closes the cut; for a PR \
                  already in hand under no override, the user's word gates the merge; a refusal \
@@ -11439,32 +11444,32 @@ mod lead_charter_tests {
             ("never a merge-by-merge narration", "the override class narrates no merges"),
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter does not state the review-before-push order ({why}): {clause}",
             );
         }
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains(
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "open a PR with its body from a file rather than inline so it isn't mangled, \
                  ping the lead"
             ),
             "the old push-first mission must not come back",
         );
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("(forge does)"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("(forge does)"),
             "the charter never asserts a project's override as present",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
-                .contains("every local head, every PR and every working-tree cut substantively"),
-            "the review's subjects name all three cut shapes",
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("you anchor each reviewed head once before the user presses the merge"),
+            "the review's subject is the anchor at the reviewed head",
         );
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("every reviewed head or PR"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("every reviewed head or PR"),
             "the circular subject must not come back",
         );
         assert!(
-            !DEFAULT_LEAD_CHARTER
+            !DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("a public repo with outside maintainers is the clear case"),
             "public is an example, never the criterion",
         );
@@ -11476,17 +11481,17 @@ mod lead_charter_tests {
     /// "write the spec/plan as a file" there and nothing else in the
     /// charter tells it how the USER is meant to receive it.
     #[test]
-    fn lead_charter_hands_the_users_review_a_document() {
+    fn orchestrator_charter_hands_the_users_review_a_document() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "when the plan, spec or design is for the USER's own review, deliver it through \
                  `documents__hand_off` with `reviewable: true`"
             ),
-            "the plan step hands the USER's review a document: {DEFAULT_LEAD_CHARTER}",
+            "the plan step hands the USER's review a document: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("a path in chat is not a hand-off"),
-            "the correction is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("a path in chat is not a hand-off"),
+            "the correction is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -11502,9 +11507,9 @@ mod lead_charter_tests {
     /// against an empty string - the first check is what makes the rest
     /// mean anything if the `include_str!` ever resolves somewhere else.
     #[test]
-    fn bundled_lead_charter_assumes_no_local_environment() {
+    fn bundled_orchestrator_charter_assumes_no_local_environment() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("agents__spawn"),
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("agents__spawn"),
             "the compiled-in charter is the real one, not an empty or wrong file",
         );
         for (token, why) in [
@@ -11519,7 +11524,7 @@ mod lead_charter_tests {
             ("forge-team", "the charter must not name the deleted role filesystem"),
         ] {
             assert!(
-                !DEFAULT_LEAD_CHARTER.contains(token),
+                !DEFAULT_ORCHESTRATOR_CHARTER.contains(token),
                 "bundled lead charter names '{token}' ({why})"
             );
         }
@@ -11533,7 +11538,7 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_does_not_mention_mcp_families() {
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("mcp_families"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("mcp_families"),
             "the charter still talks about narrowing the family argument",
         );
     }
@@ -11546,18 +11551,18 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_says_the_project_handoff_is_the_leads() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "`handoff.md` in the project's memory directory is the project's rolling \
                  state, and you write it and keep it current"
             ),
             "the file, its owner and the keeping-current duty are pinned",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
-                "a worker's handoff note is its own file, `workers/<label>.md` in that same \
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "a thread's handoff note is its own file, `threads/<label>.md` in that same \
                  project memory directory, never the project's"
             ),
-            "the worker's own address is anchored so the two cannot read alike",
+            "the thread's own address is anchored so the two cannot read alike",
         );
     }
 
@@ -11567,18 +11572,18 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_carries_its_systemone_cues() {
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("if your tools include `systemone__ask_noul`, make one claim-check"),
             "the merge-gate claim cue and its guard are pinned",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "if your tools include `systemone__ask_choice`, weigh them with one choice over the live set"
             ),
             "the routing cue and its guard are pinned",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "if your tools include `systemone__ask_choice`, `ask_score` or `ask_noul`, put \
                  a decision this session could make to the model rather than the user - the \
                  user's attention is the exception, not the default"
@@ -11586,14 +11591,16 @@ mod lead_charter_tests {
             "the escalation cue, its guard and the attention rule are pinned",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("Never park a dispatch decision on your own judgment.")
-                && DEFAULT_LEAD_CHARTER.contains("decide whether the options genuinely differ")
-                && DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("Never park a dispatch decision on your own judgment.")
+                && DEFAULT_ORCHESTRATOR_CHARTER
+                    .contains("decide whether the options genuinely differ")
+                && DEFAULT_ORCHESTRATOR_CHARTER.contains(
                     "put the enumerated options and the context that bears on them to \
                      `systemone__ask_choice` when your tools include it"
                 )
-                && DEFAULT_LEAD_CHARTER.contains("without the tool, decide it yourself")
-                && DEFAULT_LEAD_CHARTER
+                && DEFAULT_ORCHESTRATOR_CHARTER.contains("without the tool, decide it yourself")
+                && DEFAULT_ORCHESTRATOR_CHARTER
                     .contains("Either way, report the decision where the work is reported"),
             "the dispatch cue, its genuine-difference scope, its guard, its fallback and its \
              report duty are pinned",
@@ -11609,7 +11616,7 @@ mod lead_charter_tests {
     fn the_charter_parallelises_independent_work() {
         for (clause, why) in [
             (
-                "Default is NOT strictly one-at-a-time: run ad-hoc workers CONCURRENTLY on \
+                "Default is NOT strictly one-at-a-time: run ad-hoc threads CONCURRENTLY on \
                  independent work",
                 "the parallel-by-default headline",
             ),
@@ -11627,12 +11634,12 @@ mod lead_charter_tests {
             ),
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter does not carry the parallel rule ({why}): {clause}",
             );
         }
         assert!(
-            !DEFAULT_LEAD_CHARTER.to_lowercase().contains("same files"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.to_lowercase().contains("same files"),
             "the same-files hold is what #2509 removed; it must not come back in any casing",
         );
     }
@@ -11645,7 +11652,7 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_carries_the_one_shot_rule() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "A work cut - one feature, one issue, one fix - lands whole: one branch, one \
                  review, one look, one merge. Never slice it into pieces that land one after \
                  another, and never show or merge an intermediate step on the way."
@@ -11653,18 +11660,19 @@ mod lead_charter_tests {
             "the handle and the ban, through the ban's period, are pinned together",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "The look is the one that cut is owed: a feature waits for the user's own look \
-                 before merge; a fix merges after the review loop as usual."
+                 before its merge; a fix merges after the review loop, on the user's press."
             ),
             "the look's scope is pinned",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("never sequence a cut as \"land A, then B, then C\""),
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("never sequence a cut as \"land A, then B, then C\""),
             "the planning ban is pinned",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "if it genuinely cannot land whole, decide that with the user BEFORE anything is \
                  cut down"
             ),
@@ -11704,7 +11712,7 @@ mod lead_charter_tests {
             ),
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter does not settle a product change in the plan ({why}): {clause}",
             );
         }
@@ -11715,18 +11723,18 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_answers_a_mid_turn_message() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "- **A message from the user that arrives mid-turn is still owed an answer.**"
             ),
             "the bullet's own lead-in, so folding it into another bullet fails here",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("Answer it in that same turn, before you start the next piece of work"),
             "the duty falls due in the same turn, before the next piece of work",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("a question left unanswered is a dropped message, not a deferred one"),
             "the failure is named, so the line cannot be read as permission to defer",
         );
@@ -11748,20 +11756,21 @@ mod lead_charter_tests {
         // and the lead's own obligation, and restating the mechanics here is
         // the drift this test forbids.
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("**The `tasks__*` tool descriptions are the board's rules.**"),
             "the charter names the tool descriptions as the board's rules",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("state the completion's evidence before the row lands"),
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("state the completion's evidence before the row lands"),
             "the charter keeps the lead's obligation to end a row with its evidence",
         );
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("is deleted in the same pass"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("is deleted in the same pass"),
             "the charter restates the delete-on-landing rule the tools own",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("completing the ROOT row closes it and archives the tree"),
             "the close-epics bullet keeps the archive that closes an epic",
         );
@@ -11773,7 +11782,7 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_carries_the_dictation_rule() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "the plan names dictation for every text box it adds - `DictateControl` beside \
                  the box"
             ),
@@ -11799,31 +11808,31 @@ mod lead_charter_tests {
             "A pre-existing or out-of-scope defect is filed as an issue instead, linked in the \
              PR body and on the row",
             "let the same branch carry it",
-            "sending every finding to its fix owner - the authoring worker, or the worker \
-             spawned for the fix when the lead authored the cut",
+            "sending every anchor finding to its fix owner - the thread that built the cut",
             "including every fix you send it",
-            "one it cannot reproduce comes back to you",
-            "still present at the head means the cut returns to its plan",
-            "not present means the finding is withdrawn by name",
-            "including the fixes a review finds: those go to the cut's fix owner - the \
-             authoring worker, or the worker spawned for the fix when the lead authored the cut",
-            "A PR still in hand at session start or on a resume goes through the loop before \
-             merge",
+            "A finding the orchestrator cannot point at returns the cut to its plan",
+            "A finding the thread cannot reproduce is contested with the finding's anchor \
+             quoted",
+            "the judge rules it; only an unrulable dispute reaches the orchestrator",
+            "including the fixes an anchor finds: those go to the cut's fix owner - the thread \
+             that built the cut",
+            "A PR in hand at session start or on a resume goes through the loop before merge, \
+             entering at the ledger's round and head",
             "found anywhere else becomes a row the moment it surfaces",
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter does not send a cut's findings to its author: {clause}",
             );
         }
         for retired in ["with the worker frozen", "fix it in line"] {
             assert!(
-                !DEFAULT_LEAD_CHARTER.contains(retired),
+                !DEFAULT_ORCHESTRATOR_CHARTER.contains(retired),
                 "the retired lead-fixes-in-line model must not come back: {retired}",
             );
         }
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("File everything you find"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("File everything you find"),
             "the unconditional filing headline must not come back",
         );
     }
@@ -11836,58 +11845,50 @@ mod lead_charter_tests {
     fn the_charter_keeps_the_user_decision_mint_with_the_lead() {
         for clause in [
             "Only you mint a `verify: user` gate or a `kind: user` wait",
-            "a worker hands the ask to you instead",
-            "A user wait a worker parks outlives its answer and you cannot close it afterward",
+            "a thread hands the ask to you instead",
+            "A user wait a thread parks outlives its answer and you cannot close it afterward",
             "Acknowledge and snooze are the user's own acts on the board",
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter does not keep the user-decision mint with the lead: {clause}",
             );
         }
     }
 
-    /// A review round builds in the same checkout the worker handed
-    /// over, so reviewers read the local head from the shared object
-    /// database and a mutation pass runs in a detached throwaway worktree
-    /// at that SHA, never the live checkout.
+    /// The review rounds belong to the thread, so the charter keeps only
+    /// the anchor's own read: the reviewed SHA is read once, with the
+    /// ledger closed. The shared-object read and the detached mutation
+    /// pass live in the review skill, which pins them itself.
     #[test]
     fn the_charter_scopes_reviewers_away_from_the_live_worktree() {
-        for clause in [
-            "reviewers read the local head from the shared object database (`git show \
-             <sha>:<path>`)",
-            "a mutation pass runs in a detached throwaway worktree at that SHA, never the live \
-             checkout",
-        ] {
+        for clause in ["The anchor is one read at the reviewed SHA", "with the ledger closed"] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
-                "the lead charter does not scope reviewers away from the live worktree: {clause}",
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+                "the charter keeps the anchor's own read: {clause}",
             );
         }
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("Reviewers read the pushed branch"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("Reviewers read the pushed branch"),
             "the old pushed-branch read must not come back beside the local head",
         );
     }
 
-    /// A finding is a claim about the reviewed head: one written
-    /// without reading costs the worker a round and teaches it to
-    /// discount the rest of the list. The grep and its point-at-the-line
-    /// bar are pinned, with the withdrawal for one that goes out wrong.
+    /// A finding is a claim about the reviewed head. The orchestrator
+    /// anchors it by pointing at the code, and the thread contests one it
+    /// cannot reproduce; the judge rules the dispute, and only an
+    /// unrulable one reaches the orchestrator.
     #[test]
     fn the_charter_verifies_a_finding_against_the_branch() {
         for clause in [
-            "Before a finding goes to a worker, grep the reviewed head for the exact symbol, \
-             string or file it names and point at the line",
-            "one you cannot point at is not sent: an in-scope finding you cannot point at \
-             returns the cut to its plan - never filed, never withdrawn",
-            "withdrawn immediately and named as withdrawn",
-            "a plausible list written without reading costs the worker a round and teaches it \
-             to discount the rest",
+            "A finding the orchestrator cannot point at returns the cut to its plan",
+            "A finding the thread cannot reproduce is contested with the finding's anchor \
+             quoted",
+            "the judge rules it; only an unrulable dispute reaches the orchestrator",
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
-                "the lead charter does not verify a finding before sending it: {clause}",
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+                "the charter does not verify a finding before sending it: {clause}",
             );
         }
     }
@@ -11899,16 +11900,13 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_resends_after_a_worker_restart() {
         for clause in [
-            "If the worker restarted since you last wrote to it, re-send the findings and \
-             confirm they landed (its answer, never the earlier `sent`) before waiting on a \
-             round",
-            "A message still queued to a worker when its session restarted can be gone",
-            "re-send it and confirm it landed by a distinctive phrase in the worker's transcript \
+            "A message still queued to a thread when its session restarted can be gone",
+            "re-send it and confirm it landed by a distinctive phrase in the thread's transcript \
              or by its answer",
             "never by the earlier `sent`",
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter does not resend after a worker restart: {clause}",
             );
         }
@@ -11927,7 +11925,7 @@ mod lead_charter_tests {
             "a report can be true of the working tree and false of the commit",
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter does not check the object before reporting done: {clause}",
             );
         }
@@ -11939,7 +11937,7 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_pulls_the_merge_queue_from_github() {
         for clause in [
-            "a worker's local-head ping is a prompt, not the source of truth, and neither is a \
+            "a thread's local-head ping is a prompt, not the source of truth, and neither is a \
              \"PR #N ready\" one",
             "on every health check and resume",
             "pull `gh pr list --state open` and `gh pr checks <N>` and reconcile them against \
@@ -11950,7 +11948,7 @@ mod lead_charter_tests {
              both rather than waiting on a ping",
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter does not pull the merge queue from GitHub: {clause}",
             );
         }
@@ -11964,21 +11962,21 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_forbids_making_a_worker_a_trigger() {
         for clause in [
-            "Never make a worker the trigger for a timed or external condition",
+            "Never make a thread the trigger for a timed or external condition",
             "A turn that ends on stated intent schedules nothing",
-            "forge can wake a worker through a cron or a subscription it set, but not on intent",
+            "forge can wake a thread through a cron or a subscription it set, but not on intent",
             "leaves both sides idle",
             "schedule a report-only `cron__create` one-shot (`run_once_at`)",
             "Never schedule a one-shot that performs the action itself",
             "it races the real trigger and can double a review round or a spend",
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter does not forbid a worker as trigger: {clause}",
             );
         }
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("A worker has no autonomous wake"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("A worker has no autonomous wake"),
             "the false absolute must not come back beside the correct wording",
         );
     }
@@ -11988,7 +11986,7 @@ mod lead_charter_tests {
     /// preamble is the other lead-facing text and carries the same test in
     /// its own file.
     #[test]
-    fn the_lead_charter_names_no_blocked_cli_tool() {
+    fn the_orchestrator_charter_names_no_blocked_cli_tool() {
         for tool in [
             "CronCreate",
             "CronDelete",
@@ -12003,7 +12001,7 @@ mod lead_charter_tests {
             "RemoteTrigger",
         ] {
             assert!(
-                !DEFAULT_LEAD_CHARTER.contains(tool),
+                !DEFAULT_ORCHESTRATOR_CHARTER.contains(tool),
                 "the lead charter must not name the blocked CLI tool {tool}",
             );
         }
@@ -12012,18 +12010,19 @@ mod lead_charter_tests {
     /// The token test above checks absence only; these pin the decided
     /// despawn wording against silent softening in either direction.
     #[test]
-    fn lead_charter_carries_the_despawn_trigger() {
+    fn orchestrator_charter_carries_the_despawn_trigger() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("despawn at the chain node"),
-            "the chain-node despawn rule stays: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("despawn at the chain node"),
+            "the chain-node despawn rule stays: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("NOT when the last downstream PR closes"),
-            "the despawn point is the chain node, not the last PR: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("NOT when the last downstream PR closes"),
+            "the despawn point is the chain node, not the last PR: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("only when the next stage needs the context back"),
-            "chain despawn closes at absorption; re-spawn waits for the next stage: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("only when the next stage needs the context back"),
+            "chain despawn closes at absorption; re-spawn waits for the next stage: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12034,53 +12033,53 @@ mod lead_charter_tests {
     /// the refusable step does not come back, and the honest half - the
     /// tree clean, the reap the despawn's - does not drift away either.
     #[test]
-    fn lead_charter_wind_down_leaves_the_reap_to_the_despawn() {
+    fn orchestrator_charter_wind_down_leaves_the_reap_to_the_despawn() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("leave its worktree clean"),
-            "the honest cleanup instruction is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("leave its worktree clean"),
+            "the honest cleanup instruction is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "a push carries only a reviewed SHA, so an unreviewed branch stays local - never \
                  push an unreviewed commit to get past the check"
             ),
-            "the wind-down never pushes an unreviewed commit: {DEFAULT_LEAD_CHARTER}",
+            "the wind-down never pushes an unreviewed commit: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("the despawn reaps the worktree branch"),
-            "the reap is the despawn's, not the worker's: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("the despawn reaps the worktree branch"),
+            "the reap is the despawn's, not the worker's: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("once its commits are reachable elsewhere"),
-            "the reap's reachability bar is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("once its commits are reachable elsewhere"),
+            "the reap's reachability bar is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("names any it must keep"),
-            "a kept branch is named, not silently left: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("names any it must keep"),
+            "a kept branch is named, not silently left: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("reset to main"),
-            "the refusable reset stays out of the wind-down: {DEFAULT_LEAD_CHARTER}",
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("reset to main"),
+            "the refusable reset stays out of the wind-down: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "the despawn's dirty check counts unpushed commits, so a cut that ends before \
                  its push is abandoned, not cleaned"
             ),
-            "the wind-down's clean matches what the dirty check counts: {DEFAULT_LEAD_CHARTER}",
+            "the wind-down's clean matches what the dirty check counts: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("commit and push what is in flight"),
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("commit and push what is in flight"),
             "the old unconditional wind-down push must not come back",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "A cut that ends before its push is closed by your deliberate abandon with the \
                  force teardown: the worktree is reaped, the branch's unique commits are kept \
                  and named in the tool's warning, and nothing reaches origin"
             ),
             "the local-only cut closes by deliberate abandon, its commits kept: \
-             {DEFAULT_LEAD_CHARTER}",
+             {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12088,24 +12087,24 @@ mod lead_charter_tests {
     /// reclaim disk loses its branch and forces a full rebuild. Pinned with
     /// the reclaim's owner and the in-tree clean that survives a live worker.
     #[test]
-    fn lead_charter_never_prunes_a_worktree_by_hand() {
+    fn orchestrator_charter_never_prunes_a_worktree_by_hand() {
         assert!(
-            DEFAULT_LEAD_CHARTER
-                .contains("Never prune a worker's worktree by hand to reclaim disk"),
-            "the rule's handle is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("Never prune a thread's worktree by hand to reclaim disk"),
+            "the rule's handle is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("a tree removed mid-cut loses its branch and forces a full rebuild"),
-            "the reason a hand prune costs work is pinned: {DEFAULT_LEAD_CHARTER}",
+            "the reason a hand prune costs work is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
-                "under disk pressure, have live workers clean their build targets inside their \
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "under disk pressure, have live threads clean their build targets inside their \
                  own trees, and push only a reviewed SHA"
             ),
-            "the reclaim that survives a live worker is pinned with what it cleans: \
-             {DEFAULT_LEAD_CHARTER}",
+            "the reclaim that survives a live thread is pinned with what it cleans: \
+             {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12115,7 +12114,7 @@ mod lead_charter_tests {
     /// two despawn hazards (a reaped cwd, gitignored deliverables). Pinned
     /// here as fourteen clauses so a reword drops none of them silently.
     #[test]
-    fn lead_charter_carries_the_promoted_sweep_rules() {
+    fn orchestrator_charter_carries_the_promoted_sweep_rules() {
         for (clause, why) in [
             (
                 "**Say what you are spawning in the same turn** - its label, its one-line job \
@@ -12128,7 +12127,7 @@ mod lead_charter_tests {
                 "the drive's nudge is announced before it runs",
             ),
             (
-                "**A direct ask parks the whole session**: crons, peer messages and worker \
+                "**A direct ask parks the whole session**: crons, peer messages and thread \
                  reports wait behind it",
                 "a blocking ask's session cost is stated",
             ),
@@ -12155,24 +12154,24 @@ mod lead_charter_tests {
                 "the no-origin fallback is named",
             ),
             (
-                "so the branch name proves nothing about its lineage: before the worker runs a \
+                "so the branch name proves nothing about its lineage: before the thread runs a \
                  pass, compare HEAD against the head the cut's board row records (its ledger \
-                 head), or the worker's last reported head, or `origin/worktree-<label>` when \
+                 head), or the thread's last reported head, or `origin/worktree-<label>` when \
                  it was pushed",
                 "the respawn's real check names the artifact HEAD is compared against",
             ),
             (
-                "Keep your own cwd outside every worker's tree",
+                "Keep your own cwd outside every thread's tree",
                 "the preventive cwd rule has its handle",
             ),
             (
-                "Run lead sessions from the main checkout and read another tree by absolute \
-                 path",
+                "Run orchestrator sessions from the main checkout and read another tree by \
+                 absolute path",
                 "the main-checkout rule is pinned",
             ),
             (
                 "check the first Bash call's exit; on that error, switch to `terminal__run` with \
-                 an absolute cwd, ask the user to restart the lead session",
+                 an absolute cwd, ask the user to restart the orchestrator session",
                 "the reaped-cwd recovery is pinned",
             ),
             (
@@ -12186,51 +12185,84 @@ mod lead_charter_tests {
             ),
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter drops '{clause}' ({why})",
             );
         }
     }
 
-    /// The attention rule is the lead's posture toward the user, and both
-    /// halves read as the opposite of themselves when softened: the shapes
-    /// become "ask when unsure", and the spec half becomes a check-in.
+    /// **The user presses the merge.** The orchestrator prepares it; only
+    /// a push-and-merge override the user granted lets it merge alone, and
+    /// a thread never merges.
+    #[test]
+    fn the_orchestrator_charter_keeps_the_user_press_rule() {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "The user presses the merge by default; only a push-and-merge override the \
+                 user granted lets the orchestrator merge alone"
+            ),
+            "the user's press is the merge gate: {DEFAULT_ORCHESTRATOR_CHARTER}",
+        );
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("A thread never merges"),
+            "a thread never merges: {DEFAULT_ORCHESTRATOR_CHARTER}",
+        );
+    }
+
+    /// **The router and the workflows are named at the step that runs
+    /// them**, so a fresh install's orchestrator can find its chain.
+    #[test]
+    fn the_orchestrator_charter_names_the_router_and_workflows() {
+        for workflow in
+            ["forge-router", "forge-orchestrate", "forge-thread", "forge-build", "forge-review"]
+        {
+            assert!(
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(workflow),
+                "the charter names {workflow}: {DEFAULT_ORCHESTRATOR_CHARTER}",
+            );
+        }
+    }
+
+    /// The attention rule is the orchestrator's posture toward the user, and
+    /// both halves read as the opposite of themselves when softened: the
+    /// shapes become "ask when unsure", and the spec half becomes a check-in.
     /// Pinned so a later edit cannot unship either silently.
     #[test]
-    fn lead_charter_carries_the_attention_rule() {
+    fn orchestrator_charter_carries_the_attention_rule() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "Nothing waits on the user except a hold the user \
                  explicitly asked for"
             ),
             "the rule's opening is pinned",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
-                .contains("a look they should give when they return (the board's user wait)"),
-            "the at-convenience look is pinned beside the hold",
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("a review they should give when they return (the board's user wait)"),
+            "the at-convenience review is pinned beside the hold",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "the decision model, peer opinions and your own review already spent - something \
                  still genuinely ambiguous"
             ),
             "shape (c)'s channels and its bar are pinned together",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("A spec that exists is followed without check-ins"),
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("A spec that exists is followed without check-ins"),
             "the spec half is pinned",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("never parked on the user"),
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("never parked on the user"),
             "the new-work half is pinned",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
-                "A long-lived worker is a standing commitment of the user's attention rather \
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "A long-lived thread is a standing commitment of the user's attention rather \
                  than a step of work, so raise it with the user rather than deciding it yourself"
             ),
-            "the long-lived-worker clause is pinned whole, its call included",
+            "the long-lived-thread clause is pinned whole, its call included",
         );
     }
 
@@ -12240,7 +12272,7 @@ mod lead_charter_tests {
     /// names fields no tool offers, and sends every lead to a tool its
     /// session is denied.
     #[test]
-    fn lead_charter_maintains_the_task_list_through_forge_s_own_tools() {
+    fn orchestrator_charter_maintains_the_task_list_through_forge_s_own_tools() {
         // The whole family the board is worked through: the lead cuts and
         // dispatches, workers claim and wait, and the list is read.
         for tool in [
@@ -12252,8 +12284,8 @@ mod lead_charter_tests {
             "tasks__list",
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(tool),
-                "the charter maintains the list through {tool}: {DEFAULT_LEAD_CHARTER}",
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(tool),
+                "the charter maintains the list through {tool}: {DEFAULT_ORCHESTRATOR_CHARTER}",
             );
         }
         // Case-insensitively: the CLI spells its removal status lowercase
@@ -12267,8 +12299,8 @@ mod lead_charter_tests {
             ["`deleted`", "deleted status", "status deleted", "status: deleted", "to deleted"]
         {
             assert!(
-                !DEFAULT_LEAD_CHARTER.to_lowercase().contains(spelling),
-                "the charter names `deleted` as a status ({spelling}): {DEFAULT_LEAD_CHARTER}",
+                !DEFAULT_ORCHESTRATOR_CHARTER.to_lowercase().contains(spelling),
+                "the charter names `deleted` as a status ({spelling}): {DEFAULT_ORCHESTRATOR_CHARTER}",
             );
         }
     }
@@ -12278,15 +12310,15 @@ mod lead_charter_tests {
     /// the row is kept out of the sweep by ownership - the door the old text
     /// left out, and what made "backlog these rows" read as dispatched.
     #[test]
-    fn lead_charter_carries_the_backlog_rule() {
+    fn orchestrator_charter_carries_the_backlog_rule() {
         for clause in [
             "a ready row is a dispatch candidate, not work already queued to start",
             "Dispatch is your act: keep the row owned (the drive speaks about unowned work) \
              to set it aside",
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
-                "the charter owes the backlog rule ({clause}): {DEFAULT_LEAD_CHARTER}",
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+                "the charter owes the backlog rule ({clause}): {DEFAULT_ORCHESTRATOR_CHARTER}",
             );
         }
     }
@@ -12306,15 +12338,15 @@ mod lead_charter_tests {
         const SWEEP: &str = "**Sweep the board at the start of every session, when the drive \
              nudges you, and on demand.** The drive speaks when you have stopped with work on \
              the board - a row you hold in progress, ready and unowned work, a row blocked on \
-             your answer or on one of yours, a live worker holding nothing, or an idle worker \
+             your answer or on one of yours, a live thread holding nothing, or an idle thread \
              whose row has not moved - carrying those facts and one ask: \
              continue, hand off, or say why not. It never speaks for a project whose only claim \
              on you is a wait on the user. First `cron__list` and delete any sweep cron an older \
              version of this charter had you create (`cron__delete`) - it keeps firing its sweep \
              prompt into this session until it is removed. Never create a standing sweep cron. \
-             End every sweep with the next three lead-owned backlog rows, each with one line on \
-             why it comes next; they are proposals, not dispatches, and only you start a worker \
-             on one.";
+             End every sweep with the next three orchestrator-owned backlog rows, each with one \
+             line on why it comes next; they are proposals, not dispatches, and only you start a \
+             thread on one.";
         const CLEANUP: &str = "First `cron__list` and delete any sweep cron an older version of \
              this charter had you create (`cron__delete`)";
         const REASON: &str =
@@ -12326,7 +12358,7 @@ mod lead_charter_tests {
             "the sweep paragraph belongs in the board section, not elsewhere",
         );
         assert_eq!(
-            DEFAULT_LEAD_CHARTER.matches("**Sweep the board").count(),
+            DEFAULT_ORCHESTRATOR_CHARTER.matches("**Sweep the board").count(),
             1,
             "the charter carries exactly one sweep paragraph",
         );
@@ -12341,10 +12373,10 @@ mod lead_charter_tests {
         );
         assert!(
             section.contains(
-                "answer every `kind: lead` wait - reply to its worker with the answer and move \
-                 the row off waiting"
+                "answer every `kind: orchestrator` wait - reply to its thread with the answer \
+                 and move the row off waiting"
             ),
-            "the sweep answers a lead wait and moves its row: {section}",
+            "the sweep answers an orchestrator wait and moves its row: {section}",
         );
 
         for (clause, why) in [
@@ -12353,7 +12385,7 @@ mod lead_charter_tests {
             (
                 "when you have stopped with work on the board - a row you hold in progress, \
                  ready and unowned work, a row blocked on your answer or on one of yours, a \
-                 live worker holding nothing, or an idle worker whose row has not moved",
+                 live thread holding nothing, or an idle thread whose row has not moved",
                 "the drive's triggers",
             ),
             (
@@ -12364,7 +12396,10 @@ mod lead_charter_tests {
                 "carrying those facts and one ask: continue, hand off, or say why not",
                 "the nudge's content and its one ask",
             ),
-            ("End every sweep with the next three lead-owned backlog rows", "the next-pick rule"),
+            (
+                "End every sweep with the next three orchestrator-owned backlog rows",
+                "the next-pick rule",
+            ),
             ("each with one line on why it comes next", "each pick says why it comes next"),
             ("they are proposals, not dispatches", "a pick is not a dispatch"),
             (
@@ -12392,7 +12427,7 @@ mod lead_charter_tests {
             ),
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(clause),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
                 "the lead charter does not carry the board sweep ({why}): {clause}",
             );
         }
@@ -12414,27 +12449,32 @@ mod lead_charter_tests {
         }
 
         let creations: Vec<usize> =
-            DEFAULT_LEAD_CHARTER.match_indices("cron__create").map(|(at, _)| at).collect();
+            DEFAULT_ORCHESTRATOR_CHARTER.match_indices("cron__create").map(|(at, _)| at).collect();
         let sites = if creations.is_empty() {
             "none".to_owned()
         } else {
             creations
                 .iter()
-                .map(|&at| context_around(DEFAULT_LEAD_CHARTER, at))
+                .map(|&at| context_around(DEFAULT_ORCHESTRATOR_CHARTER, at))
                 .collect::<Vec<_>>()
                 .join(" | ")
         };
         assert_eq!(
             creations.len(),
-            1,
-            "the charter's only cron creation is the report-only one-shot sentence; found {} at: \
-             {sites}",
+            2,
+            "the charter's cron creations are the report-only one-shot and the project's own \
+             schedule line; found {} at: {sites}",
             creations.len(),
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("schedule a report-only `cron__create` one-shot (`run_once_at`)"),
-            "the single cron creation is the one-shot advice",
+            "the report-only one-shot is one of the two creations",
+        );
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("create them with `cron__create`, act on each fire, and open a thread"),
+            "the project's own schedules are the other creation",
         );
     }
 
@@ -12467,10 +12507,10 @@ mod lead_charter_tests {
 
     /// The board section, from its heading to the next top-level heading.
     fn board_section() -> &'static str {
-        let start = DEFAULT_LEAD_CHARTER
+        let start = DEFAULT_ORCHESTRATOR_CHARTER
             .find("## Keep the task board")
             .expect("the board section heading `## Keep the task board` is present");
-        let tail = &DEFAULT_LEAD_CHARTER[start..];
+        let tail = &DEFAULT_ORCHESTRATOR_CHARTER[start..];
         let end = tail.find("\n## ").unwrap_or(tail.len());
         &tail[..end]
     }
@@ -12540,27 +12580,28 @@ mod lead_charter_tests {
         &text[start..end]
     }
 
-    /// #1494: the parallelism rule reads the project's own `max_workers`
+    /// #1494: the parallelism rule reads the project's own `max_threads`
     /// rather than a figure in the prose, and a slot held below the cap
-    /// is held by a guardrail the lead names.
+    /// is held by a guardrail the orchestrator names.
     #[test]
-    fn lead_charter_derives_parallelism_from_the_project_cap() {
+    fn orchestrator_charter_derives_parallelism_from_the_project_cap() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("`max_workers`"),
-            "the fill-the-cap rule names the project's own key: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("`max_threads`"),
+            "the fill-the-cap rule names the project's own key: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("agents__capacity"),
-            "the rule points at the tool that reports the cap: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("agents__capacity"),
+            "the rule points at the tool that reports the cap: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("Hold a slot back only when a guardrail above blocks the next piece, and say plainly which one"),
-            "a slot held below the cap is held by a named guardrail: {DEFAULT_LEAD_CHARTER}",
+            "a slot held below the cap is held by a named guardrail: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            !DEFAULT_LEAD_CHARTER.contains("2-3"),
-            "no fixed worker figure in the prose - the cap is the config's: {DEFAULT_LEAD_CHARTER}",
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("2-3"),
+            "no fixed thread figure in the prose - the cap is the config's: \
+             {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12570,21 +12611,22 @@ mod lead_charter_tests {
     /// one-question test is pinned with its verdict, since the verdict is
     /// what stops a cautious lead from holding a whole chain.
     #[test]
-    fn lead_charter_carries_the_serialize_the_write_rule() {
+    fn orchestrator_charter_carries_the_serialize_the_write_rule() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("**Serialize the write, not the read.**"),
-            "the rule's handle is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("**Serialize the write, not the read.**"),
+            "the rule's handle is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("ask which of its next stages touches shared state"),
-            "the test before a HOLD is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("ask which of its next stages touches shared state"),
+            "the test before a HOLD is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "if I start this now, what does it touch? If nothing shared, it starts now, \
                  whatever the merge order"
             ),
-            "the test question and its verdict are pinned together: {DEFAULT_LEAD_CHARTER}",
+            "the test question and its verdict are pinned together: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12592,34 +12634,34 @@ mod lead_charter_tests {
     /// the diff - pinned with the fresh-install guard, so the sentence can
     /// never read as a mandate for tooling that is not there.
     #[test]
-    fn lead_charter_carries_the_merge_gate_lens_rule() {
+    fn orchestrator_charter_carries_the_merge_gate_lens_rule() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("The merge gate is not met by a solo diff-read"),
-            "the rule's handle is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("The merge gate is not met by a solo diff-read"),
+            "the rule's handle is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("independent review lenses where they exist are what satisfies it"),
-            "the lenses and their condition are pinned: {DEFAULT_LEAD_CHARTER}",
+            "the lenses and their condition are pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("Nothing here mandates tooling a fresh install does not have"),
-            "the fresh-install guard is pinned: {DEFAULT_LEAD_CHARTER}",
+            "the fresh-install guard is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("A round is not clean until every"),
-            "a partial round is never clean: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("A round is not clean until every"),
+            "a partial round is never clean: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "not a clean round, because the one still running is the one that has not spoken"
             ),
-            "a clean return does not stand for the round: {DEFAULT_LEAD_CHARTER}",
+            "a clean return does not stand for the round: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("never merge on the first one back"),
-            "the merge waits for the last review, not the first: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("never merge on the first one back"),
+            "the merge waits for the last review, not the first: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12628,36 +12670,36 @@ mod lead_charter_tests {
     /// with what it reads, what it fails, and the phrases that hide a claim
     /// with nothing behind it.
     #[test]
-    fn lead_charter_carries_the_prose_audit_lens() {
+    fn orchestrator_charter_carries_the_prose_audit_lens() {
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("Every review round gets one lens that audits the prose, not the code"),
-            "the lens, its every-round duty and its subject are pinned: {DEFAULT_LEAD_CHARTER}",
+            "the lens, its every-round duty and its subject are pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "reads the PR body, the commit messages and the spec against what the work \
                  actually does"
             ),
-            "what the lens reads is pinned: {DEFAULT_LEAD_CHARTER}",
+            "what the lens reads is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "fails any claim of coverage, a passing gate, a failure mode or a known gap \
                  with no evidence behind it"
             ),
-            "the claim classes it fails are pinned: {DEFAULT_LEAD_CHARTER}",
+            "the claim classes it fails are pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "\"covered by tests\", \"cannot happen\", \"unchanged behaviour\" and \"known \
                  limitation\" are the highest-risk phrases"
             ),
-            "the highest-risk phrases are pinned: {DEFAULT_LEAD_CHARTER}",
+            "the highest-risk phrases are pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("one of them reading the prose, not the code"),
-            "the roster names the prose lens at the fan-out: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("one of them reading the prose, not the code"),
+            "the roster names the prose lens at the fan-out: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12665,24 +12707,25 @@ mod lead_charter_tests {
     /// order, so a verdict is only checkable when it names its workflow.
     /// Pinned at the merge gate and the health check, where a lead reports.
     #[test]
-    fn lead_charter_quotes_the_workflow_beside_a_verdict() {
+    fn orchestrator_charter_quotes_the_workflow_beside_a_verdict() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("Quote the workflow name beside every verdict"),
-            "the rule's handle is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("Quote the workflow name beside every verdict"),
+            "the rule's handle is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "read the job list off the run whose workflow is the one you are claiming"
             ),
-            "the job list is read off the claimed workflow: {DEFAULT_LEAD_CHARTER}",
+            "the job list is read off the claimed workflow: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("one workflow's green is not another's"),
-            "the adjacent-workflow confusion is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("one workflow's green is not another's"),
+            "the adjacent-workflow confusion is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("quote each run's workflow name with its verdict"),
-            "the health check repeats the rule where a lead reconciles: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("quote each run's workflow name with its verdict"),
+            "the health check repeats the rule where a lead reconciles: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12691,22 +12734,22 @@ mod lead_charter_tests {
     /// action. Pinned at the merge step, where the lead is most likely to
     /// pass one on.
     #[test]
-    fn lead_charter_carries_the_relayed_approval_rule() {
+    fn orchestrator_charter_carries_the_relayed_approval_rule() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("a relayed approval is not an approval"),
-            "the rule's handle is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("a relayed approval is not an approval"),
+            "the rule's handle is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
-                "a worker's gated action needs the user's word in that worker's own \
-                 conversation, not your relay of it"
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "a thread's gated action needs the user's word in that thread's own \
+                 conversation, not the orchestrator's relay of it"
             ),
-            "the seat that needs the word is pinned: {DEFAULT_LEAD_CHARTER}",
+            "the seat that needs the word is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("have the user paste it into that worker's chat"),
-            "the route reconciling the rule with 'the user talks ONLY to you' is pinned: \
-             {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("have the user paste it into that thread's chat"),
+            "the route reconciling the rule with 'the user talks to you as the project's proxy' \
+             is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12717,24 +12760,25 @@ mod lead_charter_tests {
     /// main's CI read after the merge. Pinned with both halves, because
     /// either alone reads as a caveat with no action.
     #[test]
-    fn lead_charter_carries_the_composed_main_rule() {
+    fn orchestrator_charter_carries_the_composed_main_rule() {
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("A branch green on its own base can compose red on a moved main"),
-            "the composed-red fact is pinned: {DEFAULT_LEAD_CHARTER}",
+            "the composed-red fact is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
-                "the worker's merge of origin/main into the local branch is itself a head \
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "the thread's merge of origin/main into the local branch is itself a head \
                  change - commit the merge on the local branch, delta read at the merged \
                  head, then push"
             ),
             "the merge, its commit, its delta read and its push order are pinned: \
-             {DEFAULT_LEAD_CHARTER}",
+             {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("after the PR merges main's CI is the only truth"),
-            "the post-merge read is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("after the PR merges main's CI is the only truth"),
+            "the post-merge read is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12743,32 +12787,32 @@ mod lead_charter_tests {
     /// while only warning that it could not remove the tree, so the merge
     /// gate merges without the flag and leaves the branch to the despawn.
     #[test]
-    fn lead_charter_merges_without_deleting_a_workers_branch() {
+    fn orchestrator_charter_merges_without_deleting_a_threads_branch() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("merge it (e.g. `gh pr merge #N`)"),
-            "the merge example the rule hangs off is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("merge it (e.g. `gh pr merge #N`)"),
+            "the merge example the rule hangs off is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
                 "Never pass `--delete-branch` while any worktree has the branch checked out"
             ),
-            "the flag and the checkout that forbids it are pinned: {DEFAULT_LEAD_CHARTER}",
+            "the flag and the checkout that forbids it are pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
-                "a locked worker worktree can lose its admin dir and half its files, with only \
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "a locked thread worktree can lose its admin dir and half its files, with only \
                  a warning that the tree could not be removed"
             ),
-            "the damage and its silent warning are pinned: {DEFAULT_LEAD_CHARTER}",
+            "the damage and its silent warning are pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
-                "merge without the flag, let the worker wind down and despawn (which reaps the \
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "merge without the flag, let the thread wind down and despawn (which reaps the \
                  worktree and its `worktree-<label>` branch once its commits are reachable \
                  elsewhere), and delete the PR branch after"
             ),
             "the safe path names the despawn's branch apart from the PR branch: \
-             {DEFAULT_LEAD_CHARTER}",
+             {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 
@@ -12777,18 +12821,18 @@ mod lead_charter_tests {
     /// worktree's branch as the PR's head, because a fix pushed to the
     /// wrong branch is silently absent after a squash merge.
     #[test]
-    fn lead_charter_keeps_a_pr_head_apart_from_the_worktree_branch() {
+    fn orchestrator_charter_keeps_a_pr_head_apart_from_the_worktree_branch() {
         for (token, why) in [
             (
-                "A worker's PR head branch need not be its worktree's `worktree-<label>` branch",
+                "A thread's PR head branch need not be its worktree's `worktree-<label>` branch",
                 "the default branch is not necessarily the PR's head",
             ),
             (
-                "forge mints that branch by default, but a worker may switch away",
+                "forge mints that branch by default, but a thread may switch away",
                 "the default and the switch that departs from it",
             ),
             (
-                "a squash merge takes the worker's last head with the fix silently absent",
+                "a squash merge takes the thread's last head with the fix silently absent",
                 "what the merge then loses",
             ),
             (
@@ -12801,7 +12845,7 @@ mod lead_charter_tests {
             ),
         ] {
             assert!(
-                DEFAULT_LEAD_CHARTER.contains(token),
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(token),
                 "bundled lead charter drops '{token}' ({why})"
             );
         }
@@ -12813,35 +12857,35 @@ mod lead_charter_tests {
     #[test]
     fn the_charter_checks_a_respawned_worktrees_lineage() {
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("pass its charter again - `charter` is required"),
-            "the re-spawn sentence the rule hangs off is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("pass its charter again - `charter` is required"),
+            "the re-spawn sentence the rule hangs off is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
-                "before trusting a resumed or recreated worker worktree, check `git -C \
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "before trusting a resumed or recreated thread worktree, check `git -C \
                  <worktree> merge-base --is-ancestor origin/main HEAD` after a fetch"
             ),
             "the lineage check and the fetch it is only true after are pinned: \
-             {DEFAULT_LEAD_CHARTER}",
+             {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER
+            DEFAULT_ORCHESTRATOR_CHARTER
                 .contains("a clean `git status` answers \"uncommitted changes\", not \"current\""),
-            "the wrong question a clean status answers is pinned: {DEFAULT_LEAD_CHARTER}",
+            "the wrong question a clean status answers is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains("a recreated tree can sit on a stale lineage"),
-            "the condition the check catches is pinned: {DEFAULT_LEAD_CHARTER}",
+            DEFAULT_ORCHESTRATOR_CHARTER.contains("a recreated tree can sit on a stale lineage"),
+            "the condition the check catches is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
         assert!(
-            DEFAULT_LEAD_CHARTER.contains(
-                "If the check fails, point the worker at a branch at origin/main (never a rebase \
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "If the check fails, point the thread at a branch at origin/main (never a rebase \
                  of the old lineage) once both lineages are preserved - a backup ref push only \
                  (`refs/backup/<label>`), named as preservation, never a branch that \
                  could be PR'd - before it runs any passes"
             ),
             "the recovery from a stale tree preserves both lineages without a PR branch: \
-             {DEFAULT_LEAD_CHARTER}",
+             {DEFAULT_ORCHESTRATOR_CHARTER}",
         );
     }
 }

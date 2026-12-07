@@ -1686,7 +1686,7 @@ port = {port}
         );
         assert_eq!(
             spawned[1].1.resume_kick.as_deref(),
-            Some(forge_workspace::LEAD_RESTART_NOTE),
+            Some(forge_workspace::ORCHESTRATOR_RESTART_NOTE),
             "the seat whose turn was cut off takes the restart note",
         );
     }
@@ -1764,7 +1764,7 @@ port = {port}
         assert!(spawned[0].1.force_new, "--new reaches the command");
         assert_eq!(
             spawned[0].1.resume_kick.as_deref(),
-            Some(forge_workspace::LEAD_RESTART_NOTE),
+            Some(forge_workspace::ORCHESTRATOR_RESTART_NOTE),
             "a --new wave still asks for the note; the spawn decides delivery",
         );
     }

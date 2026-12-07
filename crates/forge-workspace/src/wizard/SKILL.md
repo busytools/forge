@@ -1,5 +1,5 @@
 ---
-name: wizard
+name: forge-wizard
 description: Generate an interactive bash wizard that walks a person through steps only they can perform - provisioning infrastructure, setting up credentials or CI secrets, walking an unfamiliar third-party dashboard, or running a one-off migration or cutover - driven through this seat's terminal, opening dashboards in the forge browser, finding a credential in settings or, when the session carries that family, the vault before asking, and recording the stage so a handoff can resume it. Don't invoke this for steps the agent can perform itself.
 disable-model-invocation: false
 ---
@@ -71,7 +71,7 @@ Before a stage asks the person for a value, look for it in this order:
    name to a private temp file and answers its path. The answer is a path, never a value: hand
    it to the stage that needs it, and never open, cat or print the file yourself - anything you
    read enters the conversation and is recorded. When a page needs the value typed, `vault__fill`
-   types it in place. If the family was withheld from this session, ask your lead for it. If
+   types it in place. If the family was withheld from this session, ask your orchestrator for it. If
    forge has no `[vault]` configured, the vault is not a path for this value at all and hidden
    entry is.
 3. **`ask_secret` in the terminal** when it is in neither. Hidden entry, in the seat's terminal,
@@ -86,18 +86,19 @@ that file itself.
 ## A wizard that outlives the session
 
 A long procedure can outlive the turn that started it. Keep its state in the session's project
-memory directory as a current-state document rewritten in place: a lead at `wizards/<slug>.md`,
-a worker in its own `workers/<label>.md` (the seat rule below). It carries:
+memory directory as a current-state document rewritten in place: an orchestrator at
+`wizards/<slug>.md`, a thread in its own `threads/<label>.md` (the seat rule below). It carries:
 
 - the stage the wizard reached, and the stage it is on;
 - every value captured, by name and by destination - never the secret itself;
 - what remains, and what stopped a stage;
 - how to re-run it: the script's path and the environment it needs.
 
-**The seat decides where that file lives.** A lead keeps the stage file at `wizards/<slug>.md`;
-a worker keeps it in its own `workers/<label>.md` in the same directory, the way the always-on
-rule has it, and tells its lead where it is. A handoff points at whichever of those files the
-seat owns, by path. The handoff procedure itself is the `handoff` skill's, not this one's.
+**The seat decides where that file lives.** An orchestrator keeps the stage file at
+`wizards/<slug>.md`; a thread keeps it in its own `threads/<label>.md` in the same directory,
+the way the always-on rule has it, and tells its orchestrator where it is. A handoff points at
+whichever of those files the seat owns, by path. The handoff procedure itself is the
+`forge-handoff` skill's, not this one's.
 
 ## Process
 

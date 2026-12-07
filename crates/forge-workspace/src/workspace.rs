@@ -387,71 +387,61 @@ already completed."
     )
 }
 
-/// Delegation block appended to a Lead session's system prompt.
+/// Delegation block appended to an orchestrator session's system prompt.
 ///
-/// Lead-only: `agents__spawn` refuses a worker caller, so a worker
+/// Orchestrator-only: `agents__spawn` refuses a thread caller, so a thread
 /// given this block would be told to call a tool that rejects it.
 ///
 /// Matches the shipped-prompt constants in `forge-agent`: one escaped
 /// literal, no runtime assembly.
-const LEAD_DELEGATION_PREAMBLE: &str = "\
-You can delegate work to worker sessions via the \
-mcp__forge__agents__ tools. Spawn one with \
-agents__spawn(label=\"<name>\", charter=\"<its mission>\") - the charter \
-is required and is what defines that worker; talk to it with \
-agents__send_message; list your live workers with agents__list; \
-revise a worker's stored charter or kicks with agents__update, which \
-takes effect on its next restart. agents__spawn always creates the \
-worker in YOUR project. The same family reaches other projects' \
-agents: a message takes an org and project, plus a label to name a \
-worker rather than that project's own agent. At most one live worker \
-exists per label - if it already exists, message it instead of \
-spawning again. Run independent pieces in parallel, up to the \
-project's capacity; a merge conflict is not, by itself, a reason to \
-hold a piece - start it, resolve the conflict and re-run the gates. \
-Only genuine shared-state ordering serializes: one in-flight migration \
-sequence, main's merge queue, a release/version line. Before you park \
-a dispatch decision - spawn now, queue behind a worker, or inline - \
-decide whether the options genuinely differ; when they do, put the \
-enumerated options and the context that bears on them to \
-systemone__ask_choice when your tools include it, and without it \
-decide it yourself. Either way, report the decision where the work is \
-reported. \
-Spawned workers are durable: they survive forge restarts and re-spawn \
-automatically, resuming where they left off, until you explicitly \
-despawn them with agents__despawn (or close their row in the Projects \
-pane). Despawn a worker once its work is truly done, otherwise it keeps \
-coming back on every restart. A review loop \
-fans out as ephemeral in-session subagents, not workers - a reviewer \
-spawned as a worker lingers as a durable row and worktree after its \
-round ends. Give each worker the whole cut to land. A work cut - one \
-feature, one issue, one fix - lands whole: one branch, one review, one \
-look, one merge. Never slice it into pieces that land one after \
-another, and never show or merge an intermediate step on the way. \
-The look is the one that cut is owed: a feature waits for the user's \
-own look before merge; a fix merges after the review loop as usual. A \
-plan, spec or design the user must review reaches them through \
-`documents__hand_off` with `reviewable: true`, never as a path in \
-chat. Workers build; subagents review, unless the user wants a \
-reviewer kept on as a long-lived worker. An ask the user must answer is \
-raised as a wait on the task board - the board is the non-immediate \
-channel, and a row waiting on the user is blocked on them - while an ask \
-you need answered now goes to the user directly.";
+const ORCHESTRATOR_DELEGATION_PREAMBLE: &str = "\
+You can open thread sessions via the mcp__forge__agents__ tools. Open one with \
+agents__spawn(label=\"<name>\", charter=\"<its mission>\") - the charter is \
+required and is what defines that thread; talk to it with agents__send_message; \
+list your live threads with agents__list; revise a thread's stored charter or \
+kicks with agents__update, which takes effect on its next restart. agents__spawn \
+always opens the thread in YOUR project. The same family reaches other projects' \
+agents: a message takes an org and project, plus a label to name a thread rather \
+than that project's own agent. At most one live thread exists per label - if it \
+already exists, message it instead of spawning again. Run independent pieces in \
+parallel, up to the project's capacity; a merge conflict is not, by itself, a \
+reason to hold a piece. Only genuine shared-state ordering serializes: one \
+in-flight migration sequence, main's merge queue, a release/version line. Before \
+you park a dispatch decision, put the enumerated options to systemone__ask_choice \
+when your tools include it, and without it decide a non-obvious dispatch \
+yourself. Spawned threads are durable: they survive forge restarts and re-spawn \
+automatically until you explicitly despawn them with agents__despawn. A forgotten \
+thread keeps coming back on every restart; despawn it once its work is truly \
+done. A review loop fans out as ephemeral in-session subagents, not threads - a \
+reviewer opened as a thread lingers as a durable row and worktree after its \
+round ends. Give each thread the whole cut to land. A work cut - one feature, \
+one issue, one fix - lands whole: one branch, one review, one look, one merge. \
+Never slice it into pieces that land one after another. A feature waits for the \
+user's own look before its merge; a fix merges after the review loop, on the \
+user's press. A plan, spec or design the user must review reaches them through \
+`documents__hand_off` with `reviewable: true`, never as a path in chat. Threads \
+build; subagents review, unless the user keeps a long-lived reviewer thread, \
+which is the one sanctioned exception. Every outward-facing write - a PR or issue \
+comment, a review reply, a Slack post, a published draft - is held for the user's \
+approval; ordinary delivery is ungated. The orchestrator prepares the merge and \
+the user presses it unless the project carries an override. An ask the user must \
+answer is raised as a wait on the task board; an ask you need answered now goes \
+to the user directly.";
 
-/// Forge-supplied resume kick for a worker whose row carries no
+/// Forge-supplied resume kick for a thread whose row carries no
 /// `resume_kick` of its own. On a resuming re-spawn forge delivers this
-/// constant as the worker's first turn - telling it to continue rather
+/// constant as the thread's first turn - telling it to continue rather
 /// than start the task over.
-pub(crate) const DYNAMIC_WORKER_RESTART_NOTE: &str = "This session was restarted by forge. Your prior conversation and progress are in the history above. Continue where you left off; do not restart the task. If the history's timestamps disagree with the clock and the live schedules, believe the clock and the schedules, and still do the concrete asks.";
+pub(crate) const DYNAMIC_THREAD_RESTART_NOTE: &str = "This session was restarted by forge. Your prior conversation and progress are in the history above. Continue where you left off; do not restart the task. If the history's timestamps disagree with the clock and the live schedules, believe the clock and the schedules, and still do the concrete asks.";
 
-/// The first turn a boot spawn delivers to a lead it hands a stored
-/// session id to. A lead has no kick of its own, so this note is what
-/// turns a resumed conversation into work continued rather than a seat
-/// idle at a prompt. The handoff and the board are the source of what
-/// was in flight: a `--resume` that the CLI refuses falls back to a
-/// fresh session, so the history is named conditionally rather than
+/// The first turn a boot spawn delivers to an orchestrator it hands a
+/// stored session id to. An orchestrator has no kick of its own, so this
+/// note is what turns a resumed conversation into work continued rather
+/// than a seat idle at a prompt. The handoff and the board are the source
+/// of what was in flight: a `--resume` that the CLI refuses falls back to
+/// a fresh session, so the history is named conditionally rather than
 /// relied on.
-pub const LEAD_RESTART_NOTE: &str = "forge restarted. Read the project handoff (`handoff.md` in the project's memory directory) and the task board before acting; they say what was in flight. Continue that work and do not restart what is finished. If a prior conversation is in the history above, treat it as the record of this seat's last run. The last turn was interrupted, so its final tool call may not have completed - check the state before continuing. Anything you sent before the restart may not have arrived; confirm it did before relying on it. If the history's timestamps disagree with the clock and the live schedules, believe the clock and the schedules.";
+pub const ORCHESTRATOR_RESTART_NOTE: &str = "forge restarted. Read the project handoff (`handoff.md` in the project's memory directory) and the task board before acting; they say what was in flight. Continue that work and do not restart what is finished. If a prior conversation is in the history above, treat it as the record of this seat's last run. The last turn was interrupted, so its final tool call may not have completed - check the state before continuing. Anything you sent before the restart may not have arrived; confirm it did before relying on it. If the history's timestamps disagree with the clock and the live schedules, believe the clock and the schedules.";
 
 /// One project a boot opens, and the kick its last state earns: the
 /// restart note when a turn was cut off, nothing when the seat was parked.
@@ -3547,7 +3537,7 @@ impl Workspace {
             if only.is_some() || state.is_some_and(crate::store::sessions::SeatState::is_open) {
                 let resume_kick = match state {
                     Some(crate::store::sessions::SeatState::InTurn) => {
-                        Some(LEAD_RESTART_NOTE.to_owned())
+                        Some(ORCHESTRATOR_RESTART_NOTE.to_owned())
                     }
                     _ => None,
                 };
@@ -3654,14 +3644,14 @@ impl Workspace {
         self.find_project_by_name(name).map(|_| ())
     }
 
-    /// Stamp [`LEAD_DELEGATION_PREAMBLE`] onto a Lead session's launch
-    /// settings. No-op for a worker.
+    /// Stamp [`ORCHESTRATOR_DELEGATION_PREAMBLE`] onto an orchestrator
+    /// session's launch settings. No-op for a thread.
     fn apply_orchestrator_delegation(
         settings: &mut SessionLaunchSettings,
         kind: crate::mcp::SessionKind,
     ) {
         if matches!(kind, crate::mcp::SessionKind::Orchestrator) {
-            settings.delegation_preamble = Some(LEAD_DELEGATION_PREAMBLE.to_owned());
+            settings.delegation_preamble = Some(ORCHESTRATOR_DELEGATION_PREAMBLE.to_owned());
         }
     }
 
@@ -7001,7 +6991,7 @@ impl Workspace {
             // delivers the re-orient kick whatever the row says: unlike a
             // boot re-spawn or a heal, the person is asking this seat to
             // carry on.
-            kick: row.resume_kick.or_else(|| Some(DYNAMIC_WORKER_RESTART_NOTE.to_owned())),
+            kick: row.resume_kick.or_else(|| Some(DYNAMIC_THREAD_RESTART_NOTE.to_owned())),
             resume_kick: None,
             interactive: row.interactive.unwrap_or(false),
             mcp_families: row.mcp_families,
@@ -8758,7 +8748,7 @@ impl Workspace {
                     worker
                         .resume_kick
                         .clone()
-                        .or_else(|| Some(DYNAMIC_WORKER_RESTART_NOTE.to_owned()))
+                        .or_else(|| Some(DYNAMIC_THREAD_RESTART_NOTE.to_owned()))
                 } else {
                     None
                 }
@@ -14531,7 +14521,7 @@ provider = "anthropic"
         {
             matches!(
                 message.content.first(),
-                Some(forge_primitives::ContentBlock::Text { text, .. }) if text == LEAD_RESTART_NOTE
+                Some(forge_primitives::ContentBlock::Text { text, .. }) if text == ORCHESTRATOR_RESTART_NOTE
             )
         } else {
             false
@@ -14676,7 +14666,7 @@ provider = "anthropic"
         assert_eq!(interrupted.len(), 1, "a seat mid-turn is open");
         assert_eq!(
             interrupted[0].resume_kick.as_deref(),
-            Some(LEAD_RESTART_NOTE),
+            Some(ORCHESTRATOR_RESTART_NOTE),
             "an interrupted turn earns the restart note",
         );
 
@@ -14709,7 +14699,7 @@ provider = "anthropic"
         );
 
         let mut updates = workspace.subscribe_mirror();
-        spawn_orchestrator(&workspace, false, Some(LEAD_RESTART_NOTE.to_owned()));
+        spawn_orchestrator(&workspace, false, Some(ORCHESTRATOR_RESTART_NOTE.to_owned()));
         let (connected, note) = lead_boot_frames(&mut updates, &key, Duration::from_secs(5)).await;
         assert!(connected, "the lead connects before the note arrives");
         assert!(note, "a lead with a stored id to resume is kicked with the restart note");
@@ -14728,7 +14718,7 @@ provider = "anthropic"
         let key = SessionSlot::orchestrator("Default", "forge");
 
         let mut updates = workspace.subscribe_mirror();
-        spawn_orchestrator(&workspace, false, Some(LEAD_RESTART_NOTE.to_owned()));
+        spawn_orchestrator(&workspace, false, Some(ORCHESTRATOR_RESTART_NOTE.to_owned()));
         let (connected, note) = lead_boot_frames(&mut updates, &key, Duration::from_secs(2)).await;
         assert!(connected, "the lead connects, so the absence of a note is the property");
         assert!(!note, "a first boot delivers no restart note");
@@ -14776,7 +14766,7 @@ provider = "anthropic"
         );
 
         let mut updates = workspace.subscribe_mirror();
-        spawn_orchestrator(&workspace, true, Some(LEAD_RESTART_NOTE.to_owned()));
+        spawn_orchestrator(&workspace, true, Some(ORCHESTRATOR_RESTART_NOTE.to_owned()));
         let (connected, note) = lead_boot_frames(&mut updates, &key, Duration::from_secs(2)).await;
         assert!(connected, "the lead connects, so the absence of a note is the property");
         assert!(!note, "`--new` delivers no restart note over the stored session it replaced");
@@ -23160,40 +23150,43 @@ mod worker_respawn_tests {
         assert!(ws.try_claim_respawn(&key), "release makes it claimable again");
     }
 
-    /// A worker must not receive the delegation block. It instructs the
-    /// reader to call `agents__spawn`, which is lead-only, so a worker
-    /// given it would be told to call a tool that refuses it. The lead
-    /// half is the control: without it, a helper that did nothing at all
-    /// would still satisfy the assertion above. The negative pin keeps
-    /// the charter the sole carrier of the delegation default.
+    /// A thread must not receive the delegation block. It instructs the
+    /// reader to call `agents__spawn`, which is orchestrator-only, so a
+    /// thread given it would be told to call a tool that refuses it. The
+    /// orchestrator half is the control: without it, a helper that did
+    /// nothing at all would still satisfy the assertion above. The negative
+    /// pin keeps the charter the sole carrier of the delegation default.
     #[test]
     fn only_a_lead_session_gets_the_delegation_block() {
-        let mut worker = SessionLaunchSettings::default();
-        Workspace::apply_orchestrator_delegation(&mut worker, crate::mcp::SessionKind::Thread);
-        assert_eq!(worker.delegation_preamble, None, "a worker gets no delegation block");
+        let mut thread = SessionLaunchSettings::default();
+        Workspace::apply_orchestrator_delegation(&mut thread, crate::mcp::SessionKind::Thread);
+        assert_eq!(thread.delegation_preamble, None, "a thread gets no delegation block");
 
-        let mut lead = SessionLaunchSettings::default();
-        Workspace::apply_orchestrator_delegation(&mut lead, crate::mcp::SessionKind::Orchestrator);
-        let preamble = lead.delegation_preamble.expect("a lead does get it");
+        let mut orchestrator = SessionLaunchSettings::default();
+        Workspace::apply_orchestrator_delegation(
+            &mut orchestrator,
+            crate::mcp::SessionKind::Orchestrator,
+        );
+        let preamble = orchestrator.delegation_preamble.expect("an orchestrator does get it");
         assert!(
             preamble.contains("agents__spawn")
-                && preamble.contains("always creates the worker in YOUR project")
-                && preamble.contains("Workers build; subagents review"),
-            "a lead does get it",
+                && preamble.contains("always opens the thread in YOUR project")
+                && preamble.contains("Threads build; subagents review"),
+            "an orchestrator does get it",
         );
         assert!(
             preamble.contains(
                 "A work cut - one feature, one issue, one fix - lands whole: one branch, one \
                  review, one look, one merge. Never slice it into pieces that land one after \
-                 another, and never show or merge an intermediate step on the way."
+                 another."
             ),
             "the handle and the ban, through the ban's period, are pinned together - the same \
              sentence the conduct block and the charter carry",
         );
         assert!(
             preamble.contains(
-                "The look is the one that cut is owed: a feature waits for the user's own look \
-                 before merge; a fix merges after the review loop as usual."
+                "A feature waits for the user's own look before its merge; a fix merges after \
+                 the review loop, on the user's press."
             ),
             "the look's scope is pinned",
         );
@@ -23210,23 +23203,17 @@ mod worker_respawn_tests {
                 "the parallel-by-default headline",
             ),
             ("a merge conflict is not, by itself, a reason to hold a piece", "the conflict rule"),
-            ("resolve the conflict and re-run the gates", "its remedy"),
             (
                 "Only genuine shared-state ordering serializes: one in-flight migration \
                  sequence, main's merge queue, a release/version line",
                 "the shared-state list",
             ),
-            ("decide whether the options genuinely differ", "the dispatch cue's scope"),
+            ("Before you park a dispatch decision", "the dispatch cue's moment"),
             (
-                "put the enumerated options and the context that bears on them to \
-                 systemone__ask_choice when your tools include it",
+                "put the enumerated options to systemone__ask_choice when your tools include it",
                 "the dispatch cue and its guard",
             ),
-            ("without it decide it yourself", "the dispatch fallback"),
-            (
-                "Either way, report the decision where the work is reported",
-                "the dispatch report duty",
-            ),
+            ("without it decide a non-obvious dispatch yourself", "the dispatch fallback"),
         ] {
             assert!(
                 preamble.contains(clause),
@@ -23237,9 +23224,10 @@ mod worker_respawn_tests {
             !preamble.contains("doing the work yourself"),
             "the charter, not this block, carries the delegation default",
         );
-        // The preamble is lead-facing text, and a lead's launch denies the
-        // replaced CLI tools: naming one here sends the lead to a surface
-        // it does not have. The charter carries the same test in `spawn`.
+        // The preamble is orchestrator-facing text, and an orchestrator's
+        // launch denies the replaced CLI tools: naming one here sends it to a
+        // surface it does not have. The charter carries the same test in
+        // `spawn`.
         for tool in [
             "CronCreate",
             "CronDelete",
@@ -23260,32 +23248,34 @@ mod worker_respawn_tests {
         }
     }
 
-    /// A respawn rebuilds both of a lead's blocks. They are stamped at spawn
-    /// and the store holds no charter for a lead row, so a `/new`, a
-    /// `/resume` or a handoff used to hand back a lead with neither its
+    /// A respawn rebuilds both of an orchestrator's blocks. They are stamped at spawn
+    /// and the store holds no charter for an orchestrator row, so a `/new`, a
+    /// `/resume` or a handoff used to hand back an orchestrator with neither its
     /// mission nor its delegation rules - and a handoff that quietly did
-    /// that is the bug this pins. A worker's respawn gets neither: its
+    /// that is the bug this pins. A thread's respawn gets neither: its
     /// charter comes from its own stored row.
     #[test]
-    fn a_respawn_rebuilds_a_leads_charter_and_preamble() {
+    fn a_respawn_rebuilds_an_orchestrators_charter_and_preamble() {
         let (ws, _rx) = Workspace::testing_stub();
-        let lead = SessionSlot::orchestrator("TestOrg", "forge");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
         let mut settings = SessionLaunchSettings::default();
-        ws.stamp_respawn_overrides(&lead, "new-id", &mut settings);
+        ws.stamp_respawn_overrides(&orchestrator, "new-id", &mut settings);
         assert!(
-            settings.charter.as_deref().is_some_and(|charter| charter.contains("engineering lead")),
-            "the lead's mission survives the respawn: {:?}",
+            settings.charter.as_deref().is_some_and(
+                |charter| charter.contains("You are the orchestrator for this project")
+            ),
+            "the orchestrator's mission survives the respawn: {:?}",
             settings.charter,
         );
         assert!(settings.delegation_preamble.is_some(), "and so do its delegation rules");
 
-        let worker = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
-        let mut worker_settings = SessionLaunchSettings::default();
-        ws.stamp_respawn_overrides(&worker, "new-id", &mut worker_settings);
-        assert!(worker_settings.charter.is_none(), "a worker's charter is its own row's");
+        let thread = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
+        let mut thread_settings = SessionLaunchSettings::default();
+        ws.stamp_respawn_overrides(&thread, "new-id", &mut thread_settings);
+        assert!(thread_settings.charter.is_none(), "a thread's charter is its own row's");
         assert!(
-            worker_settings.delegation_preamble.is_none(),
-            "and a worker is never given the lead-only block",
+            thread_settings.delegation_preamble.is_none(),
+            "and a thread is never given the orchestrator-only block",
         );
     }
 
@@ -23815,7 +23805,7 @@ mod worker_respawn_tests {
                     );
                     assert_eq!(
                         kick.as_deref(),
-                        Some(DYNAMIC_WORKER_RESTART_NOTE),
+                        Some(DYNAMIC_THREAD_RESTART_NOTE),
                         "resume delivers the forge restart note, not the stored kick",
                     );
                 }
@@ -23854,17 +23844,17 @@ mod worker_respawn_tests {
     #[test]
     fn the_restart_note_marks_a_briefs_timestamps_unverified() {
         assert!(
-            DYNAMIC_WORKER_RESTART_NOTE.contains(
+            DYNAMIC_THREAD_RESTART_NOTE.contains(
                 "If the history's timestamps disagree with the clock and the live schedules"
             ),
             "the note sends a resumed worker to the clock and the schedules",
         );
         assert!(
-            DYNAMIC_WORKER_RESTART_NOTE.contains("believe the clock and the schedules"),
+            DYNAMIC_THREAD_RESTART_NOTE.contains("believe the clock and the schedules"),
             "the note names which side wins, not only that they may disagree",
         );
         assert!(
-            DYNAMIC_WORKER_RESTART_NOTE.contains("still do the concrete asks"),
+            DYNAMIC_THREAD_RESTART_NOTE.contains("still do the concrete asks"),
             "the note keeps the brief's asks, which are usually right",
         );
     }
@@ -23876,47 +23866,51 @@ mod worker_respawn_tests {
     /// been lost, and goes to the clock over a stale history.
     #[test]
     fn the_lead_restart_note_names_the_handoff_the_board_and_the_clock() {
-        assert!(LEAD_RESTART_NOTE.contains("forge restarted"), "the note says what happened");
         assert!(
-            LEAD_RESTART_NOTE.contains("handoff.md` in the project's memory directory"),
+            ORCHESTRATOR_RESTART_NOTE.contains("forge restarted"),
+            "the note says what happened"
+        );
+        assert!(
+            ORCHESTRATOR_RESTART_NOTE.contains("handoff.md` in the project's memory directory"),
             "the note names where the handoff lives, not only its filename",
         );
         assert!(
-            LEAD_RESTART_NOTE.contains("task board before acting"),
+            ORCHESTRATOR_RESTART_NOTE.contains("task board before acting"),
             "the note sends the lead to the board before it acts",
         );
         assert!(
-            LEAD_RESTART_NOTE.contains("they say what was in flight"),
+            ORCHESTRATOR_RESTART_NOTE.contains("they say what was in flight"),
             "the note names the handoff and the board as the source, not the history",
         );
         assert!(
-            LEAD_RESTART_NOTE.contains("Continue that work and do not restart what is finished"),
+            ORCHESTRATOR_RESTART_NOTE
+                .contains("Continue that work and do not restart what is finished"),
             "the note tells the lead to carry on and not redo finished work",
         );
         assert!(
-            LEAD_RESTART_NOTE.contains("treat it as the record of this seat's last run"),
+            ORCHESTRATOR_RESTART_NOTE.contains("treat it as the record of this seat's last run"),
             "a history that IS present is named as this seat's own record",
         );
         assert!(
-            LEAD_RESTART_NOTE.contains("If a prior conversation is in the history above"),
+            ORCHESTRATOR_RESTART_NOTE.contains("If a prior conversation is in the history above"),
             "the history is conditional, so the note stays true over a fresh fallback",
         );
         assert!(
-            LEAD_RESTART_NOTE.contains(
+            ORCHESTRATOR_RESTART_NOTE.contains(
                 "The last turn was interrupted, so its final tool call may not have completed"
-            ) && LEAD_RESTART_NOTE.contains("check the state before continuing"),
+            ) && ORCHESTRATOR_RESTART_NOTE.contains("check the state before continuing"),
             "the note says why the seat is reading it and what the interruption may have left \
              half-done",
         );
         assert!(
-            LEAD_RESTART_NOTE.contains(
+            ORCHESTRATOR_RESTART_NOTE.contains(
                 "Anything you sent before the restart may not have arrived; confirm it did \
                  before relying on it"
             ),
             "the note warns that an outbound message may have died with the restart",
         );
         assert!(
-            LEAD_RESTART_NOTE.contains(
+            ORCHESTRATOR_RESTART_NOTE.contains(
                 "If the history's timestamps disagree with the clock and the live schedules, \
                  believe the clock and the schedules"
             ),

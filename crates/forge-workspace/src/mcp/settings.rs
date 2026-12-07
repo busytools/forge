@@ -30,7 +30,7 @@ use crate::mcp::settings::facade::{
 pub(crate) mod facade;
 
 /// Attach the settings tools to an existing [`McpServerBuilder`]. Called for
-/// BOTH lead and worker sessions, unconditionally: the config is every
+/// BOTH orchestrator and thread sessions, unconditionally: the config is every
 /// session's own environment.
 pub(crate) fn add_tools(
     builder: McpServerBuilder,
@@ -113,10 +113,10 @@ impl Tool for Get {
         "Read one configuration key's effective value. `key` is a concrete catalogue path as \
          settings__index lists it, with the instance filled in where the table repeats \
          (`server.port`, `accounts.<display_name>.token`, \
-         `orgs.<org>.projects.<project>.model`). A project's lead and workers read their own \
+         `orgs.<org>.projects.<project>.model`). A project's orchestrator and threads read their own \
          project's keys and the global keys freely; another project's key is refused by name, \
-         naming the owning project and how to request it - ask that project's lead through the \
-         peer channel (`agents__send_message` to that org and project, label \"lead\"), or, \
+         naming the owning project and how to request it - ask that project's orchestrator through the \
+         peer channel (`agents__send_message` to that org and project, label \"orchestrator\"), or, \
          for a session that has no peer channel, report the need to your reader. Nothing reads \
          another project's settings silently. forge's configuration is read and edited through \
          these settings tools, not by opening or editing a file: a direct filesystem read or \
