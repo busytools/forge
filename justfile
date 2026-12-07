@@ -153,6 +153,13 @@ doctest:
 conformance:
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-test-harness
 
+# The orchestrator/thread rename gate (spec 03 section 7). The identifier
+# greps are hard gates; the whole-word remainder prints for review against the
+# generic senses and the documented exceptions. Run it after any merge, so a
+# stale seat word cannot ride in unnoticed.
+rename-sweep:
+    scripts/rename-sweep.sh
+
 # Rewrite the socket contract records from the current code. Run
 # deliberately, then READ the diff against the client before committing
 # it: what this writes is what the encoder currently emits, and a record
