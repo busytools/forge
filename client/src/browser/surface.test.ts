@@ -133,7 +133,7 @@ function row(over: Partial<BrowserTabRow> & { number: number }): BrowserTabRow {
     number: over.number,
     title: over.title ?? `tab ${over.number}`,
     url: over.url ?? `https://tab-${over.number}.test/`,
-    owner: over.owner ?? { org: 'Busytools', project: 'forge', label: 'lead' },
+    owner: over.owner ?? { org: 'Busytools', project: 'forge', label: 'orchestrator' },
     opener: over.opener ?? null,
     state: over.state ?? 'idle',
     dialog: over.dialog ?? null,
@@ -166,7 +166,7 @@ describe('the browser surface', () => {
     const { installSurfaceEvents } = await import('./surface.svelte');
     await installSurfaceEvents();
     if (seen.notice === null) throw new Error('the page follows the connection');
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValue({ profile: 'hunt', tab: 2 });
     await openSurface('hunt', seat, 2);
     show.mockClear();
@@ -235,7 +235,7 @@ describe('the browser surface', () => {
   /// **A picker's switch is a re-attach on the same seat**, and the tab the
   /// shell answers with is the one the surface filters frames by.
   it('moves the surface to another tab through the same seat', async () => {
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 1 });
     await openSurface('hunt', seat, 1);
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 3 });
@@ -250,7 +250,7 @@ describe('the browser surface', () => {
   /// surface, or a page that held a text field leaves its keyboard up on the
   /// page that replaced it.
   it('carries whether the page holds an editable focus, and clears it', async () => {
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     const push = await pushes();
     // **A new open starts with no answer**: the previous surface's `true`
     // must not survive into the attach that replaces it.
@@ -290,7 +290,7 @@ describe('the browser surface', () => {
   /// to leave the phase and the reason behind, so the bar called a working
   /// page failed and the phone never painted.
   it('recovers a failed surface when a pick attaches', async () => {
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce('the browser host exited');
     await openSurface('hunt', seat, 2);
     expect(surface.phase).toBe('failed');
@@ -306,7 +306,7 @@ describe('the browser surface', () => {
   /// connection, so the bar must draw neither a viewer, a controller, nor
   /// arrows for a page that is not there.
   it('clears the dead connection role and arrows when a pick fails', async () => {
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 1 });
     await openSurface('hunt', seat, 1);
     surface.viewer = 7;
@@ -326,7 +326,7 @@ describe('the browser surface', () => {
   /// Neither its refusal nor its success may revive or move what the open
   /// put up.
   it('drops a pick that a newer open superseded', async () => {
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 1 });
     await openSurface('hunt', seat, 1);
 
@@ -349,7 +349,7 @@ describe('the browser surface', () => {
   });
 
   it('drops a superseded pick answer that would move the newer surface', async () => {
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 1 });
     await openSurface('hunt', seat, 1);
 
@@ -502,7 +502,7 @@ describe('the browser surface', () => {
    */
   it('fails the open whose pair failed while the page was opening', async () => {
     const push = await pushes();
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     let land: (answer: { profile: string; tab: number }) => void = () => {};
     show.mockReturnValueOnce(
       new Promise<{ profile: string; tab: number }>((resolve) => {
@@ -546,7 +546,7 @@ describe('the browser surface', () => {
 
   it('refuses a failure for another pair while the page opens', async () => {
     const push = await pushes();
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     let land: (answer: { profile: string; tab: number }) => void = () => {};
     show.mockReturnValueOnce(
       new Promise<{ profile: string; tab: number }>((resolve) => {
@@ -648,7 +648,7 @@ describe('the browser surface', () => {
   /// held through the pick and applied when its landing names the pair.
   it('fails the pick whose new tab stopped while it was in flight', async () => {
     const push = await pushes();
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 1 });
     await openSurface('hunt', seat, 1);
     push.view({ id: 3, tab: 1, profile: 'hunt' });
@@ -680,7 +680,7 @@ describe('the browser surface', () => {
    */
   it('holds a failure for the newer pick when an older one lands first', async () => {
     const push = await pushes();
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 1 });
     await openSurface('hunt', seat, 1);
     push.view({ id: 3, tab: 1, profile: 'hunt' });
@@ -726,7 +726,7 @@ describe('the browser surface', () => {
   /// have superseded: its answer settles whether the page came up.
   it('drops a nameless failure while a pick is in flight', async () => {
     const push = await pushes();
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 1 });
     await openSurface('hunt', seat, 1);
     push.view({ id: 3, tab: 1, profile: 'hunt' });
@@ -750,7 +750,7 @@ describe('the browser surface', () => {
   /// inherit the sentence a previous move's push settled with.
   it('a pick out of a failed surface starts clean of the settled sentence', async () => {
     const push = await pushes();
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
     let landOpen: (answer: { profile: string; tab: number }) => void = () => {};
     show.mockReturnValueOnce(
@@ -800,7 +800,7 @@ describe('the browser surface', () => {
 
   it('a hand-off with no profile lowers the profile the shell actually raised', async () => {
     show.mockResolvedValue({ profile: 'busyblocks-lead', tab: 1 });
-    const seat = { org: 'Busytools', project: 'busyblocks', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'busyblocks', label: 'orchestrator' };
     expect(await openSurface(null, seat)).toBeNull();
     expect(surface.profile, "the shell's answer is the raised profile").toBe('busyblocks-lead');
     hide.mockResolvedValue(true);
@@ -824,7 +824,7 @@ describe('the browser surface', () => {
   /// puts the popup in front of its opener, and the person must see the
   /// sign-in without hunting the strip. The ask is not touched.
   it('follows a popup opened from the tab it is showing', async () => {
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     // **Listen before the open**, so the landing's own read is the first list
     // the surface sees; the birth then arrives as a new row against it.
     const seen = await pushes();
@@ -858,7 +858,7 @@ describe('the browser surface', () => {
   /// followed.** The person chose the opener; the pre-existing popup is not
   /// a birth this surface witnessed.
   it('does not follow a popup that was already open when the surface opened', async () => {
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     const both = list([row({ number: 2 }), row({ number: 5, opener: 2 })]);
     const seen = await pushes();
     tabs.mockResolvedValue(both);
@@ -878,7 +878,7 @@ describe('the browser surface', () => {
   /// it**, and the failure for the closed tab does not fail the page it
   /// handed back to: the row removal is the signal, the failure is stale.
   it('hands back to the opener when the popup it shows closes', async () => {
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 2 });
     await openSurface('hunt', seat, 2);
     const seen = await pushes();
@@ -904,7 +904,7 @@ describe('the browser surface', () => {
   /// **A failure while both tabs are open is drawn**, never mistaken for a
   /// hand-back: only a row removal moves the surface.
   it('draws a failure for the shown popup while its opener is still open', async () => {
-    const seat = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 2 });
     await openSurface('hunt', seat, 2);
     const seen = await pushes();

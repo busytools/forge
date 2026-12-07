@@ -135,7 +135,7 @@ describe('the forge card body', () => {
               context: ["mcp__forge__agents__send_message: { body: 'message' },"],
               turns: [
                 { author: 'you', text: 'Reading this fresh - is it thread-only?', you: true },
-                { author: 'worker', text: 'Right - that is the shipped shape.', you: false },
+                { author: 'thread', text: 'Right - that is the shipped shape.', you: false },
               ],
             },
           ],

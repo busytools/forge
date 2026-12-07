@@ -37,7 +37,7 @@ import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import Files from './Files.svelte';
 
-const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 const TEXT = '---\ntitle: plan\n---\n# Heading\n\nBody text\n';
 

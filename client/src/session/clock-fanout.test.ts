@@ -58,8 +58,8 @@ vi.mock('../chat/units', async (importOriginal) => {
 const { default: Harness } = await import('./testing/ClockHarness.svelte');
 const counts = await import('./testing/counts');
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-const SUBJECT: Subject = { session: LEAD };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+const SUBJECT: Subject = { session: ORCHESTRATOR };
 
 /** A start instant the fixture's stamp is measured against, so the age cell
  *  reads "now" at mount and "1m" after one tick. */
@@ -154,7 +154,7 @@ describe('the seat clock tick', () => {
     app = mount(Harness, {
       target: document.body,
       props: {
-        slot: LEAD,
+        slot: ORCHESTRATOR,
         connection: seat(),
         wire: asleepHome(),
         board: { wire: boardWire, refused: null },

@@ -51,7 +51,7 @@ import type { SessionSlot } from '../wire/types';
 import Reader from './Reader.svelte';
 import { buildReader } from './reader';
 
-const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 function answer(overrides: Partial<DocRead>): DocRead {
   return {

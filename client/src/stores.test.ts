@@ -5,7 +5,7 @@ import type { SessionUpdate } from './protocol';
 import { inFlightOf, REPLACES, variantOf } from './session/apply';
 import { Stores } from './stores';
 
-const LEAD = { org: 'TestOrg', project: 'proj', label: 'lead' } as const;
+const LEAD = { org: 'TestOrg', project: 'proj', label: 'orchestrator' } as const;
 
 describe('the stores one connection holds', () => {
   /**

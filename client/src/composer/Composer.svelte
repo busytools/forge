@@ -417,7 +417,7 @@
   );
 
   const blocker = $derived(
-    blocked(seat, composer, box.sent, slot.label === 'lead', dockAsk !== null, reading),
+    blocked(seat, composer, box.sent, slot.label === 'orchestrator', dockAsk !== null, reading),
   );
   const filled = $derived(box.draft.trim() !== '');
 

@@ -49,7 +49,7 @@ import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import Share from './Share.svelte';
 
-const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** The key the landing memory stores one seat's last take under. */
 const TAKE_KEY = `forge.dictate.take.${[SLOT.org, SLOT.project, SLOT.label].join('\u0000')}`;
@@ -620,7 +620,7 @@ describe('the share take', () => {
    * first seat would bind the share to one the person never chose.
    */
   it('opens with no pick when its preselected seat is gone', () => {
-    const gone: SessionSlot = { org: 'Busytools', project: 'gone', label: 'lead' };
+    const gone: SessionSlot = { org: 'Busytools', project: 'gone', label: 'orchestrator' };
     mountSheet(fakeConnection().connection, false, { preselect: gone });
     expect(sendChip()?.disabled, 'a share with no chosen seat can send').toBe(true);
   });

@@ -45,7 +45,7 @@ import Dock from './Dock.svelte';
 import type { ServerMessage } from '../protocol';
 import type { Ask } from './wire';
 
-const SLOT = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const SLOT = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 function aVaultAsk(needsUnlock = true): Ask {
   return {

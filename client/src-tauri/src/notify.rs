@@ -94,7 +94,7 @@ fn board_of(action: &ActionPerformed) -> bool {
 
 /// The title one seat's ask carries: `forge · project[ · label]`.
 fn title(seat: &SessionSlot) -> String {
-    if seat.label() == "lead" {
+    if seat.label() == "orchestrator" {
         format!("forge \u{b7} {}", seat.project())
     } else {
         format!("forge \u{b7} {} \u{b7} {}", seat.project(), seat.label())
@@ -529,8 +529,8 @@ mod tests {
         Worker { platform: Rc::clone(fake), refused: false, pending: Vec::new(), showed: false }
     }
 
-    fn lead() -> SessionSlot {
-        SessionSlot::lead("Busytools", "forge")
+    fn orchestrator() -> SessionSlot {
+        SessionSlot::orchestrator("Busytools", "forge")
     }
 
     /// **An unanswered request latches nothing**: a platform that settled on
@@ -544,8 +544,8 @@ mod tests {
             true,
         ));
         let mut worker = worker(&fake);
-        worker.run(Job::Raise(lead(), Notice::Ask(AskKind::Question)));
-        worker.run(Job::Raise(lead(), Notice::Ask(AskKind::Permission)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::Question)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::Permission)));
         assert_eq!(fake.requests.get(), 2, "no answer is not a refusal");
         assert!(fake.shown.borrow().is_empty(), "and nothing was shown without an answer");
     }
@@ -557,8 +557,8 @@ mod tests {
         let fake =
             Rc::new(Fake::new(PermissionState::Denied, vec![Ok(PermissionState::Denied)], true));
         let mut worker = worker(&fake);
-        worker.run(Job::Raise(lead(), Notice::Ask(AskKind::Question)));
-        worker.run(Job::Raise(lead(), Notice::Ask(AskKind::Permission)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::Question)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::Permission)));
         assert_eq!(fake.requests.get(), 1, "a refusal is not asked again");
         assert!(fake.shown.borrow().is_empty(), "and a refusal shows nothing");
     }
@@ -571,7 +571,7 @@ mod tests {
         let fake =
             Rc::new(Fake::new(PermissionState::Denied, vec![Ok(PermissionState::Granted)], false));
         let mut worker = worker(&fake);
-        worker.run(Job::Raise(lead(), Notice::Ask(AskKind::DocumentHandOff)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::DocumentHandOff)));
         assert_eq!(fake.requests.get(), 0, "no prompt behind another app");
         assert!(fake.shown.borrow().is_empty(), "and nothing shown yet");
 
@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(fake.requests.get(), 1, "the person is back, so the ask is put to them");
         let shown = fake.shown.borrow();
         assert_eq!(shown.len(), 1, "the held ask is shown once");
-        assert_eq!(shown[0], (lead(), Notice::Ask(AskKind::DocumentHandOff)));
+        assert_eq!(shown[0], (orchestrator(), Notice::Ask(AskKind::DocumentHandOff)));
     }
 
     /// A granted permission shows the ask at once, with no request.
@@ -588,11 +588,11 @@ mod tests {
     fn a_granted_permission_shows_without_asking() {
         let fake = Rc::new(Fake::new(PermissionState::Granted, Vec::new(), true));
         let mut worker = worker(&fake);
-        worker.run(Job::Raise(lead(), Notice::Ask(AskKind::Question)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::Question)));
         assert_eq!(fake.requests.get(), 0, "nothing to ask for");
         let shown = fake.shown.borrow();
         assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0], (lead(), Notice::Ask(AskKind::Question)));
+        assert_eq!(shown[0], (orchestrator(), Notice::Ask(AskKind::Question)));
     }
 
     /// **A wait's notification carries the ask's own words**, and a batch
@@ -624,7 +624,7 @@ mod tests {
             "notification": {
                 "id": 4,
                 "extra": {
-                    "seat": { "org": "Busytools", "project": "forge", "label": "lead" }
+                    "seat": { "org": "Busytools", "project": "forge", "label": "orchestrator" }
                 }
             }
         }))
@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(
             seat_of(&action),
             Some(serde_json::json!({
-                "org": "Busytools", "project": "forge", "label": "lead"
+                "org": "Busytools", "project": "forge", "label": "orchestrator"
             })),
             "the seat rides the notification's own extra",
         );
@@ -648,7 +648,7 @@ mod tests {
             "notification": {
                 "id": 4,
                 "extra": {
-                    "seat": { "org": "Busytools", "project": "forge", "label": "lead" },
+                    "seat": { "org": "Busytools", "project": "forge", "label": "orchestrator" },
                     "board": true,
                 }
             }
@@ -660,7 +660,7 @@ mod tests {
             "notification": {
                 "id": 5,
                 "extra": {
-                    "seat": { "org": "Busytools", "project": "forge", "label": "lead" },
+                    "seat": { "org": "Busytools", "project": "forge", "label": "orchestrator" },
                     "board": false,
                 }
             }
@@ -678,13 +678,13 @@ mod tests {
         assert_eq!(seat_of(&action), None);
     }
 
-    /// The title names the seat the way a page title does: a lead is the
-    /// project, a worker is `project · label`.
+    /// The title names the seat the way a page title does: an orchestrator is
+    /// the project, a thread is `project · label`.
     #[test]
     fn the_title_names_the_seat() {
-        assert_eq!(title(&SessionSlot::lead("Busytools", "forge")), "forge \u{b7} forge");
+        assert_eq!(title(&SessionSlot::orchestrator("Busytools", "forge")), "forge \u{b7} forge");
         assert_eq!(
-            title(&SessionSlot::worker("Busytools", "forge", "w1")),
+            title(&SessionSlot::thread("Busytools", "forge", "w1")),
             "forge \u{b7} forge \u{b7} w1",
         );
     }

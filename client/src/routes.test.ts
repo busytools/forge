@@ -40,9 +40,9 @@ describe('the URLs the server serves', () => {
   });
 
   it('resolves a session to the slot its three segments name', () => {
-    expect(parseRoute('/session/Busytools/forge/lead')).toEqual({
+    expect(parseRoute('/session/Busytools/forge/orchestrator')).toEqual({
       name: 'session',
-      slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+      slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
     });
   });
 
@@ -82,15 +82,17 @@ describe('the URLs the server serves', () => {
     // stray segment, which the not-found copy would then have to explain.
     const review = {
       name: 'review',
-      slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+      slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
     } as const;
-    expect(parseRoute('/session/Busytools/forge/lead/review')).toEqual(review);
+    expect(parseRoute('/session/Busytools/forge/orchestrator/review')).toEqual(review);
     expect(parseRoute(hrefFor(review))).toEqual(review);
   });
 
   it('refuses a review path whose last segment is not `review`', () => {
-    expect(parseRoute('/session/Busytools/forge/lead/reviewe')).toEqual({ name: 'notFound' });
-    expect(parseRoute('/session/Busytools/forge/lead/review/extra')).toEqual({
+    expect(parseRoute('/session/Busytools/forge/orchestrator/reviewe')).toEqual({
+      name: 'notFound',
+    });
+    expect(parseRoute('/session/Busytools/forge/orchestrator/review/extra')).toEqual({
       name: 'notFound',
     });
   });
@@ -100,9 +102,9 @@ describe('the URLs the server serves', () => {
     // must not eat the fifth.
     const files = {
       name: 'files',
-      slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+      slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
     } as const;
-    expect(parseRoute('/session/Busytools/forge/lead/files')).toEqual(files);
+    expect(parseRoute('/session/Busytools/forge/orchestrator/files')).toEqual(files);
     expect(parseRoute(hrefFor(files))).toEqual(files);
     expect(titleFor(files)).toBe('forge \u{b7} files');
     expect(titleFor({ name: 'files', slot: { org: 'O', project: 'forge', label: 'w1' } })).toBe(
@@ -111,15 +113,15 @@ describe('the URLs the server serves', () => {
   });
 
   it('refuses a files path whose last segment is not `files`', () => {
-    expect(parseRoute('/session/Busytools/forge/lead/filez')).toEqual({ name: 'notFound' });
-    expect(parseRoute('/session/Busytools/forge/lead/files/extra')).toEqual({
+    expect(parseRoute('/session/Busytools/forge/orchestrator/filez')).toEqual({ name: 'notFound' });
+    expect(parseRoute('/session/Busytools/forge/orchestrator/files/extra')).toEqual({
       name: 'notFound',
     });
   });
 
   it('refuses a path the server does not serve', () => {
     expect(parseRoute('/sessions')).toEqual({ name: 'notFound' });
-    expect(parseRoute('/session/Busytools/forge/lead/extra')).toEqual({ name: 'notFound' });
+    expect(parseRoute('/session/Busytools/forge/orchestrator/extra')).toEqual({ name: 'notFound' });
   });
 
   it('percent-decodes the segments', () => {
@@ -130,7 +132,7 @@ describe('the URLs the server serves', () => {
   });
 
   it('round-trips a slot through its URL', () => {
-    const route = parseRoute('/session/Busytools/forge/lead');
+    const route = parseRoute('/session/Busytools/forge/orchestrator');
     expect(route.name).toBe('session');
     if (route.name !== 'session') return;
     expect(parseRoute(hrefFor(route))).toEqual(route);
@@ -172,7 +174,10 @@ describe("the tab's title", () => {
       'forge \u{b7} extensions',
     );
     expect(
-      titleFor({ name: 'session', slot: { org: 'Busytools', project: 'core-v1', label: 'lead' } }),
+      titleFor({
+        name: 'session',
+        slot: { org: 'Busytools', project: 'core-v1', label: 'orchestrator' },
+      }),
       "a lead's seat is its project",
     ).toBe('core-v1');
     expect(
@@ -180,7 +185,10 @@ describe("the tab's title", () => {
       'a worker adds its own label',
     ).toBe('core-v1 \u{b7} w1');
     expect(
-      titleFor({ name: 'review', slot: { org: 'Busytools', project: 'core-v1', label: 'lead' } }),
+      titleFor({
+        name: 'review',
+        slot: { org: 'Busytools', project: 'core-v1', label: 'orchestrator' },
+      }),
       'a review says whose it is and what it is',
     ).toBe('core-v1 \u{b7} review');
     expect(
@@ -228,7 +236,7 @@ describe('moving the app in place', () => {
   it('carries the fields the address cannot', () => {
     goTo({
       name: 'doc',
-      slot: { org: 'TestOrg', project: 'proj', label: 'lead' },
+      slot: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
       path: '/proj/docs/plan.md',
       reviewable: true,
       handoff: 'h-1',
@@ -239,7 +247,7 @@ describe('moving the app in place', () => {
       handoff: 'h-1',
     });
     expect(location.pathname, 'and the address is the document, without them').toBe(
-      '/doc/TestOrg/proj/lead/proj/docs/plan.md',
+      '/doc/TestOrg/proj/orchestrator/proj/docs/plan.md',
     );
   });
 });
@@ -252,9 +260,11 @@ describe('the document route', () => {
    * one address.
    */
   it('reads a doc address as its seat and the absolute document path', () => {
-    expect(parseRoute('/doc/Busytools/forge/lead/Users/me/Projects/forge/docs/plan.md')).toEqual({
+    expect(
+      parseRoute('/doc/Busytools/forge/orchestrator/Users/me/Projects/forge/docs/plan.md'),
+    ).toEqual({
       name: 'doc',
-      slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+      slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
       path: '/Users/me/Projects/forge/docs/plan.md',
       reviewable: false,
     });
@@ -267,15 +277,15 @@ describe('the document route', () => {
    * first resolving no route at all, the second opening the directory.
    */
   it('keeps the app-document normalization off a doc path that ends in one', () => {
-    expect(parseRoute('/doc/Busytools/forge/lead/index.html')).toEqual({
+    expect(parseRoute('/doc/Busytools/forge/orchestrator/index.html')).toEqual({
       name: 'doc',
-      slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+      slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
       path: '/index.html',
       reviewable: false,
     });
-    expect(parseRoute('/doc/Busytools/forge/lead/web/index.html')).toEqual({
+    expect(parseRoute('/doc/Busytools/forge/orchestrator/web/index.html')).toEqual({
       name: 'doc',
-      slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+      slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
       path: '/web/index.html',
       reviewable: false,
     });
@@ -284,14 +294,14 @@ describe('the document route', () => {
   it('addresses a document back to the same path', () => {
     const route: Route = {
       name: 'doc',
-      slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+      slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
       path: '/Users/me/Projects/forge/docs/plan.md',
       reviewable: true,
     };
 
     const href = hrefFor(route);
 
-    expect(href).toBe('/doc/Busytools/forge/lead/Users/me/Projects/forge/docs/plan.md');
+    expect(href).toBe('/doc/Busytools/forge/orchestrator/Users/me/Projects/forge/docs/plan.md');
     // The flag is the hand-off's, not the address's: a reopened link is the
     // document, and whether it is reviewable is re-decided where it opens.
     expect(parseRoute(href)).toEqual({ ...route, reviewable: false });
@@ -300,7 +310,7 @@ describe('the document route', () => {
   it('keeps a segment that carries a space or a slash', () => {
     const route: Route = {
       name: 'doc',
-      slot: { org: 'My Org', project: 'proj', label: 'lead' },
+      slot: { org: 'My Org', project: 'proj', label: 'orchestrator' },
       path: '/Users/me/My Docs/a plan.md',
       reviewable: false,
     };
@@ -312,7 +322,7 @@ describe('the document route', () => {
     expect(
       titleFor({
         name: 'doc',
-        slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+        slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
         path: '/Users/me/Projects/forge/docs/plan.md',
         reviewable: false,
       }),
@@ -320,12 +330,12 @@ describe('the document route', () => {
   });
 
   it('is not a document without a path', () => {
-    expect(parseRoute('/doc/Busytools/forge/lead')).toEqual({ name: 'notFound' });
+    expect(parseRoute('/doc/Busytools/forge/orchestrator')).toEqual({ name: 'notFound' });
   });
 });
 
 describe('the seat a route has on screen', () => {
-  const slot: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+  const slot: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
   /**
    * **The route is the only thing that decides what is shown.** Every page

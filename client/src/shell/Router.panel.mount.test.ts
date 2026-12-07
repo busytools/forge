@@ -30,7 +30,7 @@ import Router from './Router.svelte';
 
 installResizeObserver();
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 let app: Record<string, unknown> | null = null;
 
@@ -182,18 +182,18 @@ describe("the dictation panel through a turn's frames", () => {
     // about the panel opens on a seat that has answered, as a real one does
     // after its first read.
     const seeded = {
-      slot: LEAD,
+      slot: ORCHESTRATOR,
       state: { scan_cwd: '/tmp' },
       conversation: { turns: [{ key: 't-1', messages: [] }] },
     };
     // The seat's store is opened before the page: the column seeds from it on
     // mount, and nothing answers a visit that has already subscribed. What it
     // holds is the read the server sent, not the page's parsed record.
-    wire.stores.open({ session: LEAD }).set(seeded);
+    wire.stores.open({ session: ORCHESTRATOR }).set(seeded);
     app = mount(Router, {
       target: document.body,
       props: {
-        route: { name: 'session', slot: LEAD },
+        route: { name: 'session', slot: ORCHESTRATOR },
         settings: DEFAULT_SETTINGS,
         address: '127.0.0.1:8790',
         home: { wire: offered(), refused: null, failed: null, report: null },
@@ -206,7 +206,7 @@ describe("the dictation panel through a turn's frames", () => {
     });
     flushSync();
 
-    wire.say({ kind: 'snapshot', subject: { session: LEAD }, data: seeded });
+    wire.say({ kind: 'snapshot', subject: { session: ORCHESTRATOR }, data: seeded });
     flushSync();
 
     holdMic();
@@ -222,7 +222,7 @@ describe("the dictation panel through a turn's frames", () => {
     expect(formal.getAttribute('aria-pressed'), 'the chip did not take').toBe('true');
 
     for (let seq = 1; seq <= 6; seq += 1) {
-      land(wire.say, frame(seq, LEAD));
+      land(wire.say, frame(seq, ORCHESTRATOR));
     }
 
     // The frames landed - the turn they opened is what draws the stop.

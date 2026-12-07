@@ -79,7 +79,7 @@ function fakeConnection() {
   };
 }
 
-const SEAT = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SEAT = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 function install() {
   const fake = fakeConnection();

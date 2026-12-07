@@ -26,7 +26,7 @@ vi.mock('../browser/link', async (importOriginal) => {
   return { ...actual, drawsSurface: (): boolean => true };
 });
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /**
  * A connection the server render never reaches.
@@ -80,7 +80,7 @@ const draw = (
 ): string =>
   render(Session, {
     props: {
-      slot: props.slot ?? LEAD,
+      slot: props.slot ?? ORCHESTRATOR,
       connection: untouched(),
       wire: props.wire ?? homeWire,
       notice: props.notice ?? null,
@@ -155,7 +155,7 @@ describe('the session shell as it draws', () => {
   it('draws the projects rail with a row for the seat', () => {
     const body = draw();
     expect(body).toContain('needs you');
-    expect(body).toContain('href="/session/TestOrg/proj/lead"');
+    expect(body).toContain('href="/session/TestOrg/proj/orchestrator"');
   });
 
   /**
@@ -206,7 +206,7 @@ describe('the session shell as it draws', () => {
    */
   it("sends the chip's one waiting seat straight to it", () => {
     const body = draw();
-    expect(body, 'the single waiting seat').toContain('href="/session/TestOrg/proj/lead"');
+    expect(body, 'the single waiting seat').toContain('href="/session/TestOrg/proj/orchestrator"');
     // The band alone, so the rail's own rows cannot answer for it.
     const band = body.slice(body.indexOf('class="sess"'));
     expect(band.indexOf('class="needchip"'), 'the band leads with the chip').toBeLessThan(
@@ -388,7 +388,7 @@ describe('the rail folds', () => {
    * that read as an empty section would be worse than the rows it replaced.
    */
   it('folds the asleep heading, counting the rows behind it', () => {
-    const body = draw({ wire: { ...homeWire, agents: [row('lead', 'Sleeping')] } });
+    const body = draw({ wire: { ...homeWire, agents: [row('orchestrator', 'Sleeping')] } });
     expect(body).toContain('class="gfold"');
     expect(body).toContain('<span class="gh">asleep</span>');
     expect(body, 'the fold does not say how much it hides').toContain('<span class="cn">1</span>');
@@ -403,7 +403,7 @@ describe('the rail folds', () => {
       wire: {
         ...homeWire,
         agents: [
-          row('lead', 'Running'),
+          row('orchestrator', 'Running'),
           row('awake', 'Running'),
           row('slept-1', 'Sleeping'),
           row('slept-2', 'Sleeping'),
@@ -417,7 +417,7 @@ describe('the rail folds', () => {
 
   it('draws no fold for a project whose workers are all awake', () => {
     const body = draw({
-      wire: { ...homeWire, agents: [row('lead', 'Running'), row('awake', 'Running')] },
+      wire: { ...homeWire, agents: [row('orchestrator', 'Running'), row('awake', 'Running')] },
     });
     expect(body, 'a project with nothing asleep drew a fold').not.toContain('class="sfold"');
   });
@@ -429,7 +429,7 @@ describe('the rail folds', () => {
    */
   it('names the tree a worker runs in under its rail row', () => {
     const moved = { ...row('moved', 'Running'), tree: '~/Projects/nazar' };
-    const body = draw({ wire: { ...homeWire, agents: [row('lead', 'Running'), moved] } });
+    const body = draw({ wire: { ...homeWire, agents: [row('orchestrator', 'Running'), moved] } });
 
     expect(body, "the worker's own tree is named, and it is the path alone").toContain(
       '~/Projects/nazar',
@@ -507,7 +507,7 @@ describe('the active row', () => {
 
   it('marks a worker row when the page is showing a worker', () => {
     const body = draw({
-      slot: { ...LEAD, label: 'w1' },
+      slot: { ...ORCHESTRATOR, label: 'w1' },
       wire: { ...homeWire, agents: [...homeWire.agents, row('w1', 'Running')] },
     });
     expect(body).toContain('class="wk on"');
@@ -520,9 +520,13 @@ describe("a project's sleeping seats", () => {
   const fold = (shown: string | null): string => {
     const home: HomeWire = {
       ...homeWire,
-      agents: [row('lead', 'Running'), row('slept-1', 'Sleeping'), row('slept-2', 'Sleeping')],
+      agents: [
+        row('orchestrator', 'Running'),
+        row('slept-1', 'Sleeping'),
+        row('slept-2', 'Sleeping'),
+      ],
     };
-    const project = railGroups(home, null, LEAD).flatMap((group) => group.projects)[0];
+    const project = railGroups(home, null, ORCHESTRATOR).flatMap((group) => group.projects)[0];
     return render(SleeperFold, {
       props: { sleeping: project?.sleeping ?? [], shown, closing: () => false },
     }).body;
@@ -532,7 +536,7 @@ describe("a project's sleeping seats", () => {
     expect(fold('slept-2'), 'the fold hid the seat the page is showing').toContain(
       '<details class="sfold" open',
     );
-    expect(fold('lead')).not.toContain('<details class="sfold" open');
+    expect(fold('orchestrator')).not.toContain('<details class="sfold" open');
   });
 
   /**
@@ -543,9 +547,9 @@ describe("a project's sleeping seats", () => {
   it('wears the pulse the rows behind it wear, and rests when they do', () => {
     const home: HomeWire = {
       ...homeWire,
-      agents: [row('lead', 'Running'), row('slept-1', 'Sleeping')],
+      agents: [row('orchestrator', 'Running'), row('slept-1', 'Sleeping')],
     };
-    const project = railGroups(home, null, LEAD).flatMap((group) => group.projects)[0];
+    const project = railGroups(home, null, ORCHESTRATOR).flatMap((group) => group.projects)[0];
     const sleeping = project?.sleeping ?? [];
     expect(sleeping.length, 'the fixture drew no sleeping seat to fold').toBeGreaterThan(0);
 

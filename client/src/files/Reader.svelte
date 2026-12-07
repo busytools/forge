@@ -4,7 +4,7 @@
    *
    * The read is the document read - the seat's cwd IS its tree - taken once
    * when a file is opened and again when it is re-selected, never rewritten
-   * under the reader's eyes while a worker edits it (the ruling, 2026-10-17).
+   * under the reader's eyes while a thread edits it (the ruling, 2026-10-17).
    *
    * **What the file IS comes from the one per-format policy**, the same the
    * chat's Read rows read: markdown renders as the document viewer's blocks,

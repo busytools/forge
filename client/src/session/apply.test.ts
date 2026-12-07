@@ -25,7 +25,7 @@ import { sessionFrom, type SessionRecord } from './wire';
  * sends, which is how the chat's own fold went wrong.
  */
 
-const SLOT = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** A record as the server answers it, with nothing in it yet. */
 function empty(): SessionRecord {
@@ -1122,7 +1122,7 @@ describe('applyUpdate', () => {
         id: 'w1',
         edits: [
           {
-            key: 'orgs.Default.projects.forge.max_workers',
+            key: 'orgs.Default.projects.forge.max_threads',
             current: 2,
             proposed: 4,
             unset: false,
@@ -1310,9 +1310,9 @@ describe('applyUpdate', () => {
       expect(
         frames.map((record) => [record.phase, record.before, record.generation, record.session]),
       ).toEqual([
-        ['started', 'none', 7, 'Busytools/forge/lead'],
-        ['transcribing', 'recording', 7, 'Busytools/forge/lead'],
-        ['ended', 'transcribing', 7, 'Busytools/forge/lead'],
+        ['started', 'none', 7, 'Busytools/forge/orchestrator'],
+        ['transcribing', 'recording', 7, 'Busytools/forge/orchestrator'],
+        ['ended', 'transcribing', 7, 'Busytools/forge/orchestrator'],
       ]);
     });
 
@@ -1722,7 +1722,7 @@ describe('applyUpdate', () => {
     });
 
     it("clears a dead CLI's rows, where no per-row frame ever will", () => {
-      // The refuting sequence, on the seat kind it strands: a NON-LEAD seat,
+      // The refuting sequence, on the seat kind it strands: a NON-ORCHESTRATOR seat,
       // a queue the read carried, and the death event - the lead seats
       // self-heal through the auto-respawn's REPLACES, workers do not, and
       // the handler is label-blind. The queue died with the process and the
@@ -1823,7 +1823,7 @@ const EVERY_VARIANT = [
   'plugins_update_run_finished',
   'plugins_rollback_succeeded',
   'plugins_rollback_failed',
-  'worker_status_changed',
+  'thread_status_changed',
   'peer_envelope_appended',
   'gotify_notification_appended',
   'slack_message_appended',

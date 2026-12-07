@@ -22,7 +22,7 @@ vi.mock('../terminal/link', () => ({
 import TerminalSegment from './TerminalSegment.svelte';
 import type { TerminalSummary } from '../wire/terminal';
 
-const seat = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const seat = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 function summary(over: Partial<TerminalSummary> = {}): TerminalSummary {
   return {

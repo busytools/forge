@@ -2946,7 +2946,7 @@ mod tests {
     }
 
     fn seat() -> Value {
-        json!({ "session": { "org": "Busytools", "project": "forge", "label": "lead" } })
+        json!({ "session": { "org": "Busytools", "project": "forge", "label": "orchestrator" } })
     }
 
     /// The seat as `client_showing` carries it: the bare slot, not the
@@ -3975,7 +3975,7 @@ mod tests {
         // holds (the parked frame still replays as itself; no store holds it).
         bridge.unsubscribe(&seat());
         assert!(
-            bridge.lock().records.read("session:Busytools\u{0}forge\u{0}lead").is_none(),
+            bridge.lock().records.read("session:Busytools\u{0}forge\u{0}orchestrator").is_none(),
             "the last reader released the record"
         );
         park(&bridge);
@@ -3997,7 +3997,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_subscribe_reaches_the_page() {
         let (bridge, mut rx) = bridge();
-        let key = "session:Busytools\u{0}forge\u{0}lead";
+        let key = "session:Busytools\u{0}forge\u{0}orchestrator";
         let id = bridge.lock().socket_id;
         bridge.socket_event(
             id,
@@ -4488,7 +4488,10 @@ mod tests {
         );
         assert_eq!(
             recorded.take(),
-            vec![(SessionSlot::lead("Busytools", "forge"), crate::asks::AskKind::Permission)],
+            vec![(
+                SessionSlot::orchestrator("Busytools", "forge"),
+                crate::asks::AskKind::Permission
+            )],
             "the patch the shell forwarded moved the held roster, and the ask is raised",
         );
         // Rule 25: the page still sees the frame itself.
@@ -4590,7 +4593,7 @@ mod tests {
                     "id": "forge",
                     "record": {
                         "project": "forge",
-                        "attention": [wait("t1", "lead", "sign this off")],
+                        "attention": [wait("t1", "orchestrator", "sign this off")],
                     },
                 }],
             })),
@@ -4598,7 +4601,7 @@ mod tests {
         assert_eq!(
             recorded.waits(),
             vec![crate::asks::WaitNotice {
-                slot: SessionSlot::lead("Busytools", "forge"),
+                slot: SessionSlot::orchestrator("Busytools", "forge"),
                 task: "t1".to_owned(),
                 words: "sign this off".to_owned(),
                 more: 0,
@@ -4632,7 +4635,7 @@ mod tests {
         );
         assert_eq!(
             recorded.take(),
-            vec![(SessionSlot::worker("Busytools", "forge", "w1"), crate::asks::AskKind::Question)],
+            vec![(SessionSlot::thread("Busytools", "forge", "w1"), crate::asks::AskKind::Question)],
             "the new ask is the one raised",
         );
     }
@@ -4683,18 +4686,24 @@ mod tests {
         sent(&bridge, home_snapshot(waiting_home(&json!([]))));
         assert!(recorded.waits().is_empty(), "launch is not news");
 
-        sent(&bridge, home_snapshot(waiting_home(&json!([wait("t1", "lead", "sign this off")]))));
+        sent(
+            &bridge,
+            home_snapshot(waiting_home(&json!([wait("t1", "orchestrator", "sign this off")]))),
+        );
         assert_eq!(
             recorded.waits(),
             vec![crate::asks::WaitNotice {
-                slot: SessionSlot::lead("Busytools", "forge"),
+                slot: SessionSlot::orchestrator("Busytools", "forge"),
                 task: "t1".to_owned(),
                 words: "sign this off".to_owned(),
                 more: 0,
             }],
             "the new wait is the one raised",
         );
-        sent(&bridge, home_snapshot(waiting_home(&json!([wait("t1", "lead", "sign this off")]))));
+        sent(
+            &bridge,
+            home_snapshot(waiting_home(&json!([wait("t1", "orchestrator", "sign this off")]))),
+        );
         assert_eq!(recorded.waits().len(), 1, "the same wait is not news");
     }
 
@@ -4710,19 +4719,21 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(json!("home"), true, false);
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
-        bridge.showing(Some(json!({ "org": "Busytools", "project": "forge", "label": "lead" })));
+        bridge.showing(Some(
+            json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" }),
+        ));
 
         sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
         sent(
             &bridge,
-            home_snapshot(json!({ "boot_id": "run-1", "agents": [asking_row("lead", 1)] })),
+            home_snapshot(json!({ "boot_id": "run-1", "agents": [asking_row("orchestrator",1)] })),
         );
         assert!(recorded.take().is_empty(), "looked at, not announced");
 
         bridge.showing(None);
         assert_eq!(
             recorded.take(),
-            vec![(SessionSlot::lead("Busytools", "forge"), crate::asks::AskKind::Question)],
+            vec![(SessionSlot::orchestrator("Busytools", "forge"), crate::asks::AskKind::Question)],
             "the seat left the screen, so its ask is news",
         );
     }
@@ -4739,19 +4750,21 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(json!("home"), true, false);
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
-        bridge.showing(Some(json!({ "org": "Busytools", "project": "forge", "label": "lead" })));
+        bridge.showing(Some(
+            json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" }),
+        ));
 
         sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
         sent(
             &bridge,
-            home_snapshot(json!({ "boot_id": "run-1", "agents": [asking_row("lead", 1)] })),
+            home_snapshot(json!({ "boot_id": "run-1", "agents": [asking_row("orchestrator",1)] })),
         );
         assert!(recorded.take().is_empty(), "looked at, not announced");
 
         bridge.review_asks(false);
         assert_eq!(
             recorded.take(),
-            vec![(SessionSlot::lead("Busytools", "forge"), crate::asks::AskKind::Question)],
+            vec![(SessionSlot::orchestrator("Busytools", "forge"), crate::asks::AskKind::Question)],
             "the focus event is what raises the glance",
         );
     }
@@ -4768,12 +4781,14 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(json!("home"), true, false);
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
-        bridge.showing(Some(json!({ "org": "Busytools", "project": "forge", "label": "lead" })));
+        bridge.showing(Some(
+            json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" }),
+        ));
 
         sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
         sent(
             &bridge,
-            home_snapshot(json!({ "boot_id": "run-1", "agents": [asking_row("lead", 1)] })),
+            home_snapshot(json!({ "boot_id": "run-1", "agents": [asking_row("orchestrator",1)] })),
         );
         assert!(
             recorded.take().is_empty(),
@@ -5126,7 +5141,7 @@ mod tests {
         send(seat()["session"].clone());
         assert_eq!(
             bridge.lock().shown,
-            Some(SessionSlot::lead("Busytools", "forge")),
+            Some(SessionSlot::orchestrator("Busytools", "forge")),
             "the first showing landed before the second was dispatched",
         );
         send(Value::Null);
@@ -5713,7 +5728,7 @@ mod tests {
                         "key": seat()["session"],
                         "project_name": "proj",
                         "cwd": "/tmp",
-                        "display_name": "lead",
+                        "display_name": "proj",
                     },
                 },
             }),

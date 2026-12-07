@@ -199,7 +199,7 @@ const ASK_WORDS: Record<PendingKind, string> = {
 /** One ask as the OS shows it. */
 export function askWords(notice: AskNotice): { title: string; body: string } {
   const { project, label } = notice.slot;
-  const seat = label === 'lead' ? project : `${project} \u{b7} ${label}`;
+  const seat = label === 'orchestrator' ? project : `${project} \u{b7} ${label}`;
   const body = ASK_WORDS[notice.kind];
   return { title: `forge \u{b7} ${seat}`, body };
 }
@@ -207,7 +207,7 @@ export function askWords(notice: AskNotice): { title: string; body: string } {
 /** One decision wait as the OS shows it. */
 export function waitWords(notice: WaitNotice): { title: string; body: string } {
   const { project, label } = notice.slot;
-  const seat = label === 'lead' ? project : `${project} \u{b7} ${label}`;
+  const seat = label === 'orchestrator' ? project : `${project} \u{b7} ${label}`;
   const others = notice.more === 0 ? '' : ` (and ${notice.more} more)`;
   return { title: `forge \u{b7} ${seat}`, body: `${notice.words}${others}` };
 }

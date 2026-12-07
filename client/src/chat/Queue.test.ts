@@ -24,7 +24,7 @@ import Composed from './testing/Composed.svelte';
  * cancel tests assert the DISPATCH rather than an empty pile.
  */
 
-const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** The component's own style block: the test environment does not inject it
  * beside the mount, so the cascade is read against the source. */

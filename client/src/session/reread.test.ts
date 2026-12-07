@@ -23,7 +23,7 @@ import { connect, MAX_RETRY_MS } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import { watchSession, type SessionRead } from './live';
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'handoff-cut' };
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'handoff-cut' };
 
 /**
  * A whole-record answer's travel, well past the bound: the shape #2561 was
@@ -140,10 +140,10 @@ async function slowLink(answerMs: number, frameMs: number) {
           if (row !== undefined) carried.push(row);
         }
         const body =
-          subjectKey(what) === subjectKey({ session: LEAD })
+          subjectKey(what) === subjectKey({ session: ORCHESTRATOR })
             ? {
                 ...sessionFixture,
-                slot: LEAD,
+                slot: ORCHESTRATOR,
                 conversation: {
                   ...sessionFixture.conversation,
                   turns:
@@ -174,7 +174,7 @@ async function slowLink(answerMs: number, frameMs: number) {
     seq += 1;
     const msg = spoke(`u${seq}`);
     rows.set(seq, msg);
-    const update: SessionUpdate = { chat_appended: { key: LEAD, msg } };
+    const update: SessionUpdate = { chat_appended: { key: ORCHESTRATOR, msg } };
     sent.set(seq, update);
     for (const socket of sockets) {
       socket.send(JSON.stringify({ kind: 'update', update, seq, span: 1 } satisfies ServerMessage));
@@ -186,7 +186,7 @@ async function slowLink(answerMs: number, frameMs: number) {
     /** Every subscribe this forge was sent, in order. */
     subscribes,
     seatSubscribes: () =>
-      subscribes.filter((what) => subjectKey(what) === subjectKey({ session: LEAD })),
+      subscribes.filter((what) => subjectKey(what) === subjectKey({ session: ORCHESTRATOR })),
     /** How many frames this forge has emitted so far. */
     emitted: () => seq,
     stop: () => {
@@ -239,7 +239,7 @@ async function until(what: () => boolean, why: string, deadlineMs = WAIT_MS): Pr
 async function atBound() {
   const server = await slowLink(ANSWER_MS, 15);
   const connection = connect(server.url, BOUND_MS);
-  const view = watchSession(connection, LEAD, true);
+  const view = watchSession(connection, ORCHESTRATOR, true);
   // A reader is what makes the store show the seat, and its subscription is
   // what opens the seat's own.
   const stop = view.subscribe(() => undefined);

@@ -12,7 +12,7 @@ import type { SessionSlot } from '../wire/types';
 import { closeSeat, forgetClosed } from './close';
 import SpawnHarness from './SpawnHarness.svelte';
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /**
  * A store for one subscription, still waiting for its answer.
@@ -32,7 +32,7 @@ function held(): Store {
     unexpected: [],
   });
   return {
-    subject: { session: LEAD },
+    subject: { session: ORCHESTRATOR },
     value,
     snapshot: () => null,
     updates: () => [],
@@ -119,7 +119,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-function openWith(wire: HomeWire, slot: SessionSlot = LEAD) {
+function openWith(wire: HomeWire, slot: SessionSlot = ORCHESTRATOR) {
   const { connection, sent } = recording();
   app = mount(SpawnHarness, {
     target: document.body,
@@ -129,7 +129,7 @@ function openWith(wire: HomeWire, slot: SessionSlot = LEAD) {
   return { sent, page: () => (app as unknown as { page: { home: HomeWire } }).page };
 }
 
-function open(withLead: boolean, slot: SessionSlot = LEAD) {
+function open(withLead: boolean, slot: SessionSlot = ORCHESTRATOR) {
   return openWith(home(withLead), slot);
 }
 
@@ -163,7 +163,7 @@ describe("starting a project's lead from its own page", () => {
    * asks for nothing rather than for a spawn the core cannot place.
    */
   it('asks for nothing when the seat is a worker', () => {
-    const { sent } = open(false, { ...LEAD, label: 'implementer' });
+    const { sent } = open(false, { ...ORCHESTRATOR, label: 'implementer' });
 
     expect(sent, 'only a lead is a spawn the core can place').toEqual([]);
   });
@@ -265,8 +265,8 @@ describe("starting a project's lead from its own page", () => {
    */
   it('asks for nothing at a seat this client just closed', () => {
     const wire = homeAs('Sleeping');
-    const moved = closeSeat({ dispatch: () => null } as unknown as Connection, wire, LEAD, {
-      ...LEAD,
+    const moved = closeSeat({ dispatch: () => null } as unknown as Connection, wire, ORCHESTRATOR, {
+      ...ORCHESTRATOR,
       label: 'w1',
     });
     expect(moved, 'the close never went').toBe(true);

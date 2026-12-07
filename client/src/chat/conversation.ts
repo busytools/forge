@@ -1045,15 +1045,15 @@ function rejoin(
       // (#3073): after the kept frame its row follows, before the one its row
       // leads, and after what is drawn when it has neither - never at the
       // row's front.
-      let lead: number | undefined;
-      for (let next = spot + 1; next < copy.length && lead === undefined; next += 1) {
-        lead = baseAt(copy[next]);
+      let leadAt: number | undefined;
+      for (let next = spot + 1; next < copy.length && leadAt === undefined; next += 1) {
+        leadAt = baseAt(copy[next]);
       }
       let behind: number | undefined;
       for (let prev = spot - 1; prev >= 0 && behind === undefined; prev -= 1) {
         behind = baseAt(copy[prev]);
       }
-      if (lead !== undefined) anchor = Math.max(last, lead - 1);
+      if (leadAt !== undefined) anchor = Math.max(last, leadAt - 1);
       else if (behind !== undefined) anchor = Math.max(last, behind);
       else anchor = last >= 0 ? last : base.length - 1;
     }
@@ -3638,7 +3638,7 @@ export class Chat {
         // **And an EMPTY page is a failed read, not the history's end.** The
         // seat's below-floor walk answers zero rows with a null cursor when it
         // cannot resolve an anchor the window names - measured on the
-        // playground lead seat as `transcript_page_unavailable` plus
+        // playground orchestrator seat as `transcript_page_unavailable` plus
         // `page_boundary_unresolved` - and a null cursor taken from it ends the
         // walk for the life of the conversation: `older()` refuses forever
         // after, so the reader's next pull is never asked and everything above
@@ -4088,7 +4088,7 @@ export class Chat {
       // the page the refresh below asks for. **A cancel is an end in itself.**
       // **And an error asks the record**: `turn_error` names a dispatch that
       // failed - a peer's row pressed into the chat before it was sent, a
-      // worker's kick - so it says nothing about the seat's own turn, and the
+      // thread's kick - so it says nothing about the seat's own turn, and the
       // turn that row opened has no mark to clear.
       if (variant === 'turn_cancelled') {
         this.heard(false);
@@ -4140,7 +4140,7 @@ export class Chat {
       });
       return;
     }
-    // A worker's review turn ended and the core batched the tally onto this
+    // A thread's review turn ended and the core batched the tally onto this
     // session's line, which the view this client replaced drew as an info line
     // on the reviewer's own chat; the same line here, for the same reason - no
     // transcript row holds it (#1776). The tally itself (which that view also
@@ -4567,7 +4567,7 @@ export class Chat {
       //
       // **`own` is what says the words are the reader's, and it is not the
       // fold's to decide**: the frame a person's send forges is the same frame
-      // forge's own machinery forges prose on - an auto-continue, a worker
+      // forge's own machinery forges prose on - an auto-continue, a thread
       // kick, a board notice - so a follow armed off the folded shape alone
       // carries a parked reader to the foot for words that are nobody's
       // (#1614, #2198). Only the sender's own frame may arm it.

@@ -171,12 +171,16 @@ function row(label: string, lifecycle: AgentRow['lifecycle']): AgentRow {
 const sleepingRows = () => {
   const home: HomeWire = {
     ...homeWire,
-    agents: [row('lead', 'Running'), row('slept-1', 'Sleeping'), row('slept-2', 'Sleeping')],
+    agents: [
+      row('orchestrator', 'Running'),
+      row('slept-1', 'Sleeping'),
+      row('slept-2', 'Sleeping'),
+    ],
   };
   const project = railGroups(home, null, {
     org: 'TestOrg',
     project: 'proj',
-    label: 'lead',
+    label: 'orchestrator',
   }).flatMap((group) => group.projects)[0];
   return project?.sleeping ?? [];
 };
@@ -250,12 +254,12 @@ function recording(commands: unknown[]): Connection {
 
 describe("a rail row's close chip", () => {
   const WORKER: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
-  const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+  const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
   /** The fixture's home with the worker mounted under its lead. */
   const withWorker: HomeWire = {
     ...homeWire,
-    agents: [row('lead', 'Running'), row('w1', 'Running')],
+    agents: [row('orchestrator', 'Running'), row('w1', 'Running')],
   };
 
   /** The chip in the row drawn by `selector`. */
@@ -270,7 +274,7 @@ describe("a rail row's close chip", () => {
    * command on a worker's slot only releases the session, so the row would
    * keep reading Running with nothing behind it.
    */
-  it('closes a worker through close_worker and lands the reader on its lead', () => {
+  it('closes a worker through close_thread and lands the reader on its lead', () => {
     history.replaceState(null, '', '/session/TestOrg/proj/w1');
     const commands: unknown[] = [];
     app = mount(Rail, {
@@ -294,11 +298,11 @@ describe("a rail row's close chip", () => {
     workerChip.click();
     flushSync();
 
-    expect(commands, 'a worker row must close through close_worker').toEqual([
-      { close_worker: { project_key: '<fixture>-proj', label: 'w1' } },
+    expect(commands, 'a worker row must close through close_thread').toEqual([
+      { close_thread: { project_key: '<fixture>-proj', label: 'w1' } },
     ]);
     expect(location.pathname, 'the reader was left on the seat that closed').toBe(
-      '/session/TestOrg/proj/lead',
+      '/session/TestOrg/proj/orchestrator',
     );
     // The row folds away ON the click, with no home read behind it: the mark
     // is reactive, which is what carries the whole close for a row the reader
@@ -310,13 +314,13 @@ describe("a rail row's close chip", () => {
   });
 
   it("closes a project's row through close_session, on the lead's own slot", () => {
-    history.replaceState(null, '', '/session/TestOrg/proj/lead');
+    history.replaceState(null, '', '/session/TestOrg/proj/orchestrator');
     const commands: unknown[] = [];
     app = mount(Rail, {
       target: document.body,
       props: {
         home: homeWire,
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: recording(commands),
         onclose: () => undefined,
@@ -326,7 +330,7 @@ describe("a rail row's close chip", () => {
     chip('.pr').click();
     flushSync();
 
-    expect(commands).toEqual([{ close_session: { session_key: LEAD } }]);
+    expect(commands).toEqual([{ close_session: { session_key: ORCHESTRATOR } }]);
   });
 
   /**
@@ -338,13 +342,13 @@ describe("a rail row's close chip", () => {
   it('draws a sleeping seat as information: no chip, no link', () => {
     const home: HomeWire = {
       ...homeWire,
-      agents: [row('lead', 'Running'), row('slept', 'Sleeping')],
+      agents: [row('orchestrator', 'Running'), row('slept', 'Sleeping')],
     };
     app = mount(Rail, {
       target: document.body,
       props: {
         home,
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: recording([]),
         onclose: () => undefined,

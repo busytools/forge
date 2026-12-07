@@ -425,7 +425,7 @@ mod tests {
             frame: Some(3),
             ms: Some(120.0),
             surface: Some("session".to_owned()),
-            session: Some("forge/lead".to_owned()),
+            session: Some("forge/orchestrator".to_owned()),
             ..ClientPerfRecord::default()
         }
     }
@@ -438,7 +438,7 @@ mod tests {
     fn a_slow_frames_hidden_flag_survives_the_page_shape() {
         let line = r#"{"schema":"forge-perf/v1","kind":"frame","run_id":"run-1","ts_ms":12,
             "frame":3,"ms":21000.0,"hidden":true,"worker_beats":20,
-            "surface":"session","session":"forge/lead"}"#
+            "surface":"session","session":"forge/orchestrator"}"#
             .replace('\n', "");
         let held: ClientPerfRecord = serde_json::from_str(&line).expect("the page's line parses");
         assert_eq!(held.hidden, Some(true), "hidden was parsed away before the write");
@@ -518,7 +518,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(lines[1]).expect("a JSON line");
         assert_eq!(parsed["kind"], "frame");
         assert_eq!(parsed["ms"], 120.0);
-        assert_eq!(parsed["session"], "forge/lead");
+        assert_eq!(parsed["session"], "forge/orchestrator");
         assert_eq!(parsed["schema"], "forge-perf/v1");
     }
 
@@ -610,11 +610,11 @@ mod tests {
     /// fixture is a hand copy of the page's type, not a link to it.
     #[test]
     fn the_pages_scroll_record_survives_the_write() {
-        let line = r#"{"schema":"forge-perf/v1","kind":"scroll","run_id":"r","ts_ms":12,"from":1204.0,"to":1150.0,"height":9000.0,"room":812.0,"shrank":true,"rose":true,"foot":false,"reader":false,"aimed":false,"restore_owed":true,"pin":false,"name":"capture-gave-up","surface":"session","session":"Busytools/forge/lead"}"#;
+        let line = r#"{"schema":"forge-perf/v1","kind":"scroll","run_id":"r","ts_ms":12,"from":1204.0,"to":1150.0,"height":9000.0,"room":812.0,"shrank":true,"rose":true,"foot":false,"reader":false,"aimed":false,"restore_owed":true,"pin":false,"name":"capture-gave-up","surface":"session","session":"Busytools/forge/orchestrator"}"#;
         let parsed: ClientPerfRecord =
             serde_json::from_str(line).expect("the page's scroll record parses");
         let frame: ClientPerfRecord = serde_json::from_str(
-            r#"{"schema":"forge-perf/v1","kind":"frame","run_id":"r","ts_ms":18,"frame":3,"ms":12.5,"surface":"session","session":"Busytools/forge/lead"}"#,
+            r#"{"schema":"forge-perf/v1","kind":"frame","run_id":"r","ts_ms":18,"frame":3,"ms":12.5,"surface":"session","session":"Busytools/forge/orchestrator"}"#,
         )
         .expect("the page's frame record parses");
 
@@ -743,7 +743,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let page = concat!(
             r#"{"schema":"forge-perf/v1","kind":"dictate","run_id":"r","ts_ms":1,"#,
-            r#""phase":"transcribing","session":"Busytools/forge/lead","generation":7,"#,
+            r#""phase":"transcribing","session":"Busytools/forge/orchestrator","generation":7,"#,
             r#""before":"recording"}"#,
             "\n",
             r#"{"schema":"forge-perf/v1","kind":"frame","run_id":"r","ts_ms":2,"frame":1,"ms":9.5}"#,
@@ -759,7 +759,7 @@ mod tests {
             text.lines().map(|line| serde_json::from_str(line).expect("a JSON line")).collect();
         assert_eq!(lines[0]["phase"], "transcribing", "the transition survives: {text}");
         assert_eq!(
-            lines[0]["session"], "Busytools/forge/lead",
+            lines[0]["session"], "Busytools/forge/orchestrator",
             "and the seat rides the log's own key: {text}"
         );
         assert_eq!(lines[0]["generation"], 7, "and the take's own number: {text}");
@@ -785,15 +785,15 @@ mod tests {
         let page = concat!(
             r#"{"schema":"forge-perf/v1","kind":"chat","run_id":"r","ts_ms":1,"#,
             r#""what":"trim","bytes":8600000,"dropped":4,"page_cut":true,"#,
-            r#""session":"Busytools/forge/lead"}"#,
+            r#""session":"Busytools/forge/orchestrator"}"#,
             "\n",
             r#"{"schema":"forge-perf/v1","kind":"chat","run_id":"r","ts_ms":2,"#,
             r#""what":"walk","target":"forge_nudge_12_ab12cd34","step":12,"#,
-            r#""stopped":"limit","session":"Busytools/forge/lead"}"#,
+            r#""stopped":"limit","session":"Busytools/forge/orchestrator"}"#,
             "\n",
             r#"{"schema":"forge-perf/v1","kind":"chat","run_id":"r","ts_ms":3,"#,
             r#""what":"trim","bytes":9000000,"dropped":1,"page_cut":false,"#,
-            r#""session":"Busytools/forge/lead"}"#,
+            r#""session":"Busytools/forge/orchestrator"}"#,
         );
         let records: Vec<ClientPerfRecord> = page
             .lines()
@@ -840,7 +840,7 @@ mod tests {
     fn the_switch_gap_marks_survive_the_write() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut click = record("click");
-        click.session = Some("forge/lead".to_owned());
+        click.session = Some("forge/orchestrator".to_owned());
         let mut subscribe = record("subscribe");
         subscribe.auto = Some(true);
         subscribe.declare = Some(false);
@@ -880,7 +880,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let page = concat!(
             r#"{"schema":"forge-perf/v1","kind":"subscribe","run_id":"r","ts_ms":1,"#,
-            r#""session":"forge/lead","declare":false,"auto":true,"since_click_ms":1750.5,"#,
+            r#""session":"forge/orchestrator","declare":false,"auto":true,"since_click_ms":1750.5,"#,
             r#""write_waited_ms":12.5}"#,
             "\n",
             r#"{"schema":"forge-perf/v1","kind":"snapshot","run_id":"r","ts_ms":2,"#,

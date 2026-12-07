@@ -18,7 +18,7 @@ import type { Connection, ConnectionStatus } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { Chat } from './conversation';
 
-const SEAT: SessionSlot = { org: 'Scratch', project: 'steer', label: 'lead' };
+const SEAT: SessionSlot = { org: 'Scratch', project: 'steer', label: 'orchestrator' };
 const STEER = 'STEERING-VERIFY-ROW: while that is running, also reply with the single word beta.';
 const DELIVERY = 'forge_prompt_steer';
 const SECOND = 'forge_prompt_second';

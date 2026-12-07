@@ -295,11 +295,11 @@
               {@const folded = card.vouched === null ? null : card.evidence}
               <div class="w-ev" class:open={expanded}>
                 {#if chip !== null}<span class="b-chip {chip.tone}">{chip.label}</span>{/if}
-                <!-- `lead-verified:` is chrome, drawn only when the row's
-                     own field carries the lead's words; an excerpt can
-                     never compose it. -->
+                <!-- `orchestrator-verified:` is chrome, drawn only when the
+                     row's own field carries the orchestrator's words; an
+                     excerpt can never compose it. -->
                 {#if card.vouched !== null}
-                  <span class="w-ev-marker">lead-verified:</span>
+                  <span class="w-ev-marker">orchestrator-verified:</span>
                 {/if}
                 {#if line !== null}
                   <!-- The whole line is drawn and the CSS clips it; the
@@ -320,8 +320,8 @@
                     >
                   {/if}
                 {/if}
-                <!-- The excerpt a lead's quote folded away keeps its own
-                     line under it, once the reader asks for the rest. -->
+                <!-- The excerpt an orchestrator's quote folded away keeps its
+                     own line under it, once the reader asks for the rest. -->
                 {#if expanded && folded !== null}
                   <span class="w-ev-text w-ev-excerpt">{folded}</span>
                 {/if}
@@ -517,7 +517,7 @@
       <p class="w-quiet">nothing contradicts the board</p>
     {:else}
       <ul class="w-list">
-        {#each view.exceptions as item (item.id ?? `worker:${item.subject}`)}
+        {#each view.exceptions as item (item.id ?? `thread:${item.subject}`)}
           <li class="w-exc">
             {#if item.id !== null}
               <button type="button" class="w-link" onclick={() => onopen?.(item.id as string)}

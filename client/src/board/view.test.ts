@@ -403,9 +403,9 @@ describe("one project's board", () => {
    * of prose.
    */
   it('words a lead wait', () => {
-    const lead = task('lead', 'blocked', 'waiting', {
+    const lead = task('orchestrator', 'blocked', 'waiting', {
       waiting_on: {
-        kind: 'lead',
+        kind: 'orchestrator',
         detail: null,
         question: 'ship the additive shape?',
         on: null,
@@ -416,17 +416,19 @@ describe("one project's board", () => {
       row(lead, { updated_secs_ago: 18_000, wait_secs: 18_000, marks: marks({ overdue: true }) }),
     ]);
     const view = boardView(wire.home, wire.board, 'TestOrg', 'proj');
-    const card = view.lanes.flatMap((lane) => lane.cards).find((entry) => entry.id === 'lead');
+    const card = view.lanes
+      .flatMap((lane) => lane.cards)
+      .find((entry) => entry.id === 'orchestrator');
     expect(card?.chips.map((chip) => chip.label)).toEqual(
-      expect.arrayContaining(['waiting on the lead', 'waiting 5h']),
+      expect.arrayContaining(['waiting on the orchestrator', 'waiting 5h']),
     );
-    expect(view.waiting.map((entry) => entry.id)).not.toContain('lead');
-    expect(waitSentence(lead)).toBe("Waiting on the lead's answer.");
+    expect(view.waiting.map((entry) => entry.id)).not.toContain('orchestrator');
+    expect(waitSentence(lead)).toBe("Waiting on the orchestrator's answer.");
     expect(waitAsk(lead)).toBe('ship the additive shape?');
     // With no question the existing detail path still leads.
     const detailOnly = task('lead2', 'blocked too', 'waiting', {
       waiting_on: {
-        kind: 'lead',
+        kind: 'orchestrator',
         detail: 'the why it is blocked',
         question: null,
         on: null,

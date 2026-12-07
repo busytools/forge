@@ -17,7 +17,7 @@ import {
   type SendOutcome,
 } from './write';
 
-const SLOT = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** The seat whose review page is being written - the worker's own, which is
  *  the page a review is keyed to and never the lead's. */

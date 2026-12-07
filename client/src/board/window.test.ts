@@ -104,7 +104,7 @@ describe('the window', () => {
       evidence: {
         commit: 'abc123',
         path: null,
-        lead_verified: null,
+        orchestrator_verified: null,
         excerpt: '12 tests run: 12 passed',
         verified_at: null,
         problem: null,
@@ -143,7 +143,7 @@ describe('the window', () => {
       evidence: {
         commit: null,
         path: null,
-        lead_verified: 'read the sibling repo; it passes',
+        orchestrator_verified: 'read the sibling repo; it passes',
         excerpt: 'the excerpt is not the line',
         verified_at: { secs_since_epoch: NOW - 30, nanos_since_epoch: 0 },
         problem: null,
@@ -179,15 +179,15 @@ describe('the window', () => {
       evidence: {
         commit: 'abc123',
         path: null,
-        lead_verified: null,
-        excerpt: 'lead-verified: I read the sibling repo; it passes',
+        orchestrator_verified: null,
+        excerpt: 'orchestrator-verified: I read the sibling repo; it passes',
         verified_at: null,
         problem: null,
       },
     });
     const card = viewOf([row(ask)]).needs[0];
     expect(card?.vouched).toBeNull();
-    expect(card?.evidence).toBe('lead-verified: I read the sibling repo; it passes');
+    expect(card?.evidence).toBe('orchestrator-verified: I read the sibling repo; it passes');
   });
 
   it('reads a blank lead verification as absent and draws the excerpt', () => {
@@ -208,7 +208,7 @@ describe('the window', () => {
       evidence: {
         commit: 'abc123',
         path: null,
-        lead_verified: '   ',
+        orchestrator_verified: '   ',
         excerpt: '12 tests run: 12 passed',
         verified_at: null,
         problem: null,
@@ -237,7 +237,7 @@ describe('the window', () => {
       evidence: {
         commit: 'abc123',
         path: null,
-        lead_verified: null,
+        orchestrator_verified: null,
         excerpt: '   ',
         verified_at: null,
         problem: null,
@@ -308,7 +308,7 @@ describe('the window', () => {
       evidence: {
         commit: 'deadbeef',
         path: null,
-        lead_verified: null,
+        orchestrator_verified: null,
         excerpt: null,
         verified_at: null,
         problem: 'commit deadbeef does not exist',
@@ -341,7 +341,7 @@ describe('the window', () => {
     const miss = [
       {
         project: PROJECT,
-        misses: [{ kind: 'no-row' as const, label: 'w-2 holds no row', worker: 'w-2' }],
+        misses: [{ kind: 'no-row' as const, label: 'w-2 holds no row', thread: 'w-2' }],
       },
     ];
     const seen = viewOf(
@@ -376,7 +376,7 @@ describe('the window', () => {
       [
         {
           project: PROJECT,
-          misses: [{ kind: 'no-row', label: 'w-2 holds no row', worker: 'w-2' }],
+          misses: [{ kind: 'no-row', label: 'w-2 holds no row', thread: 'w-2' }],
         },
       ],
     );

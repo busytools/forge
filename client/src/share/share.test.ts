@@ -21,7 +21,7 @@ import {
   type UploadFn,
 } from './upload';
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 const WORKER: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
 
 let app: Record<string, unknown> | null = null;
@@ -84,7 +84,7 @@ function draw(
     target: document.body,
     props: {
       connection: over.connection ?? connection,
-      seats: over.seats ?? [LEAD, WORKER],
+      seats: over.seats ?? [ORCHESTRATOR, WORKER],
       shared: {
         files: over.files ?? FILES,
         error: over.error ?? null,
@@ -293,7 +293,7 @@ describe('the share sheet', () => {
     expect(dispatched).toHaveLength(1);
     const command = dispatched[0]?.command as Record<string, Record<string, unknown>>;
     expect(command['prompt_under']?.['text']).toBe('file: /inbox/photo.jpg');
-    expect(dispatched[0]?.at).toEqual(LEAD);
+    expect(dispatched[0]?.at).toEqual(ORCHESTRATOR);
   });
 
   it('retries only the prompt when the upload already landed', async () => {

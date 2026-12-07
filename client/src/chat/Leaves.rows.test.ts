@@ -134,7 +134,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
         seat: {
           org: 'Busytools',
           project: 'forge',
-          label: 'lead',
+          label: 'orchestrator',
           path: '/tmp/forge',
           status: 'running',
         },
@@ -146,7 +146,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
         seats: [
           {
             org: 'Busytools',
-            label: 'lead',
+            label: 'orchestrator',
             project: 'forge',
             what: 'this session',
             liveness: '',
@@ -160,7 +160,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
           },
           {
             org: 'Gateway',
-            label: 'lead',
+            label: 'orchestrator',
             project: 'gateway-backend',
             what: 'another project',
             liveness: '',
@@ -191,7 +191,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
         seats: [
           {
             org: 'Busytools',
-            label: 'lead',
+            label: 'orchestrator',
             project: 'forge',
             what: 'this session',
             liveness: '',
@@ -240,13 +240,13 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
   });
 
   /**
-   * **Every project's own agent is labelled `lead`**, so the ordinary
+   * **Every project's own agent is labelled `orchestrator`**, so the ordinary
    * unfiltered `list` - the documented health check - carries two rows with
    * that word. Their key is asserted where the refusal lives: a duplicate key
    * is the client runtime's, so `Leaves.mount.test.ts` is the file that throws
    * for it. This one pins what the rows draw.
    */
-  it('draws a list whose rows share the word lead', () => {
+  it('draws a list whose rows share the word orchestrator', () => {
     const drawn = drawOpen([
       {
         id: 'm-1',
@@ -255,14 +255,14 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
         seats: [
           {
             org: 'Busytools',
-            label: 'lead',
+            label: 'orchestrator',
             project: 'forge',
             what: 'this session',
             liveness: '',
           },
           {
             org: 'Gateway',
-            label: 'lead',
+            label: 'orchestrator',
             project: 'gateway-backend',
             what: 'another project',
             liveness: '',
@@ -271,7 +271,7 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
       },
     ]);
 
-    expect(drawn.match(/>lead</g)?.length, 'both rows drew').toBe(2);
+    expect(drawn.match(/>orchestrator</g)?.length, 'both rows drew').toBe(2);
     expect(drawn, 'under their own projects').toContain('gateway-backend');
   });
 

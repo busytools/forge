@@ -34,7 +34,7 @@ const { installResizeObserver, resized } = await import('./testing/viewport');
 
 installResizeObserver();
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** One turn as a page carries it. */
 const turn = (key: string): unknown => ({
@@ -85,7 +85,7 @@ function stub() {
     },
     page(turns: unknown[], cursor: string | null): void {
       for (const fn of listeners) {
-        fn({ kind: 'page', conversation: LEAD, turns, cursor });
+        fn({ kind: 'page', conversation: ORCHESTRATOR, turns, cursor });
       }
       flushSync();
     },
@@ -136,7 +136,7 @@ function stub() {
       for (const fn of listeners) {
         fn({
           kind: 'snapshot',
-          subject: { session: LEAD },
+          subject: { session: ORCHESTRATOR },
           data: {
             header: { turn_in_flight: running },
             conversation: { turns, cursor: null, compaction_count: 0 },
@@ -154,7 +154,7 @@ function draw(server: ReturnType<typeof stub>): void {
   clear();
   app = mount(Chat, {
     target: document.body,
-    props: { slot: LEAD, connection: server.connection },
+    props: { slot: ORCHESTRATOR, connection: server.connection },
   });
   flushSync();
 }
@@ -216,7 +216,7 @@ describe('the compensation the list is handed', () => {
     // turn - the race the retraction exists for (#1890).
     server.update({
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: {
           type: 'user',
           uuid: 'p1',
@@ -234,7 +234,9 @@ describe('the compensation the list is handed', () => {
     // The queue pulls the words into the card. The ROW stays the same element
     // - removed, the list splices its measured size away and the drain's
     // re-add draws it on the estimate's offset for one frame.
-    server.update({ prompt_queued: { key: LEAD, uuid: 'p1', source: 'you', text: 'the words' } });
+    server.update({
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'the words' },
+    });
     await frame();
     const after = [...document.querySelectorAll('.turn .turn')];
     expect(after[after.length - 1], 'the row is the same element').toBe(row);
@@ -283,7 +285,7 @@ describe('the compensation the list is handed', () => {
     // that made this a defect: a cron's words landing while a page was read.
     server.update({
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: {
           type: 'user',
           uuid: 'u-tail',
@@ -331,7 +333,7 @@ describe('the compensation the list is handed', () => {
     // growth, and the list would compensate the whole net delta as a prepend.
     server.update({
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: {
           type: 'user',
           uuid: 'u-burst',
@@ -368,7 +370,7 @@ describe('the compensation the list is handed', () => {
     // Svelte before any render, so the boundary there is the hidden pin's.)
     server.update({
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: {
           type: 'user',
           uuid: 'u-first',
@@ -411,7 +413,7 @@ describe('the compensation the list is handed', () => {
     // before its paint and handing the list one unmarked growth.
     server.update({
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: {
           type: 'assistant',
           uuid: 'a-open',
@@ -450,7 +452,7 @@ describe('the compensation the list is handed', () => {
       server.burst(
         {
           kind: 'page',
-          conversation: LEAD,
+          conversation: ORCHESTRATOR,
           turns: [turn('t0'), turn('t1'), turn('t2')],
           cursor: null,
         },
@@ -458,7 +460,7 @@ describe('the compensation the list is handed', () => {
           kind: 'update',
           update: {
             chat_appended: {
-              key: LEAD,
+              key: ORCHESTRATOR,
               msg: {
                 type: 'user',
                 uuid: 'u-reverse',
@@ -498,7 +500,7 @@ describe('the compensation the list is handed', () => {
     // before returning; the last lands while the landing's draw is deferred.
     server.update({
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: {
           type: 'user',
           uuid: 'u-head',
@@ -509,7 +511,7 @@ describe('the compensation the list is handed', () => {
     server.page([turn('t0'), turn('t1'), turn('t2')], null);
     server.update({
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: {
           type: 'assistant',
           uuid: 'a-tail',
@@ -548,7 +550,7 @@ describe('the compensation the list is handed', () => {
       server.burst(
         {
           kind: 'page',
-          conversation: LEAD,
+          conversation: ORCHESTRATOR,
           turns: [turn('t0'), turn('t1'), turn('t2')],
           cursor: null,
         },
@@ -586,7 +588,7 @@ describe('the compensation the list is handed', () => {
           kind: 'update',
           update: {
             chat_appended: {
-              key: LEAD,
+              key: ORCHESTRATOR,
               msg: {
                 type: 'user',
                 uuid: 'u-hidden',
@@ -597,7 +599,7 @@ describe('the compensation the list is handed', () => {
         },
         {
           kind: 'page',
-          conversation: LEAD,
+          conversation: ORCHESTRATOR,
           turns: [turn('t0'), turn('t1'), turn('t2')],
           cursor: null,
         },
@@ -640,7 +642,7 @@ describe('the compensation the list is handed', () => {
 
     server.update({
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: {
           type: 'user',
           uuid: 'u-after',
@@ -988,7 +990,7 @@ describe('the history above a column that fits', () => {
     // behind a running turn. The fill is not its to wait for.
     server.update({
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         msg: {
           type: 'user',
           uuid: 'u-held',
@@ -998,7 +1000,7 @@ describe('the history above a column that fits', () => {
     });
     await frame();
     server.update({
-      prompt_queued: { key: LEAD, uuid: 'u-held', source: 'you', text: 'wait with me' },
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'u-held', source: 'you', text: 'wait with me' },
     });
     await frame();
 
@@ -1198,7 +1200,7 @@ describe('the history above a column that fits', () => {
     await settleFrames();
     resized(100);
     await settleFrames();
-    const asks = asksFor(server, LEAD);
+    const asks = asksFor(server, ORCHESTRATOR);
     expect(asks.length, 'the row report woke the fill').toBe(before + 1);
     expect(asks[asks.length - 1]?.before, 'and it asked the page above').toBe('1');
   });
@@ -1243,7 +1245,7 @@ describe('the history above a column that fits', () => {
     // event to run on. The landing's own deferred check is the trigger.
     server.page([turn('t1'), turn('t2')], '1');
     await settleFrames();
-    const asks = asksFor(server, LEAD);
+    const asks = asksFor(server, ORCHESTRATOR);
     expect(asks.length, 'the landing woke the fill').toBe(2);
     expect(asks[asks.length - 1]?.before, 'for the cursor the landing moved to').toBe('1');
   });
@@ -1257,7 +1259,9 @@ describe('the history above a column that fits', () => {
     resized(100);
     resized(100);
     await settleFrames();
-    expect(asksFor(server, LEAD).at(-1)?.before, 'precondition: the fill asked above').toBe('2');
+    expect(asksFor(server, ORCHESTRATOR).at(-1)?.before, 'precondition: the fill asked above').toBe(
+      '2',
+    );
     const before = server.asks.length;
 
     // The socket dies with that ask in flight. The reconnect asks the newest
@@ -1267,10 +1271,10 @@ describe('the history above a column that fits', () => {
     server.reach('closed');
     server.reach('open');
     expect(server.asks.length, 'the reconnect asks the newest page').toBe(before + 1);
-    expect(asksFor(server, LEAD).at(-1)?.before, 'and it is a newest ask').toBeNull();
-    server.pageFor(LEAD, [turn('t1'), turn('t2')], '2');
+    expect(asksFor(server, ORCHESTRATOR).at(-1)?.before, 'and it is a newest ask').toBeNull();
+    server.pageFor(ORCHESTRATOR, [turn('t1'), turn('t2')], '2');
     await settleFrames();
-    const asks = asksFor(server, LEAD);
+    const asks = asksFor(server, ORCHESTRATOR);
     expect(asks.length, 'and the fill asks the same cursor again').toBe(before + 2);
     expect(asks[asks.length - 1]?.before, 'for the cursor the answer spells').toBe('2');
     expect(server.asks.length, 'nothing else asked').toBe(before + 2);
@@ -1346,23 +1350,23 @@ describe('the history above a column that fits', () => {
   it('fills the seat it switches to, whose cursor spells the one it left', async () => {
     const server = stub();
     clear();
-    const other: SessionSlot = { ...LEAD, label: 'w1' };
+    const other: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };
     const column = mount(SeatSwitch, {
       target: document.body,
-      props: { connection: server.connection, first: LEAD, second: other },
+      props: { connection: server.connection, first: ORCHESTRATOR, second: other },
     }) as unknown as { flip: () => void };
     app = column;
     setMeasured(300, 320);
     flushSync();
 
     // The first seat loads and fills.
-    server.pageFor(LEAD, [turn('t1'), turn('t2')], '2');
+    server.pageFor(ORCHESTRATOR, [turn('t1'), turn('t2')], '2');
     await settleFrames();
     resized(100);
     resized(100);
     await settleFrames();
     expect(
-      asksFor(server, LEAD).map((ask) => ask.before),
+      asksFor(server, ORCHESTRATOR).map((ask) => ask.before),
       'the first seat filled, and only the fill asked - the switch itself asked no page',
     ).toEqual(['2']);
 

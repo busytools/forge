@@ -61,14 +61,14 @@ describe('a family of calls, mounted', () => {
           seats: [
             {
               org: 'Busytools',
-              label: 'lead',
+              label: 'orchestrator',
               project: 'forge',
               what: 'this session',
               liveness: '',
             },
             {
               org: 'Gateway',
-              label: 'lead',
+              label: 'orchestrator',
               project: 'gateway-backend',
               what: 'another project',
               liveness: '',

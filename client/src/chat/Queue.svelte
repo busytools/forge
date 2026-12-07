@@ -170,7 +170,7 @@
    *
    * **A peer envelope draws its body alone** (the maintainer, 2026-10-04): the raw
    * `[Message id=...]` head is plumbing, and who sent it is already the meta
-   * row's own word - a different lead shows its project, a worker its
+   * row's own word - a different orchestrator shows its project, a thread its
    * `project/label` - so the text says nothing the row below it does not. Any
    * other prompt is the reader's own and renders the same way.
    */
@@ -185,10 +185,11 @@
   /**
    * The meta's source chip: the sender for a peer envelope, the kind otherwise.
    *
-   * **A peer envelope already names its sender** (`project` for a lead,
-   * `project/label` for a worker), and that is what tells a reader what the
-   * message IS - so the chip carries it, coloured as peer traffic. Every
-   * other prompt has no other sender to name, and its kind is its own word.
+   * **A peer envelope already names its sender** (`project` for an
+   * orchestrator, `project/label` for a thread), and that is what tells a
+   * reader what the message IS - so the chip carries it, coloured as peer
+   * traffic. Every other prompt has no other sender to name, and its kind is
+   * its own word.
    */
   function cardSource(row: DrawnRow): { label: string; kind: string } {
     const envelope = inbound(row.text, null);

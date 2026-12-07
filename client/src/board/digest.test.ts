@@ -73,8 +73,8 @@ describe('the digest strip', () => {
       attention({
         sample: {
           rows: [
-            { seat: 'lead', tool: 'Bash', detail: 'ls', at: 1_700 },
-            { seat: 'worker', tool: 'Edit', detail: '', at: 1_800 },
+            { seat: 'orchestrator', tool: 'Bash', detail: 'ls', at: 1_700 },
+            { seat: 'thread', tool: 'Edit', detail: '', at: 1_800 },
           ],
           sampled: 2,
           total: 8,
@@ -84,8 +84,8 @@ describe('the digest strip', () => {
     const sampled = lines.find((line) => line.key === 'sampled');
     expect(sampled?.countLabel).toBe('2 of 8 agent actions');
     expect(sampled?.items).toEqual([
-      { id: null, subject: 'lead', word: 'Bash ls', at: 1_700 },
-      { id: null, subject: 'worker', word: 'Edit', at: 1_800 },
+      { id: null, subject: 'orchestrator', word: 'Bash ls', at: 1_700 },
+      { id: null, subject: 'thread', word: 'Edit', at: 1_800 },
     ]);
     expect(sampleClaim(attention({ sample: { rows: [], sampled: 2, total: 8 } }))).toBe(
       'sampled 2 of 8 agent actions',

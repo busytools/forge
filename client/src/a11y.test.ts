@@ -566,13 +566,13 @@ describe('axe over the rendered pages', () => {
                     type: 'tool_result',
                     tool_use_id: 's2',
                     content:
-                      '{"name":"forge","org":"Busytools","path":"/tmp/forge","status":"running","slot":{"org":"Busytools","project":"forge","label":"lead"}}',
+                      '{"name":"forge","org":"Busytools","path":"/tmp/forge","status":"running","slot":{"org":"Busytools","project":"forge","label":"orchestrator"}}',
                   },
                   {
                     type: 'tool_result',
                     tool_use_id: 's3',
                     content:
-                      '[{"label":"lead","project":"forge","path":"/tmp/forge","status":"running","slot":{"org":"Busytools","project":"forge","label":"lead"}}]',
+                      '[{"label":"orchestrator","project":"forge","path":"/tmp/forge","status":"running","slot":{"org":"Busytools","project":"forge","label":"orchestrator"}}]',
                   },
                 ],
               },
@@ -688,7 +688,7 @@ describe('axe over the rendered pages', () => {
   it('draws the session page with no violations', async () => {
     const html = render(Session, {
       props: {
-        slot: { org: 'TestOrg', project: 'proj', label: 'lead' },
+        slot: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
         connection: untouched(),
         wire: homeWire,
       },
@@ -755,7 +755,7 @@ describe('axe over the rendered pages', () => {
   it('draws the review page with no violations', async () => {
     const html = render(Review, {
       props: {
-        slot: { org: 'TestOrg', project: 'proj', label: 'lead' },
+        slot: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
         connection: untouched(),
         dictation: false,
       },
@@ -771,7 +771,7 @@ describe('axe over the rendered pages', () => {
   it('draws the files page with no violations', async () => {
     const html = render(Files, {
       props: {
-        slot: { org: 'TestOrg', project: 'proj', label: 'lead' },
+        slot: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
         connection: untouched(),
         dictation: false,
       },
@@ -1143,7 +1143,7 @@ describe('axe over the rendered pages', () => {
   it('draws the document viewer opening, with no violations', async () => {
     const html = render(Document, {
       props: {
-        slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+        slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
         path: '/proj/docs/plan.md',
         reviewable: false,
         connection: untouched(),
@@ -1300,7 +1300,7 @@ function seedStrip(on: boolean): void {
             status: 'in_progress',
             display: 'doing a task',
             subject: 'a task',
-            owner: 'lead',
+            owner: 'orchestrator',
             meta: 'in progress \u{b7} 2h',
           },
         ]

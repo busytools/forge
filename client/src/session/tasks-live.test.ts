@@ -19,7 +19,7 @@ import SpawnHarness from './SpawnHarness.svelte';
  * depth guard then ends the page on every frame the home lands. Measured
  * live: a moved task threw `effect_update_depth_exceeded` every second.
  */
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /** A board whose project carries one task, in the state named. */
 function boardWith(status: TaskStatus): BoardRead {
@@ -84,7 +84,7 @@ function quiet(): Connection {
     subscribe: () => {
       subscribed = true;
       return {
-        subject: { session: LEAD },
+        subject: { session: ORCHESTRATOR },
         value: { subscribe: () => () => {} },
         snapshot: () => null,
         updates: () => [],
@@ -129,7 +129,12 @@ describe('the tasks row under a moving board', () => {
   it('settles when the board moves the task, and lights the row that moved', () => {
     app = mount(SpawnHarness, {
       target: document.body,
-      props: { slot: LEAD, connection: quiet(), home: homeWire, board: boardWith('in_progress') },
+      props: {
+        slot: ORCHESTRATOR,
+        connection: quiet(),
+        home: homeWire,
+        board: boardWith('in_progress'),
+      },
     });
     flushSync();
     expect(

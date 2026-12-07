@@ -18,7 +18,7 @@ const RECORD = {
   project: 'forge',
   subject: 'Wire the review notice into the chat',
   status: 'in_progress',
-  owner: 'lead',
+  owner: 'orchestrator',
   estimate: '2h',
   created_at: '2026-10-06T00:12:00Z',
   updated_at: '2026-10-06T09:30:00Z',
@@ -74,7 +74,7 @@ describe('a forge call with no card of its own', () => {
     expect(
       forgeRowTitle('mcp__forge__agents__spawn', { label: 'reviewer' }, 'failed'),
       'a failed spawn uses the success wording, under a tail that says it failed',
-    ).toBe("spawned worker 'reviewer'");
+    ).toBe("spawned thread 'reviewer'");
     expect(
       forgeRowTitle('mcp__forge__agents__spawn', { label: 'reviewer' }, 'pending'),
       'while a spawn still out reads in flight',
@@ -621,7 +621,7 @@ describe('the tasks card', () => {
     expect(card?.chips, 'the state the record now holds').toEqual([
       { text: 'in progress', tone: 'info' },
     ]);
-    expect(card?.figure, "the owner is the figure at the row's right").toBe('owner lead');
+    expect(card?.figure, "the owner is the figure at the row's right").toBe('owner orchestrator');
     // The stamp is the READER's wall clock, so the assertion holds its shape
     // and not its value: a fixed value here would pass in one zone and fail
     // in the next.
@@ -631,7 +631,7 @@ describe('the tasks card', () => {
       'status, active_form',
     ]);
     expect(pairs.slice(1, 3), "then the record's own facts").toEqual([
-      ['owner', 'lead'],
+      ['owner', 'orchestrator'],
       ['estimate', '2h'],
     ]);
     expect(pairs[3], 'and when it last moved, as a readable local time').toEqual([
@@ -667,7 +667,7 @@ describe('the tasks card', () => {
     expect(card?.chips, 'the state the claim took').toEqual([
       { text: 'in progress', tone: 'info' },
     ]);
-    expect(card?.figure, "the owner is the figure at the row's right").toBe('owner lead');
+    expect(card?.figure, "the owner is the figure at the row's right").toBe('owner orchestrator');
     expect(
       pairsOf(card).map((pair) => pair[0]),
       "the record's own facts, and no changed line",
@@ -684,7 +684,7 @@ describe('the tasks card', () => {
     expect(card?.chips, 'a wait has one state word, and it is what it waits on').toEqual([
       { text: 'on t-9', tone: 'warn' },
     ]);
-    expect(card?.figure).toBe('owner lead');
+    expect(card?.figure).toBe('owner orchestrator');
     expect(card?.pieces[0], "the task's own words, as every record card draws them").toEqual({
       kind: 'quote',
       text: 'One agents family.',
@@ -698,7 +698,7 @@ describe('the tasks card', () => {
       text: 'the board read has to land first',
     });
     expect(pairsOf(card), "the record's own facts, under the words").toEqual([
-      ['owner', 'lead'],
+      ['owner', 'orchestrator'],
       ['estimate', '2h'],
       ['updated', expect.stringMatching(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)],
     ]);
@@ -723,8 +723,8 @@ describe('the tasks card', () => {
     expect(chips({ id: 't-1', kind: 'dependency' }), 'a blocker none named').toEqual([
       { text: 'on another row', tone: 'warn' },
     ]);
-    expect(chips({ id: 't-1', kind: 'lead' }), "a worker's block on its lead").toEqual([
-      { text: 'waiting on the lead', tone: 'warn' },
+    expect(chips({ id: 't-1', kind: 'orchestrator' }), "a worker's block on its lead").toEqual([
+      { text: 'waiting on the orchestrator', tone: 'warn' },
     ]);
   });
 
@@ -733,10 +733,10 @@ describe('the tasks card', () => {
     // off the call's own input - the same statement the server wrote.
     const card = forgeCardOf(
       'mcp__forge__tasks__wait',
-      { id: 't-1', kind: 'lead', question: 'ship the additive shape?' },
+      { id: 't-1', kind: 'orchestrator', question: 'ship the additive shape?' },
       result(JSON.stringify({ ...RECORD, status: 'waiting' })),
     );
-    expect(card?.chips).toEqual([{ text: 'waiting on the lead', tone: 'warn' }]);
+    expect(card?.chips).toEqual([{ text: 'waiting on the orchestrator', tone: 'warn' }]);
     expect(card?.pieces, 'the question is the wait, labelled apart').toContainEqual({
       kind: 'tag',
       text: 'the wait',
@@ -777,11 +777,11 @@ describe('the tasks card', () => {
     const onYou = labels.find((label) => label === 'waiting on you') ?? '';
     const template = labels.find((label) => label.includes('${')) ?? '';
     const resource = labels.find((label) => label.includes('resource')) ?? '';
-    const lead = labels.find((label) => label === 'waiting on the lead') ?? '';
+    const lead = labels.find((label) => label === 'waiting on the orchestrator') ?? '';
     expect(onYou, 'the board arm was found and read').toBe('waiting on you');
     expect(template, 'the dependency template was found').not.toBe('');
     expect(resource, 'the resource word was found').toBe('waiting on a resource');
-    expect(lead, 'the lead word was found').toBe('waiting on the lead');
+    expect(lead, 'the lead word was found').toBe('waiting on the orchestrator');
     const withBlocker = template.replace(/\$\{[^}]*\}/g, 't-9');
     const withoutBlocker = template.replace(/\$\{[^}]*\?\?\s*'([^']*)'\}/g, '$1');
     expect(withoutBlocker, "the board's own fallback phrase, read rather than assumed").not.toBe(
@@ -805,7 +805,7 @@ describe('the tasks card', () => {
       "the board's dependency word, with its own fallback",
     ).toBe(withoutBlocker);
     expect(chatWord({ id: 't-1', kind: 'resource' }), "the board's resource word").toBe(resource);
-    expect(chatWord({ id: 't-1', kind: 'lead' }), "the board's lead word").toBe(lead);
+    expect(chatWord({ id: 't-1', kind: 'orchestrator' }), "the board's lead word").toBe(lead);
   });
 
   it('names a delete by the removed subject and counts the subtasks that went', () => {
@@ -850,7 +850,7 @@ describe('the tasks card', () => {
         state: { text: 'in progress', tone: 'info' },
         text: RECORD.subject,
         tag: null,
-        when: 'lead \u{b7} 2h',
+        when: 'orchestrator \u{b7} 2h',
       },
       {
         id: 't-2',
@@ -894,7 +894,7 @@ describe('the tasks card', () => {
         state: { text: 'in progress', tone: 'info' },
         text: RECORD.subject,
         tag: null,
-        when: 'lead \u{b7} 2h',
+        when: 'orchestrator \u{b7} 2h',
       },
       {
         id: 't-2',
@@ -1302,7 +1302,7 @@ describe('the review card', () => {
       status,
       context: ['mcp__forge__agents__send_message: { body: "message" },'],
       thread: Array.from({ length: turns }, (_held, at) => ({
-        author: at === 0 ? 'you' : 'worker',
+        author: at === 0 ? 'you' : 'thread',
         text: at === 0 ? 'Reading this fresh' : 'Right - that is shipped',
         at: '2026-10-05T09:00:00Z',
         review: null,
@@ -1335,7 +1335,7 @@ describe('the review card', () => {
     });
     expect(blocks[1]?.turns, 'with the thread it was argued in').toEqual([
       { author: 'you', text: 'Reading this fresh', you: true },
-      { author: 'worker', text: 'Right - that is shipped', you: false },
+      { author: 'thread', text: 'Right - that is shipped', you: false },
     ]);
   });
 });
@@ -1344,7 +1344,7 @@ describe('the agents spawn card', () => {
   it('names the worker by the label the lead asked for, and says fresh or resumed', () => {
     const spawned = {
       session_id: 's-4b1e0000-0000-0000-0000-000000000000',
-      tag: 'forge:worker:reviewer',
+      tag: 'forge:thread:reviewer',
       resumed: false,
       session_choice: 'fresh',
       mcp_families: ['review', 'tasks', 'slack'],
@@ -1355,7 +1355,7 @@ describe('the agents spawn card', () => {
       { label: 'reviewer', charter: 'review the diff', kick: 'start with the diff' },
       result(JSON.stringify(spawned)),
     );
-    expect(card?.title).toBe("spawned worker 'reviewer'");
+    expect(card?.title).toBe("spawned thread 'reviewer'");
     expect(card?.chips).toEqual([
       { text: 'fresh', tone: 'plain' },
       { text: 'review, tasks, slack', tone: 'dim' },
@@ -1546,7 +1546,7 @@ describe('the worker lifecycle cards', () => {
       result(JSON.stringify({ label: 'card-smoke', updated: ['kick', 'resume_kick'] })),
     );
     expect(card?.title, 'the worker, by the label the lead asked for').toBe(
-      "updated worker 'card-smoke'",
+      "updated thread 'card-smoke'",
     );
     expect(card?.chips, 'the field names as the server spells them').toEqual([
       { text: 'kick', tone: 'plain' },
@@ -1565,11 +1565,11 @@ describe('the worker lifecycle cards', () => {
           cap: 8,
           live: 7,
           available: 1,
-          cap_source: 'max_workers',
+          cap_source: 'max_threads',
         }),
       ),
     );
-    expect(card?.title).toBe('worker capacity');
+    expect(card?.title).toBe('thread capacity');
     expect(card?.chips, 'both numbers, each in its own words').toEqual([
       { text: '7 live', tone: 'plain' },
       { text: 'cap 8 \u{b7} forge.toml', tone: 'dim' },
@@ -1581,7 +1581,7 @@ describe('the worker lifecycle cards', () => {
     });
     expect(pairsOf(card), 'where the default came from, as the server names it').toEqual([
       ['project', 'forge'],
-      ['cap source', 'max_workers'],
+      ['cap source', 'max_threads'],
     ]);
   });
 
@@ -1591,7 +1591,7 @@ describe('the worker lifecycle cards', () => {
       { label: 'card-smoke' },
       result(JSON.stringify({ status: 'despawned' })),
     );
-    expect(card?.title).toBe("closed worker 'card-smoke'");
+    expect(card?.title).toBe("closed thread 'card-smoke'");
     expect(card?.chips).toEqual([{ text: 'worktree removed', tone: 'dim' }]);
     expect(card?.pieces, 'a clean despawn carries no text').toEqual([]);
   });
@@ -1607,7 +1607,7 @@ describe('the worker lifecycle cards', () => {
         }),
       ),
     );
-    expect(branch?.title, 'the worker it closed').toBe("closed worker 'card-smoke'");
+    expect(branch?.title, 'the worker it closed').toBe("closed thread 'card-smoke'");
     expect(branch?.pieces, 'the branch it could not clean, labelled as the branch').toEqual([
       { kind: 'warnline', label: 'branch', text: "branch 'worktree-w1' kept: 2 commits" },
     ]);
@@ -1680,7 +1680,7 @@ describe('the worker lifecycle cards', () => {
       { label: 'implementer' },
       result(JSON.stringify({ status: 'blocked', reason: '3 uncommitted files' })),
     );
-    expect(card?.title).toBe("worker 'implementer' still live");
+    expect(card?.title).toBe("thread 'implementer' still live");
     expect(card?.tail, 'the reason rides the row').toEqual({
       text: '3 uncommitted files',
       tone: 'warn',

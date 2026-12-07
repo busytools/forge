@@ -286,7 +286,7 @@ describe('the home page as it draws', () => {
             attention: [
               {
                 task: 't1',
-                owner: 'lead',
+                owner: 'orchestrator',
                 subject: 'the parser',
                 words: 'sign this off',
                 at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
@@ -324,7 +324,7 @@ describe('the home page as it draws', () => {
             attention: [
               {
                 task: 't1',
-                owner: 'lead',
+                owner: 'orchestrator',
                 subject: 'the parser',
                 words: 'sign this off',
                 at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
@@ -386,7 +386,7 @@ describe('the home page as it draws', () => {
             },
           },
         ],
-        fleet: [...homeWire.fleet, { ...fleet, project: 'notes', live_workers: 0 }],
+        fleet: [...homeWire.fleet, { ...fleet, project: 'notes', live_threads: 0 }],
       },
     });
     const at = body.indexOf('<details');
@@ -456,10 +456,10 @@ describe('the home page as it draws', () => {
     };
     const body = draw({ wire });
     expect(body, 'the row opens the lead').toMatch(
-      /class="fleet-name fleet-go" href="\/session\/TestOrg\/proj\/lead"/,
+      /class="fleet-name fleet-go" href="\/session\/TestOrg\/proj\/orchestrator"/,
     );
     expect(body, 'the lead chip opens the lead').toMatch(
-      /class="fleet-seat" href="\/session\/TestOrg\/proj\/lead"/,
+      /class="fleet-seat" href="\/session\/TestOrg\/proj\/orchestrator"/,
     );
     expect(body, 'a worker chip opens its own seat').toMatch(
       /class="fleet-seat" href="\/session\/TestOrg\/proj\/w1"/,

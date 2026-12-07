@@ -113,7 +113,7 @@ export const REDRAWS = new Set([
   // group while the card waits, and back out when the reader answers.
   'vault_ask_pending',
   'vault_ask_resolved',
-  'worker_status_changed',
+  'thread_status_changed',
   // The project's task set, its schedules and its connector subscriptions
   // moved. Since #2517 the schedules and connector sets ride the board's
   // subject; the home still hears the task write, because its fleet counts
@@ -185,8 +185,8 @@ export const HOME_WAKES: ReadonlyMap<string, string> = new Map([
   ['cli_version_changed', 'HomeWire.cli_version'],
   ['accounts_changed', 'HomeWire.accounts, folded from the frame when it carries one'],
   [
-    'worker_status_changed',
-    'HomeWire.fleet, whose live-worker count and unaccounted miss it moves',
+    'thread_status_changed',
+    'HomeWire.fleet, whose live-thread count and unaccounted miss it moves',
   ],
   ['dictate_availability', 'HomeWire.dictate, whose models are resident once it lands'],
   ['dictate_models_changed', 'HomeWire.dictate.snapshot.models, whose rows the preflight resolves'],
@@ -330,7 +330,7 @@ export function serviceReport(update: SessionUpdate): ServiceReport | null {
  * It is the contract between the core's service line and the board page: the
  * refusal a board edit earns is written by `board_edit_refused` in the
  * workspace, and the board draws only reports that are its own - the service
- * line carries every producer's, and a failed worker spawn is not news about
+ * line carries every producer's, and a failed thread spawn is not news about
  * the board. `fleet.test.ts` reads the format out of the Rust source, so
  * rewording it is a red build rather than a page that stops saying why.
  */

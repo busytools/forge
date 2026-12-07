@@ -21,7 +21,7 @@ import { Stores } from '../stores';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import Router from './Router.svelte';
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 let app: Record<string, unknown> | null = null;
 
@@ -98,7 +98,7 @@ describe('the return probe, mounted', () => {
     app = mount(Router, {
       target: document.body,
       props: {
-        route: { name: 'session', slot: LEAD },
+        route: { name: 'session', slot: ORCHESTRATOR },
         settings: DEFAULT_SETTINGS,
         address: '127.0.0.1:8790',
         home: { wire: homeWire, refused: null, failed: null, report: null },
@@ -112,10 +112,10 @@ describe('the return probe, mounted', () => {
     flushSync();
 
     // The seat's own read answers, so the page's next ask is a real one.
-    const seeded = sessionFrom({ slot: LEAD, state: { scan_cwd: '/tmp' } });
-    stores.open({ session: LEAD }).set(seeded);
+    const seeded = sessionFrom({ slot: ORCHESTRATOR, state: { scan_cwd: '/tmp' } });
+    stores.open({ session: ORCHESTRATOR }).set(seeded);
     for (const fn of listeners) {
-      fn({ kind: 'snapshot', subject: { session: LEAD }, data: seeded });
+      fn({ kind: 'snapshot', subject: { session: ORCHESTRATOR }, data: seeded });
     }
     flushSync();
     calls.length = 0;

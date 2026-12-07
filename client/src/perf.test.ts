@@ -302,7 +302,7 @@ describe('the frame probe', () => {
     h.probe.noteClockTick('Busytools/busymail/lead');
     // A real route and seat move before the frame lands: the tick belongs to
     // the pair that wrote it, not to whatever drew next.
-    h.probe.setSurface('review', 'Busytools/forge/lead');
+    h.probe.setSurface('review', 'Busytools/forge/orchestrator');
     h.frame(1_100);
     h.settle();
 
@@ -408,7 +408,7 @@ describe('the frame probe', () => {
     h.frame(60); // window 1 is summarised here; window 2 opens under `home`.
 
     // The switch lands INSIDE window 2, before its crossing.
-    h.probe.setSurface('session', 'Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
     h.frame(120); // window 2's crossing: its summary must still say `home`.
     h.settle();
 
@@ -426,7 +426,7 @@ describe('the frame probe', () => {
     const after = frames[frames.length - 1];
     expect(after?.ms).toBe(120);
     expect(after?.surface).toBe('session');
-    expect(after?.session).toBe('Busytools/forge/lead');
+    expect(after?.session).toBe('Busytools/forge/orchestrator');
   });
 
   it('lands the open window when stopped, the terminal rule at shutdown', () => {
@@ -468,7 +468,7 @@ describe('the frame probe', () => {
    */
   it('writes the slow record after the burst lands, with its beats and worst lateness', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
 
     h.beat(3);
     h.beat(7);
@@ -817,14 +817,16 @@ describe('the frame probe', () => {
    *  write does not re-attribute the record. */
   it('names the seat the gap happened on, even after the page moved', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
     h.frame(16);
     h.frame(5000);
     h.probe.setSurface('session', 'Busytools/forge/embed-b-plan');
     h.settle();
 
     const frames = h.records.flat().filter((record) => record.kind === 'frame');
-    expect(frames[0]?.session, 'the gap happened on the lead seat').toBe('Busytools/forge/lead');
+    expect(frames[0]?.session, 'the gap happened on the lead seat').toBe(
+      'Busytools/forge/orchestrator',
+    );
   });
 
   /** **since-beat is absent before the first tick**: there is no arrival to
@@ -1162,11 +1164,11 @@ describe('the frame probe', () => {
 describe('the open a conversation begins', () => {
   it('marks the open, then measures the drawn and the quiet from it', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     const switches = h.records.flat().filter((record) => record.kind === 'switch');
     expect(switches).toHaveLength(1);
-    expect(switches[0]?.session).toBe('Busytools/forge/lead');
+    expect(switches[0]?.session).toBe('Busytools/forge/orchestrator');
     expect(switches[0]?.surface).toBe('session');
 
     // A normal frame while the seat's answer is still on its way must not
@@ -1211,7 +1213,7 @@ describe('the open a conversation begins', () => {
     const h = harness();
     // **The steady state is the live seat**, not the open's: a reader scrolls
     // long after the open settled and cleared its seat.
-    h.probe.setSurface('session', 'Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
     h.probe.noteScrollMove({
       from: 900,
       to: 1200,
@@ -1240,7 +1242,7 @@ describe('the open a conversation begins', () => {
       restore_owed: true,
       pin: false,
       surface: 'session',
-      session: 'Busytools/forge/lead',
+      session: 'Busytools/forge/orchestrator',
     });
   });
 
@@ -1261,8 +1263,8 @@ describe('the open a conversation begins', () => {
 
   it('marks a reopen of the same seat: a reconnect opens its conversation again', () => {
     const h = harness();
-    h.probe.noteConversationOpened('Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     expect(h.records.flat().filter((record) => record.kind === 'switch')).toHaveLength(2);
   });
 
@@ -1274,8 +1276,8 @@ describe('the open a conversation begins', () => {
    */
   it('writes one drawn mark per open, whatever the column redraws', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.frame(16);
 
     h.probe.noteDrawn('conversation');
@@ -1294,8 +1296,8 @@ describe('the open a conversation begins', () => {
    */
   it('writes the column geometry with the rows mark, and none on a placeholder', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.frame(16);
     h.probe.noteDrawn('waking');
 
@@ -1335,8 +1337,8 @@ describe('the open a conversation begins', () => {
    */
   it('marks the first painted row once per open, from the switch it belongs to', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.probe.noteDrawn('conversation');
 
     h.advance(240);
@@ -1344,7 +1346,7 @@ describe('the open a conversation begins', () => {
     const painted = h.records.flat().filter((record) => record.kind === 'painted');
     expect(painted, 'the first row with a box is one record').toHaveLength(1);
     expect(painted[0]?.ms, 'measured from the same open the drawn mark measures from').toBe(240);
-    expect(painted[0]?.session).toBe('Busytools/forge/lead');
+    expect(painted[0]?.session).toBe('Busytools/forge/orchestrator');
     expect(painted[0]?.surface).toBe('session');
 
     // Every later row that measures belongs to the same open, and it already
@@ -1362,14 +1364,14 @@ describe('the open a conversation begins', () => {
    */
   it('arms the painted mark per open, and drops it with the seat', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
     h.probe.notePainted();
     expect(h.records.flat().filter((record) => record.kind === 'painted')).toHaveLength(0);
 
     // An open the reader leaves before a row paints takes its span with it: a
     // row measuring under the seat that came next must not be stamped with
     // the seat that opened.
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.advance(120);
     h.probe.setSurface('session', 'Busytools/forge/busymail');
     h.advance(900);
@@ -1400,8 +1402,8 @@ describe('the open a conversation begins', () => {
    */
   it('drops the painted span when the open is answered empty', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.probe.noteDrawn('empty');
     h.advance(600_000);
     h.probe.notePainted();
@@ -1412,7 +1414,7 @@ describe('the open a conversation begins', () => {
 
     // The placeholder half: a waking line does NOT drop the arm, because the
     // content drawing that follows it brings the rows.
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.probe.noteDrawn('waking');
     h.advance(50);
     h.probe.notePainted();
@@ -1424,7 +1426,7 @@ describe('the open a conversation begins', () => {
     // And neither does a refusal: it is the column's line about an ask, not
     // the seat's answer, and the content drawing that follows brings the
     // rows. Only `empty` drops the arm.
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.probe.noteDrawn('refused');
     h.advance(50);
     h.probe.notePainted();
@@ -1442,8 +1444,8 @@ describe('the open a conversation begins', () => {
    */
   it('keeps the painted span across a quiet that lands before the rows', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.probe.noteDrawn('conversation');
 
     h.frame(120); // the landing's own slow frame
@@ -1469,8 +1471,8 @@ describe('the open a conversation begins', () => {
    */
   it('records a waking placeholder, then the content drawing, then the quiet', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.frame(16);
 
     h.probe.noteDrawn('waking');
@@ -1503,8 +1505,8 @@ describe('the open a conversation begins', () => {
   /** The refused placeholder is the same shape: an answer, but not content. */
   it('records a refused placeholder, then the content and its quiet', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.frame(16);
 
     h.probe.noteDrawn('refused');
@@ -1522,8 +1524,8 @@ describe('the open a conversation begins', () => {
   /** An empty drawing is content, so the quiet follows it. */
   it('lets the quiet follow an empty drawing', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.frame(16);
 
     h.probe.noteDrawn('empty');
@@ -1545,8 +1547,8 @@ describe('the open a conversation begins', () => {
    */
   it('measures a second conversation opened after one has drawn', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.frame(16);
     h.probe.noteDrawn('conversation');
     h.frame(16); // the first open settles
@@ -1563,11 +1565,11 @@ describe('the open a conversation begins', () => {
         .filter((record) => record.kind === kind)
         .map((record) => record.session);
     expect(seats('drawn'), 'the second seat draws its own mark').toEqual([
-      'Busytools/forge/lead',
+      'Busytools/forge/orchestrator',
       'Busytools/forge/w1',
     ]);
     expect(seats('quiet'), 'and settles on its own quiet').toEqual([
-      'Busytools/forge/lead',
+      'Busytools/forge/orchestrator',
       'Busytools/forge/w1',
     ]);
   });
@@ -1579,9 +1581,9 @@ describe('the open a conversation begins', () => {
    */
   it('attributes the marks to the seat that opened, not the live route', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
-    h.probe.setSurface('review', 'Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
+    h.probe.setSurface('review', 'Busytools/forge/orchestrator');
     h.frame(16); // a normal frame while the seat's answer is still on its way
 
     h.probe.noteDrawn('conversation');
@@ -1592,7 +1594,9 @@ describe('the open a conversation begins', () => {
       .filter((record) => record.kind === 'drawn' || record.kind === 'quiet');
     expect(marks).toHaveLength(2);
     for (const mark of marks) {
-      expect(mark.session, 'the seat itself is what the mark names').toBe('Busytools/forge/lead');
+      expect(mark.session, 'the seat itself is what the mark names').toBe(
+        'Busytools/forge/orchestrator',
+      );
       expect(mark.surface).toBe('session');
     }
     expect(marks[1]?.ms, 'the quiet measures from the open too').toBe(32);
@@ -1605,8 +1609,8 @@ describe('the open a conversation begins', () => {
    */
   it('drops an unfinished open when the page leaves its seat', () => {
     const h = harness();
-    h.probe.setSurface('session', 'Busytools/forge/lead');
-    h.probe.noteConversationOpened('Busytools/forge/lead');
+    h.probe.setSurface('session', 'Busytools/forge/orchestrator');
+    h.probe.noteConversationOpened('Busytools/forge/orchestrator');
     h.probe.setSurface('home', null);
 
     h.probe.noteDrawn('conversation');
@@ -1622,8 +1626,11 @@ describe('the open a conversation begins', () => {
 describe('the surface a record names', () => {
   it('names the seat on a seat route', () => {
     expect(
-      perfSurface({ name: 'session', slot: { org: 'Busytools', project: 'forge', label: 'lead' } }),
-    ).toEqual({ surface: 'session', session: 'Busytools/forge/lead' });
+      perfSurface({
+        name: 'session',
+        slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
+      }),
+    ).toEqual({ surface: 'session', session: 'Busytools/forge/orchestrator' });
   });
 
   /**
@@ -1632,8 +1639,8 @@ describe('the surface a record names', () => {
    * join is exactly how that pairing silently stops finding anything.
    */
   it('names a seat the same way for a frame and for an open', () => {
-    const slot = { org: 'Busytools', project: 'forge', label: 'lead' };
-    expect(seatLabel(slot)).toBe('Busytools/forge/lead');
+    const slot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+    expect(seatLabel(slot)).toBe('Busytools/forge/orchestrator');
     expect(perfSurface({ name: 'session', slot }).session).toBe(seatLabel(slot));
   });
 
@@ -1976,7 +1983,7 @@ describe('the browser surface marks (#2645)', () => {
 describe('the column machinery marks', () => {
   it('writes a trim with the window, the rows it dropped and the cut it took', () => {
     const h = harness();
-    h.probe.noteChatMove('Busytools/forge/lead', {
+    h.probe.noteChatMove('Busytools/forge/orchestrator', {
       what: 'trim',
       bytes: 8_600_000,
       dropped: 4,
@@ -1984,7 +1991,7 @@ describe('the column machinery marks', () => {
     });
     const record = h.records.flat().find((held) => held.kind === 'chat');
     expect(record, 'the trim is written').toBeDefined();
-    expect(record?.session, 'under its own seat').toBe('Busytools/forge/lead');
+    expect(record?.session, 'under its own seat').toBe('Busytools/forge/orchestrator');
     expect(record?.what).toBe('trim');
     expect(record?.bytes, 'the window before the cut').toBe(8_600_000);
     expect(record?.dropped, 'and what it dropped').toBe(4);
@@ -1993,12 +2000,12 @@ describe('the column machinery marks', () => {
 
   it('writes a walk step, and the stop that ended it', () => {
     const h = harness();
-    h.probe.noteChatMove('Busytools/forge/lead', {
+    h.probe.noteChatMove('Busytools/forge/orchestrator', {
       what: 'walk',
       target: 'forge_nudge_12_ab12cd34',
       step: 3,
     });
-    h.probe.noteChatMove('Busytools/forge/lead', {
+    h.probe.noteChatMove('Busytools/forge/orchestrator', {
       what: 'walk',
       target: 'forge_nudge_12_ab12cd34',
       step: 12,

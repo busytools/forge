@@ -81,8 +81,8 @@ import { defaultDeviceFor, rememberDefaultDevice } from './dictation';
 import { busyLine, microphoneLine } from './take';
 import { wire as fakeWire, type Wire } from './testing';
 
-const SEAT: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-const ELSEWHERE: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'worker' };
+const SEAT: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+const ELSEWHERE: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'thread' };
 
 /** What a case wants different about the page the driver is wired to. */
 interface Held {

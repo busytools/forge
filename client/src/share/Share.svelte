@@ -79,10 +79,10 @@
     return [slot.org, slot.project, slot.label].join('\u0000');
   }
 
-  /** How a seat is named: its project, then a worker's own label. */
+  /** How a seat is named: its project, then a thread's own label. */
   function seatLabel(slot: SessionSlot | null): string {
     if (slot === null) return 'no seat';
-    return slot.label === 'lead' ? slot.project : `${slot.project} \u{b7} ${slot.label}`;
+    return slot.label === 'orchestrator' ? slot.project : `${slot.project} \u{b7} ${slot.label}`;
   }
 
   // **The last seat is the picker's first value**, which is the sheet's own
@@ -114,7 +114,7 @@
     seats.map((slot) => ({
       value: seatKey(slot),
       label: seatLabel(slot),
-      note: slot.label === 'lead' ? 'lead' : 'worker',
+      note: slot.label === 'orchestrator' ? 'orchestrator' : 'thread',
     })),
   );
 

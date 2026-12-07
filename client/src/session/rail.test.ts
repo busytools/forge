@@ -26,7 +26,7 @@ import Rail from './Rail.svelte';
 
 const sheet = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /** The rail's clock, as the production page hands it down: the fixture's
  *  stamps are measured from epoch zero, so this stays there to keep the ages
@@ -84,7 +84,7 @@ const footer = render(Rail, {
     // The fixture's own version stands in a placeholder that renders
     // escaped, so this reads the build the way the wire does.
     home: { ...homeWire, forge_version_short: '1.0.105' },
-    current: LEAD,
+    current: ORCHESTRATOR,
     now: NOW,
     connection: untouched(),
     engine: 'cli',
@@ -126,7 +126,7 @@ describe('the rail footer', () => {
     const unstarted = render(Rail, {
       props: {
         home: { ...homeWire, forge_version_short: '1.0.105' },
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
@@ -202,7 +202,7 @@ describe('the footer when no account resolves', () => {
    */
   it('draws the project account it knows, or the bare word, never nothing', () => {
     const drawn = render(Rail, {
-      props: { home: homeWire, current: LEAD, now: NOW, connection: untouched() },
+      props: { home: homeWire, current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(drawn, 'a project chipping no account lost the footer account line').toContain(
       '<span class="an">Acct</span>',
@@ -221,7 +221,7 @@ describe('the footer when no account resolves', () => {
     );
 
     const bare = render(Rail, {
-      props: { home: undeclared(), current: LEAD, now: NOW, connection: untouched() },
+      props: { home: undeclared(), current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(bare, 'a project declaring no account drew no account line').toContain(
       '<span class="an">account</span>',
@@ -232,7 +232,7 @@ describe('the footer when no account resolves', () => {
 describe('the footer when the snapshot is absent', () => {
   it('keeps the 5h and 7d rows with the placeholder spend already uses', () => {
     const drawn = render(Rail, {
-      props: { home: chipped(null), current: LEAD, now: NOW, connection: untouched() },
+      props: { home: chipped(null), current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(drawn, 'the account line went with the snapshot').toContain(
       '<span class="an">Acct</span>',
@@ -255,7 +255,7 @@ describe('the footer when the snapshot carries windows', () => {
           five_hour: { utilization: 68, reset_description: '1h 48m' },
           seven_day: { utilization: 24, reset_description: '2d 6h' },
         }),
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
@@ -281,7 +281,7 @@ describe('the footer marks a spent window', () => {
           five_hour: { utilization: 100, status: 'rejected', reset_description: '1h 48m' },
           seven_day: { utilization: 42, status: 'allowed', reset_description: '2d 6h' },
         }),
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
@@ -307,7 +307,7 @@ describe('the footer names a rate-limited account', () => {
     const drawn = render(Rail, {
       props: {
         home: chipped({ source: 'Oauth' }, 'rate_limited'),
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
@@ -318,7 +318,7 @@ describe('the footer names a rate-limited account', () => {
     expect(rule('.rfoot .who .st'), 'the state word lost its amber').toContain('var(--warn)');
 
     const ready = render(Rail, {
-      props: { home: chipped(null), current: LEAD, now: NOW, connection: untouched() },
+      props: { home: chipped(null), current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(ready, 'a ready account claimed a state word').not.toContain('class="st"');
   });
@@ -353,14 +353,14 @@ describe('a project row', () => {
     const drawn = render(Rail, {
       props: {
         home: { ...homeWire, agents: [{ ...template, lifecycle: 'Sleeping' }] },
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
     }).body;
 
     expect(drawn, 'a sleeping project lost its link').toContain(
-      'href="/session/TestOrg/proj/lead"',
+      'href="/session/TestOrg/proj/orchestrator"',
     );
   });
 });
@@ -403,7 +403,8 @@ describe('a closed seat', () => {
     const wire = { ...homeWire, agents: [lead, worker] };
     const { open, deliver } = speaking();
     const opened = (): string =>
-      render(Rail, { props: { home: wire, current: LEAD, now: NOW, connection: open } }).body;
+      render(Rail, { props: { home: wire, current: ORCHESTRATOR, now: NOW, connection: open } })
+        .body;
 
     const stop = watchReleases(open, () => {});
     try {
@@ -440,7 +441,7 @@ describe('a closed seat', () => {
       render(Rail, {
         props: {
           home: wire,
-          current: LEAD,
+          current: ORCHESTRATOR,
           now: NOW,
           connection: closes(),
         },
@@ -449,7 +450,9 @@ describe('a closed seat', () => {
     try {
       expect(opened(), 'a row nobody closed was settling').not.toContain('settling');
 
-      expect(closeSeat(closes(), wire, worker.slot, LEAD), 'the close never went').toBe(true);
+      expect(closeSeat(closes(), wire, worker.slot, ORCHESTRATOR), 'the close never went').toBe(
+        true,
+      );
       const drawn = opened();
       expect(drawn, "the closed worker's row did not fold asleep").toContain('1 asleep');
       // The ROW's own dot, sliced to it: the fold's summary now wears the same
@@ -556,7 +559,7 @@ describe("a project row's mark", () => {
    */
   it('sits in one fixed, centred slot', () => {
     const drawn = render(Rail, {
-      props: { home: homeWire, current: LEAD, now: NOW, connection: untouched() },
+      props: { home: homeWire, current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(drawn, 'the project row lost its fixed mark slot').toMatch(
       /<span class="dot-slot"><span class="dot [^"]+"><\/span><\/span>/,
@@ -599,7 +602,7 @@ describe("a worker's failure", () => {
             },
           ],
         },
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
@@ -655,10 +658,10 @@ describe('the rail rows are ways in', () => {
       ],
     };
     const drawn = render(Rail, {
-      props: { home: withWorker, current: LEAD, now: NOW, connection: untouched() },
+      props: { home: withWorker, current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(drawn, 'the project row links its lead').toMatch(
-      /class="rail-go" href="\/session\/TestOrg\/proj\/lead"/,
+      /class="rail-go" href="\/session\/TestOrg\/proj\/orchestrator"/,
     );
     expect(drawn, 'a worker row links its own seat').toMatch(
       /class="rail-go" href="\/session\/TestOrg\/proj\/w1"/,

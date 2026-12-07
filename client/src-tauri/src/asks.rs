@@ -300,8 +300,8 @@ fn wait_of(item: &Value, org: &str, project: &str) -> Result<(SessionSlot, WaitR
         return Err("the wait does not name its task, seat and words".to_owned());
     };
     let slot = match owner {
-        "lead" => SessionSlot::lead(org, project),
-        label => SessionSlot::worker(org, project, label),
+        "orchestrator" => SessionSlot::orchestrator(org, project),
+        label => SessionSlot::thread(org, project, label),
     };
     // A server too old to send the moment still announces the wait; the task
     // alone is then its identity.
@@ -394,12 +394,12 @@ mod tests {
         json!({ "boot_id": "run-1", "agents": agents })
     }
 
-    fn lead() -> SessionSlot {
-        SessionSlot::lead("Busytools", "forge")
+    fn orchestrator() -> SessionSlot {
+        SessionSlot::orchestrator("Busytools", "forge")
     }
 
-    fn worker() -> SessionSlot {
-        SessionSlot::worker("Busytools", "forge", "w1")
+    fn thread() -> SessionSlot {
+        SessionSlot::thread("Busytools", "forge", "w1")
     }
 
     /// **A first read is the launch's own history**, so a relaunch with a
@@ -407,7 +407,8 @@ mod tests {
     #[test]
     fn the_first_read_seeds_without_announcing() {
         let mut asks = Asks::default();
-        let parked = roster(&[("lead", Some("permission"), 1), ("w1", Some("question"), 1)]);
+        let parked =
+            roster(&[("orchestrator", Some("permission"), 1), ("w1", Some("question"), 1)]);
         assert!(asks.rising(&parked, None, true).is_empty(), "launch is not news");
         assert!(
             asks.rising(&parked, None, true).is_empty(),
@@ -421,8 +422,8 @@ mod tests {
         let mut asks = Asks::default();
         asks.rising(&roster(&[]), None, true);
         assert_eq!(
-            asks.rising(&roster(&[("w1", Some("question"), 2)]), Some(&lead()), true),
-            vec![(worker(), AskKind::Question)],
+            asks.rising(&roster(&[("w1", Some("question"), 2)]), Some(&orchestrator()), true),
+            vec![(thread(), AskKind::Question)],
         );
     }
 
@@ -435,7 +436,7 @@ mod tests {
         asks.rising(&roster(&[]), None, true);
         assert_eq!(
             asks.rising(&roster(&[("w1", Some("terminal_hand_off"), 1)]), None, true),
-            vec![(worker(), AskKind::TerminalHandOff)],
+            vec![(thread(), AskKind::TerminalHandOff)],
         );
     }
 
@@ -469,12 +470,12 @@ mod tests {
     fn the_shown_seat_waits_for_the_person_to_look_away() {
         let mut asks = Asks::default();
         asks.rising(&roster(&[]), None, true);
-        let parked = roster(&[("lead", Some("permission"), 3)]);
-        assert!(asks.rising(&parked, Some(&lead()), true).is_empty(), "looked at");
-        assert!(asks.rising(&parked, Some(&lead()), true).is_empty(), "still looked at");
+        let parked = roster(&[("orchestrator", Some("permission"), 3)]);
+        assert!(asks.rising(&parked, Some(&orchestrator()), true).is_empty(), "looked at");
+        assert!(asks.rising(&parked, Some(&orchestrator()), true).is_empty(), "still looked at");
         assert_eq!(
-            asks.rising(&parked, Some(&lead()), false),
-            vec![(lead(), AskKind::Permission)],
+            asks.rising(&parked, Some(&orchestrator()), false),
+            vec![(orchestrator(), AskKind::Permission)],
             "the window lost focus, so it is news",
         );
     }
@@ -505,7 +506,7 @@ mod tests {
         asks.rising(&roster(&[("w1", Some("question"), 4)]), None, true);
         assert_eq!(
             asks.rising(&roster(&[("w1", Some("permission"), 5)]), None, true),
-            vec![(worker(), AskKind::Permission)],
+            vec![(thread(), AskKind::Permission)],
         );
     }
 
@@ -517,7 +518,7 @@ mod tests {
         asks.rising(&roster(&[]), None, true);
         assert_eq!(
             asks.rising(&roster(&[("w1", Some("question"), 1)]), None, true),
-            vec![(worker(), AskKind::Question)],
+            vec![(thread(), AskKind::Question)],
         );
         assert!(
             asks.rising(&roster(&[("w1", Some("question"), 1)]), None, true).is_empty(),
@@ -525,7 +526,7 @@ mod tests {
         );
         assert_eq!(
             asks.rising(&roster_of("run-2", &[("w1", Some("question"), 1)]), None, true),
-            vec![(worker(), AskKind::Question)],
+            vec![(thread(), AskKind::Question)],
             "the next run's number 1 is a different ask",
         );
     }
@@ -536,10 +537,10 @@ mod tests {
     fn an_unknown_ask_kind_skips_its_row_and_keeps_the_others() {
         let mut asks = Asks::default();
         asks.rising(&roster(&[]), None, true);
-        let rows = roster(&[("lead", Some("elicit"), 1), ("w1", Some("question"), 1)]);
+        let rows = roster(&[("orchestrator", Some("elicit"), 1), ("w1", Some("question"), 1)]);
         assert_eq!(
             asks.rising(&rows, None, true),
-            vec![(worker(), AskKind::Question)],
+            vec![(thread(), AskKind::Question)],
             "the row this build cannot read is skipped, not the array",
         );
     }
@@ -557,7 +558,7 @@ mod tests {
         );
         assert_eq!(
             asks.rising(&roster(&[("w1", Some("question"), 2)]), None, true),
-            vec![(worker(), AskKind::Question)],
+            vec![(thread(), AskKind::Question)],
             "the ask after it is news",
         );
     }
@@ -568,11 +569,14 @@ mod tests {
     fn a_reads_wait_raises_collapse_to_one_notice() {
         let mut asks = Asks::default();
         asks.waits_rising(&waiting(&[]));
-        let two = waiting(&[("t1", "lead", "sign this off", 5), ("t2", "lead", "look at this", 9)]);
+        let two = waiting(&[
+            ("t1", "orchestrator", "sign this off", 5),
+            ("t2", "orchestrator", "look at this", 9),
+        ]);
         assert_eq!(
             asks.waits_rising(&two),
             vec![WaitNotice {
-                slot: lead(),
+                slot: orchestrator(),
                 task: "t1".to_owned(),
                 words: "sign this off".to_owned(),
                 more: 1,
@@ -587,14 +591,14 @@ mod tests {
     #[test]
     fn a_known_wait_beside_a_new_one_counts_only_the_raise() {
         let mut asks = Asks::default();
-        asks.waits_rising(&waiting(&[("t1", "lead", "sign this off", 5)]));
+        asks.waits_rising(&waiting(&[("t1", "orchestrator", "sign this off", 5)]));
         assert_eq!(
             asks.waits_rising(&waiting(&[
-                ("t1", "lead", "sign this off", 5),
-                ("t2", "lead", "look at this", 9),
+                ("t1", "orchestrator", "sign this off", 5),
+                ("t2", "orchestrator", "look at this", 9),
             ])),
             vec![WaitNotice {
-                slot: lead(),
+                slot: orchestrator(),
                 task: "t2".to_owned(),
                 words: "look at this".to_owned(),
                 more: 0,
@@ -607,14 +611,14 @@ mod tests {
     #[test]
     fn a_second_task_at_the_same_moment_is_news() {
         let mut asks = Asks::default();
-        asks.waits_rising(&waiting(&[("t1", "lead", "sign this off", 5)]));
+        asks.waits_rising(&waiting(&[("t1", "orchestrator", "sign this off", 5)]));
         assert_eq!(
             asks.waits_rising(&waiting(&[
-                ("t1", "lead", "sign this off", 5),
-                ("t2", "lead", "look at this", 5),
+                ("t1", "orchestrator", "sign this off", 5),
+                ("t2", "orchestrator", "look at this", 5),
             ])),
             vec![WaitNotice {
-                slot: lead(),
+                slot: orchestrator(),
                 task: "t2".to_owned(),
                 words: "look at this".to_owned(),
                 more: 0,
@@ -632,22 +636,22 @@ mod tests {
         let mut asks = Asks::default();
         asks.waits_rising(&waiting(&[]));
         assert_eq!(
-            asks.waits_rising(&waiting(&[("t1", "lead", "sign this off", 5)])).len(),
+            asks.waits_rising(&waiting(&[("t1", "orchestrator", "sign this off", 5)])).len(),
             1,
             "the first raise is news",
         );
         assert!(
-            asks.waits_rising(&waiting(&[("t1", "lead", "sign this off", 5)])).is_empty(),
+            asks.waits_rising(&waiting(&[("t1", "orchestrator", "sign this off", 5)])).is_empty(),
             "the same wait is not news",
         );
-        let mut restarted = waiting(&[("t1", "lead", "sign this off", 5)]);
+        let mut restarted = waiting(&[("t1", "orchestrator", "sign this off", 5)]);
         restarted["boot_id"] = json!("run-2");
         assert!(
             asks.waits_rising(&restarted).is_empty(),
             "a restart re-announces nothing it already announced",
         );
         assert_eq!(
-            asks.waits_rising(&waiting(&[("t1", "lead", "sign this off", 9)])).len(),
+            asks.waits_rising(&waiting(&[("t1", "orchestrator", "sign this off", 9)])).len(),
             1,
             "the same task raised again at a new moment is news",
         );
@@ -659,10 +663,13 @@ mod tests {
     fn an_answered_wait_raised_again_is_news() {
         let mut asks = Asks::default();
         asks.waits_rising(&waiting(&[]));
-        assert_eq!(asks.waits_rising(&waiting(&[("t1", "lead", "sign this off", 5)])).len(), 1,);
+        assert_eq!(
+            asks.waits_rising(&waiting(&[("t1", "orchestrator", "sign this off", 5)])).len(),
+            1,
+        );
         assert!(asks.waits_rising(&waiting(&[])).is_empty(), "answered");
         assert_eq!(
-            asks.waits_rising(&waiting(&[("t1", "lead", "sign this off", 5)])).len(),
+            asks.waits_rising(&waiting(&[("t1", "orchestrator", "sign this off", 5)])).len(),
             1,
             "raised again after the answer",
         );

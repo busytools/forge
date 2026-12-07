@@ -270,7 +270,7 @@ const SHORT_READ_BOUND_MS = 40;
 const SHORT_REPLY_BOUND_MS = 40;
 
 const HOME: Subject = 'home';
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 const opened: Connection[] = [];
 const servers: Awaited<ReturnType<typeof stubServer>>[] = [];
@@ -480,7 +480,7 @@ describe('the connection', () => {
    */
   it('asks a review-scoped read when the page says so', async () => {
     const { server, conn } = await connected();
-    const seat: Subject = { session: LEAD };
+    const seat: Subject = { session: ORCHESTRATOR };
     conn.subscribe(seat);
     await until(() => server.received.length === 1, 'the subscribe');
 
@@ -597,7 +597,7 @@ describe('the connection', () => {
     const { server, conn } = await connected();
     mockSubscribe.mockClear();
     mockSnapshot.mockClear();
-    const subject: Subject = { session: LEAD };
+    const subject: Subject = { session: ORCHESTRATOR };
 
     conn.subscribe(subject);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
@@ -651,7 +651,7 @@ describe('the connection', () => {
     expect(conn.holds(HOME), 'a want asked for while the socket was down was not held').toBe(true);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
 
-    const seat: Subject = { session: LEAD };
+    const seat: Subject = { session: ORCHESTRATOR };
     conn.subscribe(seat);
     await until(() => server.received.length === 2, 'the seat subscribe to arrive');
     expect(conn.holds(seat), 'a seat whose ask was on the wire was not held').toBe(true);
@@ -813,12 +813,12 @@ describe('the connection', () => {
     const { server, conn } = await connected();
 
     const plain = [
-      conn.dispatch({ cancel: { key: LEAD } }),
-      conn.dispatch({ set_mode: { key: LEAD, mode: 'default' } }),
+      conn.dispatch({ cancel: { key: ORCHESTRATOR } }),
+      conn.dispatch({ set_mode: { key: ORCHESTRATOR, mode: 'default' } }),
     ];
     const asks = [
-      conn.dispatch({ spawn_worker: { project_key: 'proj', label: 'w1' } }),
-      conn.dispatch({ despawn_worker: { project_key: 'proj', label: 'w1', force: false } }),
+      conn.dispatch({ spawn_thread: { project_key: 'proj', label: 'w1' } }),
+      conn.dispatch({ despawn_thread: { project_key: 'proj', label: 'w1', force: false } }),
       conn.dispatch({ upsert_review_thread: { project: 'proj', branch: 'main' } }),
       conn.dispatch({ delete_review_thread: { project: 'proj', branch: 'main', thread_id: 't1' } }),
       conn.dispatch({ submit_review: { project: 'proj', branch: 'main' } }),
@@ -902,13 +902,17 @@ describe('the connection', () => {
     const { conn } = await connected();
     conn.close();
 
-    expect(() => conn.dispatch({ cancel: { key: LEAD } })).toThrow('the socket is not open');
-    expect(() => conn.dispatch({ despawn_worker: { project_key: 'p', label: 'w' } })).toThrow(
+    expect(() => conn.dispatch({ cancel: { key: ORCHESTRATOR } })).toThrow(
       'the socket is not open',
     );
-    expect(conn.more(LEAD), 'a page-ask that went nowhere read as one that went').toBe(false);
+    expect(() => conn.dispatch({ despawn_thread: { project_key: 'p', label: 'w' } })).toThrow(
+      'the socket is not open',
+    );
+    expect(conn.more(ORCHESTRATOR), 'a page-ask that went nowhere read as one that went').toBe(
+      false,
+    );
     expect(
-      conn.readDocument(LEAD, 'docs/readme.md', false),
+      conn.readDocument(ORCHESTRATOR, 'docs/readme.md', false),
       'a read that went nowhere read as one that went',
     ).toBe(false);
   });
@@ -925,23 +929,25 @@ describe('the connection', () => {
     const off = onRefusal((line) => lines.push(line));
     conn.close();
 
-    expect(() => conn.dispatch({ cancel: { key: LEAD } }, LEAD)).toThrow('the socket is not open');
+    expect(() => conn.dispatch({ cancel: { key: ORCHESTRATOR } }, ORCHESTRATOR)).toThrow(
+      'the socket is not open',
+    );
     // A dispatch no caller handed a seat for - a command no column sent -
     // notes nothing: there is no column to draw its refusal in.
     expect(() => conn.dispatch('dictate_catalogue_check')).toThrow('the socket is not open');
     // The seat STATED, not the one the command targets: the rail's close
     // names another project's seat, and the reader is looking at their own.
-    const other: SessionSlot = { org: 'Busytools', project: 'architect', label: 'lead' };
-    expect(() => conn.dispatch({ close_session: { session_key: other } }, LEAD)).toThrow(
+    const other: SessionSlot = { org: 'Busytools', project: 'architect', label: 'orchestrator' };
+    expect(() => conn.dispatch({ close_session: { session_key: other } }, ORCHESTRATOR)).toThrow(
       'the socket is not open',
     );
     off();
 
     expect(lines, 'one line per dispatch the caller seated').toHaveLength(2);
     expect(lines[0]?.seat, 'keyed by the seat the caller named').toBe(
-      subjectKey({ session: LEAD }),
+      subjectKey({ session: ORCHESTRATOR }),
     );
-    expect(lines[1]?.seat, 'not by the command target').toBe(subjectKey({ session: LEAD }));
+    expect(lines[1]?.seat, 'not by the command target').toBe(subjectKey({ session: ORCHESTRATOR }));
     expect(lines[0]?.text, 'plain words, not the throw phrasing').toBe(
       'Not sent - the connection is down.',
     );
@@ -950,18 +956,18 @@ describe('the connection', () => {
   it('asks for more turns of one conversation', async () => {
     const { server, conn } = await connected();
 
-    expect(conn.more(LEAD, 'cursor-1', 20)).toBe(true);
-    conn.more(LEAD);
+    expect(conn.more(ORCHESTRATOR, 'cursor-1', 20)).toBe(true);
+    conn.more(ORCHESTRATOR);
     await until(() => server.received.length === 2, 'both asks');
     expect(server.received[0]).toEqual({
       kind: 'more',
-      conversation: LEAD,
+      conversation: ORCHESTRATOR,
       before: 'cursor-1',
       turns: 20,
     });
     expect(server.received[1]).toEqual({
       kind: 'more',
-      conversation: LEAD,
+      conversation: ORCHESTRATOR,
       before: null,
       turns: 20,
     });
@@ -976,11 +982,11 @@ describe('the connection', () => {
   it('asks for one document with its seat and reviewable flag', async () => {
     const { server, conn } = await connected();
 
-    expect(conn.readDocument(LEAD, 'docs/readme.md', true)).toBe(true);
+    expect(conn.readDocument(ORCHESTRATOR, 'docs/readme.md', true)).toBe(true);
     await until(() => server.received.length === 1, 'the read');
     expect(server.received[0]).toEqual({
       kind: 'document_read',
-      session: LEAD,
+      session: ORCHESTRATOR,
       path: 'docs/readme.md',
       reviewable: true,
     });
@@ -994,7 +1000,7 @@ describe('the connection', () => {
   it('hands a reply to the caller that asked, by its own id', async () => {
     const { server, conn } = await connected();
 
-    const answer = conn.dispatch({ despawn_worker: { project_key: 'proj', label: 'w1' } });
+    const answer = conn.dispatch({ despawn_thread: { project_key: 'proj', label: 'w1' } });
     await until(() => commands(server.received).length === 1, 'the command to arrive');
     const [sent] = commands(server.received);
     // The reply is answered on the id the command itself asked to hear it on.
@@ -1016,7 +1022,7 @@ describe('the connection', () => {
    */
   it('rejects what a command was holding when the socket drops', async () => {
     const { server, conn } = await connected();
-    const answer = conn.dispatch({ spawn_worker: { project_key: 'proj', label: 'w1' } });
+    const answer = conn.dispatch({ spawn_thread: { project_key: 'proj', label: 'w1' } });
     await until(() => commands(server.received).length === 1, 'the command to arrive');
 
     server.drop();
@@ -1026,7 +1032,7 @@ describe('the connection', () => {
 
   it('rejects what a command was holding when the connection closes', async () => {
     const { server, conn } = await connected();
-    const answer = conn.dispatch({ spawn_worker: { project_key: 'proj', label: 'w1' } });
+    const answer = conn.dispatch({ spawn_thread: { project_key: 'proj', label: 'w1' } });
     await until(() => commands(server.received).length === 1, 'the command to arrive');
 
     conn.close();
@@ -1078,7 +1084,7 @@ describe('the connection', () => {
     await untilStatus(conn, 'open', 'the socket to open');
 
     const started = Date.now();
-    const answer = conn.dispatch({ spawn_worker: { project_key: 'proj', label: 'w1' } });
+    const answer = conn.dispatch({ spawn_thread: { project_key: 'proj', label: 'w1' } });
     // Attached before anything else awaits, so a fast rejection is never an
     // unhandled one.
     const failed = expect(answer).rejects.toThrow('did not answer');
@@ -1114,7 +1120,7 @@ describe('the connection', () => {
     await untilStatus(conn, 'open', 'the socket to open');
 
     const answer = conn.dispatch({
-      despawn_worker: { project_key: 'proj', label: 'w1', force: false },
+      despawn_thread: { project_key: 'proj', label: 'w1', force: false },
     });
     await until(() => commands(server.received).length === 1, 'the command to arrive');
     const [sent] = commands(server.received);
@@ -1145,13 +1151,13 @@ describe('the connection', () => {
    */
   it('attaches to a browser tab and answers the profile and tab it took', async () => {
     const { server, conn } = await connected();
-    const answer = conn.browserView(LEAD, 3);
+    const answer = conn.browserView(ORCHESTRATOR, 3);
     await until(() => server.received.length === 1, 'the attach');
     const [sent] = server.received;
     if (sent?.kind !== 'browser_view' || typeof sent.reply_to !== 'number') {
       throw new Error('an attach is its own client message with a reply channel');
     }
-    expect(sent.seat).toEqual(LEAD);
+    expect(sent.seat).toEqual(ORCHESTRATOR);
     expect(sent.tab).toBe(3);
     server.send({
       kind: 'reply',
@@ -1164,7 +1170,7 @@ describe('the connection', () => {
   /// **A refused attach is the server's own sentence**, not a made-up one.
   it('answers a refused attach with the reason the server sent', async () => {
     const { server, conn } = await connected();
-    const answer = conn.browserView(LEAD, null);
+    const answer = conn.browserView(ORCHESTRATOR, null);
     await until(() => server.received.length === 1, 'the attach');
     const [sent] = server.received;
     if (sent?.kind !== 'browser_view' || typeof sent.reply_to !== 'number') {
@@ -1178,7 +1184,7 @@ describe('the connection', () => {
   /// on the ask's reply, and every change pushed afterwards.
   it('reads a profile tabs through the reply its ask is answered with', async () => {
     const { server, conn } = await connected();
-    const answer = conn.browserTabs(LEAD);
+    const answer = conn.browserTabs(ORCHESTRATOR);
     await until(() => server.received.length === 1, 'the tabs ask');
     const [sent] = server.received;
     if (sent?.kind !== 'browser_tabs' || typeof sent.reply_to !== 'number') {
@@ -1337,7 +1343,7 @@ describe('the connection', () => {
    */
   it('sends the shown seat, and re-sends it after a reconnect', async () => {
     const { server, conn } = await connected();
-    const seat: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+    const seat: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
     const showings = (): Extract<ClientMessage, { kind: 'showing' }>[] =>
       server.received.filter(
         (message): message is Extract<ClientMessage, { kind: 'showing' }> =>
@@ -1413,7 +1419,7 @@ describe('the connection', () => {
    */
   it('re-asks the subjects it holds on a reconnect, but never a seat', async () => {
     const { server, conn } = await connected();
-    const seat: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+    const seat: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
     conn.subscribe(HOME);
     conn.subscribe({ session: seat });
     await until(() => server.received.length === 2, 'both subscribes to arrive');
@@ -1443,7 +1449,7 @@ describe('the connection', () => {
    */
   it('gives a refusal to the oldest subscribe still waiting', async () => {
     const { server, conn } = await connected();
-    const lead: Subject = { session: LEAD };
+    const lead: Subject = { session: ORCHESTRATOR };
     const w1: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'w1' } };
     const first = conn.subscribe(lead);
     const second = conn.subscribe(w1);
@@ -1499,10 +1505,10 @@ describe('the connection', () => {
    */
   it('refuses a store that was already answered and then re-asked', async () => {
     const { server, conn } = await connected();
-    const seat: Subject = { session: LEAD };
+    const seat: Subject = { session: ORCHESTRATOR };
     const store = conn.subscribe(seat);
     await until(() => server.received.length === 1, 'the subscribe');
-    server.send({ kind: 'snapshot', subject: seat, data: { who: 'lead' } });
+    server.send({ kind: 'snapshot', subject: seat, data: { who: 'orchestrator' } });
     await until(() => store.state().kind === 'ready', 'the snapshot');
 
     conn.refresh(seat);
@@ -1597,7 +1603,7 @@ describe('the connection', () => {
     servers.push(server);
     const conn = connect(server.url, SHORT_READ_BOUND_MS);
     opened.push(conn);
-    const seat: Subject = { session: LEAD };
+    const seat: Subject = { session: ORCHESTRATOR };
     conn.subscribe(seat, { review: true });
     await until(() => server.received.length === 1, 'the review subscribe');
 
@@ -1620,7 +1626,7 @@ describe('the connection', () => {
     servers.push(server);
     const conn = connect(server.url, SHORT_READ_BOUND_MS);
     opened.push(conn);
-    const seat: Subject = { session: LEAD };
+    const seat: Subject = { session: ORCHESTRATOR };
     conn.subscribe(seat, { review: true });
     await until(() => server.received.length === 1, 'the review subscribe');
 
@@ -1708,17 +1714,17 @@ describe('the connection', () => {
   /** A seat is addressed by its slot, so two seats are two stores. */
   it('keeps one store per seat, keyed by the slot', async () => {
     const { server, conn } = await connected();
-    const lead: Subject = { session: LEAD };
+    const lead: Subject = { session: ORCHESTRATOR };
     const w1: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'w1' } };
 
     conn.subscribe(lead);
     conn.subscribe(w1);
     await until(() => server.received.length === 2, 'both subscribes');
-    server.send({ kind: 'snapshot', subject: lead, data: { who: 'lead' } });
+    server.send({ kind: 'snapshot', subject: lead, data: { who: 'orchestrator' } });
     server.send({ kind: 'snapshot', subject: w1, data: { who: 'w1' } });
 
     await until(() => conn.store(w1)?.snapshot() !== null, 'the second snapshot');
-    expect(conn.store(lead)?.snapshot()).toEqual({ who: 'lead' });
+    expect(conn.store(lead)?.snapshot()).toEqual({ who: 'orchestrator' });
     expect(conn.store(w1)?.snapshot()).toEqual({ who: 'w1' });
   });
 
@@ -1734,19 +1740,19 @@ describe('the connection', () => {
    */
   it('routes an update to its seat, and to the home only when the fleet cares', async () => {
     const { server, conn } = await connected();
-    const lead: Subject = { session: LEAD };
+    const lead: Subject = { session: ORCHESTRATOR };
     conn.subscribe(lead);
     conn.subscribe(HOME);
     await until(() => server.received.length === 2, 'both subscribes');
 
-    server.send({ kind: 'update', update: { turn_cancelled: { key: LEAD } } });
+    server.send({ kind: 'update', update: { turn_cancelled: { key: ORCHESTRATOR } } });
     const seat = conn.store(lead);
     await until(() => (seat?.updates().length ?? 0) === 1, 'the seat to hear it');
-    expect(conn.store(HOME)?.updates()).toEqual([{ turn_cancelled: { key: LEAD } }]);
+    expect(conn.store(HOME)?.updates()).toEqual([{ turn_cancelled: { key: ORCHESTRATOR } }]);
 
     server.send({
       kind: 'update',
-      update: { chat_appended: { key: LEAD, msg: { type: 'assistant' } } },
+      update: { chat_appended: { key: ORCHESTRATOR, msg: { type: 'assistant' } } },
     });
     await until(() => (seat?.updates().length ?? 0) === 2, 'the second update');
     expect(conn.store(HOME)?.updates(), "a turn's own words reached the home store").toHaveLength(
@@ -1762,7 +1768,7 @@ describe('the connection', () => {
    */
   it('gives a refused subscribe a store that says so', async () => {
     const { server, conn } = await connected();
-    const seat: Subject = { session: LEAD };
+    const seat: Subject = { session: ORCHESTRATOR };
     const store = conn.subscribe(seat);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
 
@@ -1789,7 +1795,7 @@ describe('the connection', () => {
     });
     try {
       const { server, conn } = await connected();
-      const seat: Subject = { session: LEAD };
+      const seat: Subject = { session: ORCHESTRATOR };
       const store = conn.subscribe(seat);
       // The retry's own shape: the same subject asked again.
       conn.subscribe(seat);
@@ -1918,7 +1924,7 @@ describe('the connection', () => {
    * `key: SessionSlot` have a seat, and the rest have none at all.
    */
   it('reads a seat off the update that carries one, and none off the rest', () => {
-    expect(slotOf({ turn_cancelled: { key: LEAD } })).toEqual(LEAD);
+    expect(slotOf({ turn_cancelled: { key: ORCHESTRATOR } })).toEqual(ORCHESTRATOR);
     expect(slotOf('catalog_loaded')).toBeNull();
     expect(slotOf({ service_status: { state: 'ok' } })).toBeNull();
   });
@@ -2104,7 +2110,7 @@ describe('frames this client draws', () => {
     try {
       server.send({
         kind: 'seat_frames',
-        slot: LEAD,
+        slot: ORCHESTRATOR,
         epoch: null,
         frames: [{ seq: 2, update: 'catalog_loaded' }],
       });
@@ -2557,7 +2563,7 @@ describe('the versioned stream', () => {
    * numbered by its own frames; it applies whole fields as it arrives. */
   it('applies an unversioned seat patch', async () => {
     const { server, conn } = await connected();
-    const seat: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'lead' } };
+    const seat: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'orchestrator' } };
     conn.subscribe(seat);
     await until(() => server.received.length === 1, 'the seat subscribe');
     server.send({

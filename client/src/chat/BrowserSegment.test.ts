@@ -24,7 +24,7 @@ const { openSurface, closeSurface, surface } = vi.hoisted(() => ({
 }));
 vi.mock('../browser/surface.svelte', () => ({ openSurface, closeSurface, surface }));
 
-const SLOT: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const SLOT: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /** One profile's tabs, as the shell answers the read. */
 function tabs(over: Partial<BrowserTabList> = {}): BrowserTabList {
@@ -45,7 +45,7 @@ function row(over: Record<string, unknown> = {}): BrowserTabList['rows'][number]
     number: 1,
     title: 'portal',
     url: 'https://x/',
-    owner: { org: 'TestOrg', project: 'proj', label: 'lead' },
+    owner: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
     opener: null,
     state: 'idle',
     dialog: null,
@@ -209,7 +209,9 @@ describe('the browser segment', () => {
     const rows = [...(list()?.querySelectorAll('.bz-it') ?? [])];
     const driven = rows.find((entry) => entry.textContent?.includes('tab 1'));
     expect(driven?.querySelector('.ring'), 'a call in flight spins the work ring').not.toBeNull();
-    expect(driven?.textContent, 'and the row names its owner').toContain('TestOrg/proj/lead');
+    expect(driven?.textContent, 'and the row names its owner').toContain(
+      'TestOrg/proj/orchestrator',
+    );
     expect(driven?.textContent, 'and the state in the server words').toContain('in use');
     const held = rows.find((entry) => entry.textContent?.includes('tab 2'));
     expect(held?.querySelector('.dot.warn'), 'a held tab carries its own mark').not.toBeNull();

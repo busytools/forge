@@ -36,7 +36,7 @@ const T0 = Date.parse('2026-10-13T12:00:00Z');
 /** The stamp the chip reads as `29m`, a tick short of `30m`. */
 const AT = new Date(T0 - (29 * 60 + 45) * 1000).toISOString();
 
-const SEAT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SEAT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** One file, with the thread's line among the rows the stub draws. */
 const layer: DiffLayerRecord = {

@@ -20,7 +20,7 @@ import { boxed } from './testing/props.svelte';
  * failed row, or one wired to a command other than the close the row's seat
  * takes.
  */
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 const WORKER: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
 const ELSEWHERE: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'other' };
 
@@ -89,7 +89,7 @@ function failedLead(): HomeWire {
   if (template === undefined) throw new Error('the fixture holds no agent');
   const lead: AgentRow = {
     ...template,
-    slot: LEAD,
+    slot: ORCHESTRATOR,
     lifecycle: 'Failed',
     reason: 'the account was rate limited',
     died: false,
@@ -118,7 +118,7 @@ describe('the rail on a failed project row', () => {
     flushSync();
 
     expect(acted, 'the press sent something other than the lead close').toEqual([
-      { close_session: { session_key: LEAD } },
+      { close_session: { session_key: ORCHESTRATOR } },
     ]);
   });
 });
@@ -142,7 +142,10 @@ function engines(lead: AgentRow['engine'], worker: AgentRow['engine']): HomeWire
     failed_turn: null,
     engine,
   });
-  return { ...homeWire, agents: [seat(LEAD, 'lead', lead), seat(WORKER, 'w1', worker)] };
+  return {
+    ...homeWire,
+    agents: [seat(ORCHESTRATOR, 'orchestrator', lead), seat(WORKER, 'w1', worker)],
+  };
 }
 
 /** The engine chips the rail drew, as their visible words. */
@@ -209,11 +212,11 @@ function waiting(waits: AttentionRow[]): HomeWire {
   });
   return {
     ...homeWire,
-    agents: [seat(LEAD, 'lead'), seat(WORKER, 'w1')],
+    agents: [seat(ORCHESTRATOR, 'orchestrator'), seat(WORKER, 'w1')],
     fleet: [
       {
         project: 'proj',
-        live_workers: 2,
+        live_threads: 2,
         slots: 2,
         queue: 0,
         waiting_on_user: waits.length,
@@ -228,14 +231,14 @@ function waiting(waits: AttentionRow[]): HomeWire {
 const WAITS: AttentionRow[] = [
   {
     task: 't1',
-    owner: 'lead',
+    owner: 'orchestrator',
     subject: 'the parser',
     words: 'sign this off',
     at: at(5),
   },
   {
     task: 't2',
-    owner: 'lead',
+    owner: 'orchestrator',
     subject: 'the schema',
     words: 'pick one',
     at: at(9),
@@ -279,8 +282,8 @@ describe('the rail on a project holding decision waits', () => {
       item.textContent?.replace(/\s+/g, ' ').trim(),
     );
     expect(items, 'the popover lists one item per wait, each with its seat, ask and age').toEqual([
-      'lead now the parser sign this off',
-      'lead now the schema pick one',
+      'orchestrator now the parser sign this off',
+      'orchestrator now the schema pick one',
       'w1 now the tests look at these',
     ]);
     expect(
@@ -303,7 +306,7 @@ describe('the rail on a project holding decision waits', () => {
     };
     // A page on another project, so nothing but the wait can open the fold:
     // the seat the page shows opens it by the rail's other rule.
-    const elsewhere: SessionSlot = { org: 'Other', project: 'other', label: 'lead' };
+    const elsewhere: SessionSlot = { org: 'Other', project: 'other', label: 'orchestrator' };
     app = mount(Rail, {
       target: document.body,
       props: { home: sleeping, current: elsewhere, now: NOW, connection: recording() },

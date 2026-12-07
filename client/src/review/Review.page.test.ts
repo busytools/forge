@@ -116,7 +116,7 @@ import type { SessionSlot } from '../wire/types';
 import Review from './Review.svelte';
 import { anchorHash } from './write';
 
-const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** One file with one line, which the comment box's door is drawn on. */
 const DIFF = {

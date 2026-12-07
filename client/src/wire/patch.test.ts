@@ -7,7 +7,7 @@ import { applyPatchFor } from './patch';
 
 const HOME: Subject = 'home';
 const BOARD: Subject = 'board';
-const SEAT: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'lead' } };
+const SEAT: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'orchestrator' } };
 
 function aHome(): HomeWire {
   return {
@@ -21,12 +21,12 @@ function aHome(): HomeWire {
     ],
     agents: [
       {
-        slot: { org: 'TestOrg', project: 'proj', label: 'lead' },
-        label: 'lead',
+        slot: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
+        label: 'orchestrator',
         lifecycle: 'Idle',
       },
     ],
-    fleet: [{ project: 'proj', live_workers: 1 }],
+    fleet: [{ project: 'proj', live_threads: 1 }],
     unseen: [],
     accounts: { loading: [] },
     connectors: { gotify: { connected: false }, slack: { connected_workspaces: [] } },
@@ -100,9 +100,9 @@ describe('applying a patch', () => {
       agents: [
         {
           op: 'set',
-          id: { org: 'TestOrg', project: 'proj', label: 'lead' },
+          id: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
           record: {
-            slot: { org: 'TestOrg', project: 'proj', label: 'lead' },
+            slot: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
             label: 'renamed',
             lifecycle: 'Running',
           },
@@ -125,7 +125,7 @@ describe('applying a patch', () => {
         },
       ],
     }) as HomeWire;
-    expect(added.agents.map((agent) => agent.label)).toEqual(['lead', 'w1']);
+    expect(added.agents.map((agent) => agent.label)).toEqual(['orchestrator', 'w1']);
 
     const removed = applyPatchFor(HOME, home, {
       projects: [{ op: 'removed', id: { org: 'TestOrg', name: 'proj' } }],

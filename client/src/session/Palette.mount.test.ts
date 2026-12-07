@@ -9,7 +9,7 @@ import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import Palette from './Palette.svelte';
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 let app: Record<string, unknown> | null = null;
 
@@ -46,7 +46,7 @@ function draw(
     props: {
       open: true,
       wire: homeWire,
-      slot: LEAD,
+      slot: ORCHESTRATOR,
       connection: over.connection ?? stub().connection,
       sessionId: over.sessionId !== undefined ? over.sessionId : 'd4f70669-1f2a-4c88',
       onclose: over.onclose ?? closed,
@@ -85,11 +85,13 @@ describe('the command palette', () => {
    */
   it('starts on the lead and Enter opens it', () => {
     const { closed } = draw();
-    expect(selected(), 'the walk did not start on the lead').toContain('lead');
+    expect(selected(), 'the walk did not start on the lead').toContain('orchestrator');
     expect(selected(), 'the row says it is the one being shown').toContain('current');
 
     press('Enter');
-    expect(location.pathname, 'Enter did not open the seat').toBe('/session/TestOrg/proj/lead');
+    expect(location.pathname, 'Enter did not open the seat').toBe(
+      '/session/TestOrg/proj/orchestrator',
+    );
     expect(closed, 'and the palette stayed up').toHaveBeenCalled();
   });
 
@@ -120,7 +122,7 @@ describe('the command palette', () => {
     const sent = dispatched[0] as {
       prompt_under?: { key: SessionSlot; text: string; source: string; uuid: string };
     };
-    expect(sent.prompt_under?.key, 'the prompt did not go to the shown seat').toEqual(LEAD);
+    expect(sent.prompt_under?.key, 'the prompt did not go to the shown seat').toEqual(ORCHESTRATOR);
     expect(sent.prompt_under?.text, 'the command text was not what the composer sends').toBe(
       '/compact',
     );
@@ -129,7 +131,7 @@ describe('the command palette', () => {
     // palette is this client's hand, so a parked reader is carried to the
     // foot rather than the send counting in the badge.
     expect(
-      echoes.owns(subjectKey({ session: LEAD }), sent.prompt_under?.uuid ?? ''),
+      echoes.owns(subjectKey({ session: ORCHESTRATOR }), sent.prompt_under?.uuid ?? ''),
       "the palette send is remembered as this client's own",
     ).toBe(true);
   });

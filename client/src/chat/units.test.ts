@@ -439,7 +439,7 @@ describe('one turn folded into the units a view draws', () => {
       project: 'forge',
       subject: 'Sweep the stale worktrees',
       status: 'in_progress',
-      owner: 'lead',
+      owner: 'orchestrator',
       estimate: null,
       detail: null,
       artifact: null,
@@ -1904,11 +1904,11 @@ describe('one turn folded into the units a view draws', () => {
     // and a worker carries the phrase of its charter with its own activity.
     const listed = [
       {
-        label: 'lead',
+        label: 'orchestrator',
         project: 'forge',
         path: '/tmp/forge',
         status: 'running',
-        slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+        slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
       },
       {
         label: 'reviewer',
@@ -1928,11 +1928,11 @@ describe('one turn folded into the units a view draws', () => {
         slot: { org: 'Busytools', project: 'forge', label: 'client-dev' },
       },
       {
-        label: 'lead',
+        label: 'orchestrator',
         project: 'companies',
         path: '/tmp/companies',
         status: 'sleeping',
-        slot: { org: 'Busytools', project: 'companies', label: 'lead' },
+        slot: { org: 'Busytools', project: 'companies', label: 'orchestrator' },
       },
     ];
     const call = said([
@@ -1957,7 +1957,7 @@ describe('one turn folded into the units a view draws', () => {
     expect(
       seats.map((seat) => seat.label),
       'every row drew',
-    ).toEqual(['lead', 'reviewer', 'client-dev', 'lead']);
+    ).toEqual(['orchestrator', 'reviewer', 'client-dev', 'orchestrator']);
     expect(
       seats.map((seat) => seat.what),
       "the reader's own seat alone names itself",
@@ -1972,7 +1972,7 @@ describe('one turn folded into the units a view draws', () => {
       'a worker carries its activity, lowercased; an agent carries none',
     ).toEqual(['', 'idle', 'running', '']);
 
-    // **The same four rows read by a LEAD**, which is what pins both halves of
+    // **The same four rows read by a ORCHESTRATOR**, which is what pins both halves of
     // the comparison. The reader's label is `lead` here, so a comparison on the
     // label alone would call `companies`' agent the seat being read; and its
     // project's workers share the org and project, so a comparison on those
@@ -1980,7 +1980,7 @@ describe('one turn folded into the units a view draws', () => {
     const [asLead] = fold([call, answer], {
       org: 'Busytools',
       project: 'forge',
-      label: 'lead',
+      label: 'orchestrator',
     });
     const leadSeats = cardsOf(asLead)[0]?.seats ?? [];
 
@@ -3121,14 +3121,14 @@ describe('one turn folded into the units a view draws', () => {
         type: 'queued_command',
         commandMode: 'prompt',
         prompt:
-          "[Message id=t-a399a7fb from agent 'lead' (org 'Personal')]\n\nProceed with the shape as described.",
+          "[Message id=t-a399a7fb from agent 'orchestrator' (org 'Personal')]\n\nProceed with the shape as described.",
       },
     ]);
 
     const units = fold([queued]);
     expect(kinds(units), 'not a turn of the reader').toEqual(['leaves']);
     const first = units[0];
-    expect(cardsOf(first)[0]?.peer).toBe('lead');
+    expect(cardsOf(first)[0]?.peer).toBe('orchestrator');
   });
 
   it('draws the completion notice the harness sends, in the queued carrier too', () => {

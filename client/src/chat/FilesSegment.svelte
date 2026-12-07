@@ -7,7 +7,7 @@
    * and the door to the page that reads it - and nothing else.
    *
    * **Mandatory, by the ruling (the maintainer, 2026-10-17)**: every seat has a tree -
-   * a worker's own worktree, the lead's checkout - so this slip draws for
+   * a thread's own worktree, the orchestrator's checkout - so this slip draws for
    * every seat with a record, where the tree row beside it keeps its own
    * rule of staying away when nothing has moved.
    *

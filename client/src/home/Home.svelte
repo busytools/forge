@@ -233,10 +233,10 @@
              shape on, so the fleet reuses the whole mark vocabulary. -->
         <span class="row {markOf(row.state).class}"><Mark state={row.state} /></span>
         <!-- The row's own way in: this link stretches over the whole row,
-             so anywhere that is not another control opens the lead's
-             chat. -->
+             so anywhere that is not another control opens the
+             orchestrator's chat. -->
         <span class="fleet-name-cell">
-          <a class="fleet-name fleet-go" href={row.leadHref}>{row.name}</a>
+          <a class="fleet-name fleet-go" href={row.orchestratorHref}>{row.name}</a>
           <AttentionMark waits={row.waits} org={row.org} project={row.name} {now} />
           <!-- A seat forge is bringing back says so on its own row: without
                the line the row draws a calm working mark and nothing about

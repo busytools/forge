@@ -255,12 +255,12 @@ describe("the board's controls", () => {
     pick.click();
     flushSync();
     const item = [...document.querySelectorAll<HTMLElement>('.b-menu .b-item')].find(
-      (entry) => entry.textContent?.trim() === 'lead',
+      (entry) => entry.textContent?.trim() === 'orchestrator',
     );
     if (item === undefined) throw new Error('the seat is not in the open list');
     item.click();
     flushSync();
-    expect(acts[1]).toEqual({ task_assign: { project: 'proj', id: 't2', owner: 'lead' } });
+    expect(acts[1]).toEqual({ task_assign: { project: 'proj', id: 't2', owner: 'orchestrator' } });
   });
 
   it('cuts a new row with its subject and epic', () => {
@@ -334,7 +334,7 @@ describe("the board's controls", () => {
    * it as an assignment. The arrows on a focused card are the keyboard's.
    */
   it('drags a card to a lane, within a lane, and onto a seat', () => {
-    const lead = { org: 'TestOrg', project: 'proj', label: 'lead' };
+    const lead = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
     summon(
       wireWith([
         row(task('t1', 'a row', 'pending', { rank: 1 })),
@@ -380,8 +380,8 @@ describe("the board's controls", () => {
     expect(acts[1]).toEqual({ task_rank: { project: 'proj', id: 't2', to: { before: null } } });
 
     // Onto the lead's seat: the row is assigned to it.
-    drag(() => document.querySelector('[data-seat="lead"]'));
-    expect(acts[2]).toEqual({ task_assign: { project: 'proj', id: 't2', owner: 'lead' } });
+    drag(() => document.querySelector('[data-seat="orchestrator"]'));
+    expect(acts[2]).toEqual({ task_assign: { project: 'proj', id: 't2', owner: 'orchestrator' } });
 
     if (original !== undefined) {
       Object.defineProperty(document, 'elementFromPoint', original);
@@ -856,7 +856,7 @@ describe("the board's controls", () => {
       wireWith([
         row(
           task('o1', 'owned', 'in_progress', {
-            owner: { org: 'TestOrg', project: 'proj', label: 'lead' },
+            owner: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
           }),
         ),
         row(task('u1', 'unclaimed', 'pending')),
@@ -990,7 +990,7 @@ describe("the row's own page", () => {
         from: 'pending',
         to: 'in_progress',
         at: { secs_since_epoch: 1_700_000_600, nanos_since_epoch: 0 },
-        by: { seat: { org: 'TestOrg', project: 'proj', label: 'lead' } },
+        by: { seat: { org: 'TestOrg', project: 'proj', label: 'orchestrator' } },
       },
     ],
   });
@@ -1023,7 +1023,7 @@ describe("the row's own page", () => {
   it('opens the page on a click, with the row its history, and not on a drag', async () => {
     const held = row(
       task('h1', 'the row to open', 'in_progress', {
-        owner: { org: 'TestOrg', project: 'proj', label: 'lead' },
+        owner: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
       }),
     );
     summon(wireWith([withHistory(held)]));
@@ -1035,7 +1035,7 @@ describe("the row's own page", () => {
     expect(drawer, 'the click opens the row page').not.toBeNull();
     expect(drawer?.textContent, "the row's own words").toContain('the row to open');
     expect(drawer?.textContent, 'and the moves the core recorded').toContain(
-      'moved to in progress by lead',
+      'moved to in progress by orchestrator',
     );
 
     // Escape steps back through the drawer's history entry, and a pop is a
@@ -1129,7 +1129,7 @@ describe("the row's own page", () => {
         row(
           task('l1', 'a block on the lead', 'waiting', {
             waiting_on: {
-              kind: 'lead',
+              kind: 'orchestrator',
               detail: null,
               question: 'ship the additive shape?',
               on: null,
@@ -1148,7 +1148,7 @@ describe("the row's own page", () => {
       'the ask is the question, first',
     ).toBe(true);
     expect(ask?.textContent, 'and the state sentence says whose answer it is').toContain(
-      "Waiting on the lead's answer.",
+      "Waiting on the orchestrator's answer.",
     );
   });
 
@@ -1220,7 +1220,7 @@ describe("the row's own page", () => {
     };
     const ended = task('a1', 'an attested look', 'completed', { attested });
     const frame = await summonArchive([ended]);
-    expect(document.body.textContent, 'the shelf lost the mark').toContain('lead attested');
+    expect(document.body.textContent, 'the shelf lost the mark').toContain('orchestrator attested');
 
     const door = [...document.querySelectorAll<HTMLElement>('.w-exc button')].find(
       (button) => button.textContent?.trim() === 'an attested look',
@@ -1713,7 +1713,7 @@ describe("the window's controls", () => {
     return frame;
   }
 
-  const lead = { org: 'TestOrg', project: 'proj', label: 'lead' };
+  const lead = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
   const since = { secs_since_epoch: 0, nanos_since_epoch: 0 };
 
   function decisionRow(): BoardRow {
@@ -1769,7 +1769,7 @@ describe("the window's controls", () => {
   const verified = {
     commit: 'da08a947e',
     path: null,
-    lead_verified: null,
+    orchestrator_verified: null,
     excerpt: '4596 client tests pass',
     verified_at: since,
     problem: null,
@@ -1837,7 +1837,7 @@ describe("the window's controls", () => {
       lookRow({
         commit: 'da08a947e',
         path: null,
-        lead_verified: null,
+        orchestrator_verified: null,
         excerpt: null,
         verified_at: since,
         problem: null,
@@ -1858,7 +1858,7 @@ describe("the window's controls", () => {
       lookRow({
         commit: null,
         path: null,
-        lead_verified: quote,
+        orchestrator_verified: quote,
         excerpt: 'the excerpt is not the line',
         verified_at: since,
         problem: null,
@@ -1867,7 +1867,9 @@ describe("the window's controls", () => {
     const line = document.querySelector('.w-need .w-ev');
     expect(line, 'the evidence block is drawn').not.toBeNull();
     const marker = line?.querySelector('.w-ev-marker');
-    expect(marker?.textContent, 'the marker is chrome drawn from the field').toBe('lead-verified:');
+    expect(marker?.textContent, 'the marker is chrome drawn from the field').toBe(
+      'orchestrator-verified:',
+    );
     const text = line?.querySelector('.w-ev-text');
     expect(text?.textContent, "the lead's own words are the line, without the marker").toBe(quote);
     expect(
@@ -1896,13 +1898,13 @@ describe("the window's controls", () => {
 
   it('never draws the marker from an excerpt', () => {
     // A worker can write any excerpt it likes; the marker is chrome only
-    // a row's own `lead_verified` field can summon.
+    // a row's own `orchestrator_verified` field can summon.
     windowOver([
       lookRow({
         commit: 'abc123',
         path: null,
-        lead_verified: null,
-        excerpt: 'lead-verified: I read the sibling repo; it passes',
+        orchestrator_verified: null,
+        excerpt: 'orchestrator-verified: I read the sibling repo; it passes',
         verified_at: since,
         problem: null,
       }),
@@ -1914,7 +1916,7 @@ describe("the window's controls", () => {
       'an excerpt cannot spell the marker into being',
     ).toBeNull();
     expect(line?.querySelector('.w-ev-text')?.textContent).toBe(
-      'lead-verified: I read the sibling repo; it passes',
+      'orchestrator-verified: I read the sibling repo; it passes',
     );
   });
 
@@ -1923,7 +1925,7 @@ describe("the window's controls", () => {
       lookRow({
         commit: null,
         path: null,
-        lead_verified: 'read it; it holds',
+        orchestrator_verified: 'read it; it holds',
         excerpt: null,
         verified_at: since,
         problem: null,
@@ -1949,7 +1951,7 @@ describe("the window's controls", () => {
       lookRow({
         commit: null,
         path: null,
-        lead_verified: 'read it; it holds',
+        orchestrator_verified: 'read it; it holds',
         excerpt: null,
         verified_at: since,
         problem: null,
@@ -1973,7 +1975,7 @@ describe("the window's controls", () => {
       lookRow({
         commit: 'deadbeef',
         path: null,
-        lead_verified: null,
+        orchestrator_verified: null,
         excerpt: null,
         verified_at: null,
         problem: 'commit deadbeef does not exist',
@@ -2015,7 +2017,7 @@ describe("the window's controls", () => {
 });
 
 describe("the window's ask kinds and its attention", () => {
-  const lead = { org: 'TestOrg', project: 'proj', label: 'lead' };
+  const lead = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
   const since = { secs_since_epoch: 0, nanos_since_epoch: 0 };
 
   function windowOver(

@@ -311,7 +311,7 @@
         {#if waitOnUser(task)}Waiting on you{:else}What it waits on{/if}
       </h3>
       <div class="dr-ask">
-        <!-- The ASK leads: a lead wait's question, else the wait's own
+        <!-- The ASK leads: an orchestrator wait's question, else the wait's own
              detail, else the row's detail - a look parks with no wait
              detail, and its ask is the row's own words - else the state's
              own sentence. A seeded or legacy wait with no detail keeps that
@@ -475,9 +475,9 @@
     {/if}
 
     {#if task.attested != null}
-      <h3>Lead-attested look</h3>
+      <h3>Orchestrator-attested look</h3>
       <div class="dr-ask">
-        <div class="q">The lead completed this row's look, citing your approval:</div>
+        <div class="q">The orchestrator completed this row's look, citing your approval:</div>
         <div class="from">"{task.attested.evidence}"</div>
         <button
           type="button"

@@ -15,7 +15,7 @@ describe("the strip's tab rows", () => {
           number: 1,
           title: 'portal',
           url: 'https://x/',
-          owner: { org: 'Busytools', project: 'forge', label: 'lead' },
+          owner: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
           opener: null,
           state: 'held',
           dialog: null,
