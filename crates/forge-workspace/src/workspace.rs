@@ -15124,7 +15124,11 @@ provider = "anthropic"
     /// ends its window.** The loser fast-paths to the winner's task-bound
     /// handle without adopting; if nothing closed the window it opened, its
     /// held prompts and their claims would be stranded for ever (rule B's
-    /// settlement corollary, #3225 P1).
+    /// settlement corollary, #3225 P1). The concurrent-winner branch in
+    /// `get_agent_handle_at_key` stays race-only - no single-threaded test
+    /// reaches it - so this drives the fast path; the interleaving where the
+    /// winner adopts first is driven by
+    /// `a_losers_settle_leaves_an_adopted_window_to_its_winner`.
     #[tokio::test]
     async fn a_named_replacement_that_loses_the_spawn_race_settles_its_window() {
         let dir = tempdir().expect("tempdir");

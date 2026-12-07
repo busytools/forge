@@ -6508,6 +6508,83 @@ mod tests {
         );
     }
 
+    /// **A held prompt's failed route ends it once and gives its claim
+    /// back.** The routed-then-reheld shape: the queue entry and the domain
+    /// claim are the routed copy's, the window's hold carries none. When the
+    /// hand-back cannot route, the one ending takes the queue entry out and
+    /// releases the domain claim (#3225, rule B's settlement corollary, P2).
+    /// The slow-path adoption site at `get_agent_handle_at_key` stays
+    /// race-only; this drives the settlement where it is load-bearing.
+    #[tokio::test]
+    async fn a_held_prompts_failed_route_ends_it_once_and_releases_its_claim() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::worker("TestOrg", "forge", "route-fail-settle");
+        let (task, mut update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        let message = slack_message("100.000001", "hello");
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("route-fail-settle"),
+            vec![message.clone()],
+        );
+        // The routed copy: a queue entry and the domain's claim, recorded by
+        // the dispatcher before it routed.
+        task.record_queued_for_carry("slack-1", PromptSource::Slack, "a slack delivery", &[]);
+        task.domain.lock().record_slack_claim(
+            "slack-1",
+            crate::handoff::SlackHeldDelivery {
+                project: "forge".to_owned(),
+                team_role: Some("route-fail-settle".to_owned()),
+                messages: claimed,
+            },
+        );
+        // The re-hold: the window's copy, which carries no claim.
+        let attempt = workspace.begin_respawn(&slot, "next-id").expect("the seat is free");
+        assert!(workspace.hold_prompt(
+            &slot,
+            crate::handoff::HeldPrompt {
+                text: "a slack delivery".to_owned(),
+                attachments: Vec::new(),
+                source: PromptSource::Slack,
+                uuid: "slack-1".to_owned(),
+                sender: None,
+                slack_delivery: None,
+            },
+        ));
+        let held = workspace.close_window(&slot, attempt, "test").expect("the window").held;
+        while update_rx.try_recv().is_ok() {}
+
+        // The hand-back cannot route: no live connection, no intercept.
+        task.domain.lock().conn = None;
+        workspace.disable_test_dispatch_intercept();
+        task.deliver_held_prompts(&workspace, &slot, held);
+
+        let mut not_sent = 0;
+        while let Ok(frame) = update_rx.try_recv() {
+            if let SessionUpdate::PromptLifecycle { uuid, state, .. } =
+                std::sync::Arc::unwrap_or_clone(frame.update)
+                && uuid == "slack-1"
+                && matches!(
+                    state,
+                    crate::protocol::PromptState::NotSent { reason }
+                        if reason == "the prompt could not be handed to the successor"
+                )
+            {
+                not_sent += 1;
+            }
+        }
+        assert_eq!(not_sent, 1, "the prompt ends once with the route failure's reason");
+        assert!(
+            task.domain.lock().queued_prompt("slack-1").is_none(),
+            "the queue copy leaves with the ending",
+        );
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("route-fail-settle"), vec![message]);
+        assert_eq!(pending.len(), 1, "the domain claim goes back to its sweep");
+        assert!(held.is_empty(), "and is not left in flight");
+    }
+
     /// **A failed send gives back the dispatcher's claim even with no queue
     /// entry.** A lifecycle-less CLI records nothing at dispatch, so the
     /// release gated on a queue entry left the claim in flight for ever,
@@ -6817,10 +6894,13 @@ mod tests {
         );
     }
 
-    /// **One ending for a prompt the window re-held.** Its carry can leave a
-    /// queue entry under the same id; the connection failure ends the held
-    /// copy, and the queue's copy must not be announced and ended a second
-    /// time (#3225, R4).
+    /// **One ending for a prompt the window re-held.** The ConnectionFailed
+    /// fold already drains the queue into the event's moved list, so what
+    /// this pins is the held-id exclusion from that list - without it the
+    /// moved copy draws a second PromptQueued and NotSent. The settlement
+    /// call itself is driven where it is load-bearing by
+    /// `a_held_prompts_failed_route_ends_it_once_and_releases_its_claim`
+    /// (#3225, R4, P2).
     #[tokio::test]
     async fn a_connection_failure_ends_a_re_held_queue_copy_exactly_once() {
         let dir = tempfile::tempdir().expect("tempdir");
