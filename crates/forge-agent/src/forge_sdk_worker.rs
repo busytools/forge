@@ -5912,6 +5912,91 @@ mod tests_reader_terminal {
         Client::spawn(opts).await.expect("mock client spawns")
     }
 
+    /// The control-request mock: the fixture that answers typed
+    /// `control_request`s, including `mcp_set_servers` and `mcp_status`.
+    fn control_mock_binary() -> String {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../forge-sdk/tests/fixtures/mock_claude_control.sh"
+        )
+        .to_owned()
+    }
+
+    /// Run the sdk MCP heal against the control mock with the given
+    /// `mcp_status` payload and answer the re-add with `added: ["forge"]`,
+    /// returning the events the heal logged.
+    async fn heal_events(status_json: &str) -> Vec<CaughtEvent> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let status = dir.path().join("mcp-status.json");
+        std::fs::write(&status, status_json).expect("write the status payload");
+        let added = dir.path().join("mcp-set-servers.json");
+        std::fs::write(&added, r#"{"added":["forge"],"removed":[],"errors":{}}"#)
+            .expect("write the re-add echo");
+        let opts = OptionsBuilder::new()
+            .binary(control_mock_binary())
+            .env("FORGED_MOCK_MCP_STATUS_FILE", status.to_string_lossy().into_owned())
+            .env("FORGED_MOCK_MCP_SET_SERVERS_FILE", added.to_string_lossy().into_owned())
+            .build();
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let (client, _events) = Client::spawn(opts).await.expect("mock client spawns");
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::readd_sdk_mcp_servers(&client, &["forge".to_owned()], "s-1"),
+        )
+        .await
+        .expect("the heal returns");
+        drop(guard);
+        client.disconnect().await.expect("disconnect");
+        capture.0.lock().expect("capture").clone()
+    }
+
+    /// The heal's outcome is decided from `mcp_status`: the re-add echo
+    /// alone must never read as a restored surface.
+    #[tokio::test]
+    async fn the_heal_reports_restored_when_mcp_status_shows_the_tools() {
+        let events = heal_events(
+            r#"{"mcpServers":[{"name":"forge","status":"connected","tools":[{"name":"tool"}]}]}"#,
+        )
+        .await;
+        assert!(
+            events.iter().any(|event| event.level == tracing::Level::INFO
+                && event
+                    .field("message")
+                    .is_some_and(|message| message.contains("tools restored"))),
+            "a connected row with tools is the restore arm: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| event.level == tracing::Level::WARN),
+            "a verified restore logs no warning: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_heal_warns_when_mcp_status_shows_the_server_pending() {
+        let events = heal_events(
+            r#"{"mcpServers":[{"name":"forge","status":"pending"}]}"#,
+        )
+        .await;
+        let warning = events
+            .iter()
+            .find(|event| event.level == tracing::Level::WARN)
+            .unwrap_or_else(|| panic!("a pending row must warn: {events:?}"));
+        assert!(
+            warning
+                .field("message")
+                .is_some_and(|message| message.contains("NOT restored")),
+            "the warning says the surface was not restored: {warning:?}"
+        );
+        assert!(
+            warning.field("problems").is_some_and(|problems| problems.contains("forge: pending")),
+            "the warning names the row's own state: {warning:?}"
+        );
+    }
+
     /// A stream ERROR must surface as `AgentEvent::ConnectionFailed`
     /// before `reader_loop` returns - the only terminal signal the
     /// consumer gets; log-only death leaves the spinner and the turn
