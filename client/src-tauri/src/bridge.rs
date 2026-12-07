@@ -957,27 +957,43 @@ impl Bridge {
             state.replace_for.clear();
             state.deferred_replace.clear();
             let mut wanted = Vec::with_capacity(state.order.len());
-            // The order is copied out so each watch can be marked carried:
-            // `&state.order` and `state.held.get_mut` are one borrow apart.
+            let mut spent = Vec::new();
+            // The order is copied out so each watch can be spent or marked
+            // carried: `&state.order` and `state.held.get_mut` are one borrow
+            // apart.
             let order = state.order.clone();
             for key in &order {
                 if let Some(watch) = state.held.get_mut(key) {
-                    // **A seat is the page's own to re-open** once a socket
-                    // has carried it: only the shown seat re-attaches after a
-                    // resume, and the rest re-attach on their next click, so
-                    // re-asking every visited seat here would pay a whole
-                    // record each for seats nobody is looking at.
-                    //
-                    // **A watch no socket has ever carried is not that.** The
-                    // page has no record of a subscription it never got, and
-                    // nothing else will ask again, so it goes out with the
-                    // subjects a reconnect already re-asks (#3002).
-                    if !watch.what.is_string() && !watch.pending {
+                    // **A page instance ends the readers it asked.** Every
+                    // watch a wire has carried belongs to the page that asked
+                    // it, and this connect is a fresh page: `client_connect`
+                    // runs once per page instance (the page's
+                    // `RustConnection::begin`), so the readers it holds are
+                    // the instance that is gone. The new page subscribes what
+                    // it draws from its own mounts; re-asking the old readers
+                    // beside them pays a second whole encode per subject -
+                    // the reconnect's duplicate read. The watch and the record
+                    // it folded go with the page that held them.
+                    if !watch.pending {
+                        spent.push(key.clone());
                         continue;
                     }
+                    // **A watch no socket has ever carried is the exception.**
+                    // The page has no record of a subscription it never got,
+                    // and nothing else will ask again, so it goes out with the
+                    // subjects a reconnect already re-asks (#3002).
                     watch.pending = false;
                     wanted.push((watch.what.clone(), watch.answering, watch.review, watch.readers));
                 }
+            }
+            // The last reader of a spent watch has gone, so its record and
+            // the park's marks go with it, exactly as an unsubscribe's last
+            // reader does.
+            for key in spent {
+                state.held.remove(&key);
+                state.order.retain(|held| *held != key);
+                state.records.release(&key);
+                state.behind.remove(&key);
             }
             wanted
         };
@@ -997,6 +1013,20 @@ impl Bridge {
             }
         });
         socket_id
+    }
+
+    /// Whether `instance` names the connection this bridge holds now.
+    ///
+    /// **Every page ask is stamped with the id its `client_connect`
+    /// answered**, and only the live instance's asks count. A page instance
+    /// that a later connect replaced can still have an invoke in flight
+    /// behind its successor's, and counting that ask would raise a reader
+    /// nobody will ever give back. [`Bridge::connect`] spends the readers a
+    /// replaced page left; this is what keeps a late ask from adding one
+    /// back.
+    pub fn accepts(&self, instance: u64) -> bool {
+        let state = self.lock();
+        state.socket.is_some() && state.socket_id == instance
     }
 
     /// Watch one subject, as one page reader more. The wire frame is passed
@@ -5156,11 +5186,12 @@ mod tests {
         );
     }
 
-    /// A subject two page readers hold is re-asked once per OPEN one on a
-    /// reconnect from the connect screen: the count is the server's, and one
-    /// ask would leave the subject half-watched. **A seat is not among them**
-    /// - it is the page's own to re-open after a drop - so the count is
-    /// pinned on a subject the connection does carry across.
+    /// A subject two page readers hold is re-asked once per OPEN one when the
+    /// socket retries: the count is the server's, and one ask would leave the
+    /// subject half-watched. **A page re-attach is not that**: the readers
+    /// the replaced page left are spent by `Bridge::connect`, and the new
+    /// page's own mounts are the attach's reads
+    /// (`a_page_reattach_reads_each_subject_once`).
     #[tokio::test]
     async fn a_subject_two_readers_hold_is_re_asked_per_reader() {
         let mut server = stub().await;
@@ -5171,7 +5202,9 @@ mod tests {
         bridge.subscribe(json!("home"), true, false);
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
-        bridge.connect(server.url.clone());
+        // The socket's own retry: the bridge is told nothing, so the held
+        // count is what re-asks.
+        server.kill.send(()).expect("the stub drops its connections");
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
         let second = server.heard_until(|v| v["kind"] == "subscribe").await;
         assert_eq!(second["what"], json!("home"), "the second ask is the same subject");
@@ -5250,9 +5283,13 @@ mod tests {
         bridge.close(old);
         bridge.subscribe(json!("home"), true, false);
 
+        // **One read, the new page's own.** The replaced page's reader was
+        // spent by the connect above, so nothing else asks for the home; the
+        // subscribe below is the fresh page's whole read and must reach the
+        // live socket.
         let mut subscribed = 0;
         let read_by = tokio::time::Instant::now() + Duration::from_secs(2);
-        while subscribed < 2 {
+        while subscribed < 1 {
             let left = read_by.saturating_duration_since(tokio::time::Instant::now());
             let Ok(heard) = tokio::time::timeout(left, second.heard.recv()).await else {
                 panic!(
@@ -5264,7 +5301,7 @@ mod tests {
                 subscribed += 1;
             }
         }
-        assert_eq!(subscribed, 2, "the new page's subscribe never reached the new server");
+        assert_eq!(subscribed, 1, "the new page's subscribe never reached the new server");
         assert_eq!(
             bridge.lock().status,
             "open",
@@ -6449,11 +6486,14 @@ mod tests {
         );
     }
 
-    /// **A reconnect re-asks every held subject, and the beats after it read
-    /// nothing.** The reconnect is the one whole read rule 32 allows there;
-    /// the beat that follows it must not buy another.
+    /// **A socket retry re-asks every held subject, and the beats after it
+    /// read nothing.** The retry is the one whole read rule 32 allows there;
+    /// the beat that follows it must not buy another. (A page re-attach is a
+    /// different event: `Bridge::connect` spends the readers the replaced
+    /// page left and the page's mounts are the reads, pinned by
+    /// `a_page_reattach_reads_each_subject_once`.)
     #[tokio::test]
-    async fn a_reconnect_reasks_held_subjects_once() {
+    async fn a_socket_retry_reasks_held_subjects_once() {
         let (bridge, _rx) = bridge();
         let mut server = stub().await;
         bridge.connect(server.url.clone());
@@ -6468,19 +6508,19 @@ mod tests {
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
 
-        let _ = bridge.connect(server.url.clone());
-        // The new socket's handshake and re-subscribes run on its own task,
-        // so the first frame is awaited rather than raced by a quiet window.
-        connected(&bridge).await;
+        server.kill.send(()).expect("the stub drops its connections");
+        // The retry's handshake and re-subscribes run on the socket's own
+        // task, so the first frame is awaited rather than raced by a quiet
+        // window.
         let mut opens = vec![server.heard_until(|frame| frame["kind"] == "subscribe").await];
         opens.extend(heard_quiet(&mut server).await);
-        assert_eq!(reads_of(&opens, &json!("home")), 1, "the reconnect re-asks home: {opens:?}");
+        assert_eq!(reads_of(&opens, &json!("home")), 1, "the retry re-asks home: {opens:?}");
         assert_eq!(reads_of(&opens, &json!("board")), 1, "and the board: {opens:?}");
 
         for _ in 0..3 {
             bridge.heartbeat(Some(true));
             let next = heard_quiet(&mut server).await;
-            assert!(next.is_empty(), "a beat after the reconnect read again: {next:?}");
+            assert!(next.is_empty(), "a beat after the retry read again: {next:?}");
         }
     }
 
@@ -6638,15 +6678,15 @@ mod tests {
     /// The laptop's return on 2026-12-06 11:07 attached once at 11:07:27 and
     /// the server sent the whole board twice 0.057 s apart (317,330 then
     /// 317,505 B) and the whole home twice 0.058 s apart, against that one
-    /// attach - the RECONNECT class of 26a35f8e. **Two whole-read asks go out
-    /// for one subject on one attach**: [`Bridge::connect`] re-subscribes
-    /// every watched subject it still holds once per page reader, and the
-    /// page that asked for the socket has just booted, so its own mounts
-    /// subscribe the same subjects again. The server answers every subscribe
-    /// with a whole encode, so each ask is a whole read. #3136's `deferred`
-    /// set was the seam that spent one ask against the other; #3152 deleted
-    /// it with the return's fallback read, and the attach path kept both
-    /// asks.
+    /// attach - the RECONNECT class of 26a35f8e. Two whole-read asks went out
+    /// for one subject on one attach: [`Bridge::connect`] re-subscribed every
+    /// watched subject it still held once per page reader, and the page that
+    /// asked for the socket had just booted, so its own mounts subscribed the
+    /// same subjects again - the server answers every subscribe with a whole
+    /// encode. **The stamps are what tells the two apart**: each ask names the
+    /// page instance its `client_connect` answered with, `Bridge::connect`
+    /// spends the readers of every instance it replaced, and the mounts the
+    /// new page makes are then the attach's one whole read per subject.
     #[tokio::test]
     async fn a_page_reattach_reads_each_subject_once() {
         let (bridge, mut rx) = bridge();
@@ -6679,5 +6719,24 @@ mod tests {
         let board = reads_of(&heard, &json!("board"));
         assert_eq!(home, 1, "one attach, one whole home read: {heard:?}");
         assert_eq!(board, 1, "one attach, one whole board read: {heard:?}");
+    }
+
+    /// **Only the live connection's id is accepted.** An ask stamped with a
+    /// connection that a later `client_connect` replaced belongs to the page
+    /// instance that is gone; counting it would raise a reader nobody gives
+    /// back, and the subject would be re-asked for the connection's life.
+    #[tokio::test]
+    async fn only_the_live_connection_id_is_accepted() {
+        let (bridge, _rx) = bridge();
+        assert!(!bridge.accepts(0), "a bridge with no socket accepts no id");
+        let server = stub().await;
+        let first = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        assert!(bridge.accepts(first), "the live connection's asks are counted");
+        let second = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        assert_ne!(first, second, "precondition: the connect replaced the socket");
+        assert!(!bridge.accepts(first), "a replaced connection's ask is dropped");
+        assert!(bridge.accepts(second), "and the live one's is counted");
     }
 }

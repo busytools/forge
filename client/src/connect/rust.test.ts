@@ -113,11 +113,16 @@ describe('what the shell is told', () => {
   it('takes the dictate subscription at open, and never asks again on a reconnect', async () => {
     const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
     const connection = await opened(shell);
-    expect(invoke).toHaveBeenCalledWith('client_subscribe', {
-      what: 'dictate',
-      answering: false,
-      review: false,
-    });
+    // The ask follows the dial: the shell stamps it with the id the connect
+    // answered, so it crosses a microtask after `client_connect`.
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_subscribe', {
+        what: 'dictate',
+        answering: false,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
     expect(connection.holds('dictate'), 'the shell carries it').toBe(true);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
 
@@ -145,6 +150,7 @@ describe('what the shell is told', () => {
       what: subject,
       answering: true,
       review: true,
+      instance: SOCKET,
     });
     connection.unsubscribe(subject);
     expect(invoke).toHaveBeenCalledWith('client_unsubscribe', { what: subject });
@@ -369,6 +375,7 @@ describe('what the shell is told', () => {
       what: subject,
       answering: true,
       review: true,
+      instance: SOCKET,
     });
 
     connection.subscribe(subject);
@@ -984,6 +991,7 @@ describe('frames from the bridge', () => {
     vi.useFakeTimers();
     invoke.mockImplementation((command: string) => {
       if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
@@ -993,6 +1001,7 @@ describe('frames from the bridge', () => {
       what: subject,
       answering: false,
       review: false,
+      instance: SOCKET,
     });
 
     vi.advanceTimersByTime(1_000);
@@ -1021,6 +1030,7 @@ describe('frames from the bridge', () => {
     vi.useFakeTimers();
     invoke.mockImplementation((command: string) => {
       if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
@@ -1068,6 +1078,7 @@ describe('frames from the bridge', () => {
     vi.useFakeTimers();
     invoke.mockImplementation((command: string) => {
       if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket');
@@ -1099,6 +1110,7 @@ describe('frames from the bridge', () => {
       what: subject,
       answering: false,
       review: false,
+      instance: SOCKET,
     });
 
     // The bound fires while connecting: the refresh cannot go, so the timer dies.

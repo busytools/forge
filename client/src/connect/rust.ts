@@ -432,12 +432,10 @@ class RustConnection implements Connection {
     // shell that answered something else leaves this connection with no id,
     // and a close with no id is not sent.
     //
-    // **The dictate subscription is part of opening, not of the first press.**
-    // The server emits `dictate_started` the moment a take begins, so a
-    // subscription racing that press would miss the frame. It is a string
-    // subject, so the shell keeps it across its own retries and re-asks it on
-    // every reconnect; its answer is an empty snapshot.
-    this.subscribe('dictate');
+    // **The dial is the first ask, so every ask after it can name the page
+    // instance that makes it.** `client_connect` answers with the id the
+    // shell stamps its reader bookkeeping with, and a subscribe sent before
+    // that answer names no live instance, so the shell drops it (see `ask`).
     const opened: unknown = await invoke('client_connect', { url });
     this.socket = typeof opened === 'number' ? opened : null;
     if (this.closing) {
@@ -446,6 +444,12 @@ class RustConnection implements Connection {
       this.end();
       return;
     }
+    // **The dictate subscription is part of opening, not of the first press.**
+    // The server emits `dictate_started` the moment a take begins, so a
+    // subscription racing that press would miss the frame. It is a string
+    // subject, so the shell keeps it across its own retries and re-asks it on
+    // every reconnect; its answer is an empty snapshot.
+    this.subscribe('dictate');
     this.beat = setInterval(() => this.beatOnce(), HEARTBEAT_MS);
     // **The phone's resume is what a visible beat is read from.** A locked
     // Android window reports no focus and may report no visibility change
@@ -786,7 +790,13 @@ class RustConnection implements Connection {
   ): void {
     const key = subjectKey(what);
     this.held.set(key, { seat: typeof what !== 'string', answering, review });
-    void invoke(command, { what, answering, review }).catch((why: unknown) => {
+    // **The ask names the page instance that made it.** The shell spends the
+    // readers a replaced page left behind at the next `client_connect`, so
+    // every ask carries the id that connect answered with. No id means the
+    // dial never answered: the ask names no live instance and the shell drops
+    // it, which is the same nothing the missing socket would give it.
+    const args = { what, answering, review, instance: this.socket ?? 0 };
+    void invoke(command, args).catch((why: unknown) => {
       report(
         `a ${command === 'client_subscribe' ? 'subscribe' : 'relist'} could not reach the shell`,
         why,

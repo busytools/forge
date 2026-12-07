@@ -139,13 +139,27 @@ mod commands {
         bridge.state()
     }
 
+    /// Watch one subject, as one page reader more.
+    ///
+    /// **`instance` is the id `client_connect` answered with**, and an ask
+    /// that names any other connection belongs to a page instance the bridge
+    /// has already replaced - counting it would raise a reader that page
+    /// will never give back. [`Bridge::connect`] spends the departed
+    /// instance's readers, so the late ask is dropped rather than added.
     #[tauri::command]
     pub fn client_subscribe(
         bridge: tauri::State<'_, Arc<Bridge>>,
         what: Value,
         answering: bool,
         review: bool,
+        instance: u64,
     ) {
+        if !bridge.accepts(instance) {
+            tauri_plugin_log::log::debug!(
+                "client_subscribe_stale (event_name client_subscribe_stale, instance {instance})"
+            );
+            return;
+        }
         bridge.subscribe(what, answering, review);
     }
 
@@ -207,13 +221,24 @@ mod commands {
 
     /// Ask again for a subject the page still holds, adding no reader: the
     /// page's half of a resume after a drop.
+    ///
+    /// **`instance` is the page's live connection id**, as on
+    /// [`client_subscribe`]: a relist from a replaced page instance asks for
+    /// a subject nothing on the new page holds.
     #[tauri::command]
     pub fn client_relist(
         bridge: tauri::State<'_, Arc<Bridge>>,
         what: Value,
         answering: bool,
         review: bool,
+        instance: u64,
     ) {
+        if !bridge.accepts(instance) {
+            tauri_plugin_log::log::debug!(
+                "client_relist_stale (event_name client_relist_stale, instance {instance})"
+            );
+            return;
+        }
         bridge.relist(what, answering, review);
     }
 
