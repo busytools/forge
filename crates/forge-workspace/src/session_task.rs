@@ -2167,6 +2167,36 @@ impl SessionTask {
                     };
                     (parent.map(str::to_owned), owner.map(str::to_owned))
                 }
+                // **A task's own lifecycle frame names the call whose task it
+                // is, or only the task, which the roster links to that call -
+                // and never a dispatch.** So a command an instance ran drew
+                // its ending as a session-level notice while the call it
+                // ends sits inside the instance's card. The call the instance
+                // made is the link. Frames that name the dispatch itself are
+                // the dispatch's own rows: its call row reads them, so they
+                // stay in the chat.
+                forge_primitives::Message::TaskStarted { tool_use_id, extras, .. }
+                | forge_primitives::Message::TaskProgress { tool_use_id, extras, .. }
+                | forge_primitives::Message::TaskNotification { tool_use_id, extras, .. } => {
+                    if already_attributed(extras) {
+                        return msg;
+                    }
+                    let call = tool_use_id.as_deref().filter(|id| !id.trim().is_empty());
+                    let owner = call
+                        .and_then(|call| tracker.owning_dispatch(call))
+                        .filter(|owner| Some(*owner) != call);
+                    (None, owner.map(str::to_owned))
+                }
+                forge_primitives::Message::TaskUpdated { task_id, extras, .. } => {
+                    if already_attributed(extras) {
+                        return msg;
+                    }
+                    let call = tracker.call_of_task(task_id);
+                    let owner = call
+                        .and_then(|call| tracker.owning_dispatch(call))
+                        .filter(|owner| Some(*owner) != call);
+                    (None, owner.map(str::to_owned))
+                }
                 _ => return msg,
             }
         };
@@ -2193,7 +2223,11 @@ impl SessionTask {
             | forge_primitives::Message::StopHookSummary { parent_tool_use_id, .. } => {
                 *parent_tool_use_id = Some(owner);
             }
-            forge_primitives::Message::PermissionDenied { extras, .. } => {
+            forge_primitives::Message::PermissionDenied { extras, .. }
+            | forge_primitives::Message::TaskStarted { extras, .. }
+            | forge_primitives::Message::TaskProgress { extras, .. }
+            | forge_primitives::Message::TaskUpdated { extras, .. }
+            | forge_primitives::Message::TaskNotification { extras, .. } => {
                 extras.insert("parent_tool_use_id".to_owned(), serde_json::Value::String(owner));
             }
             _ => {}
@@ -2893,6 +2927,16 @@ impl SessionTask {
             }
         }
     }
+}
+
+/// Whether a frame already names the card it belongs under. A task-lifecycle
+/// frame the CLI or a later wire starts stamping keeps that statement rather
+/// than being re-resolved here.
+fn already_attributed(extras: &forge_primitives::messages::Extras) -> bool {
+    extras
+        .get("parent_tool_use_id")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty())
 }
 
 /// Drop hook: on SessionTask exit (any reason - graceful close,
@@ -10266,6 +10310,223 @@ provider = "anthropic"
             Some("call-dispatch"),
             "and it names the card, not the dispatch two levels down",
         );
+    }
+
+    /// **A sub-agent's backgrounded command names the dispatch it belongs
+    /// under.** The CLI opens a task for a command, and the lifecycle frames
+    /// that follow name the command's call and no dispatch at all - so the
+    /// chat drew `task_notification`'s summary ("Check workspace after config
+    /// change") as a session-level notice while the call it ends sits inside
+    /// the instance's card. The call the instance made is the link: a frame
+    /// naming it is card material, and the frame that names a call the
+    /// session itself made stays the session's own row.
+    #[test]
+    fn a_subagents_background_command_names_the_dispatch_it_belongs_under() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::lead("TestOrg", "forge");
+        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
+        let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
+
+        // The session dispatches an agent, and the roster opens its task.
+        task.translate_event(sdk_message(agent_call("call-dispatch", None)));
+        task.translate_event(sdk_message(task_started("agent-1", Some("call-dispatch"))));
+
+        // The agent runs a command the CLI opens a task for. The call is the
+        // instance's; both lifecycle frames name it and carry no dispatch.
+        task.translate_event(sdk_message(child_call("call-bash", Some("call-dispatch"))));
+        task.translate_event(sdk_message(task_started("bash-task", Some("call-bash"))));
+        task.translate_event(sdk_message(background_task_notification(
+            "bash-task",
+            Some("call-bash"),
+            "Check workspace after config change",
+        )));
+        // A progress tick names the call it keeps running, and an update
+        // names only the task; both resolve through the same link.
+        task.translate_event(sdk_message(child_task_progress("bash-task", Some("call-bash"))));
+        task.translate_event(sdk_message(task_updated("bash-task", "completed")));
+
+        let drawn = drawn_tasks(&mut updates);
+        let command: Vec<&serde_json::Value> = drawn
+            .iter()
+            .filter(|frame| {
+                frame.get("tool_use_id").and_then(serde_json::Value::as_str) == Some("call-bash")
+            })
+            .collect();
+        assert_eq!(command.len(), 3, "the command's call-named frames are drawn: {drawn:?}");
+        for frame in &command {
+            assert_eq!(
+                frame.get("parent_tool_use_id").and_then(serde_json::Value::as_str),
+                Some("call-dispatch"),
+                "the command's task names the card that owns its call: {frame:?}",
+            );
+        }
+        // The update names only the task, so the roster's own link is the
+        // path that places it.
+        let update = drawn
+            .iter()
+            .find(|frame| {
+                frame.get("task_id").and_then(serde_json::Value::as_str) == Some("bash-task")
+                    && frame.get("tool_use_id").is_none()
+            })
+            .expect("the command's task_updated is drawn");
+        assert_eq!(
+            update.get("parent_tool_use_id").and_then(serde_json::Value::as_str),
+            Some("call-dispatch"),
+            "a task-only update resolves through the roster's link: {update:?}",
+        );
+
+        // **The dispatch's own task frames stay the session's rows.** The
+        // dispatch's row reads them, so an instance stamp there would take
+        // the backgrounded fact off the row it belongs to.
+        let dispatch_task = drawn
+            .iter()
+            .find(|frame| {
+                frame.get("tool_use_id").and_then(serde_json::Value::as_str)
+                    == Some("call-dispatch")
+            })
+            .expect("the dispatch's task_started is drawn");
+        assert_eq!(
+            dispatch_task.get("parent_tool_use_id"),
+            None,
+            "a dispatch's own task names no instance: {dispatch_task:?}",
+        );
+
+        // A command the session itself ran names no instance either.
+        task.translate_event(sdk_message(child_call("call-own", None)));
+        task.translate_event(sdk_message(task_started("own-task", Some("call-own"))));
+        let own = drawn_tasks(&mut updates)
+            .into_iter()
+            .find(|frame| {
+                frame.get("tool_use_id").and_then(serde_json::Value::as_str) == Some("call-own")
+            })
+            .expect("the session's own task_started is drawn");
+        assert_eq!(
+            own.get("parent_tool_use_id"),
+            None,
+            "the session's own command names no instance: {own:?}",
+        );
+    }
+
+    /// **A task frame that arrives already stamped keeps its own statement.**
+    /// The attribution resolves frames the wire leaves open; one the wire
+    /// parents is not re-resolved, so a later release that stamps these
+    /// frames on its own side keeps the value it sent.
+    #[test]
+    fn an_already_stamped_task_frame_keeps_its_parent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::lead("TestOrg", "forge");
+        let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
+        let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
+
+        task.translate_event(sdk_message(agent_call("call-dispatch", None)));
+        task.translate_event(sdk_message(task_started("agent-1", Some("call-dispatch"))));
+        task.translate_event(sdk_message(child_call("call-bash", Some("call-dispatch"))));
+
+        let mut framed = task_started("bash-task", Some("call-bash"));
+        let forge_primitives::Message::TaskStarted { extras, .. } = &mut framed else {
+            panic!("task_started builds a TaskStarted");
+        };
+        extras.insert(
+            "parent_tool_use_id".to_owned(),
+            serde_json::Value::String("wire-said-this".to_owned()),
+        );
+        task.translate_event(sdk_message(framed));
+
+        let drawn = drawn_tasks(&mut updates);
+        let started = drawn
+            .iter()
+            .find(|frame| {
+                frame.get("task_id").and_then(serde_json::Value::as_str) == Some("bash-task")
+            })
+            .expect("the stamped task_started is drawn");
+        assert_eq!(
+            started.get("parent_tool_use_id").and_then(serde_json::Value::as_str),
+            Some("wire-said-this"),
+            "a frame the wire already parented keeps that parent: {started:?}",
+        );
+    }
+
+    /// An assistant frame carrying one call under `parent`.
+    fn child_call(call: &str, parent: Option<&str>) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": "msg-child",
+                "role": "assistant",
+                "model": "claude-sonnet-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": call,
+                    "name": "Bash",
+                    "input": {"command": "cargo check", "description": "Check workspace after config change"},
+                }],
+            },
+            "session_id": "s",
+            "parent_tool_use_id": parent,
+        }))
+        .expect("a child call")
+    }
+
+    /// A `task_notification` frame as the CLI sends it: the call whose task
+    /// ended, and the description that is the notice's summary.
+    fn background_task_notification(
+        task_id: &str,
+        tool_use_id: Option<&str>,
+        summary: &str,
+    ) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": task_id,
+            "tool_use_id": tool_use_id,
+            "status": "completed",
+            "output_file": "",
+            "summary": summary,
+            "uuid": "u-notice",
+            "session_id": "s",
+        }))
+        .expect("parse a task_notification")
+    }
+
+    /// A `task_progress` frame as the CLI sends it: the call and the task it
+    /// keeps running.
+    fn child_task_progress(task_id: &str, tool_use_id: Option<&str>) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": task_id,
+            "tool_use_id": tool_use_id,
+            "description": "Check workspace after config change",
+            "usage": {"total_tokens": 12, "tool_uses": 1, "duration_ms": 900},
+            "uuid": "u-progress",
+            "session_id": "s",
+        }))
+        .expect("parse a task_progress")
+    }
+
+    /// The task-lifecycle frames the task drew, as the wire spells them.
+    fn drawn_tasks(updates: &mut mpsc::UnboundedReceiver<SeatUpdate>) -> Vec<serde_json::Value> {
+        drain_updates(updates)
+            .into_iter()
+            .filter_map(|update| match update {
+                SessionUpdate::ChatAppended { msg, .. } => Some(msg),
+                _ => None,
+            })
+            .filter(|msg| {
+                matches!(
+                    msg,
+                    forge_primitives::Message::TaskStarted { .. }
+                        | forge_primitives::Message::TaskProgress { .. }
+                        | forge_primitives::Message::TaskUpdated { .. }
+                        | forge_primitives::Message::TaskNotification { .. }
+                )
+            })
+            .map(|msg| serde_json::to_value(&msg).expect("encode a task frame"))
+            .collect()
     }
 
     /// An assistant frame the agent named by `parent` produced.

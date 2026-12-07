@@ -579,6 +579,101 @@ describe('a dispatch read into its timeline', () => {
     expect(note?.text, 'and the note is not the title again').not.toBe('Run slow counting loop');
   });
 
+  it('settles a child from the task frames the server stamps with the dispatch', () => {
+    // The CLI sends a command's task frames unparented; the server stamps a
+    // sub-agent's with the dispatch that owns the call. Both spellings read
+    // the same, so the ending lands on the child row either way - the
+    // stamped one used to fall through the parented walk and draw nothing.
+    const frames = dispatchFrames(
+      [
+        dispatch(),
+        call('c1', 'Bash', {
+          command: 'cargo nextest run -p forge-workspace',
+          description: 'Run workspace tests',
+          run_in_background: true,
+        }),
+        answer('c1', 'Command running in background with ID: bg1.'),
+        {
+          type: 'system',
+          subtype: 'task_started',
+          tool_use_id: 'c1',
+          task_id: 'bg1',
+          description: 'Run workspace tests',
+          is_backgrounded: true,
+          parent_tool_use_id: 'tu-task',
+        },
+        {
+          type: 'system',
+          subtype: 'task_progress',
+          tool_use_id: 'c1',
+          task_id: 'bg1',
+          parent_tool_use_id: 'tu-task',
+        },
+        {
+          type: 'system',
+          subtype: 'task_updated',
+          tool_use_id: 'c1',
+          task_id: 'bg1',
+          patch: { status: 'completed' },
+          parent_tool_use_id: 'tu-task',
+        },
+        {
+          type: 'system',
+          subtype: 'task_notification',
+          tool_use_id: 'c1',
+          task_id: 'bg1',
+          status: 'completed',
+          summary: 'Run workspace tests',
+          parent_tool_use_id: 'tu-task',
+        },
+      ],
+      'tu-task',
+    );
+
+    const first = frames.lines[0];
+    expect(first?.kind === 'call' && first.leaf.status, 'the stamped ending settles the call').toBe(
+      'completed',
+    );
+    const note = first?.kind === 'call' ? first.leaf.note : null;
+    expect(note?.text, 'and the ending draws its line with the status word').toBe(
+      'Run workspace tests \u{b7} completed',
+    );
+    expect(note?.tone, 'a clean ending reads as settled').toBe('sum');
+  });
+
+  it('keeps a stamped progress tick from losing the call it proves is running', () => {
+    // A progress tick names the call and no ending; a notification whose
+    // `task_started` was never seen still finds the call through it.
+    const frames = dispatchFrames(
+      [
+        dispatch(),
+        call('c1', 'Bash', { command: 'just check', description: 'Run the gate' }),
+        answer('c1', 'Command running in background with ID: bg1.'),
+        {
+          type: 'system',
+          subtype: 'task_progress',
+          tool_use_id: 'c1',
+          task_id: 'bg1',
+          parent_tool_use_id: 'tu-task',
+        },
+        {
+          type: 'system',
+          subtype: 'task_notification',
+          task_id: 'bg1',
+          status: 'failed',
+          summary: 'Run the gate',
+          parent_tool_use_id: 'tu-task',
+        },
+      ],
+      'tu-task',
+    );
+
+    const first = frames.lines[0];
+    expect(first?.kind === 'call' && first.leaf.status, 'the ending reaches the call').toBe(
+      'failed',
+    );
+  });
+
   it('hands an edit its own record, so its hunks draw as the session draws them', () => {
     const frames = dispatchFrames(
       [
