@@ -59,8 +59,8 @@ fn next_thread_generation() -> u64 {
 }
 
 use crate::slack::{
-    AuthTest, CONVERSATION_TTL, ConversationWalk, MENTION_CURSOR, REQUEST_TIMEOUT, SlackApi,
-    SlackClient, SlackError, SlackHost,
+    AuthTest, CONVERSATION_TTL, CONVERSATION_WALK_TIMEOUT, ConversationWalk, MENTION_CURSOR,
+    REQUEST_TIMEOUT, SlackApi, SlackClient, SlackError, SlackHost,
 };
 
 /// What ended a held draft, as the registry resolves it: the reader's
@@ -501,13 +501,6 @@ const DELIVERY_REMEMBER: Duration = Duration::from_secs(2 * 60 * 60);
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
-/// How many workspace idle windows a PARTICIPATING thread survives. The
-/// exemption itself is what keeps a thread the user is in swept - nothing
-/// re-anchors a parent outside the newest page - but an unbounded exemption
-/// keeps every such row forever on one reply. Four windows is long enough
-/// that a live conversation is never dropped between replies, and finite.
-const PARTICIPATING_IDLE_FACTOR: u64 = 4;
-
 /// The dedupe key for a delivered Slack message: one destination is
 /// (project, owner, conversation, ts, edited), so an orchestrator and a thread in
 /// one project never starve each other as "already delivered". The edit ts
@@ -747,6 +740,11 @@ pub struct Slack {
     /// same directory; a walk per call is what the audit measured, so the
     /// listing is shared for [`CONVERSATION_TTL`].
     slack_conversations: Mutex<BTreeMap<String, (Instant, Vec<SlackConversation>)>>,
+    /// The page cursor a directory walk stopped at when its budget ran out,
+    /// per workspace. Process-local on purpose: a pass resumes a walk, while
+    /// a restart starts a fresh one rather than trusting a position whose
+    /// earlier pages it does not hold.
+    slack_conversation_resumes: Mutex<BTreeMap<String, String>>,
     /// One in-flight listing walk per workspace. The cache miss is
     /// single-flight: two callers arriving together - the two pumps at
     /// boot, or a tool call overlapping a pass - would both see an empty
@@ -863,6 +861,7 @@ impl Slack {
             slack_user_ids: Mutex::new(BTreeMap::new()),
             slack_user_names: Mutex::new(BTreeMap::new()),
             slack_conversations: Mutex::new(BTreeMap::new()),
+            slack_conversation_resumes: Mutex::new(BTreeMap::new()),
             slack_conversation_walks: tokio::sync::Mutex::new(HashMap::new()),
             slack_author_failures: Mutex::new(HashSet::new()),
             slack_draft_user_failures: Mutex::new(HashSet::new()),
@@ -929,21 +928,27 @@ impl Slack {
         // shared client that carries no timeout, so a stalled
         // `users.conversations` request would otherwise hold this
         // workspace's lock - and both pumps block on it at the head of
-        // every pass - for as long as the stall lasts. The walk is bounded
-        // by [`REQUEST_TIMEOUT`] whatever client asked, and the wait for a
-        // walker one second longer, so a waiter cannot outlast the walk it
-        // waits behind. The wait bound guards a holder outside this method's
-        // contract: on the production path the walk's own timeout drops the
-        // guard first, and a caller that holds the lock itself reaches the
-        // wait arm deterministically (the paused-time test below does).
+        // every pass - for as long as the stall lasts. **The walk gets the
+        // page-derived budget of its own (#3209), not the single-request
+        // timeout**: a legitimate directory of a few thousand conversations
+        // needs more than 30 s for the whole walk, and failing it swept
+        // nothing at all. The walk bound is
+        // [`CONVERSATION_WALK_TIMEOUT`] plus one request's own timeout for
+        // the page in flight, and the lock wait one second above that, so a
+        // waiter cannot outlast the walk it waits behind. The wait bound
+        // guards a holder outside this method's contract: on the production
+        // path the walk's own budget drops the guard first, and a caller
+        // that holds the lock itself reaches the wait arm deterministically
+        // (the paused-time test below does).
+        let walk_bound = CONVERSATION_WALK_TIMEOUT + REQUEST_TIMEOUT;
         let Ok(_walk) =
-            tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(1), walk.lock()).await
+            tokio::time::timeout(walk_bound + Duration::from_secs(1), walk.lock()).await
         else {
             tracing::warn!(
                 target: "forge_tools::slack",
                 event_name = "slack_conversation_walk_lock_timeout",
                 workspace,
-                timeout_secs = REQUEST_TIMEOUT.as_secs() + 1,
+                timeout_secs = (walk_bound + Duration::from_secs(1)).as_secs(),
                 "waiting for the shared directory walk timed out",
             );
             return Err(SlackError::Transport {
@@ -956,25 +961,71 @@ impl Slack {
         if let Some((at, conversations)) = self.slack_conversations.lock().get(workspace)
             && at.elapsed() < CONVERSATION_TTL
         {
-            return Ok(ConversationWalk { conversations: conversations.clone(), pages: 0 });
-        }
-        let (conversations, pages) = if let Ok(result) =
-            tokio::time::timeout(REQUEST_TIMEOUT, api.list_conversations()).await
-        {
-            result?
-        } else {
-            tracing::warn!(
-                target: "forge_tools::slack",
-                event_name = "slack_conversation_walk_timeout",
-                workspace,
-                timeout_secs = REQUEST_TIMEOUT.as_secs(),
-                "the shared users.conversations walk timed out",
-            );
-            return Err(SlackError::Transport {
-                method: "users.conversations".to_owned(),
-                detail: "the directory walk timed out".to_owned(),
+            return Ok(ConversationWalk {
+                conversations: conversations.clone(),
+                pages: 0,
+                resume: None,
             });
+        }
+        // **A walk that ran out of budget resumes at its page cursor.** The
+        // cursor is process-local: the pass is what resumes, and a restart
+        // starts a fresh walk rather than trusting a position whose earlier
+        // pages it does not hold.
+        let start = self.slack_conversation_resumes.lock().get(workspace).cloned();
+        let walk = match tokio::time::timeout(
+            walk_bound,
+            api.walk_conversations(start.as_deref(), CONVERSATION_WALK_TIMEOUT),
+        )
+        .await
+        {
+            Ok(Ok(walk)) => walk,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_conversation_walk_timeout",
+                    workspace,
+                    timeout_secs = walk_bound.as_secs(),
+                    "the shared users.conversations walk timed out",
+                );
+                return Err(SlackError::Transport {
+                    method: "users.conversations".to_owned(),
+                    detail: "the directory walk timed out".to_owned(),
+                });
+            }
         };
+        // **A resumed slice keeps the pages the earlier slices walked.** Its
+        // answer holds only the pages after the cursor, so a completed
+        // resumed walk is merged into the listing they built; only a walk
+        // from the head replaces it. A partial answer keeps the cursor for
+        // the next pass, so a directory wider than one walk's budget
+        // completes across passes instead of failing or restarting.
+        let walked = walk.conversations;
+        let (conversations, resume) = if start.is_some() || walk.resume.is_some() {
+            let mut held = self
+                .slack_conversations
+                .lock()
+                .get(workspace)
+                .map(|(_, conversations)| conversations.clone())
+                .unwrap_or_default();
+            let mut seen: HashSet<String> = held.iter().map(|held| held.id.clone()).collect();
+            for conversation in walked {
+                if seen.insert(conversation.id.clone()) {
+                    held.push(conversation);
+                }
+            }
+            (held, walk.resume)
+        } else {
+            (walked, None)
+        };
+        match &resume {
+            Some(resume) => {
+                self.slack_conversation_resumes.lock().insert(workspace.to_owned(), resume.clone());
+            }
+            None => {
+                self.slack_conversation_resumes.lock().remove(workspace);
+            }
+        }
         self.slack_conversations
             .lock()
             .insert(workspace.to_owned(), (Instant::now(), conversations.clone()));
@@ -989,7 +1040,7 @@ impl Slack {
                 held_workspace != workspace || !listed.contains(conversation.as_str())
             });
         }
-        Ok(ConversationWalk { conversations, pages })
+        Ok(ConversationWalk { conversations, pages: walk.pages, resume })
     }
 
     /// Register a Slack subscription in the active set. Durable ones also
@@ -2119,20 +2170,16 @@ impl Slack {
                         alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                     });
                     empty = existing.owners.is_empty() && existing.participants.is_empty();
-                    // **A participating row gets a longer idle window, not
-                    // none.** The row is what keeps a thread Ved is in swept;
+                    // **A participating row is never idle-pruned (#3192.3).**
+                    // The row is what keeps a thread the user is in swept;
                     // dropping it makes a later reply invisible - the parent
-                    // is outside the newest 200, so nothing re-anchors it. An
-                    // unbounded exemption would keep every such row forever
-                    // on one reply, so the window is
-                    // [`PARTICIPATING_IDLE_FACTOR`] times the workspace's -
-                    // long enough to span a live conversation, finite.
-                    let window = if existing.participating {
-                        idle_days.saturating_mul(PARTICIPATING_IDLE_FACTOR)
-                    } else {
-                        idle_days
-                    };
-                    stale = !empty && thread_idle_days(&existing.cursor) >= window;
+                    // is outside the newest 200, so nothing re-anchors it.
+                    // The thread clock bounds the cost instead: the row is
+                    // read once per cycle, not once per pass. Only a row with
+                    // no destination left is dropped here.
+                    stale = !empty
+                        && !existing.participating
+                        && thread_idle_days(&existing.cursor) >= idle_days;
                     if !empty && !stale {
                         kept = Some(SlackFollowedThread {
                             parent_ts: parent_ts.clone(),
@@ -2146,7 +2193,7 @@ impl Slack {
                     }
                     drop_facts = Some((
                         existing.cursor.clone(),
-                        stale.then_some(window),
+                        stale.then_some(idle_days),
                         existing.participating,
                         existing.generation,
                     ));
@@ -3080,16 +3127,16 @@ impl Slack {
                     alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                 });
                 let empty = existing.owners.is_empty() && existing.participants.is_empty();
-                let window = if existing.participating {
-                    idle_days.saturating_mul(PARTICIPATING_IDLE_FACTOR)
-                } else {
-                    idle_days
-                };
-                let idle = !empty && thread_idle_days(&existing.cursor) >= window;
+                // **A participating row is never idle-pruned (#3192.3).** The
+                // thread clock bounds the cost; only a row with no destination
+                // left is dropped.
+                let idle = !empty
+                    && !existing.participating
+                    && thread_idle_days(&existing.cursor) >= idle_days;
                 if empty || idle {
                     dropped_facts = Some((
                         existing.cursor.clone(),
-                        idle.then_some(window),
+                        idle.then_some(idle_days),
                         existing.participating,
                         existing.generation,
                     ));
@@ -4234,11 +4281,21 @@ mod tests {
         delay: std::sync::Mutex<Option<Duration>>,
         /// The listing the walk answers with.
         listed: std::sync::Mutex<Vec<SlackConversation>>,
+        /// Scripted bounded slices, handed out in order so a test can drive
+        /// the resume of a walk that ran out of budget. Empty is the one
+        /// whole-list walk the other tests want.
+        walks: std::sync::Mutex<std::collections::VecDeque<ConversationWalk>>,
+        /// The `start` cursor of every walk call, in order.
+        starts: std::sync::Mutex<Vec<Option<String>>>,
     }
 
     impl CountingApi {
         fn calls(&self) -> usize {
             self.calls.load(Ordering::SeqCst)
+        }
+
+        fn starts(&self) -> Vec<Option<String>> {
+            self.starts.lock().expect("lock").clone()
         }
     }
 
@@ -4255,6 +4312,27 @@ mod tests {
             }
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok((self.listed.lock().expect("lock").clone(), 1))
+        }
+
+        async fn walk_conversations(
+            &self,
+            start: Option<&str>,
+            _budget: Duration,
+        ) -> Result<ConversationWalk, SlackError> {
+            self.starts.lock().expect("lock").push(start.map(str::to_owned));
+            if let Some(slice) = self.walks.lock().expect("lock").pop_front() {
+                return Ok(slice);
+            }
+            let delay = *self.delay.lock().expect("lock");
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ConversationWalk {
+                conversations: self.listed.lock().expect("lock").clone(),
+                pages: 1,
+                resume: None,
+            })
         }
 
         async fn history(
@@ -5702,15 +5780,119 @@ mod tests {
         assert_eq!(first.pages + second.pages, 1, "one caller walks and the other reads the cache");
     }
 
+    /// **A legitimately slow directory walk completes.** The walk's bound is
+    /// derived from the page cap rather than one request's timeout (#3209):
+    /// a listing that spends longer than 30 s but stays inside the walk
+    /// budget finishes, where the old whole-walk timeout failed it and swept
+    /// nothing at all.
+    #[tokio::test(start_paused = true)]
+    async fn a_legitimately_slow_listing_walk_completes() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        *api.delay.lock().expect("lock") = Some(REQUEST_TIMEOUT + Duration::from_secs(10));
+
+        let walk = h
+            .slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the walk finishes inside its own budget");
+        assert_eq!(walk.pages, 1, "and its page is charged");
+    }
+
+    /// **A directory walk that runs out of budget resumes next pass, keeping
+    /// the pages it already walked (#3209).** The first slice answers part
+    /// of the listing with a cursor; the cached listing keeps those pages,
+    /// the next slice starts at the cursor and completes the set, and the
+    /// cursor is cleared once the walk completes.
+    #[tokio::test(start_paused = true)]
+    async fn a_listing_walk_past_its_budget_resumes_next_pass() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        let listed = |id: &str| SlackConversation {
+            id: id.to_owned(),
+            name: Some(id.to_lowercase()),
+            is_channel: true,
+            is_private: false,
+            is_im: false,
+            is_mpim: false,
+            is_archived: false,
+            user: None,
+            purpose: None,
+            topic: None,
+        };
+        {
+            let mut walks = api.walks.lock().expect("lock");
+            walks.push_back(ConversationWalk {
+                conversations: vec![listed("C1")],
+                pages: 1,
+                resume: Some("p2".to_owned()),
+            });
+            walks.push_back(ConversationWalk {
+                conversations: vec![listed("C2")],
+                pages: 1,
+                resume: None,
+            });
+        }
+
+        let first =
+            h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the first slice");
+        assert_eq!(
+            first.conversations.iter().map(|held| held.id.as_str()).collect::<Vec<_>>(),
+            vec!["C1"],
+            "the partial listing is served for this pass",
+        );
+        assert_eq!(api.starts(), vec![None], "the first slice starts at the head");
+
+        // The TTL holds the partial listing; the next pass after it resumes.
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the acme entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        let second = h
+            .slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the resumed slice");
+        assert_eq!(
+            second.conversations.iter().map(|held| held.id.as_str()).collect::<Vec<_>>(),
+            vec!["C1", "C2"],
+            "the pages already walked and the tail are one listing",
+        );
+        assert_eq!(
+            api.starts(),
+            vec![None, Some("p2".to_owned())],
+            "the walk resumed at the slice's cursor",
+        );
+        assert_eq!(second.resume, None, "the completed walk leaves no cursor");
+        assert!(
+            h.slack.slack_conversation_resumes.lock().get("acme").is_none(),
+            "and the stored cursor is cleared",
+        );
+
+        // A later walk starts at the head again.
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the acme entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the next fresh walk");
+        assert_eq!(
+            api.starts(),
+            vec![None, Some("p2".to_owned()), None],
+            "a cleared cursor walks from the head",
+        );
+    }
+
     /// **A stalled listing walk cannot hold the pumps.** The facade enters
     /// this method with the shared client that has no timeout, so the
-    /// method bounds the walk itself: the lock is released at the request
-    /// timeout and the next caller proceeds.
+    /// method bounds the walk itself: the lock is released at the walk
+    /// bound (the page-derived budget plus one request's timeout) and the
+    /// next caller proceeds.
     #[tokio::test(start_paused = true)]
     async fn a_stalled_listing_walk_releases_the_lock_at_the_timeout() {
         let h = harness();
         let api = Arc::new(CountingApi::default());
-        *api.delay.lock().expect("lock") = Some(REQUEST_TIMEOUT + Duration::from_secs(60));
+        *api.delay.lock().expect("lock") =
+            Some(CONVERSATION_WALK_TIMEOUT + REQUEST_TIMEOUT + Duration::from_secs(60));
 
         let stalled = h.slack.list_conversations_cached(api.as_ref(), "acme").await;
         assert!(stalled.is_err(), "the walk is bounded by the request timeout");
@@ -6958,8 +7140,12 @@ mod tests {
             "the repeat is on the target the defaults keep at debug: {repeat_line}",
         );
     }
+    /// **An idle participating row survives, and no drop line fires.** The
+    /// row is kept on the thread clock's budget (#3192.3); the drop line is
+    /// for the two shapes that still remove one - empty, or teardown
+    /// stripping its last participant - and an aged row is not one.
     #[test]
-    fn a_participating_thread_drop_names_itself_at_info() {
+    fn an_idle_participating_row_survives_without_a_drop_line() {
         let h = harness();
         let stale_cursor = format!("{}.000000", now_secs().saturating_sub(60 * 86_400));
         h.store.inner.lock().threads.insert(
@@ -6983,20 +7169,17 @@ mod tests {
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let _ = h.slack.slack_followed_threads("acme", "C1");
+        let threads = h.slack.slack_followed_threads("acme", "C1");
 
+        assert!(
+            threads.iter().any(|thread| thread.parent_ts == "100.0"),
+            "the aged participating row is kept: {threads:?}",
+        );
         let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        let line = log
-            .lines()
-            .find(|line| line.contains("slack_participating_thread_dropped"))
-            .unwrap_or_else(|| panic!("the drop line fires at info: {log}"));
-        assert!(line.contains("INFO"), "the line is emitted at info: {line}");
-        assert!(line.contains("forge_tools::slack"), "on the family's target: {line}");
-        assert!(line.contains("workspace=\"acme\""), "the line names the workspace: {line}");
-        assert!(line.contains("conversation=\"C1\""), "the conversation: {line}");
-        assert!(line.contains("parent=100.0"), "the thread: {line}");
-        assert!(line.contains(&format!("cursor={stale_cursor}")), "its cursor: {line}");
-        assert!(line.contains("idle_window_days=56"), "and the window: {line}");
+        assert!(
+            !log.contains("slack_participating_thread_dropped"),
+            "nothing was dropped, so nothing is named: {log}",
+        );
     }
 
     /// **Every site that removes a participating row names the drop.** The
@@ -7068,12 +7251,12 @@ mod tests {
         assert!(listing.contains(&format!("cursor={empty}")), "its cursor: {listing}");
     }
 
-    /// **The prune names both participating drop shapes.** A row that aged
-    /// out names its window; a row that lost its last owner and participant
-    /// names that instead. The two wordings are the operator's only signal
-    /// for why a thread the user is in stopped delivering.
+    /// **The prune names the empty participating drop, and only that.** A
+    /// row that lost its last owner and participant is a permanent loss for
+    /// the user and names itself; a row that merely aged out is kept on the
+    /// thread clock's budget (#3192.3), so no idle shape remains to name.
     #[test]
-    fn the_prune_names_both_participating_drop_shapes() {
+    fn the_prune_names_the_empty_participating_drop() {
         let h = harness();
         let stale_cursor = format!("{}.000000", now_secs().saturating_sub(60 * 86_400));
         h.store.inner.lock().threads.insert(
@@ -7117,18 +7300,13 @@ mod tests {
             .lines()
             .filter(|line| line.contains("slack_participating_thread_dropped"))
             .collect();
-        assert_eq!(lines.len(), 2, "both drops are named: {log}");
-        let idle = lines
-            .iter()
-            .find(|line| line.contains("parent=100.0"))
-            .unwrap_or_else(|| panic!("the idle drop is named: {log}"));
-        assert!(idle.contains("idle_window_days=56"), "with its window: {idle}");
-        assert!(idle.contains(&format!("cursor={stale_cursor}")), "and its cursor: {idle}");
+        assert_eq!(lines.len(), 1, "only the empty drop is named: {log}");
         let empty = lines
             .iter()
             .find(|line| line.contains("parent=200.0"))
             .unwrap_or_else(|| panic!("the empty drop is named: {log}"));
         assert!(empty.contains("no owners or participants"), "with the empty wording: {empty}");
+        assert!(!log.contains("parent=100.0"), "the aged row survives, so it is not named: {log}");
     }
 
     /// **The thread clocks refuse a replaced row.** A stale walk's backoff
@@ -7500,15 +7678,14 @@ mod tests {
         assert_eq!(threads[0].parent_ts, days_ago(13), "and the survivor is the young one");
     }
 
-    /// **A participating thread gets a long idle window, not an unlimited
-    /// one.** The row is what keeps it swept - its parent is outside the
-    /// newest 200, so nothing re-anchors it - and dropping it makes a later
-    /// reply invisible. An unbounded exemption would keep every such row
-    /// forever on one reply; past [`PARTICIPATING_IDLE_FACTOR`] windows it is
-    /// dropped like any other. A thread they are not in is pruned on the
-    /// workspace's own clock.
+    /// **A participating thread is never idle-pruned.** The row is what
+    /// keeps it swept - its parent is outside the newest 200, so nothing
+    /// re-anchors it - and dropping it makes a later reply invisible. The
+    /// thread clock bounds the cost instead: a row is read once per cycle,
+    /// not once per pass, so the follow survives however quiet it goes. A
+    /// thread they are not in is still pruned on the workspace's own clock.
     #[test]
-    fn a_participating_thread_survives_the_idle_prune_until_its_own_window() {
+    fn a_participating_thread_is_never_idle_pruned() {
         let (host, _slack, store) = host_with_c1_subscriber("forge", None);
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -7516,10 +7693,7 @@ mod tests {
             .as_secs();
         let days_ago = |days: u64| format!("{}.{:06}", now - days * 24 * 60 * 60, 0);
         let theirs = days_ago(15);
-        // Just inside and just past four 14-day windows: a 2x or 3x factor
-        // would drop the 55-day row, and a 5x one would keep the 57-day row.
-        let inside = days_ago(55);
-        let ancient = days_ago(57);
+        let ancient = days_ago(570);
         let quiet = days_ago(16);
         // Written straight into the store: `follow_thread` refuses a seed
         // past the window, so a row for the prune to judge can only arrive
@@ -7538,11 +7712,8 @@ mod tests {
             .set_thread("acme", "C1", &theirs, &row(&theirs, true))
             .expect("a participating row idle past the window");
         store
-            .set_thread("acme", "C1", &inside, &row(&inside, true))
-            .expect("a participating row just inside its long window");
-        store
             .set_thread("acme", "C1", &ancient, &row(&ancient, true))
-            .expect("a participating row past its long window");
+            .expect("a participating row idle far past the window");
         store
             .set_thread("acme", "C1", &quiet, &row(&quiet, false))
             .expect("a thread they are not in");
@@ -7554,12 +7725,8 @@ mod tests {
             "a participating row idle past the workspace window survives: {threads:?}",
         );
         assert!(
-            threads.iter().any(|thread| thread.parent_ts == inside),
-            "a row just inside four windows survives, pinning the factor: {threads:?}",
-        );
-        assert!(
-            !threads.iter().any(|thread| thread.parent_ts == ancient),
-            "but the exemption is bounded: four windows drops it: {threads:?}",
+            threads.iter().any(|thread| thread.parent_ts == ancient),
+            "and no amount of idleness drops it: the follow is kept: {threads:?}",
         );
         assert!(
             !threads.iter().any(|thread| thread.parent_ts == quiet),
