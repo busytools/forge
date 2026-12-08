@@ -403,6 +403,10 @@ pub struct ThreadOwnerAnchor {
 
 impl ThreadOwnerAnchor {
     /// The synthesized anchor of a row written before anchors existed.
+    /// **Test-only**: a production path that fabricates a legacy anchor
+    /// outside this crate would bypass the follow gate, which skips legacy
+    /// anchors. `add_anchor` builds its own inline.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub fn legacy(owner: SlackThreadOwner) -> Self {
         Self { owner, origin: AnchorOrigin::Legacy, class: ThreadAnchorClass::Seed }
     }
@@ -452,9 +456,11 @@ impl<'de> Deserialize<'de> for ThreadOwnerAnchor {
         }
         let raw = Raw::deserialize(deserializer)?;
         match raw.origin {
-            AnchorOrigin::Legacy if raw.class == ThreadAnchorClass::Seed => {
-                Ok(Self::legacy(raw.owner))
-            }
+            AnchorOrigin::Legacy if raw.class == ThreadAnchorClass::Seed => Ok(Self {
+                owner: raw.owner,
+                origin: AnchorOrigin::Legacy,
+                class: ThreadAnchorClass::Seed,
+            }),
             AnchorOrigin::Legacy => {
                 Err(serde::de::Error::custom("a legacy thread anchor is always Seed"))
             }
@@ -543,7 +549,11 @@ impl SlackThreadRecord {
     pub fn add_anchor(&mut self, anchor: ThreadOwnerAnchor) {
         if self.anchors.is_empty() && !self.owners.is_empty() {
             for owner in &self.owners {
-                let legacy = ThreadOwnerAnchor::legacy(owner.clone());
+                let legacy = ThreadOwnerAnchor {
+                    owner: owner.clone(),
+                    origin: AnchorOrigin::Legacy,
+                    class: ThreadAnchorClass::Seed,
+                };
                 if !self.anchors.contains(&legacy) {
                     self.anchors.push(legacy);
                 }

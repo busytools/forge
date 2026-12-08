@@ -16,8 +16,10 @@ workspace = true
 # Lets another crate's log-filter test drive the Slack pump's throttle
 # reporter through its real site, exposes the Slack subsystem's test-only
 # draft and pump accessors and the vault family's test-only session
-# constructors to a host crate's tests.
-testing = []
+# constructors to a host crate's tests. Forwards primitives' test-only
+# constructors (the legacy anchor) because the gated follow default builds
+# one.
+testing = ["forge-primitives/test-helpers"]
 
 [dependencies]
 # The streamed attachment decrypt: AES-256-CBC with HMAC-SHA256, the format
@@ -63,6 +65,9 @@ zeroize = "1"
 
 [dev-dependencies]
 bitwarden-random = "4.0.0"
+# Enables primitives' test-only constructors (the legacy anchor) for this
+# crate's own cfg(test) fixtures, which the gated follow default builds.
+forge-primitives = { workspace = true, features = ["test-helpers"] }
 tempfile = { workspace = true }
 # `test-util` enables `#[tokio::test(start_paused = true)]`: the held-call
 # test advances a day to prove a parked call with no UI still waits.
