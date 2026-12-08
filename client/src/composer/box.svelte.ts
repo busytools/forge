@@ -307,9 +307,14 @@ export class Box {
       // plus this payload is what the send will carry.
       const carried = base64Weight(this.attachments.filter((image) => image.state === 'ready'));
       if (carried + read.data.length > MAX_TOTAL_BASE64) {
+        // **The payload is kept on a weight refusal.** It fits the image and
+        // the prompt may make room for it when another chip leaves, and a
+        // refusal that could never be re-derived would force a re-paste.
         return {
           ...held,
           state: 'error',
+          data: read.data,
+          bytes: read.bytes,
           reason: 'The images together are past the 15 MB one prompt can carry.',
         };
       }
@@ -320,6 +325,27 @@ export class Box {
   /** Take one image off the draft, by the id its chip was drawn under. */
   removeAttachment(id: string): void {
     this.attachments = this.attachments.filter((held) => held.id !== id);
+    this.promoteWeightRefusals();
+  }
+
+  /**
+   * Admit the weight refusals that fit now that the draft has shrunk.
+   *
+   * A chip refused for the 15 MB total keeps its payload, so removing another
+   * image can make it valid; the verdict is re-derived here rather than read
+   * once at settle, which would leave it refused against a list it no longer
+   * belongs to.
+   */
+  private promoteWeightRefusals(): void {
+    let carried = base64Weight(this.attachments.filter((held) => held.state === 'ready'));
+    this.attachments = this.attachments.map((held) => {
+      // Only a weight refusal kept its payload; a type or read refusal has
+      // none and is never promoted.
+      if (held.state !== 'error' || held.data === null) return held;
+      if (carried + held.data.length > MAX_TOTAL_BASE64) return held;
+      carried += held.data.length;
+      return { ...held, state: 'ready', reason: null };
+    });
   }
 
   /** The images a send carries, in the wire's own shape. */
