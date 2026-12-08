@@ -65,9 +65,11 @@ impl SlackPorts {
 /// A one-shot pause the anchor rewrite runs between two rows, armed only by
 /// the rewrite race test. It runs with no store guard held, so the closure
 /// may write (a follow racing the rewrite) and prove the rewrite's per-row
-/// re-read keeps what it wrote.
+/// re-read keeps what it wrote. The argument is the row the pass just
+/// finished, so the test can race the row still ahead of it whatever order
+/// the store lists keys in.
 #[cfg(any(test, feature = "testing"))]
-type RewriteRowPause = parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+type RewriteRowPause = parking_lot::Mutex<Option<Box<dyn FnOnce(&str) + Send>>>;
 
 #[cfg(any(test, feature = "testing"))]
 static REWRITE_ROW_PAUSE: std::sync::OnceLock<RewriteRowPause> = std::sync::OnceLock::new();
@@ -77,17 +79,17 @@ fn rewrite_row_pause() -> &'static RewriteRowPause {
     REWRITE_ROW_PAUSE.get_or_init(|| parking_lot::Mutex::new(None))
 }
 
-/// Arm a pause the rewrite runs once between two rows; the closure may write
-/// to the store. Fixtures only.
+/// Arm a pause the rewrite runs once between two rows; the closure is told
+/// the row the pass just finished and may write to the store. Fixtures only.
 #[cfg(test)]
-pub(crate) fn pause_rewrite_between_rows_for_test(pause: impl FnOnce() + Send + 'static) {
+pub(crate) fn pause_rewrite_between_rows_for_test(pause: impl FnOnce(&str) + Send + 'static) {
     *rewrite_row_pause().lock() = Some(Box::new(pause));
 }
 
 #[cfg(any(test, feature = "testing"))]
-fn run_rewrite_row_pause() {
+fn run_rewrite_row_pause(parent_ts: &str) {
     if let Some(pause) = rewrite_row_pause().lock().take() {
-        pause();
+        pause(parent_ts);
     }
 }
 
@@ -349,7 +351,7 @@ impl SlackStore for SlackPorts {
                 removed.push(drop);
             }
             #[cfg(any(test, feature = "testing"))]
-            run_rewrite_row_pause();
+            run_rewrite_row_pause(&parent_ts);
         }
         ThreadAnchorRewrite { removed, error }
     }
@@ -1438,9 +1440,13 @@ mod tests {
     }
 
     /// **A follow landing mid-rewrite is not overwritten.** The rewrite
-    /// re-reads each row inside its own guard, so an anchor written while it
-    /// is between rows survives; a stale copy written back would have
-    /// dropped it.
+    /// re-reads each row inside one guarded update, so an anchor written
+    /// while it is between rows survives; a stale copy written back would
+    /// have dropped it. **The race is aimed at the row still ahead of the
+    /// pass**, not a fixed one: the pause reports the row it just finished
+    /// and the racer follows the other, so the test exercises the
+    /// protection under either key order rather than passing trivially
+    /// when the store lists the racer's row last.
     #[test]
     fn a_follow_that_lands_mid_rewrite_keeps_its_anchor() {
         let (ws, dir, _rx) = workspace_with_one_slack_workspace("acme");
@@ -1478,11 +1484,28 @@ mod tests {
         let racing = Arc::clone(&ws);
         let racer =
             SlackThreadOwner { project: "forge".to_owned(), team_role: Some("race".to_owned()) };
-        pause_rewrite_between_rows_for_test(move || {
+        pause_rewrite_between_rows_for_test(move |worked| {
+            // The row still ahead of the pass is whichever one it has not
+            // reported. Following that row puts the race mid-pass whatever
+            // order the store lists keys in; a fixed ts would race only in
+            // one order and pass without exercising anything in the other.
+            let target = if worked == "100.0" { "200.0" } else { "100.0" };
+            let before = racing
+                .slack_ports
+                .thread("acme", "C1", target)
+                .expect("read the target row")
+                .expect("the target row exists");
+            assert!(
+                before.anchors.iter().any(|held| {
+                    held.owner().team_role.as_deref() == Some("a")
+                        && held.class() == ThreadAnchorClass::AllWatch
+                }),
+                "precondition: the pause fires before the rewrite reaches {target}",
+            );
             racing.slack.follow_slack_thread(
                 "acme",
                 "C1",
-                "200.0",
+                target,
                 &ThreadOwnerAnchor::subscribed(
                     racer.clone(),
                     race_watch.id,
@@ -1500,20 +1523,29 @@ mod tests {
         );
         assert_eq!(rewrite, ThreadAnchorRewrite::default(), "the watch narrows cleanly");
 
-        let row = ports.thread("acme", "C1", "200.0").expect("read").expect("the row survives");
-        assert!(
-            row.anchors.iter().any(|held| held.owner().team_role.as_deref() == Some("race")
-                && held.class() == ThreadAnchorClass::Probe),
-            "the anchor a follow wrote mid-pass survives: {:?}",
-            row.anchors,
-        );
-        assert!(
-            row.anchors.iter().any(|held| held.owner().team_role.as_deref() == Some("a")
-                && held.class() == ThreadAnchorClass::Mention),
-            "and the rewrite's own change landed: {:?}",
-            row.anchors,
-        );
-        assert_eq!(row.owners.len(), 2, "both destinations are on the row");
+        let mut raced = 0;
+        for parent in ["100.0", "200.0"] {
+            let row = ports
+                .thread("acme", "C1", parent)
+                .expect("read")
+                .expect("the row survives");
+            assert!(
+                row.anchors.iter().any(|held| held.owner().team_role.as_deref() == Some("a")
+                    && held.class() == ThreadAnchorClass::Mention),
+                "the rewrite's own change landed on {parent}: {:?}",
+                row.anchors,
+            );
+            if row.anchors.iter().any(|held| {
+                held.owner().team_role.as_deref() == Some("race")
+                    && held.class() == ThreadAnchorClass::Probe
+            }) {
+                raced += 1;
+                assert_eq!(row.owners.len(), 2, "the raced row keeps both destinations");
+            } else {
+                assert_eq!(row.owners.len(), 1, "the row the follow did not target keeps one");
+            }
+        }
+        assert_eq!(raced, 1, "the racer's follow landed on exactly one row");
     }
 
     /// **A mentions-anchored row survives a watch call.** The round-2 prune
@@ -1633,6 +1665,37 @@ mod tests {
             ports.thread("acme", "C1", untouched).expect("read").is_some(),
             "the row the pass never reached stands",
         );
+    }
+
+    /// **A no-op update reports no write.** Every thread write is a redb
+    /// commit, an fsync on the async executor, and the probe re-follows its
+    /// newest page every minute; an update whose closure changed nothing
+    /// must say it did not land rather than pay for the commit.
+    #[test]
+    fn a_noop_thread_update_reports_no_write() {
+        let (ws, dir, _rx) = workspace_with_one_slack_workspace("acme");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let ports = Arc::clone(&ws.slack_ports);
+        let a = SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
+        let record = seeded_row(
+            vec![anchor(a.clone(), Uuid::new_v4(), ThreadAnchorClass::AllWatch)],
+            vec![a.clone()],
+        );
+        ports.set_thread("acme", "C1", "100.0", &record).expect("seed the row");
+
+        let (read, landed) = ports
+            .update_thread(
+                "acme",
+                "C1",
+                "100.0",
+                &mut |_: &mut Option<SlackThreadRecord>| {},
+            )
+            .expect("the no-op update answers");
+
+        assert_eq!(read, Some(record), "the row is handed back as it stands");
+        assert!(!landed, "and the no-op reported no write");
     }
 
     /// Unsubscribing the last subscription covering a conversation clears

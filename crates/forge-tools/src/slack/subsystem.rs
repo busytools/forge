@@ -9697,9 +9697,13 @@ mod tests {
     /// Thread teardown removes that thread's subscriptions - and only
     /// its own - from the active set, and prunes its thread rows in the
     /// same pass, so a delivery for it cannot fall through to the orchestrator.
-    /// **The follows are real subscription anchors**: a subscription-less
-    /// test anchor matches no rewrite, so a teardown bug would leave the
-    /// row standing while this test passed.
+    /// **This pins the end-to-end guarantee, not the rewrite alone**: the
+    /// trailing prune would clear a broken rewrite's leftovers, so the
+    /// rewrite's own removal is pinned by the store tests
+    /// (`a_removal_drops_only_that_subscriptions_anchors`) and its partial
+    /// failures by `a_rewrite_failure_still_settles_the_rows_it_removed`.
+    /// The follows are real subscription anchors so the rewrite has a match
+    /// to drop.
     #[test]
     fn worker_teardown_removes_its_subscriptions_and_threads_only() {
         let (host, slack, store) = host_with_c1_subscriber("forge", Some("a"));
