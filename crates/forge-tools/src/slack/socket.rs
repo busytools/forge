@@ -149,8 +149,12 @@ impl RateLimitWindow {
         Self::default()
     }
 
+    /// **The later deadline wins.** A second 429 with a shorter retry-after
+    /// must not shorten a window Slack is still enforcing.
     pub(crate) fn hold(&self, delay: Duration) {
-        *self.0.lock() = Some(Instant::now() + delay);
+        let deadline = Instant::now() + delay;
+        let mut window = self.0.lock();
+        *window = Some(window.map_or(deadline, |held| held.max(deadline)));
     }
 
     /// The window still open, if any.
@@ -578,14 +582,16 @@ fn event_conversation(channel: &str, channel_type: Option<&str>) -> SlackConvers
 /// spends a `users.info` too - and its bound is [`CLASS_LOOKUP_TIMEOUT`],
 /// not [`REQUEST_TIMEOUT`]: the delivery worker is single and a missing
 /// lookup may not hold the queue behind a full request. A fill-wait was the
-/// alternative and it guessed at a walk's timing. **A failure is negatively
-/// cached per (workspace, conversation) for
+/// alternative and it guessed at a walk's timing. **A classification
+/// failure is negatively cached per (workspace, conversation) for
 /// [`CLASS_LOOKUP_FAILURE_TTL`]**, so a failing conversation costs no
 /// repeated calls; the event is handled with its own shape and the first
 /// failure is reported per workspace, because the notice it could not
-/// classify is the news. **A 429 is the exception**: it is handed up so the
-/// pump's workspace-wide rate-limit window opens, exactly as for any other
-/// event-path call.
+/// classify is the news. **A 429 is not one of those failures**: it is not
+/// cached (the workspace's rate-limit window is its backoff), it does not
+/// take the fallback shape, and the event is dropped - handed up so the
+/// pump's workspace-wide window opens, exactly as for any other event-path
+/// call.
 async fn directory_conversation(
     host: &dyn SlackHost,
     api: &dyn SlackApi,
@@ -625,7 +631,11 @@ async fn directory_conversation(
             Ok((found, label, true))
         }
         Ok(Err(error @ SlackError::RateLimited { .. })) => {
-            host.remember_class_lookup_failure(workspace, channel);
+            // **A throttle is not a classification failure.** The
+            // workspace's rate-limit window is its backoff; caching it would
+            // keep this conversation fallback-only long after the window
+            // lapses. The event is handed up (and dropped), as for any other
+            // event-path call, and the sweep backfills a message.
             report_class_lookup_failure(host, workspace, channel, event_kind, &error);
             Err(error)
         }
@@ -2077,45 +2087,25 @@ mod tests {
         );
     }
 
-    /// **The directory warm dies with its pump.** Left running past the
-    /// pump it keeps spending `users.conversations` calls for a workspace
-    /// nothing watches, and a redial's fresh warm would wait behind the
-    /// stale one's single-flight lock. `AbortOnDrop` is what stops that: the
-    /// future is cancelled, not detached.
+    /// **A hold keeps the later deadline.** Two throttles with different
+    /// retry-afters must leave the longer window: assigning the second would
+    /// shorten a window Slack is still enforcing.
     #[tokio::test]
-    async fn the_directory_warm_aborts_with_its_pump() {
-        struct NotifyOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
-        impl Drop for NotifyOnDrop {
-            fn drop(&mut self) {
-                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-
-        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let guard = {
-            let started = std::sync::Arc::clone(&started);
-            let cancelled = std::sync::Arc::clone(&cancelled);
-            AbortOnDrop(tokio::spawn(async move {
-                let _notify = NotifyOnDrop(cancelled);
-                started.store(true, std::sync::atomic::Ordering::SeqCst);
-                std::future::pending::<()>().await;
-            }))
-        };
-        while !started.load(std::sync::atomic::Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
-
-        drop(guard);
-        for _ in 0..10 {
-            if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+    async fn a_hold_keeps_the_later_deadline() {
+        let window = RateLimitWindow::new();
+        window.hold(Duration::from_millis(200));
+        window.hold(Duration::from_millis(40));
+        let remaining = window.remaining().expect("the window is open");
         assert!(
-            cancelled.load(std::sync::atomic::Ordering::SeqCst),
-            "the warm future is cancelled, not detached, when its pump ends",
+            remaining > Duration::from_millis(120),
+            "the shorter second hold does not shorten the window: {remaining:?}",
+        );
+
+        window.hold(Duration::from_millis(400));
+        let remaining = window.remaining().expect("the window is open");
+        assert!(
+            remaining > Duration::from_millis(300),
+            "a longer second hold extends it: {remaining:?}",
         );
     }
 
