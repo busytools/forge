@@ -4459,6 +4459,21 @@ provider = "anthropic"
             !claim.thread_stamp.records,
             "a mention's delivery records none, whatever the live set holds",
         );
+
+        // A single-message socket event carries no thread read, so its class
+        // records none even with an all-replies watch live on the row.
+        let attempt = ws.begin_respawn(&thread_key, "thread-successor").expect("the seat is free");
+        let delivery = deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![slack_msg_at("100.000003", "U9", "one event message")],
+            forge_tools::slack::DeliveryClass::Single,
+        );
+        assert!(matches!(delivery, SlackDelivery::Held { .. }), "the window holds it");
+        let closed = ws.close_owned_window(&thread_key, attempt, "test").expect("the window");
+        let claim = closed.held[0].slack_delivery.as_ref().expect("the held claim");
+        assert!(!claim.thread_stamp.records, "a single event message is not a whole-thread read");
     }
 
     /// **A failed dispatch to a connected thread releases its claim too.**
