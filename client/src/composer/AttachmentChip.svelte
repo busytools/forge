@@ -35,13 +35,19 @@
     </span>
   {/if}
   <span class="name" title={image.name}>{image.name}</span>
-  {#if image.state === 'reading'}
-    <span class="size" role="status">reading…</span>
-  {:else if image.state === 'error'}
-    <span class="why">{image.reason}</span>
-  {:else if image.bytes !== null}
-    <span class="size">{bytes(image.bytes)}</span>
-  {/if}
+  <!-- **One live region per chip, whose words change with its state.** The
+       reading notice is what a screen reader first hears; the refused reason
+       that replaces it has to be announced too, or the paste ends in
+       silence and the reader never learns why nothing attached. -->
+  <span role="status">
+    {#if image.state === 'reading'}
+      <span class="size">reading…</span>
+    {:else if image.state === 'error'}
+      <span class="why">{image.reason}</span>
+    {:else if image.bytes !== null}
+      <span class="size">{bytes(image.bytes)}</span>
+    {/if}
+  </span>
   <button
     type="button"
     class="x"

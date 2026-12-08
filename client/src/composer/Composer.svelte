@@ -2221,7 +2221,9 @@
        spare for a second row. -->
   {#snippet fieldBody()}
     {#if line !== null && composer.take === null}
-      <div class="notice {line.tone}">{line.text}</div>
+      <!-- The row is a live region so a refused paste's line is announced,
+           not only drawn. -->
+      <div class="notice {line.tone}" role="status">{line.text}</div>
     {/if}
     {#if box.attachments.length > 0}
       <!-- The images the draft carries, above the words they go with: one

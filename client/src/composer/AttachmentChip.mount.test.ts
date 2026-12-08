@@ -47,6 +47,10 @@ describe('a pasted image, drawn', () => {
       const drawn = document.body.textContent ?? '';
       expect(drawn, 'the chip names the image').toContain('shot.png');
       expect(drawn, 'and states its size').toContain('2 B');
+      expect(
+        document.querySelector('[role="status"]')?.textContent,
+        'the state line is the live region a reader hears',
+      ).toContain('2 B');
       const remove = document.querySelector('button');
       expect(remove?.getAttribute('aria-label'), 'the control names what it removes').toBe(
         'remove shot.png',
@@ -92,6 +96,10 @@ describe('a pasted image, drawn', () => {
       expect(document.body.textContent ?? '', 'the chip says what it is doing').toContain(
         'reading',
       );
+      expect(
+        document.querySelector('[role="status"]')?.textContent,
+        'and the live region carries it',
+      ).toContain('reading');
     } finally {
       void unmount(app);
     }
@@ -110,6 +118,10 @@ describe('a pasted image, drawn', () => {
       expect(document.body.textContent ?? '', 'the reason is named on the chip').toContain(
         'Weighs 5.0 MB; the most is 5 MB.',
       );
+      expect(
+        document.querySelector('[role="status"]')?.textContent,
+        'and the live region announces the refusal',
+      ).toContain('Weighs 5.0 MB');
       expect(
         document.querySelector('.paste')?.className,
         'and it wears the failure tone',

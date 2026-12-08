@@ -13578,6 +13578,10 @@ describe('the images a draft carries', () => {
     expect(drawn(), 'and the refusal names the bound and the paste').toContain(
       'Only 4 images fit in one prompt; shot.png was not added.',
     );
+    expect(
+      document.querySelector('.comp .notice[role="status"]'),
+      'the line is a live region, so it is announced and not only drawn',
+    ).not.toBeNull();
   });
 
   it('removes a chip when its control is used', async () => {
