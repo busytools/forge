@@ -16131,7 +16131,12 @@ provider = "anthropic"
         crate::store::cron::upsert(&db, &cron).expect("plant the cron");
         drop(db);
 
-        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("boot");
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            logged.contains("lead_forms_migration_complete"),
+            "a clean pass logs the complete event"
+        );
+        assert!(!logged.contains("lead_forms_migration_pending"), "a clean pass is not pending");
         let crons = workspace.crons_for_project("forge");
         assert_eq!(crons.len(), 1, "the cron loaded");
         assert_eq!(

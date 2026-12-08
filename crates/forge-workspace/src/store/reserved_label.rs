@@ -873,12 +873,16 @@ fn address_terminates(text: &str, end: usize) -> bool {
 /// must begin at a boundary rather than inside a word (`../...`,
 /// `word.`), and the segment count rejects a deeper path
 /// (`x/Busytools/forge/lead`). A segment that is no configured project
-/// (`docs/lead`) is not a seat either.
+/// (`docs/lead`) is not a seat either. A scheme-less URL tail such as
+/// `github.com/(busytools/forge/lead)` is the accepted residue: with no
+/// scheme in the token nothing tells it from a seat address.
 fn path_names_seat(prefix: &str, projects: &[ProjectIdentity]) -> bool {
     // The scheme check is scoped to the token the address sits in: a URL
     // earlier in the same field, in its own token, does not block a later
-    // address.
-    let token_start = prefix.rfind(char::is_whitespace).map_or(0, |index| index + 1);
+    // address. The step is byte-safe: `is_whitespace` matches multi-byte
+    // characters (U+00A0, U+3000, ...).
+    let token_start =
+        prefix.rfind(char::is_whitespace).map_or(0, |index| index + ch_len(prefix, index));
     if prefix[token_start..].contains("://") {
         return false;
     }
@@ -3974,6 +3978,24 @@ mod tests {
             rewrite_lead_references("word.Busytools/forge/lead", &projects, true),
             "word.Busytools/forge/lead"
         );
+        // A multi-byte whitespace before an address is a boundary: it must
+        // neither panic nor change the decision (U+00A0, U+3000).
+        assert_eq!(
+            rewrite_lead_references("see\u{a0}docs/lead", &projects, true),
+            "see\u{a0}docs/lead"
+        );
+        assert_eq!(
+            rewrite_lead_references("see\u{3000}docs/lead", &projects, true),
+            "see\u{3000}docs/lead"
+        );
+        assert_eq!(
+            rewrite_lead_references("see\u{a0}Busytools/forge/lead", &projects, true),
+            "see\u{a0}Busytools/forge/orchestrator"
+        );
+        assert_eq!(
+            rewrite_lead_references("see\u{3000}Busytools/forge/lead", &projects, true),
+            "see\u{3000}Busytools/forge/orchestrator"
+        );
         assert_eq!(
             rewrite_lead_references("**Busytools/forge/lead**", &projects, true),
             "**Busytools/forge/orchestrator**"
@@ -4248,6 +4270,17 @@ mod tests {
         assert!(lead_forms_applied_at(&db).expect("stamp").is_some());
         let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
         assert_eq!(growth["kick"], "message RemovedOrg/removed/lead now");
+
+        // A later pass with the project now configured must not revisit
+        // it: the stamp means a config change needs the v2 row cleared.
+        let configured = [
+            project("catalog-key", "Busytools", "forge"),
+            project("removed-key", "RemovedOrg", "removed"),
+        ];
+        let again = migrate_lead_forms(&db, &configured).expect("second pass");
+        assert!(again.already_applied, "the stamp blocks a later config change");
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
+        assert_eq!(growth["kick"], "message RemovedOrg/removed/lead now", "the row is unchanged");
     }
 
     /// Once the old-label row is gone - the despawn action - the next pass
@@ -4280,15 +4313,12 @@ mod tests {
         let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
         assert_eq!(growth["kick"], "label `lead` now", "the label form is skipped");
 
-        // A despawn deletes the stored session row.
-        {
-            let txn = db.database().begin_write().expect("begin");
-            {
-                let mut table = txn.open_table(SESSIONS).expect("sessions");
-                table.remove(("Busytools", "forge", "lead")).expect("remove");
-            }
-            txn.commit().expect("commit");
-        }
+        // A despawn goes through the production delete on the sessions
+        // table, which removes the stored row.
+        assert!(
+            crate::store::sessions::delete(&db, "Busytools", "forge", "lead").expect("delete"),
+            "the old-label row existed"
+        );
 
         let second = migrate_lead_forms(&db, &projects()).expect("second pass");
         assert!(!second.pending.any(), "the ambiguity is gone");
@@ -4330,6 +4360,40 @@ mod tests {
 
         let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
         assert!(outcome.pending.label_forms, "the dynamic row blocks the label forms");
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_none());
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
+        assert_eq!(
+            growth["kick"], "label `lead` and (Busytools/forge/orchestrator)",
+            "the label form stays and the path form moves"
+        );
+    }
+
+    /// The `LEAD` spelling is one of the three the guard matches: a row
+    /// labelled `LEAD` blocks the label forms and withholds the stamp.
+    #[test]
+    fn a_lead_uppercase_label_blocks_the_label_forms() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "LEAD",
+            serde_json::json!({"session_id": "s-live"}),
+        );
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "label `lead` and (Busytools/forge/lead)",
+            }),
+        );
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert!(outcome.pending.label_forms, "`LEAD` is a blocking spelling");
         assert!(lead_forms_applied_at(&db).expect("stamp").is_none());
         let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
         assert_eq!(
