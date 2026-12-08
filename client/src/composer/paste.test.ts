@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
-import { MAX_IMAGE_BYTES, base64Of, readPasted, type PasteFile } from './paste';
+import { repoPath } from '../repo';
+import { MAX_IMAGE_BYTES, PASTE_MIME_TYPES, base64Of, readPasted, type PasteFile } from './paste';
 
 /** A file the clipboard hands over, with the bytes it says it carries. */
 const pasted = (
@@ -72,6 +75,17 @@ describe('a pasted image, read off the clipboard', () => {
   it('refuses an empty image the server would skip in silence', async () => {
     const read = await readPasted(pasted('image/png', new Uint8Array(0)));
     expect(read).toEqual({ ok: false, reason: 'The image is empty.' });
+  });
+
+  it('mirrors the mime list the server validates, so the two cannot drift', () => {
+    // The server skips an image its validation refuses with only a log line,
+    // so a name added there and not here would be a paste that silently
+    // never rides. The two lists are one contract.
+    const rust = readFileSync(repoPath('crates/forge-primitives/src/image.rs'), 'utf8');
+    const block = /SUPPORTED_IMAGE_MIME_TYPES\s*:\s*&\[&str\]\s*=\s*&\[([^\]]*)\]/.exec(rust);
+    expect(block, 'the server list is findable').not.toBeNull();
+    const server = [...(block?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+    expect([...PASTE_MIME_TYPES], 'the client mirrors the server exactly').toEqual(server);
   });
 
   it('says so when the bytes cannot be read', async () => {

@@ -13701,6 +13701,60 @@ describe('the images a draft carries', () => {
     );
   });
 
+  it('sends every ready image, in the order they were pasted', async () => {
+    const harness = open();
+    paste(fileOf('image/png', new Uint8Array([1]), 'one.png'));
+    await read();
+    paste(fileOf('image/png', new Uint8Array([2]), 'two.png'));
+    await read();
+    type('both');
+    press('Enter');
+    await crossed();
+
+    const under = harness.sent[0]?.command['prompt_under'] ?? {};
+    expect(under['attachments'], 'both ride, first pasted first').toEqual([
+      { data: 'AQ==', mime_type: 'image/png' },
+      { data: 'Ag==', mime_type: 'image/png' },
+    ]);
+  });
+
+  it('keeps a chip pasted while the send is crossing', async () => {
+    const shared = wire();
+    shared.deferred = true;
+    open({}, shared);
+    paste(fileOf('image/png', new Uint8Array([1]), 'first.png'));
+    await read();
+    type('first');
+    press('Enter');
+
+    // The frame is still on its way; a second paste belongs to the next prompt.
+    paste(fileOf('image/png', new Uint8Array([2]), 'second.png'));
+    await read();
+    expect(chips(), 'the first still waits, and the second is drawn beside it').toHaveLength(2);
+
+    shared.releaseDispatches();
+    await crossed();
+    expect(chips(), 'the crossed send took only the chip it carried').toHaveLength(1);
+    expect(drawn(), 'the chip left is the one pasted while it crossed').toContain('second.png');
+  });
+
+  it("keeps each seat's draft images to that seat", async () => {
+    const harness = open();
+    paste(fileOf('image/png', new Uint8Array([1])));
+    await read();
+    expect(chips(), 'the chip is in this seat').toHaveLength(1);
+
+    harness.page.slot = ELSEWHERE;
+    harness.page.record = record({ slot: ELSEWHERE });
+    flushSync();
+    expect(chips(), 'the seat moved to carries none of them').toHaveLength(0);
+
+    harness.page.slot = SLOT;
+    harness.page.record = record();
+    flushSync();
+    expect(chips(), 'and the seat returned to still holds its image').toHaveLength(1);
+  });
+
   it('words an image-only failure for the retry the pile does not have', async () => {
     const shared = wire();
     open({}, shared);
