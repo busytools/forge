@@ -1039,6 +1039,32 @@ pub(crate) fn deliver_slack_message(
     )
 }
 
+/// The class a delivered Slack block carried, recorded once per block.
+///
+/// **The record answers why a block stamped nothing**: the class is the
+/// pump's pass snapshot; a MixedBlock or Single delivery records no
+/// high-water, and this line names the class the block carried. Its target
+/// is one the default log directives keep, because the question is asked
+/// from a log a user reads without configuring anything.
+pub(crate) fn record_slack_delivery_class(
+    project: &str,
+    team_role: Option<&str>,
+    conversation: &str,
+    class: &forge_tools::slack::DeliveryClass,
+    records: bool,
+) {
+    tracing::debug!(
+        target: "forge_workspace::slack",
+        event_name = "slack_delivery_class",
+        %project,
+        ?team_role,
+        %conversation,
+        ?class,
+        records,
+        "a slack block's delivery class",
+    );
+}
+
 /// The block-level hand-off: dispatch one conversation's or thread's block
 /// to its destination session - now when that session is running, buffered
 /// on the session's own domain when it is still spawning or asleep - and
@@ -1122,16 +1148,7 @@ pub(crate) fn deliver_slack_block(
     // **The record can answer why a block stamped nothing.** The class is
     // the pump's pass snapshot; a MixedBlock or Single delivery records no
     // high-water, and this line names the class the block carried.
-    tracing::debug!(
-        target: "forge_workspace::spawn",
-        event_name = "slack_delivery_class",
-        project = %project,
-        team_role = ?team_role,
-        conversation = %conversation,
-        class = ?class,
-        records = thread_stamp.records,
-        "a slack block's delivery class",
-    );
+    record_slack_delivery_class(project, team_role, &conversation, &class, thread_stamp.records);
 
     if let Some(role) = team_role
         && let Some(thread_key) = team_thread_key(workspace, project, role)
