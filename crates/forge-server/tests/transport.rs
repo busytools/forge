@@ -11240,11 +11240,21 @@ async fn a_prompt_a_client_sends_draws_no_row_at_dispatch() {
     let ServerMessage::Pong = next_server(&mut sender).await else {
         panic!("a ping is answered with a pong")
     };
+    // **A client-sent image rides the routed prompt**, in the shape the
+    // composer sends (`data` and `mime_type`): the route keeps the attachment
+    // and nothing between the socket and the seat drops it.
     assert!(
-        fleet.dispatched().iter().any(
-            |command| matches!(command, Command::PromptUnder { text, .. } if text == "hello there")
-        ),
-        "the prompt reaches the seat",
+        fleet.dispatched().iter().any(|command| matches!(
+            command,
+            Command::PromptUnder { text, attachments, .. }
+                if text == "hello there"
+                    && attachments.as_slice()
+                        == std::slice::from_ref(&ImageAttachment {
+                            data: "iVBORw0KGgo=".to_owned(),
+                            mime_type: "image/png".to_owned(),
+                        })
+        )),
+        "the prompt reaches the seat, the image it was sent with riding it",
     );
 
     // One update every subscriber hears is the barrier: anything the prompt

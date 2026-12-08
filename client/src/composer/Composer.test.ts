@@ -151,6 +151,7 @@ import {
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import { axesFor, deviceFor, rememberAxes, rememberDevice } from './dictation';
 import { inputs } from './mic';
+import { MAX_IMAGE_BYTES } from './paste';
 import { DRAIN_MS, FLUSH_SETTLE_MS } from './take';
 import { SILENT_NOTICE_MS } from './dictate.svelte';
 import { TRUNCATED, type ComposerProps, type ComposerRecord, type SeatRead } from './view';
@@ -13387,6 +13388,162 @@ describe('a send the transport could not carry', () => {
 
     expect(field().value, 'the later typing survives the crossing').toBe(
       `${WORDS} and one more thing`,
+    );
+  });
+});
+
+/**
+ * The images a draft carries.
+ *
+ * A pasted image is part of the draft: it draws as a chip on the body's own
+ * row, every state named, and it rides the prompt's `attachments` when the
+ * box sends. The bounds are the server's own - the mimes it validates, the
+ * API's 5 MB an image, the server's 16 MiB inbound message the whole command
+ * has to fit under, and a small count for one prompt - and every refusal is
+ * named where the reader can see it.
+ */
+describe('the images a draft carries', () => {
+  /** A pasted file, as the clipboard hands one over. */
+  const fileOf = (type: string, bytes: Uint8Array, name = 'shot.png', size = bytes.length) => ({
+    name,
+    type,
+    size,
+    arrayBuffer: () => Promise.resolve(bytes.buffer.slice(0)),
+  });
+
+  /** Paste into the box, as the browser delivers the event. */
+  function paste(...files: ReturnType<typeof fileOf>[]): Event {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        items: files.map((file) => ({ kind: 'file', type: file.type, getAsFile: () => file })),
+      },
+    });
+    field().dispatchEvent(event);
+    flushSync();
+    return event;
+  }
+
+  /** Let a paste's read settle: the bytes come off the clipboard as a promise. */
+  async function read(): Promise<void> {
+    for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+    flushSync();
+  }
+
+  const chips = () => document.querySelectorAll('.comp .paste');
+
+  it('pastes an image into a chip and sends it as the wire attachment', async () => {
+    const harness = open();
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    expect(drawn(), 'the chip reads while the bytes are coming').toContain('reading');
+    await read();
+    expect(chips(), 'one chip, once the image is ready').toHaveLength(1);
+    const thumb = document.querySelector('.comp .paste img');
+    expect(thumb?.getAttribute('src'), 'the thumbnail comes from the payload itself').toBe(
+      'data:image/png;base64,aGk=',
+    );
+    expect(drawn(), 'the chip names the image').toContain('shot.png');
+    expect(drawn(), 'and states its size').toContain('2 B');
+
+    type('look at this');
+    press('Enter');
+    await crossed();
+
+    const [sent] = harness.sent;
+    const under = sent?.command['prompt_under'] ?? {};
+    expect(under['text']).toBe('look at this');
+    expect(under['attachments'], 'the image rides the prompt').toEqual([
+      { data: 'aGk=', mime_type: 'image/png' },
+    ]);
+    expect(chips(), 'and the chip row clears with the send').toHaveLength(0);
+  });
+
+  it('sends an image with no words beside it', async () => {
+    const harness = open();
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    press('Enter');
+    await crossed();
+
+    const under = harness.sent[0]?.command['prompt_under'] ?? {};
+    expect(under['text'], 'an image alone is a prompt').toBe('');
+    expect(under['attachments']).toEqual([{ data: 'aGk=', mime_type: 'image/png' }]);
+  });
+
+  it('leaves a plain text paste to the browser', () => {
+    open();
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: { items: [{ kind: 'string', type: 'text/plain', getAsFile: () => null }] },
+    });
+    field().dispatchEvent(event);
+    flushSync();
+
+    expect(event.defaultPrevented, "a text paste is the field's own").toBe(false);
+    expect(chips(), 'and adds no chip').toHaveLength(0);
+  });
+
+  it('refuses an oversize paste on its chip, and sends nothing of it', async () => {
+    const harness = open();
+    paste(fileOf('image/png', new Uint8Array([1]), 'huge.png', MAX_IMAGE_BYTES + 1));
+    await read();
+
+    expect(document.querySelector('.comp .paste img'), 'no thumbnail').toBeNull();
+    expect(drawn(), 'the chip names the reason and the bound').toContain(
+      'Weighs 5.0 MB; the most is 5 MB.',
+    );
+    type('words still go');
+    press('Enter');
+    await crossed();
+
+    const under = harness.sent[0]?.command['prompt_under'] ?? {};
+    expect(under['attachments'], 'the refused image never rides').toEqual([]);
+    expect(chips(), 'and the prompt took the failed chip with it').toHaveLength(0);
+  });
+
+  it('refuses an unsupported type by name', async () => {
+    open();
+    paste(fileOf('image/bmp', new Uint8Array([1, 2, 3])));
+    await read();
+
+    expect(drawn()).toContain('Unsupported image type "image/bmp"');
+  });
+
+  it('bounds how many images one prompt carries', async () => {
+    open();
+    paste(...Array.from({ length: 5 }, (_, at) => fileOf('image/png', new Uint8Array([at + 1]))));
+    await read();
+
+    expect(chips(), 'four fit, and the fifth is refused').toHaveLength(4);
+    expect(drawn(), 'and the refusal names the bound').toContain(
+      'Only 4 images fit in one prompt.',
+    );
+  });
+
+  it('removes a chip when its control is used', async () => {
+    open();
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    expect(chips()).toHaveLength(1);
+
+    document.querySelector<HTMLButtonElement>('.comp .paste button')?.click();
+    flushSync();
+    expect(chips(), 'the chip is gone').toHaveLength(0);
+  });
+
+  it('keeps the images when the send never crossed, and says the retry is words alone', async () => {
+    const shared = wire();
+    open({}, shared);
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    type('look at this');
+    shared.down = true;
+    press('Enter');
+    await crossed();
+
+    expect(chips(), 'the images stay in the box for the next press').toHaveLength(1);
+    expect(drawn(), 'and the line says what the pile retry sends').toContain(
+      'The images stay in the box; retrying from the pile sends the words alone.',
     );
   });
 });

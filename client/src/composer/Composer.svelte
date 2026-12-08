@@ -16,6 +16,7 @@
   import { mintPromptId } from '../wire/ids';
   import { Boxes, COMPOSER_SURFACE, boxKey, type Box } from './box.svelte';
   import { noticeIdentity } from './landing';
+  import AttachmentChip from './AttachmentChip.svelte';
   import Autocomplete from './Autocomplete.svelte';
   import TakeCard from './TakeCard.svelte';
   import DictateControl from './DictateControl.svelte';
@@ -64,6 +65,18 @@
 
   /** How long a landed take's border holds its green beat, which the book states. */
   const BEAT_MS = 450;
+
+  /**
+   * What a send that never crossed leaves when it carried images.
+   *
+   * The pile offers the words back with a retry, and that retry is words
+   * alone - so the reader is told the images did not go with it, rather than
+   * finding out at the model's answer.
+   */
+  const IMAGES_STAY = {
+    tone: 'bad',
+    text: 'The images stay in the box; retrying from the pile sends the words alone.',
+  };
 
   let { record, slot, connection, seat, refused, dictation, reading, voice }: ComposerProps =
     $props();
@@ -419,7 +432,10 @@
   const blocker = $derived(
     blocked(seat, composer, box.sent, slot.label === 'orchestrator', dockAsk !== null, reading),
   );
-  const filled = $derived(box.draft.trim() !== '');
+  // Something to send: the reader's words, or an image pasted beside them.
+  const filled = $derived(
+    box.draft.trim() !== '' || box.attachments.some((image) => image.state === 'ready'),
+  );
 
   /**
    * The ask, said on the live row while it holds the body: its kind, the mark
@@ -531,6 +547,7 @@
   const notice = $derived(
     owns
       ? (box.sendLine ??
+          box.pasteLine ??
           box.dictateLine ??
           // **The words this DRAFT took, not the arm.** A row that read the
           // arm appeared on the bare press - nothing had landed, the record
@@ -1312,18 +1329,27 @@
 
   /** Send the draft, and remember the command when the draft was one. */
   function send(): void {
-    // Trimmed at the ends as the view this client replaced trimmed its own
-    // submit: picking a row off the list leaves a trailing space for the next
-    // word, and an answer that goes out as `/compact ` is one nothing asked
-    // for.
-    const text = box.draft.trim();
-    if (text === '') return;
     // **The press's own seat is read here, once.** The composer stays mounted
     // across a seat switch and `box` is swapped under it, so the arms below -
     // which run when the transport answers, an IPC round trip away on the
     // desktop and Android shells - would otherwise land on whichever seat the
     // reader moved to.
     const at = box;
+    // Trimmed at the ends as the view this client replaced trimmed its own
+    // submit: picking a row off the list leaves a trailing space for the next
+    // word, and an answer that goes out as `/compact ` is one nothing asked
+    // for.
+    const text = at.draft.trim();
+    // **An image alone is a prompt**, the way an image-only queued prompt
+    // already is on the wire: a screenshot with no words still sends.
+    const riding = at.ridingAttachments();
+    if (text === '' && riding.length === 0) return;
+    // **A read still coming is not dropped.** The prompt would leave without
+    // the image the reader just pasted, so the press waits for the bytes.
+    if (at.attachments.some((image) => image.state === 'reading')) return;
+    // The chips this press is taking, so the crossing can clear exactly these
+    // and leave a chip pasted while it was in flight for the next prompt.
+    const carried = at.attachments.map((image) => image.id);
     const atSlot = slot;
     const atKey = boxKey(atSlot);
     const wasRunning = running;
@@ -1378,7 +1404,9 @@
           prompt_under: {
             key: atSlot,
             text,
-            attachments: [],
+            // The images the draft carries ride the prompt they were pasted
+            // for, in the wire's own shape (`ImageAttachment`).
+            attachments: riding,
             uuid,
             source: 'you',
             dispatch_id: dispatch,
@@ -1391,6 +1419,7 @@
       // with the retry the reader came back for.
       at.crossing = null;
       echoes.refuse(atKey, uuid, CONNECTION_DOWN);
+      if (carried.length > 0) at.pasteLine = IMAGES_STAY;
       return;
     }
     void crossing.then(
@@ -1399,6 +1428,9 @@
         // would be a send the reader has already asked again.
         if (at.crossing !== dispatch) return;
         at.crossing = null;
+        // The images were the prompt's: they leave with it, and a send that
+        // never crossed keeps them in the box for the next press.
+        at.clearAttachments(carried);
         // The transport took the frame; the core's word is what the row waits
         // for next, and the 30 s bound is measured from here.
         echoes.accept(atKey, uuid, Date.now());
@@ -1424,6 +1456,7 @@
         // and the row should say which one it was.
         at.crossing = null;
         echoes.refuse(atKey, uuid, why instanceof Error ? why.message : String(why));
+        if (carried.length > 0) at.pasteLine = IMAGES_STAY;
       },
     );
   }
@@ -1491,7 +1524,41 @@
     // over a draft it no longer describes - and a later failure with the same
     // words must be free to draw again.
     box.sendLine = null;
+    // A refused paste's line goes the same way; the chip refusals stay on
+    // their chips, where the image they name is drawn.
+    box.pasteLine = null;
     box.dismissed = notice?.text ?? null;
+  }
+
+  /**
+   * Take the images a paste carries, leaving every other paste to the field.
+   *
+   * **An image paste does not also type its name into the draft** - the chip
+   * is where the image draws - so that event is taken; a paste carrying no
+   * image (the reader's own text) is the field's and is left alone. The box
+   * reads and bounds each image and draws its chip at once, so the reader can
+   * keep typing while the bytes come.
+   */
+  function onpaste(event: ClipboardEvent): void {
+    const items = event.clipboardData?.items;
+    if (items === undefined || items === null) return;
+    const files: File[] = [];
+    for (let held = 0; held < items.length; held += 1) {
+      const item = items[held];
+      if (item?.kind !== 'file' || !item.type.startsWith('image/')) continue;
+      const file = item.getAsFile();
+      if (file !== null) files.push(file);
+    }
+    if (files.length === 0) return;
+    event.preventDefault();
+    // **The paste's own seat**, read before anything is read off the
+    // clipboard: the chips belong to the draft they were pasted into. A new
+    // paste also retires the line the last refusal left, and the dismissal
+    // that would hide a repeat of the same words.
+    const at = box;
+    at.pasteLine = null;
+    box.dismissed = null;
+    for (const file of files) void at.attach(file);
   }
 
   /**
@@ -1895,6 +1962,9 @@
         // **The crossing, not the send.** The dispatch answers once the frame
         // has left; a socket that went while the page still read open refuses
         // here rather than after the bar was cleared.
+        // **No images here**: the bar's own field captures no paste and draws
+        // no chips, so carrying the chat composer's would send images the
+        // reader cannot see on the surface that sends them.
         await connection.dispatch(
           { prompt_under: { key: slot, text: trimmed, attachments: [], uuid, source: 'you' } },
           slot,
@@ -2102,6 +2172,17 @@
     {#if line !== null && composer.take === null}
       <div class="notice {line.tone}">{line.text}</div>
     {/if}
+    {#if box.attachments.length > 0}
+      <!-- The images the draft carries, above the words they go with: one
+           chip per paste, each drawing its own state - reading, ready with
+           the picture, or the refusal named. A chip leaves with its control,
+           or with the prompt it was sent in. -->
+      <div class="pastes">
+        {#each box.attachments as image (image.id)}
+          <AttachmentChip {image} onremove={() => box.removeAttachment(image.id)} />
+        {/each}
+      </div>
+    {/if}
     <div class="line" class:takeline={rowPhase !== null} bind:this={inputBox}>
       {#if rowPhase !== null}
         <!-- **The take is the body's own row.** The words would be typed into
@@ -2135,6 +2216,7 @@
           bind:value={box.draft}
           {oninput}
           onkeydown={onkey}
+          {onpaste}
           field={(el: HTMLElement | null) => {
             field = el;
           }}

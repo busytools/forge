@@ -1,0 +1,47 @@
+<script lang="ts">
+  import { bytes } from '../chat/numbers';
+  import Icon from '../components/Icon.svelte';
+  import type { PastedImage } from './paste';
+
+  /**
+   * One image a draft carries, as the composer draws it.
+   *
+   * Three states, each drawn as itself: the paste whose bytes are still
+   * coming, the image ready with the thumbnail its payload draws, and the
+   * paste the box refused with the reason it refused it. The remove control
+   * is a real button, so it is reachable by keyboard as well as by touch, and
+   * the thumbnail carries a name for a reader who cannot see it.
+   */
+  let { image, onremove }: { image: PastedImage; onremove: () => void } = $props();
+</script>
+
+<div class="paste" class:bad={image.state === 'error'}>
+  {#if image.state === 'ready' && image.data !== null}
+    <img
+      class="thumb"
+      src={`data:${image.mime};base64,${image.data}`}
+      alt={`preview of ${image.name}`}
+    />
+  {:else}
+    <span class="thumb wait" aria-hidden="true">
+      {#if image.state === 'error'}<Icon name="warning" />{/if}
+    </span>
+  {/if}
+  <span class="name" title={image.name}>{image.name}</span>
+  {#if image.state === 'reading'}
+    <span class="size" role="status">reading…</span>
+  {:else if image.state === 'error'}
+    <span class="why">{image.reason}</span>
+  {:else if image.bytes !== null}
+    <span class="size">{bytes(image.bytes)}</span>
+  {/if}
+  <button
+    type="button"
+    class="x"
+    aria-label={`remove ${image.name}`}
+    title={`remove ${image.name}`}
+    onclick={onremove}
+  >
+    <Icon name="x" />
+  </button>
+</div>

@@ -30,6 +30,7 @@
     inputmode,
     oninput,
     onkeydown,
+    onpaste,
     field,
   }: {
     editor: Editor;
@@ -58,6 +59,8 @@
     inputmode?: 'none' | 'text' | 'tel' | 'url' | 'email' | 'numeric' | 'decimal' | 'search';
     oninput?: (event: Event) => void;
     onkeydown?: (event: KeyboardEvent) => void;
+    /** A paste into the box: the composer takes the images it carries. */
+    onpaste?: (event: ClipboardEvent) => void;
     field?: (el: HTMLElement | null) => void;
   } = $props();
 
@@ -99,6 +102,7 @@
     bind:value
     {oninput}
     {onkeydown}
+    {onpaste}
   />
 {:else}
   <textarea
@@ -119,5 +123,6 @@
     bind:this={node}
     bind:value
     {oninput}
-    {onkeydown}></textarea>
+    {onkeydown}
+    {onpaste}></textarea>
 {/if}

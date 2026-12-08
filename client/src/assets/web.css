@@ -3599,6 +3599,36 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
 /* The drawing's warn row is its colour and nothing else. */
 .comp .notice.warn { color: var(--warn); }
 
+/* The images a draft carries, above the field's row: one chip per pasted
+   image - its thumbnail, the name the clipboard gave it, its size, and its
+   way off - and a refused paste wears the failure tone with the reason on the
+   chip that names the image. Scoped to `.comp` like every row here. */
+.comp .pastes { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px 0; }
+.comp .paste { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 4px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--s2);
+  font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
+  min-width: 0; }
+.comp .paste.bad { border-color: var(--bad); }
+.comp .paste .thumb { width: 34px; height: 34px; flex: none; border-radius: 5px;
+  display: block; object-fit: cover; border: 1px solid var(--line); }
+/* The reading and refused states draw a placeholder where the picture will
+   be - the one state that has no bytes yet, and the one that never will. */
+.comp .paste .thumb.wait { display: flex; align-items: center; justify-content: center;
+  background: var(--s3); color: var(--dim); }
+.comp .paste .thumb.wait .ic { width: 15px; height: 15px; color: var(--bad); }
+.comp .paste .name { max-width: 200px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--text); }
+.comp .paste .size { color: var(--dim); flex: none; }
+.comp .paste .why { color: var(--bad); }
+/* 24px is the floor a pointer target takes; on a finger the chip's own row
+   gives the control its 44. */
+.comp .paste .x { display: flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; flex: none; border: 0; background: none; padding: 0;
+  color: var(--dim); border-radius: 5px; cursor: pointer; }
+.comp .paste .x:hover { color: var(--text); background: var(--s3); }
+.comp .paste .x .ic { width: 12px; height: 12px; flex: 0 0 12px; }
+@media (pointer: coarse) { .comp .paste .x { width: 44px; height: 44px; } }
+
 /* While the session cannot take input the box is replaced entirely, and the
    slot says why it is not accepting keys. */
 .blocked { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; }

@@ -21,6 +21,15 @@ import { subjectKey } from '../protocol';
 import type { DictateAxes } from '../session/wire';
 import type { SessionSlot } from '../wire/types';
 import { Landing } from './landing';
+import {
+  MAX_IMAGES,
+  MAX_TOTAL_BASE64,
+  base64Weight,
+  nextPasteId,
+  readPasted,
+  type PasteFile,
+  type PastedImage,
+} from './paste';
 
 /** The key one seat's box is held under, which is the subject the wire addresses it by. */
 export function boxKey(slot: SessionSlot): string {
@@ -235,6 +244,99 @@ export class Box {
   axes = $state<DictateAxes | null>(null);
   /** The input this seat records from, or `null` for the system default. */
   device = $state<string | null>(null);
+  /**
+   * The images this box's draft carries, in the order they were pasted.
+   *
+   * Part of the draft, per seat like the words: a chip follows the seat it was
+   * pasted into and never walks into the seat being moved to, and a send takes
+   * the ready ones with it. **The list is replaced whole, never mutated in
+   * place**, so a chip settling from `reading` to `ready` is one update.
+   */
+  attachments = $state<PastedImage[]>([]);
+  /**
+   * The line a paste the box refused left, where a chip could not carry it.
+   *
+   * One refusal has no chip to speak through - more images than one prompt
+   * takes - so it says so in the notice row above the field. Per seat like the
+   * words, because the paste happened in this box; typing over the draft
+   * dismisses it the way every other notice goes.
+   */
+  pasteLine = $state<{ tone: string; text: string } | null>(null);
+
+  /**
+   * Take one pasted file into the draft.
+   *
+   * **The chip draws before the bytes land.** Reading is a promise off the
+   * clipboard, and a paste that showed nothing until it resolved would read as
+   * ignored; the chip says `reading` and settles into its thumbnail or its
+   * named refusal. Every refusal is named on the chip - the server SKIPS an
+   * image its validation refuses, so a paste that got through would vanish
+   * from the prompt without a word.
+   */
+  async attach(file: PasteFile): Promise<void> {
+    if (this.attachments.length >= MAX_IMAGES) {
+      this.pasteLine = {
+        tone: 'bad',
+        text: `Only ${String(MAX_IMAGES)} images fit in one prompt.`,
+      };
+      return;
+    }
+    const id = nextPasteId();
+    this.attachments = [
+      ...this.attachments,
+      {
+        id,
+        name: file.name === '' ? 'pasted image' : file.name,
+        mime: file.type,
+        state: 'reading',
+        data: null,
+        bytes: null,
+        reason: null,
+      },
+    ];
+    const read = await readPasted(file);
+    this.attachments = this.attachments.map((held) => {
+      if (held.id !== id) return held;
+      if (!read.ok) return { ...held, state: 'error', reason: read.reason };
+      // The whole command has to fit the server's inbound message cap, not
+      // only each image its own: the images that were ready before this one
+      // plus this payload is what the send will carry.
+      const carried = base64Weight(this.attachments.filter((image) => image.state === 'ready'));
+      if (carried + read.data.length > MAX_TOTAL_BASE64) {
+        return {
+          ...held,
+          state: 'error',
+          reason: 'The images together are past the 15 MB one prompt can carry.',
+        };
+      }
+      return { ...held, state: 'ready', data: read.data, bytes: read.bytes };
+    });
+  }
+
+  /** Take one image off the draft, by the id its chip was drawn under. */
+  removeAttachment(id: string): void {
+    this.attachments = this.attachments.filter((held) => held.id !== id);
+  }
+
+  /** The images a send carries, in the wire's own shape. */
+  ridingAttachments(): { data: string; mime_type: string }[] {
+    return this.attachments.flatMap((held) =>
+      held.state === 'ready' && held.data !== null
+        ? [{ data: held.data, mime_type: held.mime }]
+        : [],
+    );
+  }
+
+  /**
+   * The draft's images leave once the prompt that carried them crossed.
+   *
+   * **By id, not wholesale**: the crossing is a round trip, and a chip pasted
+   * while it was in flight belongs to the next prompt, not the one that just
+   * went. The caller passes the ids the press saw.
+   */
+  clearAttachments(ids: readonly string[]): void {
+    this.attachments = this.attachments.filter((held) => !ids.includes(held.id));
+  }
 }
 
 /** The boxes one composer holds, one per seat, made the first time a seat is shown. */
