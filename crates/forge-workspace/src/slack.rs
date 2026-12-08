@@ -683,8 +683,8 @@ mod tests {
     use std::time::Duration;
 
     use forge_primitives::slack::{
-        SlackConfig, SlackDraft, SlackDraftAnswer, SlackDraftEnding, SlackSubscriptionTarget,
-        SlackWatchMode, ThreadOwnerAnchor,
+        AnchorOrigin, SlackConfig, SlackDraft, SlackDraftAnswer, SlackDraftEnding,
+        SlackSubscriptionTarget, SlackWatchMode, ThreadOwnerAnchor,
     };
     use forge_tools::slack::{DraftResolution, SlackHost as _, SlackUpdate};
 
@@ -1179,7 +1179,7 @@ mod tests {
         subscription: Uuid,
         class: ThreadAnchorClass,
     ) -> ThreadOwnerAnchor {
-        ThreadOwnerAnchor { owner, subscription: Some(subscription), class }
+        ThreadOwnerAnchor { owner, origin: AnchorOrigin::Subscription(subscription), class }
     }
 
     fn seeded_row(

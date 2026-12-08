@@ -4507,7 +4507,7 @@ mod tests {
         MENTION_OVERLAP, MENTION_POLL_SECONDS, MessagePage, PostedMessage, SearchPage,
         SlackBookmark, SlackFile, SlackPin, SlackUser, SweepScope, sweep_scope,
     };
-    use forge_primitives::slack::DEFAULT_POLL_SECONDS;
+    use forge_primitives::slack::{AnchorOrigin, DEFAULT_POLL_SECONDS};
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -4562,7 +4562,7 @@ mod tests {
     /// The subscription-less legacy anchor a fixture follows with when only
     /// the owner matters: the alive-owner rule governs it.
     fn legacy_anchor(owner: SlackThreadOwner) -> ThreadOwnerAnchor {
-        ThreadOwnerAnchor { owner, subscription: None, class: ThreadAnchorClass::Seed }
+        ThreadOwnerAnchor { owner, origin: AnchorOrigin::Legacy, class: ThreadAnchorClass::Seed }
     }
 
     fn anchor(project: &str, team_role: Option<&str>) -> ThreadOwnerAnchor {
@@ -4984,7 +4984,7 @@ mod tests {
                 // the row's owners follow from it.
                 record.add_anchor(ThreadOwnerAnchor {
                     owner,
-                    subscription: None,
+                    origin: AnchorOrigin::Legacy,
                     class: ThreadAnchorClass::Seed,
                 });
             }
@@ -5256,7 +5256,7 @@ mod tests {
                 // A follow lands as an anchor, the way the real host's does.
                 record.add_anchor(ThreadOwnerAnchor {
                     owner,
-                    subscription: None,
+                    origin: AnchorOrigin::Legacy,
                     class: ThreadAnchorClass::Seed,
                 });
             }
@@ -8822,7 +8822,7 @@ mod tests {
         h.slack.add_slack_subscription(mentions.clone(), true);
         let probe = ThreadOwnerAnchor {
             owner: owner("forge", Some("m")),
-            subscription: Some(mentions.id),
+            origin: AnchorOrigin::Subscription(mentions.id),
             class: ThreadAnchorClass::Probe,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
@@ -8857,7 +8857,7 @@ mod tests {
         );
         let all = ThreadOwnerAnchor {
             owner: owner("forge", Some("a")),
-            subscription: Some(watch.id),
+            origin: AnchorOrigin::Subscription(watch.id),
             class: ThreadAnchorClass::AllWatch,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
@@ -8876,7 +8876,7 @@ mod tests {
             row.anchors,
             vec![ThreadOwnerAnchor {
                 owner: owner("forge", Some("a")),
-                subscription: Some(watch.id),
+                origin: AnchorOrigin::Subscription(watch.id),
                 class: ThreadAnchorClass::Mention,
             }],
             "the All anchor is gone and the Mention anchor keeps the owner",
@@ -8912,12 +8912,12 @@ mod tests {
         h.slack.add_slack_subscription(mentions.clone(), true);
         let all = ThreadOwnerAnchor {
             owner: owner("forge", Some("a")),
-            subscription: Some(watch.id),
+            origin: AnchorOrigin::Subscription(watch.id),
             class: ThreadAnchorClass::AllWatch,
         };
         let probe = ThreadOwnerAnchor {
             owner: owner("forge", Some("m")),
-            subscription: Some(mentions.id),
+            origin: AnchorOrigin::Subscription(mentions.id),
             class: ThreadAnchorClass::Probe,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
@@ -8946,7 +8946,7 @@ mod tests {
         );
         let all = ThreadOwnerAnchor {
             owner: owner("forge", Some("a")),
-            subscription: Some(watch.id),
+            origin: AnchorOrigin::Subscription(watch.id),
             class: ThreadAnchorClass::AllWatch,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());

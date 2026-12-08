@@ -347,38 +347,50 @@ pub struct SlackThreadOwner {
     pub team_role: Option<String>,
 }
 
-/// What put an owner on a followed thread's row, and what may take it off.
+/// What put an owner on a followed thread's row, and which rewrite may take
+/// it off.
 ///
-/// **An owner's presence is its anchors.** A watch that narrows or goes
-/// away drops only its own anchors, so a mentions watch no longer removes
-/// an owner an all-replies watch or a mention anchored - the round-2 prune's
-/// defect.
+/// **The class is provenance, not a delivery filter.** Every anchor's owner
+/// is in the row's [`SlackThreadRecord::owners`], and the thread walk and
+/// the reply event deliver every reply to owners plus participants under
+/// the every-reply class, whatever the anchor's class. The class records
+/// which rewrite may touch the anchor: a watch change rewrites only its own
+/// subscription's anchors, by class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThreadAnchorClass {
-    /// An all-replies conversation watch (or the DM class): every reply
-    /// reaches the owner.
+    /// The subscription's watch is all-replies.
     AllWatch,
-    /// A mentions-only conversation watch: the owner is anchored because
-    /// the watch exists, not because every reply is delivered.
+    /// The subscription's watch is mentions-only, and it anchored this
+    /// thread directly.
     Mention,
-    /// The mention search or the thread probe anchored the thread.
+    /// The mention search or the thread probe anchored it.
     Probe,
     /// The own-post event seed anchored it, or the row predates anchors and
     /// this anchor was synthesized from its owners.
     Seed,
 }
 
-/// One reason an owner sits on a followed thread's row: the subscription
-/// and the class that anchored it there.
+/// Where an owner's anchor came from: a subscription, or a row written
+/// before anchors existed.
 ///
-/// `subscription` is `None` for an anchor synthesized from a row written
-/// before anchors existed (the row's owners, class [`ThreadAnchorClass::Seed`]);
-/// such an anchor follows the pre-anchor rule - kept while a live
-/// subscription of its owner exists - and no subscription rewrite matches it.
+/// The variant is what stops a fabricated pair: a [`AnchorOrigin::Legacy`]
+/// anchor is only ever [`ThreadAnchorClass::Seed`], and no subscription
+/// rewrite or live-id reconciliation matches it - the pre-anchor alive-owner
+/// rule governs it instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnchorOrigin {
+    /// Synthesized from a row written before anchors existed.
+    Legacy,
+    /// The subscription whose follow wrote the anchor.
+    Subscription(Uuid),
+}
+
+/// One reason an owner sits on a followed thread's row: where the anchor
+/// came from and the class it carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadOwnerAnchor {
     pub owner: SlackThreadOwner,
-    pub subscription: Option<Uuid>,
+    pub origin: AnchorOrigin,
     pub class: ThreadAnchorClass,
 }
 
@@ -456,7 +468,7 @@ impl SlackThreadRecord {
             for owner in &self.owners {
                 let legacy = ThreadOwnerAnchor {
                     owner: owner.clone(),
-                    subscription: None,
+                    origin: AnchorOrigin::Legacy,
                     class: ThreadAnchorClass::Seed,
                 };
                 if !self.anchors.contains(&legacy) {
@@ -488,13 +500,13 @@ impl SlackThreadRecord {
         }
         let mut next: Vec<ThreadOwnerAnchor> = Vec::with_capacity(self.anchors.len());
         for anchor in &self.anchors {
-            let matched = anchor.subscription == Some(subscription)
+            let matched = anchor.origin == AnchorOrigin::Subscription(subscription)
                 && from.is_none_or(|class| anchor.class == class);
             if matched {
                 if let Some(class) = to {
                     let replaced = ThreadOwnerAnchor {
                         owner: anchor.owner.clone(),
-                        subscription: Some(subscription),
+                        origin: AnchorOrigin::Subscription(subscription),
                         class,
                     };
                     if !next.contains(&replaced) {
@@ -521,9 +533,11 @@ impl SlackThreadRecord {
         if self.anchors.is_empty() {
             return;
         }
-        self.anchors.retain(|anchor| {
-            anchor.subscription.is_some()
-                || alive.contains(&(anchor.owner.project.clone(), anchor.owner.team_role.clone()))
+        self.anchors.retain(|anchor| match anchor.origin {
+            AnchorOrigin::Legacy => {
+                alive.contains(&(anchor.owner.project.clone(), anchor.owner.team_role.clone()))
+            }
+            AnchorOrigin::Subscription(_) => true,
         });
         self.refresh_owners();
     }
@@ -870,7 +884,7 @@ mod tests {
         subscription: Uuid,
         class: ThreadAnchorClass,
     ) -> ThreadOwnerAnchor {
-        ThreadOwnerAnchor { owner, subscription: Some(subscription), class }
+        ThreadOwnerAnchor { owner, origin: AnchorOrigin::Subscription(subscription), class }
     }
 
     fn record(anchors: Vec<ThreadOwnerAnchor>, owners: Vec<SlackThreadOwner>) -> SlackThreadRecord {
@@ -980,7 +994,7 @@ mod tests {
         row.add_anchor(anchor(fresh.clone(), sub, ThreadAnchorClass::AllWatch));
         assert_eq!(row.owners, vec![legacy.clone(), fresh], "the legacy owner is kept");
         assert!(
-            row.anchors.iter().any(|held| held.subscription.is_none()
+            row.anchors.iter().any(|held| held.origin == AnchorOrigin::Legacy
                 && held.class == ThreadAnchorClass::Seed
                 && held.owner == legacy),
             "and represented by a subscription-less seed anchor: {:?}",
@@ -1000,7 +1014,7 @@ mod tests {
             vec![
                 ThreadOwnerAnchor {
                     owner: legacy.clone(),
-                    subscription: None,
+                    origin: AnchorOrigin::Legacy,
                     class: ThreadAnchorClass::Seed,
                 },
                 anchor(live.clone(), sub, ThreadAnchorClass::AllWatch),
