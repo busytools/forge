@@ -9200,13 +9200,22 @@ mod tests {
         h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
         // **An anchor whose subscription is not live is reconciled away.**
         // The pre-anchor prune healed a dead owner; the anchored row gets the
-        // same healing by id on every prune.
+        // same healing by id on every prune. Seeded through the store: the
+        // follow path refuses a dead id outright, so following here would
+        // leave the clause untested.
         let dead = ThreadOwnerAnchor {
             owner: owner("forge", Some("dead")),
             origin: AnchorOrigin::Subscription(Uuid::new_v4()),
             class: ThreadAnchorClass::Probe,
         };
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &dead, &recent_ts());
+        {
+            let mut inner = h.store.inner.lock();
+            let record = inner
+                .threads
+                .get_mut(&("acme".to_owned(), "C1".to_owned(), "100.0".to_owned()))
+                .expect("the row the follows created");
+            record.add_anchor(dead.clone());
+        }
 
         h.slack.remove_slack_subscription_owned_by("forge", watch.id, Some("a"));
 
@@ -9448,6 +9457,63 @@ mod tests {
             log.lines()
                 .any(|line| line.contains("DEBUG") && line.contains("slack_thread_anchor_stale")),
             "the line is debug, not a warning about forge's health: {log}",
+        );
+    }
+
+    /// **A removed row's clocks go with it.** The narrowing's rewrite drops
+    /// the row and the subsystem settles it; a settle that is a no-op leaves
+    /// stale clocks behind to judge a re-followed row.
+    #[test]
+    fn a_narrowing_that_removes_a_row_forgets_its_clocks() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let parent = recent_ts();
+        let anchor = ThreadOwnerAnchor {
+            owner: owner("forge", Some("a")),
+            origin: AnchorOrigin::Subscription(watch.id),
+            class: ThreadAnchorClass::AllWatch,
+        };
+        h.slack.follow_slack_thread("acme", "C1", &parent, &anchor, &recent_ts());
+        let key = ("acme".to_owned(), "C1".to_owned(), parent.clone());
+        let generation = h.store.thread("acme", "C1", &parent).expect("the row").generation;
+        h.slack.slack_thread_full_reads.lock().insert(key.clone(), (generation, Instant::now()));
+        h.slack
+            .slack_thread_edit_watermarks
+            .lock()
+            .insert(key.clone(), (generation, "150.0".to_owned()));
+        assert!(
+            h.slack.slack_thread_first_walks.lock().contains_key(&key),
+            "premise: the follow set a first-walk mark",
+        );
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+
+        assert!(h.store.thread("acme", "C1", &parent).is_none(), "the row is removed");
+        assert!(
+            !h.slack.slack_thread_full_reads.lock().contains_key(&key),
+            "its whole-read clock is gone with it",
+        );
+        assert!(
+            !h.slack.slack_thread_edit_watermarks.lock().contains_key(&key),
+            "its edit stamp is gone with it",
+        );
+        assert!(
+            !h.slack.slack_thread_first_walks.lock().contains_key(&key),
+            "its first-walk mark is gone with it",
         );
     }
 

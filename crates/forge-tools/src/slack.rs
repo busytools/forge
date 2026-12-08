@@ -7927,6 +7927,14 @@ mod tests {
         );
     }
 
+    /// How a test observes the pump's directory warm: entered when the warm
+    /// starts, cancelled when its parked future is dropped.
+    #[derive(Clone, Default)]
+    struct WarmHook {
+        entered: Arc<std::sync::atomic::AtomicBool>,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    }
+
     /// Drives both ports from seeded responses, so a sweep runs with no
     /// workspace and no network. One type implements both traits because
     /// the sweep's two arguments are the same double in every test.
@@ -8096,6 +8104,10 @@ mod tests {
         /// A 429 `conversations.info` answers with, so a test can prove the
         /// throttle reaches the pump's window.
         conversation_info_rate_limited: std::sync::Mutex<Option<Duration>>,
+        /// When set, `list_conversations_cached` parks forever, telling the
+        /// test it was entered and whether its future was dropped: how the
+        /// pump's warm is observed being cancelled.
+        warm_hook: std::sync::Mutex<Option<WarmHook>>,
         /// How many `users.conversations` walks the fake made, so a test can
         /// assert both scopes and the tool path share one.
         list_calls: std::sync::atomic::AtomicUsize,
@@ -8348,6 +8360,16 @@ mod tests {
         /// shape a retry after the TTL takes.
         fn expire_class_lookup_failures(&self) {
             self.class_lookup_failures.lock().expect("lock").clear();
+        }
+
+        /// Park the directory warm forever and hand back its entered and
+        /// cancelled flags, so a test can watch the real pump cancel it.
+        fn set_warm_hook(
+            &self,
+        ) -> (Arc<std::sync::atomic::AtomicBool>, Arc<std::sync::atomic::AtomicBool>) {
+            let hook = WarmHook::default();
+            *self.warm_hook.lock().expect("lock") = Some(hook.clone());
+            (hook.entered, hook.cancelled)
         }
 
         fn batches(&self) -> Vec<Vec<SlackMessage>> {
@@ -9146,6 +9168,18 @@ mod tests {
             api: &dyn SlackApi,
             workspace: &str,
         ) -> Result<ConversationWalk, Box<WalkFailure>> {
+            let hook = self.warm_hook.lock().expect("lock").clone();
+            if let Some(hook) = hook {
+                struct NotifyOnDrop(Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for NotifyOnDrop {
+                    fn drop(&mut self) {
+                        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                let _notify = NotifyOnDrop(hook.cancelled);
+                hook.entered.store(true, std::sync::atomic::Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            }
             if let Some((at, conversations)) =
                 self.conversations_cache.lock().expect("lock").as_ref()
                 && at.elapsed() < CONVERSATION_TTL
@@ -19362,6 +19396,39 @@ mod tests {
         assert_eq!(host.delivered().len(), 0, "the fallback still reaches no DM subscriber");
     }
 
+    /// **The class-failure cache is keyed by (workspace, conversation).**
+    /// A second conversation and a second workspace each pay their own first
+    /// lookup; a key missing either part would suppress them, and the repeat
+    /// inside one key stays free.
+    #[tokio::test]
+    async fn the_class_failure_cache_is_keyed_by_workspace_and_conversation() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let reaction = |channel: &str, ts: &str| SocketEvent::Reaction {
+            channel: channel.to_owned(),
+            ts: ts.to_owned(),
+            name: "eyes".to_owned(),
+            actor: Some("U9".to_owned()),
+            added: true,
+        };
+        for (workspace, channel, ts) in
+            [("acme", "D404", "100.1"), ("acme", "D405", "101.1"), ("other", "D404", "102.1")]
+        {
+            handle_event(host.as_ref(), host.as_ref(), workspace, reaction(channel, ts))
+                .await
+                .expect("handled");
+        }
+        handle_event(host.as_ref(), host.as_ref(), "acme", reaction("D404", "103.1"))
+            .await
+            .expect("handled");
+
+        assert_eq!(
+            host.conversation_info_calls(),
+            3,
+            "one lookup per (workspace, conversation); the repeat is cached",
+        );
+    }
+
     /// **A 429 from the class lookup opens the workspace's rate-limit
     /// window.** The lookup rides the same pump as every other event call:
     /// its throttle backs the workspace off instead of vanishing into the
@@ -19422,10 +19489,11 @@ mod tests {
         let held = started.elapsed();
 
         assert_eq!(delivered, 0, "the fallback reaches no DM subscriber");
+        // The literal 3-5 s the ruling sets, not the constant: a widened
+        // constant would keep a self-referential assertion green.
         assert!(
-            held >= super::socket::CLASS_LOOKUP_TIMEOUT
-                && held <= super::socket::CLASS_LOOKUP_TIMEOUT + Duration::from_secs(1),
-            "the event waits the lookup's own bound, not the 30 s request timeout: {held:?}",
+            held >= Duration::from_secs(3) && held <= Duration::from_secs(5),
+            "the event waits the lookup's own 3-5 s bound, not the 30 s request timeout: {held:?}",
         );
     }
 
@@ -20582,6 +20650,94 @@ mod tests {
             "a live event reads the cached listing and spends no directory walk: {log}",
         );
         assert!(log.contains("users_info=1"), "the author lookup is counted: {log}");
+    }
+
+    /// **The socket's class lookup is on the meter.** A classless event's
+    /// `conversations.info` attempt shows up in the socket budget record, so
+    /// the fit against Slack's tiers includes the event path's calls.
+    #[tokio::test]
+    async fn a_classless_event_counts_its_lookup_on_the_socket_meter() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let window = super::RateLimitWindow::new();
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(SocketEvent::Reaction {
+            channel: "D404".to_owned(),
+            ts: "100.1".to_owned(),
+            name: "eyes".to_owned(),
+            actor: Some("U9".to_owned()),
+            added: true,
+        })
+        .await
+        .expect("queue the event");
+        drop(tx);
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let ((), log) = captured(async move {
+            super::socket::deliver_events(host_side, api_side, "acme".to_owned(), window, rx).await;
+        })
+        .await;
+
+        assert!(
+            log.contains("conversations_info=1"),
+            "the classless lookup is counted on the socket meter: {log}",
+        );
+    }
+
+    /// **The directory warm dies with its pump.** Driven through the real
+    /// pump: the warm parks in a listing that never answers, shutdown fires,
+    /// and the warm's future is dropped (cancelled), not detached to keep
+    /// walking for a workspace nothing watches.
+    #[tokio::test]
+    async fn the_socket_pumps_directory_warm_is_cancelled_on_shutdown() {
+        struct RefusingOpen;
+
+        #[async_trait::async_trait]
+        impl super::socket::SocketApi for RefusingOpen {
+            async fn open_connection(&self) -> Result<String, SlackError> {
+                Err(SlackError::Transport {
+                    method: "apps.connections.open".to_owned(),
+                    detail: "the test refuses the dial".to_owned(),
+                })
+            }
+        }
+
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(Vec::new()));
+        let (entered, cancelled) = host.set_warm_hook();
+        let window = super::RateLimitWindow::new();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let socket: std::sync::Arc<dyn super::socket::SocketApi> =
+            std::sync::Arc::new(RefusingOpen);
+        let pump = tokio::spawn(super::socket::run_socket_pump(
+            host_side,
+            api_side,
+            socket,
+            "acme".to_owned(),
+            window,
+            shutdown_rx,
+        ));
+        while !entered.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !cancelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the warm is still running while its pump is",
+        );
+
+        let _ = shutdown_tx.send(());
+        pump.await.expect("the pump task ends");
+        for _ in 0..50 {
+            if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            cancelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the warm is cancelled, not detached, when its pump stops",
+        );
     }
 
     /// **A throttled `apps.connections.open` opens the shared window and the
