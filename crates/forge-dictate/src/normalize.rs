@@ -763,7 +763,7 @@ fn rewrite_chunks(
 
 /// Most words a chunk may hold and still count as filler. About three
 /// spoken words: "um uh" or "you know" is filler removal when it
-/// normalizes to nothing, while a longer chunk that does lost its words.
+/// normalizes to nothing, while a longer chunk that loses its words does not.
 const FILLER_WORDS: usize = 3;
 
 fn is_filler_sized(raw: &str) -> bool {
