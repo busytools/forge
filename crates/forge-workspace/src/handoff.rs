@@ -1628,8 +1628,9 @@ impl ThreadStamp {
     }
 
     /// A claim whose settlement writes no high-water: a mentions-only or
-    /// search-driven delivery, or a park's drain, whose thread stamp the pump
-    /// already settled.
+    /// search-driven delivery, or a park's drain, whose thread stamp the
+    /// pump has already decided - written for a class that records one, none
+    /// otherwise.
     pub(crate) fn none() -> Self {
         Self::default()
     }
