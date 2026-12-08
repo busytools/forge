@@ -269,14 +269,16 @@ impl SlackStore for SlackPorts {
         crate::store::slack::threads_for_workspace(db, workspace).map_err(|error| error.to_string())
     }
 
-    /// **The listing is only the set of keys; each row is re-read inside its
-    /// own guard.** A follow that lands after the listing is judged by the
-    /// row as it stands - the update re-reads it, so nothing a concurrent
-    /// write added is overwritten from a stale copy - and a rewrite that
-    /// meets another writer on one row waits for that row's guard rather
-    /// than pinning the whole pass. The removals come back for the caller's
-    /// drop contract: the row's clocks, a resume mark naming its
-    /// conversation, and a participating row's loss line.
+    /// **The listing is only the set of keys; each row's read and write run
+    /// inside one guarded update.** A follow that lands after the listing
+    /// but before its row is visited is preserved: the update re-reads the
+    /// row under the store's one guard, so nothing a concurrent write added
+    /// is overwritten from a stale copy. The guard is the store's, not the
+    /// row's - a writer waits for one row's read-modify-write, not the
+    /// whole pass, which is the shape the old whole-pass lock lacked. The
+    /// removals come back for the caller's drop contract: the row's clocks,
+    /// a resume mark naming its conversation, and a participating row's
+    /// loss line.
     ///
     /// **A removal is final when its row's update lands.** The rows already
     /// deleted come back beside a mid-pass error rather than with it: the
@@ -1304,11 +1306,14 @@ mod tests {
         }
     }
 
-    /// **A narrowing rewrites only that subscription's class.** Its
-    /// all-watch anchors become mention anchors, another subscription's
-    /// anchors and the delivery set stay (#3229 round 3).
+    /// **The store's class conversion touches one subscription only.** A
+    /// rewrite with `to = Some(Mention)` turns that subscription's
+    /// all-watch anchors into mention anchors, and leaves another
+    /// subscription's anchors and the delivery set alone. Production's
+    /// narrowing passes `to = None` - a drop, not a conversion (#3229) -
+    /// and the widening converts its Mention anchors back to AllWatch.
     #[test]
-    fn a_watch_narrowing_rewrites_only_that_subscriptions_class() {
+    fn the_store_convert_rewrites_only_that_subscriptions_class() {
         let (ws, dir, _rx) = workspace_with_one_slack_workspace("acme");
         ws.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),

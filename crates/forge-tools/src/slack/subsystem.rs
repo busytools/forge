@@ -2169,16 +2169,11 @@ impl Slack {
         self.start_slack_subsystem();
     }
 
-    /// Drop a removed thread's in-memory clocks, so a thread re-followed
-    /// under the same parent starts clean. `generation` is the generation
-    /// of the row being removed. **The first-walk mark is compared**: a
-    /// follow that re-created the row between the delete and here has set
-    /// its own mark, and wiping it would judge the new row's first walk a
-    /// full one and re-offer its corrections.
     /// Forget everything a removed thread row leaves behind: its clocks, a
     /// resume mark naming its conversation, and a participating row's loss
-    /// line. The rewrite removed the row from the store; these are the
-    /// traces outside it.
+    /// line. This is **the drop contract**: the rewrite deleted the row
+    /// from the store, and these are the traces outside it, so a row
+    /// deleted without this pass leaves state behind for ever.
     fn settle_removed_thread_rows(&self, workspace: &str, removed: Vec<ThreadRowDrop>) {
         for dropped in removed {
             self.forget_thread_clocks(
@@ -2199,6 +2194,12 @@ impl Slack {
         }
     }
 
+    /// Drop a removed thread's in-memory clocks, so a thread re-followed
+    /// under the same parent starts clean. `generation` is the generation
+    /// of the row being removed. **The first-walk mark is compared**: a
+    /// follow that re-created the row between the delete and here has set
+    /// its own mark, and wiping it would judge the new row's first walk a
+    /// full one and re-offer its corrections.
     pub fn forget_thread_clocks(
         &self,
         workspace: &str,
@@ -3213,7 +3214,9 @@ impl Slack {
         // participants is removed there. Widening converts its Mention
         // anchors back to AllWatch. The class is provenance, not a delivery
         // filter: a row that stands delivers to its owners under either
-        // class.
+        // class. A brand-new subscription runs the same rewrite and it is a
+        // no-op by construction: its id is fresh, so no anchor can carry it
+        // - only a mode change has anchors to move.
         if moved {
             let (from, to) = if matches!(mode, SlackWatchMode::MentionsOnly) {
                 (Some(ThreadAnchorClass::AllWatch), None)

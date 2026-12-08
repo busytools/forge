@@ -613,6 +613,13 @@ impl SlackThreadRecord {
     /// subscription owns anything". A [`AnchorOrigin::Legacy`] anchor
     /// otherwise follows the owner alive-owner rule.
     ///
+    /// **The two sets live at different scopes on purpose.** `live` is
+    /// keyed by subscription id - one watch's identity, which ends with the
+    /// watch - while `alive` is keyed by owner, which outlives any single
+    /// subscription because one owner may hold several, and a legacy anchor
+    /// predates all of them. So a subscription anchor is judged against the
+    /// ids, and a legacy anchor against the owners.
+    ///
     /// **A row with no anchors at all is untouched** - its owners are the
     /// pre-anchor build's, and the caller's alive-owner rule governs them. A
     /// row left with no owners and no participants is the caller's to
@@ -1074,11 +1081,14 @@ mod tests {
         assert_eq!(row.owners, vec![a, b], "and the set is unchanged");
     }
 
-    /// **A narrowing rewrites only that subscription's class.** Its
-    /// all-watch anchors become mention anchors (one per owner), other
-    /// subscriptions' anchors and the owners stay.
+    /// **The rewrite converts one subscription's class when asked.** With
+    /// `to = Some(Mention)` that subscription's all-watch anchors become
+    /// mention anchors (one per owner), and other subscriptions' anchors
+    /// and the owners stay. Production's narrowing passes `to = None` and
+    /// drops them; the widening drives this conversion the other way
+    /// (Mention to AllWatch).
     #[test]
-    fn a_narrowing_rewrites_only_that_subscriptions_class() {
+    fn the_rewrite_converts_only_one_subscriptions_class() {
         let narrowing = Uuid::new_v4();
         let other = Uuid::new_v4();
         let a = owner("forge", Some("a"));
