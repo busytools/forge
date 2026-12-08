@@ -477,10 +477,10 @@ impl DictateSettings {
             builder = builder.language(language);
         }
         if let Some(tokens) = self.chunk_tokens {
-            // The TOML layer refuses zero, so this only guards the cast: a
-            // value too large for usize falls back to the crate default.
-            if let Some(tokens) =
-                std::num::NonZeroUsize::new(usize::try_from(tokens).unwrap_or(usize::MAX))
+            // A failed cast (a u64 too large for a narrower target's usize)
+            // leaves the builder unset, so the crate default applies rather
+            // than a disabled ceiling.
+            if let Some(tokens) = usize::try_from(tokens).ok().and_then(std::num::NonZeroUsize::new)
             {
                 builder = builder.chunk_tokens(tokens);
             }
