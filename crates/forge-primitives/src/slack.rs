@@ -603,17 +603,18 @@ impl SlackThreadRecord {
 
     /// Reconcile a row's anchors against the live subscriptions.
     ///
-    /// **A subscription anchor is kept only while its subscription is live
-    /// and still matches its class.** A dead id is dropped - the healing the
-    /// pre-anchor alive-owner rule gave, so a follow written from a
-    /// subscription removed before its pass cannot deliver for ever. An
-    /// AllWatch anchor whose live subscription no longer records thread
-    /// high-water is dropped too: a sweep or event holding a pre-narrowing
-    /// snapshot can write one after the narrowing rewrite passed, and a live
-    /// id alone would keep the owner on the row delivering every reply for
-    /// ever. Mention, Probe and Seed anchors stand - they say the
-    /// subscription anchored the thread directly, which a mentions-only
-    /// watch may still do.
+    /// **A subscription anchor is kept only while its subscription is live,
+    /// and only an AllWatch anchor has a class to prove.** A dead id is
+    /// dropped - the healing the pre-anchor alive-owner rule gave, so a
+    /// follow written from a subscription removed before its pass cannot
+    /// deliver for ever. An AllWatch anchor whose live subscription no
+    /// longer records thread high-water is dropped too: a sweep or event
+    /// holding a pre-narrowing snapshot can write one after the narrowing
+    /// rewrite passed, and a live id alone would keep the owner on the row
+    /// delivering every reply for ever. Mention, Probe and Seed anchors
+    /// stand - they say the subscription anchored the thread directly, which
+    /// a mentions-only watch may still do. **A narrowing drops AllWatch
+    /// anchors; it never converts them.**
     ///
     /// `live` maps each live subscription id to whether it records thread
     /// high-water, or is `None` when the durable subscription set could not

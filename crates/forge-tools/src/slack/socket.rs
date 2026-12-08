@@ -728,6 +728,8 @@ fn report_class_lookup_throttled(
 /// event carried is the news, and the fallback shape may misclassify it; a
 /// debug line is invisible in a default install, so the first failure warns
 /// with the conversation and the event kind, and later ones repeat at debug.
+/// **A throttle is not one of these failures**: it has its own record, the
+/// event is dropped rather than falling back, and it never takes this mark.
 fn report_class_lookup_failure(
     host: &dyn SlackHost,
     workspace: &str,
