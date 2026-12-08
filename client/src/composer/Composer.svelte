@@ -432,9 +432,13 @@
   const blocker = $derived(
     blocked(seat, composer, box.sent, slot.label === 'orchestrator', dockAsk !== null, reading),
   );
-  // Something to send: the reader's words, or an image pasted beside them.
+  // Something to send: the reader's words, or an image pasted beside them -
+  // and **not while a paste is still being read**. The send control stands
+  // down until the bytes land, rather than sitting enabled over a press that
+  // would be swallowed.
   const filled = $derived(
-    box.draft.trim() !== '' || box.attachments.some((image) => image.state === 'ready'),
+    (box.draft.trim() !== '' || box.attachments.some((image) => image.state === 'ready')) &&
+      !box.attachments.some((image) => image.state === 'reading'),
   );
 
   /**

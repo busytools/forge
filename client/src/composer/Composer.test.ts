@@ -13411,6 +13411,21 @@ describe('the images a draft carries', () => {
     arrayBuffer: () => Promise.resolve(bytes.buffer.slice(0)),
   });
 
+  /** A paste whose bytes the case settles itself, for the reading window. */
+  const heldFile = (type: string, bytes: Uint8Array, name = 'slow.png') => {
+    let release!: (buffer: ArrayBuffer) => void;
+    const file = {
+      name,
+      type,
+      size: bytes.length,
+      arrayBuffer: () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          release = resolve;
+        }),
+    };
+    return { file, release: (buffer: ArrayBuffer) => release(buffer) };
+  };
+
   /** Paste into the box, as the browser delivers the event. */
   function paste(...files: ReturnType<typeof fileOf>[]): Event {
     const event = new Event('paste', { bubbles: true, cancelable: true });
@@ -13456,6 +13471,28 @@ describe('the images a draft carries', () => {
       { data: 'aGk=', mime_type: 'image/png' },
     ]);
     expect(chips(), 'and the chip row clears with the send').toHaveLength(0);
+  });
+
+  it('stands the send down while an image is still being read', async () => {
+    const harness = open();
+    const { file, release } = heldFile('image/png', new Uint8Array([104, 105]));
+    paste(file);
+    type('look at this');
+
+    expect(document.querySelector('.comp .send'), 'no send control over a read').toBeNull();
+    press('Enter');
+    await crossed();
+    expect(harness.sent, 'and the press is not swallowed into a words-only send').toHaveLength(0);
+
+    release(new Uint8Array([104, 105]).buffer);
+    await read();
+    expect(document.querySelector('.comp .send'), 'the send returns with the image').not.toBeNull();
+    press('Enter');
+    await crossed();
+    const under = harness.sent[0]?.command['prompt_under'] ?? {};
+    expect(under['attachments'], 'and now the image rides it').toEqual([
+      { data: 'aGk=', mime_type: 'image/png' },
+    ]);
   });
 
   it('sends an image with no words beside it', async () => {
