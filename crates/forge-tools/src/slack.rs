@@ -578,6 +578,21 @@ pub trait SlackApi: Send + Sync {
     /// The token's user's conversations, paged to the end, with the pages
     /// the walk spent - so the sweep's meter counts calls, not reads.
     async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError>;
+
+    /// **One bounded slice of the directory walk (#3209).** `start` is the
+    /// page cursor a previous slice stopped at (or `None` for the head) and
+    /// `budget` bounds how long this slice may page. The default reads the
+    /// whole directory as a single slice, which is all a test double needs;
+    /// the real client enforces the budget and hands back the cursor.
+    async fn walk_conversations(
+        &self,
+        start: Option<&str>,
+        budget: Duration,
+    ) -> Result<ConversationWalk, SlackError> {
+        let _ = (start, budget);
+        let (conversations, pages) = self.list_conversations().await?;
+        Ok(ConversationWalk { conversations, pages, resume: None })
+    }
     /// `conversations.history`: one page of a conversation's messages,
     /// newest first, with `oldest`/`newest` compared against each message's
     /// own `ts`, never its edit stamp.
@@ -693,6 +708,24 @@ impl SlackApi for SlackClient {
 
     async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError> {
         SlackClient::list_conversations(self).await
+    }
+
+    async fn walk_conversations(
+        &self,
+        start: Option<&str>,
+        budget: Duration,
+    ) -> Result<ConversationWalk, SlackError> {
+        walk_directory(start, budget, |cursor| async move {
+            let mut params =
+                vec![("types", CONVERSATION_TYPES.to_owned()), ("limit", "200".to_owned())];
+            if let Some(cursor) = cursor {
+                params.push(("cursor", cursor));
+            }
+            let body = self.call_text("users.conversations", &params).await?;
+            let page = decode_conversations_page(&body)?;
+            Ok((page.conversations, page.next_cursor))
+        })
+        .await
     }
 
     async fn history(
@@ -1648,6 +1681,65 @@ pub struct ConversationWalk {
     /// The pages this walk's call paged through, which is how many calls it
     /// actually spent: the listing is paged, so a read is not a call.
     pub pages: usize,
+    /// **Where this walk stopped when its budget ran out**, `None` when the
+    /// directory was read to its end. A listing wider than one pass's
+    /// allowance resumes here instead of restarting at the head every pass,
+    /// and the pages already walked are kept.
+    pub resume: Option<String>,
+}
+
+/// The whole-walk bound for the shared directory read, derived from the page
+/// cap rather than the single-request timeout (#3209): a user in a few
+/// thousand conversations needs every page, and 30 s for the whole walk turns
+/// a legitimate listing into a pass that sweeps nothing. 500 ms a page is
+/// generous for one `users.conversations` response; a walk that outlives this
+/// hands back its page cursor and the next pass carries on from there.
+pub(crate) const CONVERSATION_WALK_TIMEOUT: Duration =
+    Duration::from_millis(MAX_CONVERSATION_PAGES as u64 * 500);
+
+/// Pages the directory from `start` until its end, the page cap, or `budget`.
+/// Split from the HTTP call so the bound and the resume are testable without
+/// a network: the closure fetches one page and names the next cursor.
+async fn walk_directory<F, Fut>(
+    start: Option<&str>,
+    budget: Duration,
+    mut fetch: F,
+) -> Result<ConversationWalk, SlackError>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<(Vec<SlackConversation>, Option<String>), SlackError>>,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = start.map(str::to_owned);
+    let mut pages = 0;
+    loop {
+        let (page, next) = fetch(cursor.clone()).await?;
+        out.extend(page);
+        pages += 1;
+        match next {
+            // A server that keeps handing back a cursor is the one case the
+            // cap still ends: its cursor is not a position, so resuming would
+            // walk the same pages forever.
+            Some(_) if pages >= MAX_CONVERSATION_PAGES => {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_conversations_cursor_stuck",
+                    pages,
+                    conversations = out.len(),
+                    "users.conversations kept handing back a cursor; stopping the walk",
+                );
+                return Ok(ConversationWalk { conversations: out, pages, resume: None });
+            }
+            // The budget decides whether the NEXT page starts, so the page
+            // just walked is always kept and charged.
+            Some(next) if tokio::time::Instant::now() >= deadline => {
+                return Ok(ConversationWalk { conversations: out, pages, resume: Some(next) });
+            }
+            Some(next) => cursor = Some(next),
+            None => return Ok(ConversationWalk { conversations: out, pages, resume: None }),
+        }
+    }
 }
 
 /// What one pass spent, per Web API method, so the operator reads the fit
@@ -6569,6 +6661,64 @@ mod tests {
         assert_eq!(got.user, "alex", "the flattened payload carries user");
     }
 
+    /// **A walk that outlives its budget stops at a page cursor instead of
+    /// failing or restarting (#3209).** The budget is derived from the page
+    /// cap; a directory wider than one pass's allowance resumes where it
+    /// stopped and the next pass carries on from there.
+    #[tokio::test(start_paused = true)]
+    async fn a_directory_walk_past_its_budget_resumes_at_its_cursor() {
+        let walk = walk_directory(None, Duration::ZERO, |cursor| async move {
+            Ok(match cursor.as_deref() {
+                None => (vec![conversation_channel("C1", "one")], Some("p2".to_owned())),
+                Some("p2") => (vec![conversation_channel("C2", "two")], Some("p3".to_owned())),
+                _ => (vec![conversation_channel("C3", "three")], None),
+            })
+        })
+        .await
+        .expect("the walk stops at its budget");
+        assert_eq!(walk.conversations.len(), 1, "one page was walked");
+        assert_eq!(walk.pages, 1, "and charged");
+        assert_eq!(walk.resume.as_deref(), Some("p2"), "the next pass resumes at the cursor");
+    }
+
+    /// A whole directory inside the budget comes back complete, with no
+    /// resume cursor.
+    #[tokio::test(start_paused = true)]
+    async fn a_directory_walk_inside_its_budget_completes() {
+        let walk = walk_directory(None, Duration::from_secs(60), |cursor| async move {
+            Ok(if cursor.is_none() {
+                (vec![conversation_channel("C1", "one")], Some("p2".to_owned()))
+            } else {
+                (vec![conversation_channel("C2", "two")], None)
+            })
+        })
+        .await
+        .expect("the walk completes");
+        assert_eq!(walk.conversations.len(), 2, "both pages are kept");
+        assert_eq!(walk.pages, 2, "both are charged");
+        assert_eq!(walk.resume, None, "a complete walk leaves nothing to resume");
+    }
+
+    /// **The budget is a duration, not a page count.** A slow page that
+    /// spends it stops the walk at the cursor, and every page that ran is
+    /// kept and charged.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_directory_page_spends_the_walks_budget() {
+        let walk = walk_directory(None, Duration::from_secs(100), |cursor| async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Ok(if cursor.is_none() {
+                (vec![conversation_channel("C1", "one")], Some("p2".to_owned()))
+            } else {
+                (vec![conversation_channel("C2", "two")], Some("p3".to_owned()))
+            })
+        })
+        .await
+        .expect("the walk stops after the page that spent it");
+        assert_eq!(walk.pages, 2, "the slow second page still counts");
+        assert_eq!(walk.conversations.len(), 2, "and its conversations are kept");
+        assert_eq!(walk.resume.as_deref(), Some("p3"), "the rest resumes next pass");
+    }
+
     #[test]
     fn list_conversations_decodes_mixed_types_and_keeps_the_cursor() {
         let body = r#"{
@@ -8446,7 +8596,11 @@ mod tests {
                 self.conversations_cache.lock().expect("lock").as_ref()
                 && at.elapsed() < CONVERSATION_TTL
             {
-                return Ok(ConversationWalk { conversations: conversations.clone(), pages: 0 });
+                return Ok(ConversationWalk {
+                    conversations: conversations.clone(),
+                    pages: 0,
+                    resume: None,
+                });
             }
             let (conversations, pages) = api.list_conversations().await?;
             *self.conversations_cache.lock().expect("lock") =
@@ -8461,7 +8615,7 @@ mod tests {
                     None => true,
                 }
             });
-            Ok(ConversationWalk { conversations, pages })
+            Ok(ConversationWalk { conversations, pages, resume: None })
         }
 
         fn thread_watermark(
