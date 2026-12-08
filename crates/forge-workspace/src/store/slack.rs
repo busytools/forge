@@ -1289,17 +1289,13 @@ mod tests {
     fn a_seed_anchor_round_trips_through_the_store() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        let legacy = forge_primitives::slack::ThreadOwnerAnchor {
-            owner: SlackThreadOwner {
-                project: "forge".to_owned(),
-                team_role: Some("tester".to_owned()),
-            },
-            origin: forge_primitives::slack::AnchorOrigin::Legacy,
-            class: forge_primitives::slack::ThreadAnchorClass::Seed,
-        };
+        let legacy = forge_primitives::slack::ThreadOwnerAnchor::legacy(SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("tester".to_owned()),
+        });
         let mut record = thread_record("1700000000.000100", &[]);
         record.anchors.push(legacy.clone());
-        record.owners.push(legacy.owner.clone());
+        record.owners.push(legacy.owner().clone());
         set_thread(&db, "acme", "C1", "100.000001", &record).expect("set");
         let back = thread(&db, "acme", "C1", "100.000001").expect("get").expect("present");
         assert_eq!(back.anchors, vec![legacy], "the subscription-less seed anchor survives");

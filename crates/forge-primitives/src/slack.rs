@@ -373,10 +373,12 @@ pub enum ThreadAnchorClass {
 /// Where an owner's anchor came from: a subscription, or a row written
 /// before anchors existed.
 ///
-/// The variant is what stops a fabricated pair: a [`AnchorOrigin::Legacy`]
-/// anchor is only ever [`ThreadAnchorClass::Seed`], and no subscription
-/// rewrite or live-id reconciliation matches it - the pre-anchor alive-owner
-/// rule governs it instead.
+/// A [`AnchorOrigin::Legacy`] anchor is always [`ThreadAnchorClass::Seed`]:
+/// [`ThreadOwnerAnchor::legacy`] cannot name another class, and the
+/// deserializer refuses a stored payload that does, so the fabricated pair
+/// `{origin: Legacy, class: AllWatch}` neither compiles outside this crate
+/// nor decodes. No subscription rewrite or live-id reconciliation matches a
+/// legacy anchor - the pre-anchor alive-owner rule governs it instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnchorOrigin {
     /// Synthesized from a row written before anchors existed.
@@ -387,11 +389,80 @@ pub enum AnchorOrigin {
 
 /// One reason an owner sits on a followed thread's row: where the anchor
 /// came from and the class it carries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// **The pair is one invariant, not two fields.** A legacy anchor is always
+/// Seed, and the two constructors are the only way another crate can build
+/// one; the deserializer refuses the fabricated pairs the old public fields
+/// allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ThreadOwnerAnchor {
-    pub owner: SlackThreadOwner,
-    pub origin: AnchorOrigin,
-    pub class: ThreadAnchorClass,
+    owner: SlackThreadOwner,
+    origin: AnchorOrigin,
+    class: ThreadAnchorClass,
+}
+
+impl ThreadOwnerAnchor {
+    /// The synthesized anchor of a row written before anchors existed.
+    pub fn legacy(owner: SlackThreadOwner) -> Self {
+        Self { owner, origin: AnchorOrigin::Legacy, class: ThreadAnchorClass::Seed }
+    }
+
+    /// An anchor the named subscription wrote, under the class its rule
+    /// gave the thread.
+    pub fn subscribed(
+        owner: SlackThreadOwner,
+        subscription: Uuid,
+        class: ThreadAnchorClass,
+    ) -> Self {
+        Self { owner, origin: AnchorOrigin::Subscription(subscription), class }
+    }
+
+    pub fn owner(&self) -> &SlackThreadOwner {
+        &self.owner
+    }
+
+    pub fn origin(&self) -> AnchorOrigin {
+        self.origin
+    }
+
+    pub fn class(&self) -> ThreadAnchorClass {
+        self.class
+    }
+
+    /// The subscription whose rule wrote the anchor; `None` for a legacy
+    /// anchor.
+    pub fn subscription(&self) -> Option<Uuid> {
+        match self.origin {
+            AnchorOrigin::Legacy => None,
+            AnchorOrigin::Subscription(id) => Some(id),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ThreadOwnerAnchor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Raw {
+            owner: SlackThreadOwner,
+            origin: AnchorOrigin,
+            class: ThreadAnchorClass,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.origin {
+            AnchorOrigin::Legacy if raw.class == ThreadAnchorClass::Seed => {
+                Ok(Self::legacy(raw.owner))
+            }
+            AnchorOrigin::Legacy => {
+                Err(serde::de::Error::custom("a legacy thread anchor is always Seed"))
+            }
+            AnchorOrigin::Subscription(subscription) => {
+                Ok(Self::subscribed(raw.owner, subscription, raw.class))
+            }
+        }
+    }
 }
 
 /// What the store keeps about one followed thread: how far its replies have
@@ -472,11 +543,7 @@ impl SlackThreadRecord {
     pub fn add_anchor(&mut self, anchor: ThreadOwnerAnchor) {
         if self.anchors.is_empty() && !self.owners.is_empty() {
             for owner in &self.owners {
-                let legacy = ThreadOwnerAnchor {
-                    owner: owner.clone(),
-                    origin: AnchorOrigin::Legacy,
-                    class: ThreadAnchorClass::Seed,
-                };
+                let legacy = ThreadOwnerAnchor::legacy(owner.clone());
                 if !self.anchors.contains(&legacy) {
                     self.anchors.push(legacy);
                 }
@@ -510,11 +577,8 @@ impl SlackThreadRecord {
                 && from.is_none_or(|class| anchor.class == class);
             if matched {
                 if let Some(class) = to {
-                    let replaced = ThreadOwnerAnchor {
-                        owner: anchor.owner.clone(),
-                        origin: AnchorOrigin::Subscription(subscription),
-                        class,
-                    };
+                    let replaced =
+                        ThreadOwnerAnchor::subscribed(anchor.owner.clone(), subscription, class);
                     if !next.contains(&replaced) {
                         next.push(replaced);
                     }
@@ -529,31 +593,53 @@ impl SlackThreadRecord {
 
     /// Reconcile a row's anchors against the live subscriptions.
     ///
-    /// **A subscription anchor whose id is not live is dropped** - the
-    /// healing the pre-anchor alive-owner rule gave, so a follow written
-    /// from a subscription removed before its pass cannot deliver for ever.
-    /// `live` is `None` when the durable subscription set could not be
-    /// loaded: reconciliation is then skipped and every subscription anchor
-    /// is kept. A [`AnchorOrigin::Legacy`] anchor follows the owner
-    /// alive-owner rule instead.
+    /// **A subscription anchor is kept only while its subscription is live
+    /// and still matches its class.** A dead id is dropped - the healing the
+    /// pre-anchor alive-owner rule gave, so a follow written from a
+    /// subscription removed before its pass cannot deliver for ever. An
+    /// AllWatch anchor whose live subscription no longer records thread
+    /// high-water is dropped too: a sweep or event holding a pre-narrowing
+    /// snapshot can write one after the narrowing rewrite passed, and a live
+    /// id alone would keep the owner on the row delivering every reply for
+    /// ever. Mention, Probe and Seed anchors stand - they say the
+    /// subscription anchored the thread directly, which a mentions-only
+    /// watch may still do.
+    ///
+    /// `live` maps each live subscription id to whether it records thread
+    /// high-water, or is `None` when the durable subscription set could not
+    /// be loaded. **A failed load reconciles nothing**: the in-memory set is
+    /// incomplete, so every anchor is kept - subscription anchors by id and
+    /// legacy anchors alike - rather than reading the empty set as "no
+    /// subscription owns anything". A [`AnchorOrigin::Legacy`] anchor
+    /// otherwise follows the owner alive-owner rule.
+    ///
+    /// **The two sets live at different scopes on purpose.** `live` is
+    /// keyed by subscription id - one watch's identity, which ends with the
+    /// watch - while `alive` is keyed by owner, which outlives any single
+    /// subscription because one owner may hold several, and a legacy anchor
+    /// predates all of them. So a subscription anchor is judged against the
+    /// ids, and a legacy anchor against the owners.
     ///
     /// **A row with no anchors at all is untouched** - its owners are the
     /// pre-anchor build's, and the caller's alive-owner rule governs them. A
     /// row left with no owners and no participants is the caller's to
     /// delete.
-    pub fn prune_subscriptionless_anchors(
+    pub fn reconcile_anchors(
         &mut self,
-        live: Option<&std::collections::HashSet<Uuid>>,
+        live: Option<&std::collections::HashMap<Uuid, bool>>,
         alive: &std::collections::HashSet<(String, Option<String>)>,
     ) {
         if self.anchors.is_empty() {
             return;
         }
+        let Some(live) = live else { return };
         self.anchors.retain(|anchor| match anchor.origin {
             AnchorOrigin::Legacy => {
                 alive.contains(&(anchor.owner.project.clone(), anchor.owner.team_role.clone()))
             }
-            AnchorOrigin::Subscription(id) => live.is_none_or(|live| live.contains(&id)),
+            AnchorOrigin::Subscription(id) => live
+                .get(&id)
+                .is_some_and(|records| *records || anchor.class != ThreadAnchorClass::AllWatch),
         });
         self.refresh_owners();
     }
@@ -580,6 +666,21 @@ pub struct ThreadRowDrop {
     pub generation: u64,
     pub cursor: String,
     pub participating: bool,
+}
+
+/// What one subscription's anchor rewrite did: the rows it removed, and the
+/// store failure that stopped it if one did.
+///
+/// **A pass that stopped early still reports its removals.** Each row is
+/// deleted from the store as its guarded update lands, so when a later
+/// row's update fails those rows are already gone; the outcome carries them
+/// beside the error, and the caller's drop contract - clocks, a resume
+/// mark, a participating row's loss line - runs for them before the
+/// failure is logged.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ThreadAnchorRewrite {
+    pub removed: Vec<ThreadRowDrop>,
+    pub error: Option<String>,
 }
 
 /// One followed thread as the pump sees it, minus the cursor it reads
@@ -913,7 +1014,7 @@ mod tests {
         subscription: Uuid,
         class: ThreadAnchorClass,
     ) -> ThreadOwnerAnchor {
-        ThreadOwnerAnchor { owner, origin: AnchorOrigin::Subscription(subscription), class }
+        ThreadOwnerAnchor::subscribed(owner, subscription, class)
     }
 
     fn record(anchors: Vec<ThreadOwnerAnchor>, owners: Vec<SlackThreadOwner>) -> SlackThreadRecord {
@@ -927,6 +1028,40 @@ mod tests {
             participating: false,
             dm_class: None,
         }
+    }
+
+    /// **A legacy anchor is Seed by construction and at decode.** The
+    /// fabricated pair `{origin: Legacy, class: AllWatch}` compiled and
+    /// decoded through the old public fields; the constructor takes no class
+    /// and the deserializer refuses the pair, so nothing can turn a
+    /// pre-anchor owner into an all-replies anchor.
+    #[test]
+    fn a_legacy_anchor_is_seed_by_construction_and_at_decode() {
+        let a = owner("forge", Some("a"));
+        let legacy = ThreadOwnerAnchor::legacy(a.clone());
+        assert_eq!(legacy.class(), ThreadAnchorClass::Seed, "the constructor takes no class");
+        assert_eq!(legacy.origin(), AnchorOrigin::Legacy);
+        let fabricated = serde_json::json!({
+            "owner": {"project": "forge", "team_role": "a"},
+            "origin": "Legacy",
+            "class": "AllWatch",
+        });
+        assert!(
+            serde_json::from_value::<ThreadOwnerAnchor>(fabricated).is_err(),
+            "a stored legacy anchor naming AllWatch is refused",
+        );
+        let round_tripped: ThreadOwnerAnchor =
+            serde_json::from_str(&serde_json::to_string(&legacy).expect("serialize"))
+                .expect("the real legacy anchor decodes");
+        assert_eq!(round_tripped, legacy, "and it round-trips unchanged");
+
+        let subscription = Uuid::new_v4();
+        let live = ThreadOwnerAnchor::subscribed(a, subscription, ThreadAnchorClass::Probe);
+        assert_eq!(live.subscription(), Some(subscription));
+        let round_tripped: ThreadOwnerAnchor =
+            serde_json::from_str(&serde_json::to_string(&live).expect("serialize"))
+                .expect("a subscription anchor decodes");
+        assert_eq!(round_tripped, live, "the subscription anchor round-trips too");
     }
 
     /// The delivery set is the anchors' owners, recomputed on every write;
@@ -946,11 +1081,14 @@ mod tests {
         assert_eq!(row.owners, vec![a, b], "and the set is unchanged");
     }
 
-    /// **A narrowing rewrites only that subscription's class.** Its
-    /// all-watch anchors become mention anchors (one per owner), other
-    /// subscriptions' anchors and the owners stay.
+    /// **The rewrite converts one subscription's class when asked.** With
+    /// `to = Some(Mention)` that subscription's all-watch anchors become
+    /// mention anchors (one per owner), and other subscriptions' anchors
+    /// and the owners stay. Production's narrowing passes `to = None` and
+    /// drops them; the widening drives this conversion the other way
+    /// (Mention to AllWatch).
     #[test]
-    fn a_narrowing_rewrites_only_that_subscriptions_class() {
+    fn the_rewrite_converts_only_one_subscriptions_class() {
         let narrowing = Uuid::new_v4();
         let other = Uuid::new_v4();
         let a = owner("forge", Some("a"));
@@ -1024,7 +1162,7 @@ mod tests {
         assert_eq!(row.owners, vec![legacy.clone(), fresh], "the legacy owner is kept");
         assert!(
             row.anchors.iter().any(|held| held.origin == AnchorOrigin::Legacy
-                && held.class == ThreadAnchorClass::Seed
+                && held.class() == ThreadAnchorClass::Seed
                 && held.owner == legacy),
             "and represented by a subscription-less seed anchor: {:?}",
             row.anchors,
@@ -1041,22 +1179,18 @@ mod tests {
         let live = owner("forge", Some("live"));
         let mut row = record(
             vec![
-                ThreadOwnerAnchor {
-                    owner: legacy.clone(),
-                    origin: AnchorOrigin::Legacy,
-                    class: ThreadAnchorClass::Seed,
-                },
+                ThreadOwnerAnchor::legacy(legacy.clone()),
                 anchor(live.clone(), sub, ThreadAnchorClass::AllWatch),
             ],
             vec![legacy.clone(), live.clone()],
         );
         let alive: std::collections::HashSet<(String, Option<String>)> =
             [(live.project.clone(), live.team_role.clone())].into_iter().collect();
-        let live_ids: std::collections::HashSet<Uuid> = [sub].into_iter().collect();
-        row.prune_subscriptionless_anchors(Some(&live_ids), &alive);
+        let live_ids: std::collections::HashMap<Uuid, bool> = [(sub, true)].into_iter().collect();
+        row.reconcile_anchors(Some(&live_ids), &alive);
         assert_eq!(row.owners, vec![live.clone()], "the dead owner's legacy anchor is gone");
         let mut untouched = record(Vec::new(), vec![legacy]);
-        untouched.prune_subscriptionless_anchors(Some(&live_ids), &alive);
+        untouched.reconcile_anchors(Some(&live_ids), &alive);
         assert_eq!(untouched.owners.len(), 1, "a no-anchor row is left to the caller's rule");
     }
 
@@ -1079,8 +1213,8 @@ mod tests {
         );
         let alive: std::collections::HashSet<(String, Option<String>)> =
             [(b.project.clone(), b.team_role.clone())].into_iter().collect();
-        let live_ids: std::collections::HashSet<Uuid> = [live].into_iter().collect();
-        row.prune_subscriptionless_anchors(Some(&live_ids), &alive);
+        let live_ids: std::collections::HashMap<Uuid, bool> = [(live, true)].into_iter().collect();
+        row.reconcile_anchors(Some(&live_ids), &alive);
         assert_eq!(
             row.anchors,
             vec![anchor(b.clone(), live, ThreadAnchorClass::Mention)],
@@ -1090,19 +1224,67 @@ mod tests {
     }
 
     /// **A failed subscription load reconciles nothing.** An empty or
-    /// partial live set would drop every subscription anchor, so the prune
-    /// keeps them all when the set could not be read.
+    /// partial live set would drop every subscription anchor and every
+    /// legacy anchor, so the prune keeps them all when the set could not be
+    /// read - the upgrade path's rows are all legacy, and the empty set is
+    /// the failed read's shape, not the truth.
     #[test]
     fn a_failed_subscription_load_keeps_subscription_anchors() {
         let a = owner("forge", Some("a"));
+        let old = owner("forge", Some("old"));
         let mut row = record(
-            vec![anchor(a.clone(), Uuid::new_v4(), ThreadAnchorClass::AllWatch)],
+            vec![
+                anchor(a.clone(), Uuid::new_v4(), ThreadAnchorClass::AllWatch),
+                ThreadOwnerAnchor::legacy(old.clone()),
+            ],
+            vec![a.clone(), old.clone()],
+        );
+        let alive = std::collections::HashSet::new();
+        row.reconcile_anchors(None, &alive);
+        assert_eq!(
+            row.owners,
+            vec![a, old],
+            "every anchor and its owner survive a failed load, legacy included",
+        );
+        assert_eq!(row.anchors.len(), 2);
+    }
+
+    /// **A live id alone does not keep an AllWatch anchor.** A sweep or
+    /// event holding a pre-narrowing snapshot can write one after the
+    /// narrowing rewrite passed; the subscription is still live, but its
+    /// watch no longer records thread high-water, so the class is stale and
+    /// the anchor is dropped. Mention, Probe and Seed anchors stand: a
+    /// mentions-only subscription may still anchor a thread directly.
+    #[test]
+    fn a_stale_all_watch_anchor_on_a_narrowed_subscription_is_dropped() {
+        let narrowed = Uuid::new_v4();
+        let a = owner("forge", Some("a"));
+        let mut row = record(
+            vec![
+                anchor(a.clone(), narrowed, ThreadAnchorClass::AllWatch),
+                anchor(a.clone(), narrowed, ThreadAnchorClass::Probe),
+            ],
             vec![a.clone()],
         );
         let alive = std::collections::HashSet::new();
-        row.prune_subscriptionless_anchors(None, &alive);
-        assert_eq!(row.owners, vec![a], "the anchor and its owner survive a failed load");
-        assert_eq!(row.anchors.len(), 1);
+
+        let narrow: std::collections::HashMap<Uuid, bool> =
+            [(narrowed, false)].into_iter().collect();
+        row.reconcile_anchors(Some(&narrow), &alive);
+        assert_eq!(
+            row.anchors,
+            vec![anchor(a.clone(), narrowed, ThreadAnchorClass::Probe)],
+            "the stale all-watch anchor is gone and the probe anchor stands",
+        );
+        assert_eq!(row.owners, vec![a.clone()], "its owner stays on the probe anchor");
+
+        let recording: std::collections::HashMap<Uuid, bool> =
+            [(narrowed, true)].into_iter().collect();
+        let mut kept =
+            record(vec![anchor(a.clone(), narrowed, ThreadAnchorClass::AllWatch)], vec![a.clone()]);
+        kept.reconcile_anchors(Some(&recording), &alive);
+        assert_eq!(kept.anchors.len(), 1, "an all-replies watch's AllWatch anchor is live");
+        assert_eq!(kept.owners, vec![a], "and its owner stays");
     }
 
     /// A row recorded before anchors existed decodes with none; its owners

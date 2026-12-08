@@ -131,6 +131,13 @@ impl LoggingRuntime {
 /// the brief's size and its two part counts, which is how the brief's shape
 /// is observed rather than asserted.
 ///
+/// `forge_workspace::slack` carries the Slack delivery records: the class
+/// each delivered block carried - the line that answers why a block stamped
+/// no thread high-water, and so why a reply duplicates after a restart
+/// rather than going missing - and the two unbound declines. They are
+/// `debug` because a delivery is one session's own work, and without the
+/// directive the class record lands nowhere.
+///
 /// `forge_tools::vault` carries the held vault call's lifecycle records -
 /// parked, resolved, an answer for a call that is no longer waiting, and
 /// abandoned - each with the seat and the id. They are `debug` because they
@@ -157,6 +164,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_workspace::drive=debug,\
     forge_workspace::voice=debug,\
     forge_workspace::work=debug,\
+    forge_workspace::slack=debug,\
     forge_workspace::browser=debug,\
     forge_browser=debug,\
     forge_supervise=debug,\
@@ -760,6 +768,23 @@ mod tests {
             caught.contains("\"conversations_info\":2"),
             "the classless-event lookup's count renders too: {caught}",
         );
+    }
+
+    /// **The Slack delivery-class record is the only trace of a block that
+    /// stamped no high-water.** It is a `debug` on `forge_workspace::slack`,
+    /// so without the directive a MixedBlock's record lands nowhere and the
+    /// duplicate-after-restart it explains cannot be read from the log.
+    /// Driven through the delivery path's own emitter, not a target written
+    /// here.
+    #[test]
+    fn the_slack_delivery_class_emits_under_the_default_directives() {
+        let caught = emitted_under_defaults(forge_workspace::testing::emit_a_slack_delivery_class);
+
+        assert!(
+            caught.contains("slack_delivery_class"),
+            "the delivery-class record must land under the default directives: {caught}",
+        );
+        assert!(caught.contains("MixedBlock"), "and it names the class: {caught}");
     }
 
     /// **The handoff's brief-size line is the shape instrument.** It is a
