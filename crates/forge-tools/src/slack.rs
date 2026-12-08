@@ -8011,6 +8011,9 @@ mod tests {
         auth_test_rate_limited: std::sync::Mutex<Option<Duration>>,
         /// Set to make `users.info` answer 429 instead.
         user_info_rate_limited: std::sync::Mutex<Option<Duration>>,
+        /// A delay `users.info` answers after, so a test can pin the event
+        /// path's own author-lookup bound.
+        user_info_delay: std::sync::Mutex<Option<Duration>>,
         /// Set to make `users.info` fail with a transient error instead of
         /// settling anything about the user.
         user_info_transient: std::sync::Mutex<bool>,
@@ -8465,6 +8468,12 @@ mod tests {
 
         fn rate_limit_user_info(&self, retry_after: Duration) {
             *self.user_info_rate_limited.lock().expect("lock") = Some(retry_after);
+        }
+
+        /// Make `users.info` answer after this delay, so a test can pin the
+        /// event path's author-lookup bound.
+        fn delay_user_info(&self, delay: Duration) {
+            *self.user_info_delay.lock().expect("lock") = Some(delay);
         }
 
         fn fail_user_info_transiently(&self) {
@@ -9939,6 +9948,10 @@ mod tests {
                     method: "users.info".to_owned(),
                     detail: "connection reset".to_owned(),
                 });
+            }
+            let delay = *self.user_info_delay.lock().expect("lock");
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
             }
             let name = self.user_names.lock().expect("lock").get(user).cloned();
             let Some(name) = name else {
@@ -20760,6 +20773,33 @@ mod tests {
         assert!(
             log.contains("conversations_info=1"),
             "the classless lookup is counted on the socket meter: {log}",
+        );
+    }
+
+    /// **A hanging author lookup costs the display name, not the delivery.**
+    /// The event path's `users.info` gets its own bound; a miss leaves the
+    /// author empty and the message still lands.
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_author_lookup_costs_only_the_display_name() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        host.delay_user_info(Duration::from_secs(3600));
+        let started = tokio::time::Instant::now();
+        let delivered = handle_event(
+            host.as_ref(),
+            host.as_ref(),
+            "acme",
+            SocketEvent::Message(socket_message("D1", "im", "100.1", "U9", "hello")),
+        )
+        .await
+        .expect("handled");
+        let held = started.elapsed();
+
+        assert_eq!(delivered, 1, "the message is delivered while the name is missing");
+        assert!(host.delivered()[0].author.is_none(), "the name is missing, not invented");
+        assert!(
+            held >= Duration::from_secs(3) && held <= Duration::from_secs(5),
+            "the event waits its own 3-5 s author bound, not the 30 s request timeout: {held:?}",
         );
     }
 
