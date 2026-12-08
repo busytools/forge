@@ -563,6 +563,19 @@ impl SlackThreadRecord {
     }
 }
 
+/// One thread row a subscription's anchor rewrite removed: the facts the
+/// subsystem's drop contract needs - to forget the row's clocks, clear a
+/// resume mark naming its conversation, and report a participating
+/// thread's loss.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadRowDrop {
+    pub conversation: String,
+    pub parent_ts: String,
+    pub generation: u64,
+    pub cursor: String,
+    pub participating: bool,
+}
+
 /// One followed thread as the pump sees it, minus the cursor it reads
 /// through its own port method.
 #[derive(Debug, Clone, PartialEq, Eq)]

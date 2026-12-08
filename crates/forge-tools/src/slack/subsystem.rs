@@ -34,7 +34,7 @@ use forge_primitives::slack::{
     DEFAULT_THREAD_IDLE_DAYS, MIN_DM_POLL_SECONDS, MIN_POLL_SECONDS, SlackConfig,
     SlackConversation, SlackDraft, SlackDraftAnswer, SlackDraftEnding, SlackFollowedThread,
     SlackMessage, SlackSubscription, SlackSubscriptionTarget, SlackThreadOwner, SlackThreadRecord,
-    SlackWatchMode, ThreadAnchorClass, ThreadOwnerAnchor,
+    SlackWatchMode, ThreadAnchorClass, ThreadOwnerAnchor, ThreadRowDrop,
 };
 use forge_primitives::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind, SessionSlot};
 use parking_lot::Mutex;
@@ -322,7 +322,7 @@ pub trait SlackStore: Send + Sync {
         subscription: Uuid,
         from: Option<ThreadAnchorClass>,
         to: Option<ThreadAnchorClass>,
-    ) -> Result<(), String>;
+    ) -> Result<Vec<ThreadRowDrop>, String>;
     fn remove_thread(
         &self,
         workspace: &str,
@@ -1565,10 +1565,9 @@ impl Slack {
             }
             // The dead thread's anchors go with its subscriptions; the
             // participant strip above already removed its participation.
-            if let Err(error) =
-                self.store.rewrite_thread_anchors(&sub.workspace, sub.id, None, None)
-            {
-                tracing::warn!(
+            match self.store.rewrite_thread_anchors(&sub.workspace, sub.id, None, None) {
+                Ok(removed) => self.settle_removed_thread_rows(&sub.workspace, removed),
+                Err(error) => tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_thread_anchor_prune_failed",
                     workspace = %sub.workspace,
@@ -1576,7 +1575,7 @@ impl Slack {
                     %error,
                     "dropping a dead thread's Slack thread anchors failed; a thread it anchored \
                      may still deliver",
-                );
+                ),
             }
             let _ = workspaces.insert(sub.workspace.clone());
         }
@@ -2126,6 +2125,30 @@ impl Slack {
     /// follow that re-created the row between the delete and here has set
     /// its own mark, and wiping it would judge the new row's first walk a
     /// full one and re-offer its corrections.
+    /// Forget everything a removed thread row leaves behind: its clocks, a
+    /// resume mark naming its conversation, and a participating row's loss
+    /// line. The rewrite removed the row from the store; these are the
+    /// traces outside it.
+    fn settle_removed_thread_rows(&self, workspace: &str, removed: Vec<ThreadRowDrop>) {
+        for dropped in removed {
+            self.forget_thread_clocks(
+                workspace,
+                &dropped.conversation,
+                &dropped.parent_ts,
+                dropped.generation,
+            );
+            self.clear_thread_resume_naming(workspace, &dropped.conversation);
+            if dropped.participating {
+                report_participating_thread_drop(
+                    workspace,
+                    &dropped.conversation,
+                    &dropped.parent_ts,
+                    &dropped.cursor,
+                );
+            }
+        }
+    }
+
     pub fn forget_thread_clocks(
         &self,
         workspace: &str,
@@ -3131,8 +3154,9 @@ impl Slack {
             } else {
                 (Some(ThreadAnchorClass::Mention), Some(ThreadAnchorClass::AllWatch))
             };
-            if let Err(error) = self.store.rewrite_thread_anchors(workspace, sub.id, from, to) {
-                tracing::warn!(
+            match self.store.rewrite_thread_anchors(workspace, sub.id, from, to) {
+                Ok(removed) => self.settle_removed_thread_rows(workspace, removed),
+                Err(error) => tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_thread_anchor_rewrite_failed",
                     workspace,
@@ -3141,7 +3165,7 @@ impl Slack {
                     %error,
                     "rewriting a changed watch's Slack thread anchors failed; an owner the new \
                      mode no longer covers may still receive replies",
-                );
+                ),
             }
         }
         // **A legacy row (no anchors) keeps the old owner rule**: its owners
@@ -3297,10 +3321,9 @@ impl Slack {
         // **The removed subscription's anchors go with it**, across every
         // thread row in the workspace; a row left with no owners and no
         // participants is removed, and participants keep theirs.
-        if let Err(error) =
-            self.store.rewrite_thread_anchors(&removed_sub.workspace, id, None, None)
-        {
-            tracing::warn!(
+        match self.store.rewrite_thread_anchors(&removed_sub.workspace, id, None, None) {
+            Ok(removed) => self.settle_removed_thread_rows(&removed_sub.workspace, removed),
+            Err(error) => tracing::warn!(
                 target: "forge_tools::slack",
                 event_name = "slack_thread_anchor_prune_failed",
                 workspace = %removed_sub.workspace,
@@ -3308,7 +3331,7 @@ impl Slack {
                 %error,
                 "dropping the removed subscription's Slack thread anchors failed; a thread it \
                  anchored may still deliver",
-            );
+            ),
         }
         self.prune_slack_threads(&removed_sub.workspace);
         self.clear_slack_cursors_after_removal(&removed_sub);
@@ -5226,7 +5249,7 @@ mod tests {
             subscription: Uuid,
             from: Option<ThreadAnchorClass>,
             to: Option<ThreadAnchorClass>,
-        ) -> Result<(), String> {
+        ) -> Result<Vec<ThreadRowDrop>, String> {
             if self.fail_thread_listing.load(Ordering::SeqCst) {
                 return Err("the thread listing cannot be read".to_owned());
             }
@@ -5237,10 +5260,22 @@ mod tests {
                 .filter(|(held_workspace, _, _)| held_workspace == workspace)
                 .cloned()
                 .collect();
+            let mut removed = Vec::new();
             for key in keys {
+                let mut dropped = None;
                 let empty = match inner.threads.get_mut(&key) {
                     Some(record) => {
+                        let before = record.clone();
                         record.rewrite_anchors(subscription, from, to);
+                        if *record != before {
+                            dropped = Some(ThreadRowDrop {
+                                conversation: key.1.clone(),
+                                parent_ts: key.2.clone(),
+                                generation: record.generation,
+                                cursor: record.cursor.clone(),
+                                participating: record.participating,
+                            });
+                        }
                         record.owners.is_empty() && record.participants.is_empty()
                     }
                     None => false,
@@ -5248,8 +5283,11 @@ mod tests {
                 if empty {
                     inner.threads.remove(&key);
                 }
+                if let Some(dropped) = dropped.filter(|_| empty) {
+                    removed.push(dropped);
+                }
             }
-            Ok(())
+            Ok(removed)
         }
 
         fn threads_for_workspace(
