@@ -1537,24 +1537,31 @@
   /**
    * Take the images a paste carries, leaving every other paste to the field.
    *
-   * **An image paste does not also type its name into the draft** - the chip
-   * is where the image draws - so that event is taken; a paste carrying no
-   * image (the reader's own text) is the field's and is left alone. The box
-   * reads and bounds each image and draws its chip at once, so the reader can
-   * keep typing while the bytes come.
+   * **An image-only paste does not also type its name into the draft** - the
+   * chip is where the image draws - so that event is taken. A paste carrying
+   * no image (the reader's own text) is the field's and is left alone, and a
+   * paste carrying words BESIDE an image is left to insert its words while
+   * the image becomes a chip. The box reads and bounds each image and draws
+   * its chip at once, so the reader can keep typing while the bytes come.
    */
   function onpaste(event: ClipboardEvent): void {
     const items = event.clipboardData?.items;
     if (items === undefined || items === null) return;
     const files: File[] = [];
+    let words = false;
     for (let held = 0; held < items.length; held += 1) {
       const item = items[held];
+      if (item?.kind === 'string' && item.type === 'text/plain') words = true;
       if (item?.kind !== 'file' || !item.type.startsWith('image/')) continue;
       const file = item.getAsFile();
       if (file !== null) files.push(file);
     }
     if (files.length === 0) return;
-    event.preventDefault();
+    // **A paste that carries words as well as an image keeps both.** The
+    // field's own default insert is what types the words, so the event is
+    // taken only for an image-only paste, whose default insert is nothing the
+    // draft should hold; taking a mixed one dropped the words for good.
+    if (!words) event.preventDefault();
     // **The paste's own seat**, read before anything is read off the
     // clipboard: the chips belong to the draft they were pasted into. A new
     // paste also retires the line the last refusal left, and the dismissal

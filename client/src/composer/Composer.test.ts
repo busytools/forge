@@ -13507,6 +13507,29 @@ describe('the images a draft carries', () => {
     expect(under['attachments']).toEqual([{ data: 'aGk=', mime_type: 'image/png' }]);
   });
 
+  it('keeps the words a clipboard carries beside an image', async () => {
+    open();
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        items: [
+          { kind: 'string', type: 'text/plain', getAsFile: () => null },
+          {
+            kind: 'file',
+            type: 'image/png',
+            getAsFile: () => fileOf('image/png', new Uint8Array([104, 105])),
+          },
+        ],
+      },
+    });
+    field().dispatchEvent(event);
+    flushSync();
+
+    expect(event.defaultPrevented, 'the field inserts the words itself').toBe(false);
+    await read();
+    expect(chips(), 'and the image still becomes a chip').toHaveLength(1);
+  });
+
   it('leaves a plain text paste to the browser', () => {
     open();
     const event = new Event('paste', { bubbles: true, cancelable: true });
