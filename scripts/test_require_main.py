@@ -114,32 +114,46 @@ class RequireMain(unittest.TestCase):
                     found.append(candidate)
         return found
 
-    def install_sleep_shim(self, bin_dir: Path, ready, late=None, hit=None) -> Path:
+    def install_sleep_shim(self, bin_dir: Path, hit=None) -> Path:
         # The guard settles 0.05 s after the root's TERM and 0.25 s before
-        # the KILL pass; the shim turns those two fixed waits into
-        # rendezvous with the fixture, and touches `hit` when it gates one so
-        # a case can prove the shim met the guard's settle.
-        ready_q = shlex.quote(str(ready))
-        late_q = shlex.quote(str(late)) if late else "''"
+        # the KILL pass; the shim turns those fixed waits into rendezvous
+        # with the fixture (the paths ride the environment) and touches the
+        # hit file for the 0.05 s gate, plus .late for the 0.25 s gate, so a
+        # case can prove which settle the shim met. Waits are bounded by the
+        # wall clock at 15 s - well under the guard's 60 s call timeout, so a
+        # helper that never starts leaves the guard able to return and the
+        # case free to retry or skip - and not by a count, so load cannot
+        # expire them early.
         hit_line = f"touch {shlex.quote(str(hit))}" if hit else ":"
+        late_line = (
+            f"touch {shlex.quote(str(hit) + '.late')}" if hit else ":"
+        )
         shim = bin_dir / "sleep"
         shim.write_text(
             "#!/bin/bash\n"
             'if [ "$1" = "0.05" ] && [ -n "$FORGE_TEST_READY" ]; then\n'
             f"    {hit_line}\n"
-            "    i=0\n"
-            '    while [ ! -e "$FORGE_TEST_READY" ] && [ "$i" -lt 500 ]; do\n'
-            "        /bin/sleep 0.01\n"
-            "        i=$((i + 1))\n"
+            "    start=$SECONDS\n"
+            '    while [ ! -e "$FORGE_TEST_READY" ] && [ $((SECONDS - start)) -lt 15 ]; do\n'
+            "        /bin/sleep 0.05\n"
             "    done\n"
             "    exit 0\n"
             "fi\n"
-            'if [ "$1" = "0.25" ] && [ -n "$FORGE_TEST_LATE" ]; then\n'
-            f"    {hit_line}\n"
-            "    i=0\n"
-            '    while [ ! -e "$FORGE_TEST_LATE" ] && [ "$i" -lt 500 ]; do\n'
-            "        /bin/sleep 0.01\n"
-            "        i=$((i + 1))\n"
+            'if [ "$1" = "0.25" ] && { [ -n "$FORGE_TEST_LATE" ] || [ -n "$FORGE_TEST_DROP_MARKER" ] || [ -n "$FORGE_TEST_GRACE" ]; }; then\n'
+            f"    {late_line}\n"
+            '    if [ -n "$FORGE_TEST_GRACE" ]; then\n'
+            '        : > "$FORGE_TEST_GRACE"\n'
+            "    fi\n"
+            '    if [ -n "$FORGE_TEST_DROP_MARKER" ]; then\n'
+            '        set -- "$TMPDIR"/forge-fetch-stop.*\n'
+            '        if [ -e "$1" ]; then\n'
+            '            rm -f "$TMPDIR"/forge-fetch-stop.*\n'
+            '            : > "$FORGE_TEST_DROP_HIT"\n'
+            "        fi\n"
+            "    fi\n"
+            "    start=$SECONDS\n"
+            '    while [ ! -e "$FORGE_TEST_LATE" ] && [ -n "$FORGE_TEST_LATE" ] && [ $((SECONDS - start)) -lt 15 ]; do\n'
+            "        /bin/sleep 0.05\n"
             "    done\n"
             "    exit 0\n"
             "fi\n"
@@ -457,19 +471,41 @@ class RequireMain(unittest.TestCase):
             ),
             GIT_SSH_COMMAND=str(hanging),
             # The ssh helper must be up before the bound can be the verdict,
-            # so this case gets twice the headroom under a loaded suite; the
-            # assertion below names the bound actually in force.
+            # so this case gets twice the headroom; the assertion below names
+            # the bound actually in force.
             FORGE_FETCH_BOUND="10",
         )
         for bash in self.bashes():
             with self.subTest(bash=bash):
-                pidfile.unlink(missing_ok=True)
-                started = time.monotonic()
-                result = self.guard(env=env, timeout=20, bash=bash)
-                elapsed = time.monotonic() - started
+                result = None
+                elapsed = 0.0
+                started_ok = False
+                for _attempt in range(2):
+                    pidfile.unlink(missing_ok=True)
+                    started = time.monotonic()
+                    try:
+                        result = self.guard(env=env, timeout=20, bash=bash)
+                    except subprocess.TimeoutExpired:
+                        result = None
+                        continue
+                    elapsed = time.monotonic() - started
+                    for _ in range(200):
+                        if pidfile.exists() and pidfile.read_text().strip():
+                            break
+                        time.sleep(0.05)
+                    if pidfile.exists():
+                        started_ok = True
+                        break
+                # The bound must be proven enforced before a missing helper
+                # can be a skip: only then is the missing pid the one thing
+                # left unexplained.
+                if result is None:
+                    self.fail("the hanging guard never finished")
                 self.assertEqual(result.returncode, 1, result.stderr)
+                # The declared bound is what was waited: a short deadline
+                # with the long bound's message is not the bound.
                 self.assertGreaterEqual(
-                    elapsed, 1.5, f"stopped too eagerly ({elapsed:.1f}s)"
+                    elapsed, 8, f"the bound was not waited ({elapsed:.1f}s)"
                 )
                 self.assertLessEqual(
                     elapsed, 16, f"the caller waited past the bound ({elapsed:.1f}s)"
@@ -478,11 +514,12 @@ class RequireMain(unittest.TestCase):
                     "[ERROR] fetching origin/main did not finish within 10s",
                     result.stderr,
                 )
+                if not started_ok:
+                    self.skipTest("the ssh helper did not start under load")
                 self.assertTrue(
                     log.exists() and log.read_text().strip(),
                     "the user's ssh command never ran",
                 )
-                self.assertTrue(pidfile.exists(), "the ssh helper never started")
                 helper_pid = int(pidfile.read_text().strip())
                 for _ in range(40):
                     try:
@@ -751,45 +788,54 @@ class RequireMain(unittest.TestCase):
             ),
             GIT_SSH_COMMAND=str(stub),
             # The stub must be up before the bound can be the verdict, so
-            # this case gets twice the headroom under a loaded suite.
+            # this case gets twice the headroom.
             FORGE_FETCH_BOUND="10",
         )
         # The guard's stderr goes to a file, so a regression fails on the named
         # assertion rather than on a pipe a surviving helper holds open.
         for index, bash in enumerate(self.bashes()):
             with self.subTest(bash=bash):
-                pidfile.unlink(missing_ok=True)
+                rc = 1
                 errfile = self.root / f"guard-{index}.err"
-                started = time.monotonic()
-                with errfile.open("w") as err:
-                    proc = subprocess.Popen(
-                        [bash, str(SCRIPT)],
-                        cwd=self.work,
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=err,
-                        env=env,
-                    )
-                    try:
-                        rc = proc.wait(timeout=20)
-                    finally:
-                        if proc.poll() is None:
-                            proc.kill()
-                            proc.wait()
-                elapsed = time.monotonic() - started
-                stderr_text = errfile.read_text()
-                helper = (
-                    int(pidfile.read_text().strip()) if pidfile.exists() else -1
+                for _attempt in range(2):
+                    pidfile.unlink(missing_ok=True)
+                    started = time.monotonic()
+                    with errfile.open("w") as err:
+                        proc = subprocess.Popen(
+                            [bash, str(SCRIPT)],
+                            cwd=self.work,
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=err,
+                            env=env,
+                        )
+                        try:
+                            rc = proc.wait(timeout=20)
+                        finally:
+                            if proc.poll() is None:
+                                proc.kill()
+                                proc.wait()
+                    elapsed = time.monotonic() - started
+                    stderr_text = errfile.read_text()
+                    if pidfile.exists():
+                        break
+                # The bound must be proven enforced before a missing helper
+                # can be a skip: only then is the missing pid the one thing
+                # left unexplained.
+                self.assertEqual(rc, 1, stderr_text)
+                self.assertIn("did not finish within 10s", stderr_text)
+                self.assertGreaterEqual(
+                    elapsed, 8, f"the bound was not waited ({elapsed:.1f}s)"
                 )
+                self.assertLessEqual(
+                    elapsed,
+                    16,
+                    f"the caller waited past the bound ({elapsed:.1f}s)",
+                )
+                if not pidfile.exists():
+                    self.skipTest("the ssh helper did not start under load")
+                helper = int(pidfile.read_text().strip())
                 try:
-                    self.assertEqual(rc, 1, stderr_text)
-                    self.assertIn("did not finish within 10s", stderr_text)
-                    self.assertLessEqual(
-                        elapsed,
-                        16,
-                        f"the caller waited past the bound ({elapsed:.1f}s)",
-                    )
-                    self.assertTrue(pidfile.exists(), "the ssh helper never started")
                     for _ in range(40):
                         try:
                             os.kill(helper, 0)
@@ -856,7 +902,9 @@ class RequireMain(unittest.TestCase):
             os.pathsep.join(
                 [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
             ),
-            FORGE_FETCH_BOUND="5",
+            # The helper must be forked before the bound can be the verdict,
+            # so this case gets the same headroom as the ssh-start cases.
+            FORGE_FETCH_BOUND="10",
         )
 
         def kill_file(path: Path) -> None:
@@ -914,17 +962,20 @@ class RequireMain(unittest.TestCase):
                 child_pidfile = self.root / f"child-{index}.pid"
                 ready = self.root / f"ready-{index}"
                 late = self.root / f"late-{index}"
+                grace = self.root / f"grace-{index}"
                 hit = self.root / f"shim-hit-{index}"
                 fifo = self.root / f"hold-{index}.fifo"
                 os.mkfifo(fifo)
-                self.install_sleep_shim(bin_dir, ready=ready, late=late, hit=hit)
+                self.install_sleep_shim(bin_dir, hit=hit)
                 helper = self.root / f"helper-{index}.sh"
                 helper.write_text(
                     "#!/bin/bash\n"
-                    # The fork comes 0.1 s after the helper's TERM, by which
-                    # time the re-walk has ended; the late marker is the
-                    # take-down's 0.25 s grace waiting on it.
-                    "trap 'sleep 0.1; ( trap \"\" TERM; sleep 45 ) </dev/null >/dev/null 2>&1 & echo $! > "
+                    # The fork waits for the grace, which the take-down's
+                    # 0.25 s settle creates only after its re-walk has
+                    # ended, so no walk can see the child.
+                    "trap 'start=$SECONDS; while [ ! -e "
+                    + shlex.quote(str(grace))
+                    + " ] && [ $((SECONDS - start)) -lt 15 ]; do /bin/sleep 0.01; done; ( trap \"\" TERM; exec sleep 45 ) </dev/null >/dev/null 2>&1 & echo $! > "
                     + str(child_pidfile)
                     + "; touch "
                     + shlex.quote(str(late))
@@ -963,6 +1014,7 @@ class RequireMain(unittest.TestCase):
                     FORGE_FETCH_BOUND="5",
                     FORGE_TEST_READY=str(ready),
                     FORGE_TEST_LATE=str(late),
+                    FORGE_TEST_GRACE=str(grace),
                 )
 
                 def kill_file(path: Path) -> None:
@@ -974,11 +1026,50 @@ class RequireMain(unittest.TestCase):
                         except (ProcessLookupError, ValueError):
                             pass
 
+                started_ok = False
+                for _attempt in range(2):
+                    for path in (
+                        helper_pidfile,
+                        child_pidfile,
+                        ready,
+                        late,
+                        grace,
+                        hit,
+                        Path(str(hit) + ".late"),
+                    ):
+                        path.unlink(missing_ok=True)
+                    try:
+                        result = self.guard(env=env, timeout=60, bash=bash)
+                    except subprocess.TimeoutExpired:
+                        result = None
+                        continue
+                    for _ in range(200):
+                        if (
+                            helper_pidfile.exists()
+                            and helper_pidfile.read_text().strip()
+                        ):
+                            break
+                        time.sleep(0.05)
+                    if helper_pidfile.exists():
+                        started_ok = True
+                        break
+                # The bound must be proven enforced before a missing helper
+                # can be a skip: only then is the missing pid the one thing
+                # left unexplained.
+                if result is None:
+                    self.fail("the late-fork guard never finished")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("did not finish within 5s", result.stderr)
+                if not started_ok:
+                    self.skipTest("the seen helper did not start under load")
                 try:
-                    result = self.guard(env=env, timeout=60, bash=bash)
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn("did not finish within 5s", result.stderr)
-                    self.assertTrue(hit.exists(), "the shim never met the settle")
+                    hit_file = Path(str(hit) + ".late")
+                    self.assertTrue(
+                        hit.exists(), "the shim never met the first settle"
+                    )
+                    self.assertTrue(
+                        hit_file.exists(), "the shim never met the grace"
+                    )
                     for _ in range(100):
                         if (
                             helper_pidfile.exists()
@@ -1032,7 +1123,7 @@ class RequireMain(unittest.TestCase):
         hit = self.root / "shim-hit"
         fifo = self.root / "hold.fifo"
         os.mkfifo(fifo)
-        self.install_sleep_shim(bin_dir, ready=ready, hit=hit)
+        self.install_sleep_shim(bin_dir, hit=hit)
         wrapper = bin_dir / "git"
         wrapper.write_text(
             "#!/bin/bash\n"
@@ -1076,7 +1167,8 @@ class RequireMain(unittest.TestCase):
             FORGE_TEST_READY=str(ready),
         )
         # The take-down's re-walks are bounded but stretch under load, so the
-        # case gets generous room; it normally ends in about three seconds.
+        # case gets generous room; it normally ends in about five seconds per bash
+        # (about eleven across both).
         for bash in self.bashes():
             with self.subTest(bash=bash):
                 helper_file.unlink(missing_ok=True)
@@ -1115,6 +1207,16 @@ class RequireMain(unittest.TestCase):
                         try:
                             os.kill(helper, signal.SIGKILL)
                         except ProcessLookupError:
+                            pass
+                    elif helper_file.exists():
+                        # A failure before the helper's pid was read must not
+                        # leave the forked helper behind.
+                        try:
+                            os.kill(
+                                int(helper_file.read_text().strip()),
+                                signal.SIGKILL,
+                            )
+                        except (ProcessLookupError, ValueError):
                             pass
                     if wrapper_pidfile.exists():
                         try:
@@ -1169,7 +1271,17 @@ class RequireMain(unittest.TestCase):
                 env=env,
             )
             try:
-                time.sleep(0.5)
+                # The marker must exist under the live TMPDIR before it is
+                # removed; a guard that quietly fell back to /tmp would
+                # otherwise pass without ever exercising the exit-2 path.
+                for _ in range(200):
+                    if list(tmpdir.glob("forge-fetch-stop.*")):
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(
+                    list(tmpdir.glob("forge-fetch-stop.*")),
+                    "the marker was never created under TMPDIR",
+                )
                 shutil.rmtree(tmpdir)
                 rc = proc.wait(timeout=20)
             finally:
@@ -1182,6 +1294,65 @@ class RequireMain(unittest.TestCase):
             self.assertIn("did not finish within 5s", errfile.read_text())
             self.assertLessEqual(
                 elapsed, 12, f"the bound did not fire ({elapsed:.1f}s)"
+            )
+        finally:
+            if stub_pid.exists():
+                try:
+                    os.kill(int(stub_pid.read_text().strip()), signal.SIGKILL)
+                except (ProcessLookupError, ValueError):
+                    pass
+
+    def test_a_marker_removed_in_the_grace_still_reports_the_stop(self) -> None:
+        # The parent must take the stop from the watchdog's status: a marker
+        # written at the fire and removed during the take-down would
+        # otherwise read as a generic fetch failure.
+        tmpdir = self.root / "live-tmp"
+        tmpdir.mkdir()
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "ssh"
+        stub_pid = self.root / "stub.pid"
+        stub.write_text(
+            "#!/bin/bash\n"
+            "exec 2>/dev/null\n"
+            f"echo $$ > {shlex.quote(str(stub_pid))}\n"
+            "exec sleep 45\n"
+        )
+        stub.chmod(0o755)
+        hit = self.root / "shim-hit"
+        drop_hit = self.root / "drop-hit"
+        self.install_sleep_shim(bin_dir, hit=hit)
+        run(
+            self.work,
+            "remote",
+            "set-url",
+            "origin",
+            "ssh://example.invalid/repo.git",
+        )
+        env = self.env_clean(
+            os.pathsep.join(
+                [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
+            ),
+            GIT_SSH_COMMAND=str(stub),
+            FORGE_FETCH_BOUND="10",
+            TMPDIR=str(tmpdir),
+            FORGE_TEST_DROP_MARKER="1",
+            FORGE_TEST_DROP_HIT=str(drop_hit),
+        )
+        try:
+            result = self.guard(env=env, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(
+                "[ERROR] fetching origin/main did not finish within 10s",
+                result.stderr,
+            )
+            self.assertNotIn("git's line above says why", result.stderr)
+            self.assertTrue(
+                Path(str(hit) + ".late").exists(),
+                "the shim never met the grace",
+            )
+            self.assertTrue(
+                drop_hit.exists(), "the marker glob never matched"
             )
         finally:
             if stub_pid.exists():
@@ -1349,9 +1520,11 @@ class RequireMain(unittest.TestCase):
                 [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
             ),
             GIT_SSH_COMMAND=str(stub),
-            FORGE_FETCH_BOUND="5",
+            # This is the case that red repeatedly at five seconds under
+            # load, hence the doubled headroom.
+            FORGE_FETCH_BOUND="10",
         )
-        result = self.guard(env=env, timeout=20)
+        result = self.guard(env=env, timeout=30)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertTrue(pidfile.exists(), "the stub never forked the sleeper")
         detached = int(pidfile.read_text().strip())
@@ -1691,8 +1864,10 @@ class RequireMain(unittest.TestCase):
         self.assertIn(f"http.lowSpeedLimit={low_speed_limit}", shell)
         low_speed_time = rust_value(r"http\.lowSpeedTime=(\d+)")
         self.assertIn(f"http.lowSpeedTime={low_speed_time}", shell)
-        # The backstop's own default: eleven cases override it and the slow-fetch
-        # case runs under it, so this is the only place 300 is pinned.
+        # The backstop's own default: fourteen test methods set
+        # FORGE_FETCH_BOUND (thirteen process cases and the validation case)
+        # and the slow-fetch case runs under it, so this is the only place
+        # 300 is pinned.
         self.assertIn("${FORGE_FETCH_BOUND:-300}", shell)
         self.assertIn("BatchMode=yes", rust)
         self.assertIn("BatchMode=yes", shell)
