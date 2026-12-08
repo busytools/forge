@@ -13,7 +13,11 @@
 //! **A classless event learns its conversation's class from one bounded
 //! `conversations.info` lookup** when the listing cache does not name it: a
 //! reaction carries no channel type, and a delete's previous message often
-//! does not. The learned class is remembered for the conversation.
+//! does not. The learned class is remembered for the conversation, and a
+//! failed lookup is remembered as failed for about a minute, so a failing
+//! conversation costs no repeated calls. The lookup is not the only live
+//! call an event may make: a message's author resolution spends a
+//! `users.info` too.
 //!
 //! Every envelope is acknowledged before its event is handled: Slack closes a
 //! connection whose acknowledgement is more than three seconds late, and the
@@ -61,12 +65,26 @@ pub(crate) const SOCKET_BACKOFF_CAP: Duration = Duration::from_secs(60);
 /// fast drop is a failure to escalate, a long-lived session that ends is not.
 pub(crate) const SOCKET_HEALTHY_UPTIME: Duration = Duration::from_secs(30);
 
+/// **The bound on a classless event's `conversations.info` lookup.** Its
+/// own bound, not [`REQUEST_TIMEOUT`]: the delivery worker is single, and a
+/// missing lookup may not hold every queued event behind a full Web API
+/// request's budget. Three to five seconds is enough for one lookup; a miss
+/// is a failed lookup, and the event falls back to its own shape.
+pub(crate) const CLASS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// How long a failed class lookup is remembered, per (workspace,
+/// conversation). A failing conversation costs no repeated calls inside the
+/// window; past it the lookup is attempted again.
+pub(crate) const CLASS_LOOKUP_FAILURE_TTL: Duration = Duration::from_secs(60);
+
 /// The dial bound: a stuck `apps.connections.open` or websocket handshake
 /// (no OS-level deadline) must not outlive a shutdown signal.
 const SOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// A spawned task that dies with its holder: the socket pump's directory
-/// warm must not outlive the pump.
+/// A spawned task that dies with its holder. The socket pump's directory
+/// warm is the case: left running past the pump, it keeps spending
+/// `users.conversations` calls for a workspace nothing is watching, and a
+/// redial's fresh warm waits behind the stale one's single-flight lock.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -482,38 +500,39 @@ pub(crate) fn socket_entropy() -> u64 {
         .unwrap_or_default()
 }
 
-/// One destination an event goes to, and whether a delivered reply should
-/// anchor the thread row for it.
+/// One destination an event goes to, with every anchor a delivered reply
+/// should add for it.
 struct Target {
     owner: SlackThreadOwner,
-    follow: bool,
     /// The watch class the pass or event matched the destination under: the
     /// snapshot the claim records, never a live subscription read.
     class: DeliveryClass,
-    /// The anchor a follow should add, when the target came from a
-    /// subscription that owns threads. A target from a followed-row fallback
-    /// carries none: its row already has the anchors that put it there.
-    anchor: Option<ThreadOwnerAnchor>,
+    /// One anchor per subscription that owns threads. **A target carries
+    /// them all**: two subscriptions for one owner both matched by an event
+    /// each anchor the row, and keeping one would drop the other's reason
+    /// to deliver. A target from a followed-row fallback carries none: its
+    /// row already has the anchors that put it there.
+    anchors: Vec<ThreadOwnerAnchor>,
 }
 
 fn push_target(
     targets: &mut Vec<Target>,
     owner: SlackThreadOwner,
-    follow: bool,
     class: DeliveryClass,
-    anchor: Option<ThreadOwnerAnchor>,
+    anchors: Vec<ThreadOwnerAnchor>,
 ) {
     if let Some(existing) = targets.iter_mut().find(|target| target.owner == owner) {
-        existing.follow |= follow;
         // The class of the first match stands. Every event-path call site
         // passes a non-recording class (Single or MentionsOnly), so a
         // target matched twice is non-recording either way.
-        if existing.anchor.is_none() {
-            existing.anchor = anchor;
+        for anchor in anchors {
+            if !existing.anchors.contains(&anchor) {
+                existing.anchors.push(anchor);
+            }
         }
         return;
     }
-    targets.push(Target { owner, follow, class, anchor });
+    targets.push(Target { owner, class, anchors });
 }
 
 /// The token user's identity for one event, with any name the host already
@@ -555,10 +574,18 @@ fn event_conversation(channel: &str, channel_type: Option<&str>) -> SlackConvers
 ///
 /// **A classless event whose conversation nothing names spends one bounded
 /// `conversations.info` lookup and learns the class for good.** The lookup
-/// is the one live Slack call an event may make; a fill-wait was the
-/// alternative and it guessed at a walk's timing. On a failure the event is
-/// handled with its own shape and the failure is reported once per
-/// workspace, because the notice it could not classify is the news.
+/// is one live Slack call an event may make - a message's author resolution
+/// spends a `users.info` too - and its bound is [`CLASS_LOOKUP_TIMEOUT`],
+/// not [`REQUEST_TIMEOUT`]: the delivery worker is single and a missing
+/// lookup may not hold the queue behind a full request. A fill-wait was the
+/// alternative and it guessed at a walk's timing. **A failure is negatively
+/// cached per (workspace, conversation) for
+/// [`CLASS_LOOKUP_FAILURE_TTL`]**, so a failing conversation costs no
+/// repeated calls; the event is handled with its own shape and the first
+/// failure is reported per workspace, because the notice it could not
+/// classify is the news. **A 429 is the exception**: it is handed up so the
+/// pump's workspace-wide rate-limit window opens, exactly as for any other
+/// event-path call.
 async fn directory_conversation(
     host: &dyn SlackHost,
     api: &dyn SlackApi,
@@ -567,7 +594,7 @@ async fn directory_conversation(
     channel_type: Option<&str>,
     calls: &mut SweepCalls,
     event_kind: &str,
-) -> (SlackConversation, String, bool) {
+) -> Result<(SlackConversation, String, bool), SlackError> {
     let label = |found: &SlackConversation| {
         found.name.clone().or_else(|| found.user.clone()).unwrap_or_else(|| channel.to_owned())
     };
@@ -577,32 +604,44 @@ async fn directory_conversation(
         .or_else(|| host.conversation_class(workspace, channel));
     if let Some(found) = cached {
         let label = label(&found);
-        return (found, label, true);
+        return Ok((found, label, true));
     }
     let fallback = event_conversation(channel, channel_type);
     if channel_type.is_some() {
         // The event states the class itself; nothing to look up.
-        return (fallback, channel.to_owned(), true);
+        return Ok((fallback, channel.to_owned(), true));
+    }
+    if host.class_lookup_failed_recently(workspace, channel) {
+        // The negative cache: a conversation whose lookup just failed costs
+        // no second call inside the window.
+        return Ok((fallback, channel.to_owned(), false));
     }
     calls.conversation_info += 1;
-    let lookup = tokio::time::timeout(REQUEST_TIMEOUT, api.conversation_info(channel)).await;
+    let lookup = tokio::time::timeout(CLASS_LOOKUP_TIMEOUT, api.conversation_info(channel)).await;
     match lookup {
         Ok(Ok(found)) => {
             let label = label(&found);
             host.remember_conversation_class(workspace, found.clone());
-            (found, label, true)
+            Ok((found, label, true))
+        }
+        Ok(Err(error @ SlackError::RateLimited { .. })) => {
+            host.remember_class_lookup_failure(workspace, channel);
+            report_class_lookup_failure(host, workspace, channel, event_kind, &error);
+            Err(error)
         }
         Ok(Err(error)) => {
+            host.remember_class_lookup_failure(workspace, channel);
             report_class_lookup_failure(host, workspace, channel, event_kind, &error);
-            (fallback, channel.to_owned(), false)
+            Ok((fallback, channel.to_owned(), false))
         }
         Err(_) => {
             let error = SlackError::Transport {
                 method: "conversations.info".to_owned(),
                 detail: "the class lookup timed out".to_owned(),
             };
+            host.remember_class_lookup_failure(workspace, channel);
             report_class_lookup_failure(host, workspace, channel, event_kind, &error);
-            (fallback, channel.to_owned(), false)
+            Ok((fallback, channel.to_owned(), false))
         }
     }
 }
@@ -664,17 +703,19 @@ fn event_targets(
             // down, and the walk is the only path to them; recording this
             // reply's high-water would hide them for good.
             let owns = owns_threads(subscription, conversation);
-            let anchor =
-                owns.then(|| super::subscribed_anchor(subscription, ThreadAnchorClass::AllWatch));
+            let anchors = if owns {
+                vec![super::subscribed_anchor(subscription, ThreadAnchorClass::AllWatch)]
+            } else {
+                Vec::new()
+            };
             push_target(
                 &mut targets,
                 SlackThreadOwner {
                     project: subscription.project.clone(),
                     team_role: subscription.team_role.clone(),
                 },
-                owns,
                 DeliveryClass::Single,
-                anchor,
+                anchors,
             );
         }
     }
@@ -691,9 +732,8 @@ fn event_targets(
                         project: subscription.project.clone(),
                         team_role: subscription.team_role.clone(),
                     },
-                    true,
                     DeliveryClass::MentionsOnly,
-                    Some(super::subscribed_anchor(subscription, ThreadAnchorClass::Probe)),
+                    vec![super::subscribed_anchor(subscription, ThreadAnchorClass::Probe)],
                 );
             }
         }
@@ -711,7 +751,7 @@ fn event_targets(
     {
         for owner in row.owners.into_iter().chain(row.participants) {
             // No anchor: the row already has the anchors that put it here.
-            push_target(&mut targets, owner, false, DeliveryClass::Single, None);
+            push_target(&mut targets, owner, DeliveryClass::Single, Vec::new());
         }
     }
     // A session that posted through forge still receives everyone else's
@@ -807,7 +847,7 @@ async fn deliver_event_message(
         calls,
         kind,
     )
-    .await;
+    .await?;
     // A post addressed by a DM partner is marked under that user id until it
     // resolves, so the channel-only check above cannot see it. The directory
     // names the partner, which closes the echo window for a DM.
@@ -871,16 +911,16 @@ async fn deliver_event_message(
             continue;
         }
         delivered += 1;
-        if let Some(anchor) = target.anchor
-            && let Some(parent_ts) = parent.as_deref()
-        {
-            host.follow_thread_anchored(
-                workspace,
-                &message.channel,
-                parent_ts,
-                anchor,
-                &message.ts,
-            );
+        if let Some(parent_ts) = parent.as_deref() {
+            for anchor in target.anchors {
+                host.follow_thread_anchored(
+                    workspace,
+                    &message.channel,
+                    parent_ts,
+                    anchor,
+                    &message.ts,
+                );
+            }
         }
     }
     // A mention pulls the session into the conversation, exactly as the
@@ -931,7 +971,7 @@ async fn deliver_event_deleted(
         calls,
         "delete",
     )
-    .await;
+    .await?;
     let targets = event_targets(host, workspace, &conversation, &notice, &user_id);
     if targets.is_empty() {
         return Ok(0);
@@ -1015,7 +1055,7 @@ async fn deliver_event_reaction(
     // A reaction's item names no channel type, so the directory supplies the
     // DM class the DM subscription matches on; a miss costs one lookup.
     let (conversation, label, _) =
-        directory_conversation(host, api, workspace, channel, None, calls, "reaction").await;
+        directory_conversation(host, api, workspace, channel, None, calls, "reaction").await?;
     let targets = event_targets(host, workspace, &conversation, &notice, &user_id);
     if targets.is_empty() {
         return Ok(0);
@@ -2004,6 +2044,79 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(window.remaining(), None, "the window closes on its own");
+    }
+
+    /// **A target keeps every subscription's anchor.** Two subscriptions
+    /// for one owner, both matched by one event, must leave both anchors on
+    /// the row: one anchor per owner would silently drop one, and a later
+    /// prune of the kept subscription would take the row from the other.
+    #[test]
+    fn a_target_keeps_every_subscriptions_anchor() {
+        let owner =
+            SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
+        let first = ThreadOwnerAnchor {
+            owner: owner.clone(),
+            subscription: Some(uuid::Uuid::new_v4()),
+            class: ThreadAnchorClass::AllWatch,
+        };
+        let second = ThreadOwnerAnchor {
+            owner: owner.clone(),
+            subscription: Some(uuid::Uuid::new_v4()),
+            class: ThreadAnchorClass::AllWatch,
+        };
+
+        let mut targets = Vec::new();
+        push_target(&mut targets, owner.clone(), DeliveryClass::Single, vec![first.clone()]);
+        push_target(&mut targets, owner.clone(), DeliveryClass::Single, vec![second.clone()]);
+
+        assert_eq!(targets.len(), 1, "one destination, one delivery");
+        assert_eq!(
+            targets[0].anchors,
+            vec![first, second],
+            "both subscriptions' anchors ride the one delivery",
+        );
+    }
+
+    /// **The directory warm dies with its pump.** Left running past the
+    /// pump it keeps spending `users.conversations` calls for a workspace
+    /// nothing watches, and a redial's fresh warm would wait behind the
+    /// stale one's single-flight lock. `AbortOnDrop` is what stops that: the
+    /// future is cancelled, not detached.
+    #[tokio::test]
+    async fn the_directory_warm_aborts_with_its_pump() {
+        struct NotifyOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for NotifyOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guard = {
+            let started = std::sync::Arc::clone(&started);
+            let cancelled = std::sync::Arc::clone(&cancelled);
+            AbortOnDrop(tokio::spawn(async move {
+                let _notify = NotifyOnDrop(cancelled);
+                started.store(true, std::sync::atomic::Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            }))
+        };
+        while !started.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+
+        drop(guard);
+        for _ in 0..10 {
+            if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            cancelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the warm future is cancelled, not detached, when its pump ends",
+        );
     }
 
     /// A connection is idle only past the deadline: a pong or an event just

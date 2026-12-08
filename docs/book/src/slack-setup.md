@@ -106,6 +106,7 @@ needs. The `slack__*` names are MCP tools an agent calls in a forge session.
 | `im:history` | `conversations.history`, `conversations.replies` | `slack__history`, `slack__replies` and the background sweeps in DMs |
 | `mpim:read` | `users.conversations` | `slack__list` and the background sweeps: the user's group DMs |
 | `mpim:history` | `conversations.history`, `conversations.replies` | `slack__history`, `slack__replies` and the background sweeps in group DMs |
+| `channels:read`, `groups:read`, `im:read`, `mpim:read` | `conversations.info` | the class lookup for a classless event (a reaction, or a delete whose message is gone) when the listing does not name the conversation: one bounded call, per conversation |
 | `chat:write` | `chat.postMessage`, `chat.update`, `chat.delete` | `slack__post`, `slack__edit`, posting an attachment |
 | `reactions:write` | `reactions.add`, `reactions.remove` | `slack__react` |
 | `files:read` | `files.info`, the authenticated GET of a private file's bytes | resolving and fetching a file for `slack__attachment` |
