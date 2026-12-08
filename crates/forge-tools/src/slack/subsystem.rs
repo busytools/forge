@@ -2449,8 +2449,9 @@ impl Slack {
         // to whether its subscription records thread high-water. A failed
         // durable load skips the reconciliation rather than reading the
         // empty set as "every subscription is dead".
+        let load_failed = self.slack_subscription_load_failed();
         let subs = self.slack_subs.lock();
-        let live: Option<HashMap<Uuid, bool>> = (!self.slack_subscription_load_failed()).then(|| {
+        let live: Option<HashMap<Uuid, bool>> = (!load_failed).then(|| {
             subs.iter()
                 .filter(|sub| sub.workspace == workspace)
                 .map(|sub| (sub.id, super::records_thread_high_water(sub)))
@@ -2488,9 +2489,16 @@ impl Slack {
                     // follow the live ids, and subscription-less legacy
                     // anchors follow the alive owners.
                     if existing.anchors.is_empty() {
-                        existing.owners.retain(|owner| {
-                            alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
-                        });
+                        // **A failed durable load keeps the pre-anchor
+                        // owners.** The in-memory set is incomplete, and an
+                        // upgraded install's rows are all legacy: pruning
+                        // them against it would wipe the upgrade path.
+                        if !load_failed {
+                            existing.owners.retain(|owner| {
+                                alive_owners
+                                    .contains(&(owner.project.clone(), owner.team_role.clone()))
+                            });
+                        }
                     } else {
                         existing.reconcile_anchors(live.as_ref(), &alive_owners);
                     }
@@ -3265,11 +3273,14 @@ impl Slack {
         // paths share.
         let subscriptions = self.slack_subs.lock().clone();
         // A failed durable load skips reconciliation: an empty set would
-        // read as every subscription being dead. Each live id carries
-        // whether its subscription records thread high-water, so an
-        // AllWatch anchor a stale snapshot wrote after a narrowing is
-        // reconciled away here.
-        let live: Option<HashMap<Uuid, bool>> = (!self.slack_subscription_load_failed()).then(|| {
+        // read as every subscription being dead. The skip lasts for the
+        // process - the read is never retried - and covers the pre-anchor
+        // owners too, whose rows are the whole of an upgraded install's.
+        // Each live id carries whether its subscription records thread
+        // high-water, so an AllWatch anchor a stale snapshot wrote after a
+        // narrowing is reconciled away here.
+        let load_failed = self.slack_subscription_load_failed();
+        let live: Option<HashMap<Uuid, bool>> = (!load_failed).then(|| {
             subscriptions
                 .iter()
                 .filter(|subscription| subscription.workspace == workspace)
@@ -3298,15 +3309,20 @@ impl Slack {
                 // AllWatch anchor, a dead id is reconciled here, and the
                 // subscription-less legacy anchors follow the alive set.
                 if existing.anchors.is_empty() {
-                    existing.owners.retain(|owner| {
-                        thread_owner_owns(
-                            &subscriptions,
-                            workspace,
-                            &held_conversation,
-                            existing.dm_class,
-                            owner,
-                        )
-                    });
+                    // **A failed durable load keeps the pre-anchor owners**:
+                    // the in-memory set is incomplete, and an upgraded
+                    // install's rows are all legacy.
+                    if !load_failed {
+                        existing.owners.retain(|owner| {
+                            thread_owner_owns(
+                                &subscriptions,
+                                workspace,
+                                &held_conversation,
+                                existing.dm_class,
+                                owner,
+                            )
+                        });
+                    }
                 } else {
                     existing.reconcile_anchors(live.as_ref(), &alive);
                 }
@@ -3590,8 +3606,9 @@ impl Slack {
         // to whether its subscription records thread high-water. A failed
         // durable load skips the reconciliation rather than reading the
         // empty set as "every subscription is dead".
+        let load_failed = self.slack_subscription_load_failed();
         let subs = self.slack_subs.lock();
-        let live: Option<HashMap<Uuid, bool>> = (!self.slack_subscription_load_failed()).then(|| {
+        let live: Option<HashMap<Uuid, bool>> = (!load_failed).then(|| {
             subs.iter()
                 .filter(|sub| sub.workspace == workspace)
                 .map(|sub| (sub.id, super::records_thread_high_water(sub)))
@@ -3619,9 +3636,15 @@ impl Slack {
                 // with anchors follows the live ids, and its
                 // subscription-less legacy anchors follow the alive owners.
                 if existing.anchors.is_empty() {
-                    existing.owners.retain(|owner| {
-                        alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
-                    });
+                    // **A failed durable load keeps the pre-anchor owners**:
+                    // the in-memory set is incomplete, and an upgraded
+                    // install's rows are all legacy.
+                    if !load_failed {
+                        existing.owners.retain(|owner| {
+                            alive_owners
+                                .contains(&(owner.project.clone(), owner.team_role.clone()))
+                        });
+                    }
                 } else {
                     existing.reconcile_anchors(live.as_ref(), &alive_owners);
                 }
@@ -3706,6 +3729,12 @@ impl Slack {
     }
 
     /// Whether boot could not read the durable Slack subscriptions.
+    ///
+    /// **The skip is permanent for the process.** The read is never
+    /// retried, so every consumer treats the in-memory set as incomplete
+    /// for as long as this answers true: no reconciliation by id and no
+    /// alive-owner pruning, because an empty or partial set is not the
+    /// truth.
     pub fn slack_subscription_load_failed(&self) -> bool {
         self.slack_load_failed.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -5852,6 +5881,17 @@ mod tests {
     }
 
     fn harness_with(config: Vec<SlackConfig>) -> Harness {
+        harness_loading(config, false)
+    }
+
+    /// A harness whose boot could not read the durable subscription set:
+    /// the in-memory set starts empty and reconciliation is skipped for the
+    /// process.
+    fn harness_with_load_failure() -> Harness {
+        harness_loading(vec![cfg("acme", "xoxp-test")], true)
+    }
+
+    fn harness_loading(config: Vec<SlackConfig>, load_failed: bool) -> Harness {
         let clients = Arc::new(
             SlackWorkspaces::from_config(&config, &reqwest::Client::new()).expect("clients"),
         );
@@ -5863,7 +5903,7 @@ mod tests {
             clients,
             config,
             Vec::new(),
-            false,
+            load_failed,
             SlackSeams {
                 store: Arc::clone(&store) as Arc<dyn SlackStore>,
                 emit: Arc::clone(&emit) as Arc<dyn SlackEmit>,
@@ -9415,6 +9455,70 @@ mod tests {
                 .lock()
                 .contains_key(&("acme".to_owned(), "C1".to_owned(), "100.0".to_owned())),
             "the removed row's clocks are settled before the failure is logged",
+        );
+    }
+
+    /// **A failed durable load keeps the upgrade path.** On an install
+    /// upgraded from the pre-anchor row shape every thread row is legacy:
+    /// owners and no anchors. A boot whose durable subscription read failed
+    /// starts with an empty in-memory set, and no prune may read that as
+    /// "no subscription owns anything": the legacy owners and their rows
+    /// survive at all three prune sites, while a successfully loaded empty
+    /// set still prunes them.
+    #[test]
+    fn a_failed_load_keeps_legacy_rows_and_their_owners() {
+        let a = owner("forge", Some("a"));
+        let legacy = || SlackThreadRecord {
+            cursor: recent_ts(),
+            generation: 0,
+            dm_class: None,
+            edit_watermark: None,
+            anchors: Vec::new(),
+            owners: vec![a.clone()],
+            participants: Vec::new(),
+            participating: false,
+        };
+
+        // The subscription prune.
+        let h = harness_with_load_failure();
+        let parent = recent_ts();
+        h.store.set_thread("acme", "C1", &parent, &legacy()).expect("seed the legacy row");
+        h.slack.prune_slack_threads("acme");
+        let row = h.store.thread("acme", "C1", &parent).expect("the row survives the prune");
+        assert_eq!(row.owners, vec![a.clone()], "and its owner is not pruned");
+
+        // The sweep listing's prune.
+        let h = harness_with_load_failure();
+        let parent = recent_ts();
+        h.store.set_thread("acme", "C1", &parent, &legacy()).expect("seed the legacy row");
+        let listed = h.slack.slack_followed_threads("acme", "C1");
+        assert_eq!(listed.len(), 1, "the listing keeps the row: {listed:?}");
+        assert_eq!(listed[0].owners, vec![a.clone()], "with its owner");
+
+        // The watch change's prune.
+        let h = harness_with_load_failure();
+        let parent = recent_ts();
+        h.store.set_thread("acme", "C1", &parent, &legacy()).expect("seed the legacy row");
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("b"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let row = h.store.thread("acme", "C1", &parent).expect("the row survives the watch");
+        assert_eq!(row.owners, vec![a.clone()], "and its owner is not pruned");
+
+        // The control: a loaded (empty) set still means no subscription
+        // owns the row, and the prune drops it.
+        let h = harness();
+        let parent = recent_ts();
+        h.store.set_thread("acme", "C1", &parent, &legacy()).expect("seed the legacy row");
+        h.slack.prune_slack_threads("acme");
+        assert!(
+            h.store.thread("acme", "C1", &parent).is_none(),
+            "a successful empty load still prunes a legacy row",
         );
     }
 

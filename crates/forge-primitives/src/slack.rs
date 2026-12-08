@@ -607,9 +607,11 @@ impl SlackThreadRecord {
     ///
     /// `live` maps each live subscription id to whether it records thread
     /// high-water, or is `None` when the durable subscription set could not
-    /// be loaded: reconciliation is then skipped and every anchor is kept. A
-    /// [`AnchorOrigin::Legacy`] anchor follows the owner alive-owner rule
-    /// instead.
+    /// be loaded. **A failed load reconciles nothing**: the in-memory set is
+    /// incomplete, so every anchor is kept - subscription anchors by id and
+    /// legacy anchors alike - rather than reading the empty set as "no
+    /// subscription owns anything". A [`AnchorOrigin::Legacy`] anchor
+    /// otherwise follows the owner alive-owner rule.
     ///
     /// **A row with no anchors at all is untouched** - its owners are the
     /// pre-anchor build's, and the caller's alive-owner rule governs them. A
@@ -623,14 +625,13 @@ impl SlackThreadRecord {
         if self.anchors.is_empty() {
             return;
         }
+        let Some(live) = live else { return };
         self.anchors.retain(|anchor| match anchor.origin {
             AnchorOrigin::Legacy => {
                 alive.contains(&(anchor.owner.project.clone(), anchor.owner.team_role.clone()))
             }
-            AnchorOrigin::Subscription(id) => live.is_none_or(|live| {
-                live.get(&id).is_some_and(|records| {
-                    *records || anchor.class != ThreadAnchorClass::AllWatch
-                })
+            AnchorOrigin::Subscription(id) => live.get(&id).is_some_and(|records| {
+                *records || anchor.class != ThreadAnchorClass::AllWatch
             }),
         });
         self.refresh_owners();
@@ -1213,19 +1214,29 @@ mod tests {
     }
 
     /// **A failed subscription load reconciles nothing.** An empty or
-    /// partial live set would drop every subscription anchor, so the prune
-    /// keeps them all when the set could not be read.
+    /// partial live set would drop every subscription anchor and every
+    /// legacy anchor, so the prune keeps them all when the set could not be
+    /// read - the upgrade path's rows are all legacy, and the empty set is
+    /// the failed read's shape, not the truth.
     #[test]
     fn a_failed_subscription_load_keeps_subscription_anchors() {
         let a = owner("forge", Some("a"));
+        let old = owner("forge", Some("old"));
         let mut row = record(
-            vec![anchor(a.clone(), Uuid::new_v4(), ThreadAnchorClass::AllWatch)],
-            vec![a.clone()],
+            vec![
+                anchor(a.clone(), Uuid::new_v4(), ThreadAnchorClass::AllWatch),
+                ThreadOwnerAnchor::legacy(old.clone()),
+            ],
+            vec![a.clone(), old.clone()],
         );
         let alive = std::collections::HashSet::new();
         row.reconcile_anchors(None, &alive);
-        assert_eq!(row.owners, vec![a], "the anchor and its owner survive a failed load");
-        assert_eq!(row.anchors.len(), 1);
+        assert_eq!(
+            row.owners,
+            vec![a, old],
+            "every anchor and its owner survive a failed load, legacy included",
+        );
+        assert_eq!(row.anchors.len(), 2);
     }
 
     /// **A live id alone does not keep an AllWatch anchor.** A sweep or
