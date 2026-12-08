@@ -56,24 +56,46 @@ const LONG_OPENERS: &[&str] = &[
     "whole walk",
 ];
 
-/// Four paragraphs with eight second pauses, about a hundred and ten
-/// seconds - enough to cross the window ceiling twice, so the take
-/// pipelines two segments and a tail. Openings double as the
-/// join-completeness probes: the first and second land in one segment,
-/// the rest in the pieces after it, so every landed text proves the
-/// join carried all of them.
+/// Twelve paragraphs, eleven of them followed by an eight second pause,
+/// about four and a half minutes: long enough to cross the window ceiling
+/// twice AND to put the joined text over the normalizer's chunk ceiling,
+/// so the streamed gate exercises the chunked pass over several pieces.
+/// The first four openings are the join-completeness probes: the first
+/// and second land in one segment, the rest in the pieces after it, so
+/// every landed text proves the join carried them.
 const PIPELINE_SCRIPT: &str = "\
 Okay, first paragraph, the segmenter. A long take is cut at the quietest pause before it reaches the window ceiling, and each segment is queued for recognition while the microphone is still recording, so the words for what was just said are already done before the speaker stops.
 [[slnc 8000]]
-Second paragraph, the join. Every segment keeps its raw recognition text, and at the stop the raw texts are joined and normalized exactly once, so a sentence crossing a cut is repaired with the context around it and nothing is ever rewritten twice.
+Second paragraph, the join. Every segment keeps its raw recognition text, and at the stop the raw texts are joined and normalized once, so a sentence crossing a cut is repaired with the context around it and nothing is ever rewritten twice.
 [[slnc 8000]]
 Third paragraph, the tally. While the speaker talks, the status row counts the segments that have settled, and the total appears only when the take is stopped, because a live recording cannot know how many pieces it will produce.
 [[slnc 8000]]
-Fourth paragraph, the tail. When the speaker stops, only the last unfinished stretch still owes a transcript, so the wait after the stop is a second or two rather than the whole take, that is the whole walk through, thanks.
+Fourth paragraph, the tail. When the speaker stops, only the last unfinished stretch still owes a transcript, so the wait after the stop is a second or two rather than the whole take.
+[[slnc 8000]]
+Fifth paragraph, the assert. The gate recomputes the chunked pass over the recorded join and compares it with the text the take landed and the normalization record on disk, so a wiring that dropped either half is caught rather than trusted.
+[[slnc 8000]]
+Sixth paragraph, the lifecycle. A take starts from a keypress, the client pushes frames to the server, the server meters and segments them, and the stop hands back one ticket over the whole transcript.
+[[slnc 8000]]
+Seventh paragraph, the diagnostics. Each take writes its capture, the raw text per window, the joined input and the final text into one directory named by a millisecond stamp, so a bad take is opened rather than replayed.
+[[slnc 8000]]
+Eighth paragraph, the release. The server and the client carry one version, the book is rebuilt with the client pages, and a scoped change may not alter anything else observable.
+[[slnc 8000]]
+Ninth paragraph, the normalizer. It rewrites the joined text in bounded pieces so a long take cannot derail it into a repetition loop, and any piece it cannot trust keeps its raw words.
+[[slnc 8000]]
+Tenth paragraph, the fault. The take keeps a record of how many pieces the rewrite used and why any piece fell back, so a reader opens the record instead of replaying the audio.
+[[slnc 8000]]
+Eleventh paragraph, the cancellation. Abandoning a take stops the rewrite between pieces rather than finishing work nobody will read, and the abandoned take keeps no directory behind it.
+[[slnc 8000]]
+Twelfth paragraph, the ending. Every paragraph in this clip exists so the joined transcript crosses several rewrite pieces while the take still proves it lost no words along the way, that is the whole walk through, thanks.
 [[slnc 2000]]
 ";
 
 /// `the tail` is probed loosely: the recognizer spells it `the tale`.
+///
+/// The eight later paragraphs exist only to push the join over the
+/// normalizer's chunk ceiling; they are not probes, because the
+/// recognizer's spelling of their openings drifts under this clip
+/// (measured 2026-12-08: "seventh paragraph" did not survive).
 const PIPELINE_OPENERS: &[&str] = &[
     "first paragraph, the segmenter",
     "second paragraph, the join",
@@ -195,11 +217,11 @@ fn a_long_take_gate_lands_complete() {
 
 /// The stream-fed gate: the pipelined take, fed through
 /// `capture_stream` as the socket feeds it - a segment must settle
-/// while the take is still open, every paragraph must survive the
-/// join, and the landed text must be exactly one normalizer pass over
-/// the recorded join.
+/// while the take is still open, every probed paragraph must survive the
+/// join, and the landed text must be exactly the chunked normalizer pass
+/// over the recorded join.
 #[test]
-#[ignore = "needs the ASR weights; generates a ~90 s `say` clip on first run"]
+#[ignore = "needs the ASR weights; generates a ~4.5 minute `say` clip on first run"]
 fn a_streamed_take_gate_transcribes_while_recording() {
     shipped_weights_on_disk();
     let pcm = read_clip("pipeline", PIPELINE_SCRIPT);
@@ -266,9 +288,10 @@ fn a_streamed_take_gate_transcribes_while_recording() {
         "the final step is the completed take, got {steps:?}"
     );
 
-    // Normalize once, over the join: the diagnostics store holds the
+    // Rewrite the join, never the segments: the diagnostics store holds the
     // exact normalizer input for this streamed take, and the landed text
-    // must be one pass over it - not a per-segment rewrite.
+    // must be what the chunked pass over it produces - not a per-segment
+    // rewrite.
     let take_dir = std::fs::read_dir(diagnostics.path())
         .expect("the diagnostics store must exist")
         .find_map(|entry| Some(entry.ok()?.path()))
@@ -281,14 +304,51 @@ fn a_streamed_take_gate_transcribes_while_recording() {
         .expect("cache");
     let normalizer =
         crate::normalize::Normalizer::load(&normalizer_path).expect("the normalizer must load");
-    let one_pass = normalizer
-        .normalize_with(&joined, Config::default().normalize_options)
+    let chunked = normalizer
+        .normalize_chunked(
+            &joined,
+            Config::default().normalize_options,
+            crate::normalize::CHUNK_TOKENS,
+            None,
+            &|| false,
+        )
         .expect("the recorded join must normalize");
+    assert!(
+        chunked.chunks > 1,
+        "the gate clip's join must exceed one chunk, or this gate is the pre-chunking pass"
+    );
+    assert!(
+        chunked.fallbacks.is_empty(),
+        "a clean spoken take must not need a fallback, got {:?}",
+        chunked.fallbacks
+    );
     assert_eq!(
-        text, one_pass,
-        "a streamed take's landed text must be exactly one normalizer pass over its join"
+        text, chunked.text,
+        "a streamed take's landed text must be exactly the chunked pass over its join"
     );
     assert_eq!(transcript.text, text, "the take's answer must be the text the store recorded");
+
+    // The normalization record is the wiring's own evidence: chunks,
+    // fallback count and reasons must match the pass recomputed over the
+    // recorded join. Without this, dropping the field at either write site
+    // stays green.
+    let meta: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(take_dir.join("meta.json")).expect("meta.json is recorded"),
+    )
+    .expect("meta.json parses");
+    assert_eq!(meta["normalization"]["chunks"], chunked.chunks, "the recorded chunk count");
+    assert_eq!(
+        meta["normalization"]["fell_back"],
+        chunked.fallbacks.len(),
+        "the recorded fallback count"
+    );
+    let reasons: Vec<String> =
+        chunked.fallbacks.iter().map(|reason| reason.as_str().to_owned()).collect();
+    assert_eq!(
+        meta["normalization"]["reasons"],
+        serde_json::json!(reasons),
+        "the recorded fallback reasons"
+    );
 }
 
 /// Cancelling a pipelined take mid-flight must END it: the abandoned
@@ -300,7 +360,7 @@ fn a_streamed_take_gate_transcribes_while_recording() {
 /// fully decoded backlog and an aborted one are both far inside it.
 /// The engine must still work afterwards.
 #[test]
-#[ignore = "needs the ASR weights; generates a ~110 s `say` clip on first run"]
+#[ignore = "needs the ASR weights; generates a ~4.5 minute `say` clip on first run"]
 fn a_pipelined_cancel_gate_ends_cleanly() {
     shipped_weights_on_disk();
     let pcm = read_clip("cancel", PIPELINE_SCRIPT);
