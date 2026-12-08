@@ -19365,6 +19365,70 @@ mod tests {
         );
     }
 
+    /// **A throttled class lookup is reported as a throttle, not a
+    /// classification failure, and the event is dropped.** The shared
+    /// first-failure mark stays unspent, so the next genuine lookup failure
+    /// still warns.
+    #[tokio::test]
+    async fn a_throttled_class_lookup_reports_a_throttle_and_keeps_the_failure_mark() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        host.set_conversation_info_rate_limited(Some(Duration::from_secs(7)));
+        let reaction = |channel: &str, ts: &str| SocketEvent::Reaction {
+            channel: channel.to_owned(),
+            ts: ts.to_owned(),
+            name: "eyes".to_owned(),
+            actor: Some("U9".to_owned()),
+            added: true,
+        };
+
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let (first, log) = captured(async move {
+            handle_event(host_side.as_ref(), api_side.as_ref(), "acme", reaction("D1", "100.1"))
+                .await
+        })
+        .await;
+        assert!(
+            matches!(first, Err(SlackError::RateLimited { .. })),
+            "the event is dropped, not delivered through a fallback: {first:?}",
+        );
+        assert!(
+            log.contains("slack_event_class_lookup_throttled"),
+            "the throttle has its own record: {log}",
+        );
+        for field in ["workspace=\"acme\"", "conversation=\"D1\"", "event_kind=\"reaction\""] {
+            assert!(log.contains(field), "the throttle record carries {field}: {log}");
+        }
+        assert!(
+            !log.contains("slack_event_class_lookup_failed"),
+            "a throttle is not a classification failure: {log}",
+        );
+        assert!(
+            log.lines()
+                .any(|line| line.contains("WARN")
+                    && line.contains("slack_event_class_lookup_throttled")),
+            "the first throttle warns: {log}",
+        );
+
+        // The shared classification mark is unspent: a genuine failure warns.
+        host.set_conversation_info_rate_limited(None);
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let (second, log) = captured(async move {
+            handle_event(host_side.as_ref(), api_side.as_ref(), "acme", reaction("D404", "101.1"))
+                .await
+        })
+        .await;
+        assert_eq!(second.expect("handled"), 0, "the fallback reaches no DM subscriber");
+        assert!(
+            log.lines()
+                .any(|line| line.contains("WARN")
+                    && line.contains("slack_event_class_lookup_failed")),
+            "the first genuine failure still warns: {log}",
+        );
+    }
+
     /// **A failing class lookup is remembered, per conversation.** A
     /// conversation whose lookup keeps failing costs one call inside the
     /// window: the second classless event falls back to its own shape

@@ -630,13 +630,14 @@ async fn directory_conversation(
             host.remember_conversation_class(workspace, found.clone());
             Ok((found, label, true))
         }
-        Ok(Err(error @ SlackError::RateLimited { .. })) => {
-            // **A throttle is not a classification failure.** The
-            // workspace's rate-limit window is its backoff; caching it would
-            // keep this conversation fallback-only long after the window
-            // lapses. The event is handed up (and dropped), as for any other
-            // event-path call, and the sweep backfills a message.
-            report_class_lookup_failure(host, workspace, channel, event_kind, &error);
+        Ok(Err(error @ SlackError::RateLimited { retry_after, .. })) => {
+            // **A throttle is not a classification failure.** It is not
+            // cached (the workspace's rate-limit window is its backoff), no
+            // fallback is used, and the event is dropped - handed up so the
+            // pump's window opens, as for any other event-path call; the
+            // sweep backfills a message. It gets its own record, so the
+            // classification-failure line keeps meaning what it says.
+            report_class_lookup_throttled(host, workspace, channel, event_kind, retry_after);
             Err(error)
         }
         Ok(Err(error)) => {
@@ -653,6 +654,42 @@ async fn directory_conversation(
             report_class_lookup_failure(host, workspace, channel, event_kind, &error);
             Ok((fallback, channel.to_owned(), false))
         }
+    }
+}
+
+/// **A throttled class lookup is its own record.** The event is dropped (no
+/// fallback ran) and the throttle is not a classification failure, so it
+/// must not read as one: it takes its own once-per-workspace mark and
+/// names the workspace, conversation, event kind and retry-after. A repeat
+/// is debug, not a warning per event.
+fn report_class_lookup_throttled(
+    host: &dyn SlackHost,
+    workspace: &str,
+    conversation: &str,
+    event_kind: &str,
+    retry_after: Duration,
+) {
+    if host.first_sweep_mark_failure(workspace, "socket", "class-lookup-throttle") {
+        tracing::warn!(
+            target: "forge_tools::slack::throttle",
+            event_name = "slack_event_class_lookup_throttled",
+            workspace,
+            conversation,
+            event_kind,
+            retry_after_secs = retry_after.as_secs(),
+            "a classless event's conversation lookup was rate limited; the event is dropped and \
+             the workspace's window is held",
+        );
+    } else {
+        tracing::debug!(
+            target: "forge_tools::slack::throttle",
+            event_name = "slack_event_class_lookup_throttled",
+            workspace,
+            conversation,
+            event_kind,
+            retry_after_secs = retry_after.as_secs(),
+            "a classless event's conversation lookup is still rate limited",
+        );
     }
 }
 
