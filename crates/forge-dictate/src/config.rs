@@ -147,6 +147,12 @@ pub struct Config {
     /// machine-local directory of its own to put it in keeps the old
     /// cost rather than having one invented for it.
     pub digest_cache_dir: Option<PathBuf>,
+    /// Most transcript tokens one normalization chunk may hold. `None`
+    /// uses [`crate::normalize::CHUNK_TOKENS`], measured against the
+    /// shipped normalizer; a different cleanup model is the reason to set
+    /// this. A zero ceiling is unrepresentable here, matching the TOML
+    /// layer's refusal.
+    pub chunk_tokens: Option<std::num::NonZeroUsize>,
 }
 
 impl Default for Config {
@@ -161,6 +167,7 @@ impl Default for Config {
             silence_floor: -50.0,
             diagnostics_dir: None,
             digest_cache_dir: None,
+            chunk_tokens: None,
         }
     }
 }
@@ -232,6 +239,12 @@ impl ConfigBuilder {
     /// unchanged since its last verification is not hashed again.
     pub fn digest_cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.inner.digest_cache_dir = Some(dir.into());
+        self
+    }
+
+    /// Cap one normalization chunk at `tokens` transcript tokens.
+    pub fn chunk_tokens(mut self, tokens: std::num::NonZeroUsize) -> Self {
+        self.inner.chunk_tokens = Some(tokens);
         self
     }
 

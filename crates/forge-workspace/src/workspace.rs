@@ -2370,6 +2370,66 @@ impl Workspace {
             }
         }
 
+        // **The follow-up pass runs right after the first, still above
+        // every durable load.** The first pass skipped a `lead` glued to a
+        // path segment, and the verb rule read a backticked or bare label
+        // as the verb in `lead with`; its stamp blocks a re-run, so
+        // without this pass a kick read by the loads below would still
+        // name the dead seat.
+        //
+        // A failure here is not the first pass's failure: v1 has already
+        // committed and this pass is text-only, so a transient write error
+        // must not refuse the boot. It warns, the transaction leaves the
+        // store unchanged, and the next boot retries it. A pass that ran
+        // but withheld its stamp is different: it committed the rewrites it
+        // could make and will retry the rest next boot.
+        if let Some(db) = &db {
+            let projects = project_identities(&config);
+            match crate::store::reserved_label::migrate_lead_forms(db, &projects) {
+                Ok(outcome) if outcome.already_applied => {}
+                Ok(outcome) if outcome.pending.any() => tracing::warn!(
+                    target: "forge_workspace::store::reserved_label",
+                    event_name = "lead_forms_migration_pending",
+                    sessions_rewritten = outcome.sessions_rewritten,
+                    dynamic_rewritten = outcome.dynamic_rewritten,
+                    crons_rewritten = outcome.crons_rewritten,
+                    skipped = outcome.skipped,
+                    label_forms_pending = outcome.pending.label_forms,
+                    crons_pending = outcome.pending.crons_unreadable,
+                    "the follow-up lead-forms pass rewrote what it could and withheld its stamp; \
+                     the next boot retries it (bare and backticked label forms are pending while \
+                     a stored thread carries the old seat label; cron prompts are pending while \
+                     the crons table cannot be read)",
+                ),
+                Ok(outcome) => tracing::info!(
+                    target: "forge_workspace::store::reserved_label",
+                    event_name = "lead_forms_migration_complete",
+                    sessions_rewritten = outcome.sessions_rewritten,
+                    dynamic_rewritten = outcome.dynamic_rewritten,
+                    crons_rewritten = outcome.crons_rewritten,
+                    skipped = outcome.skipped,
+                    "the follow-up pass stamped after rewriting the lead seat references it \
+                     could resolve against the configured projects and the readable cron \
+                     prompts",
+                ),
+                Err(error) => {
+                    let store = app_support.as_deref().map(|base| {
+                        crate::store::path_for(base, &config_dir).display().to_string()
+                    });
+                    tracing::warn!(
+                        target: "forge_workspace::store::reserved_label",
+                        event_name = "lead_forms_migration_failed",
+                        %error,
+                        store = store.as_deref().unwrap_or("<app-support unknown>"),
+                        v1_migrated = true,
+                        v2_pending = true,
+                        "the follow-up lead-forms pass failed; the store is unchanged and the \
+                         next boot retries it",
+                    );
+                }
+            }
+        }
+
         // Load durable forge crons into the in-memory working set. Boot
         // catch-up for entries that came due while forge was down runs after
         // construction, once the dispatch machinery is live. A failed load
@@ -13006,6 +13066,59 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    /// A layer that records every event's `event_name`, for the boot's
+    /// warning tests.
+    #[derive(Clone, Default)]
+    struct CapturedEventNames(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    struct EventNameField(String);
+
+    impl tracing::field::Visit for EventNameField {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "event_name" {
+                self.0 = value.to_owned();
+            }
+        }
+
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "event_name" && self.0.is_empty() {
+                self.0 = format!("{value:?}").trim_matches('"').to_owned();
+            }
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedEventNames {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut visitor = EventNameField(String::new());
+            event.record(&mut visitor);
+            if !visitor.0.is_empty() {
+                self.0.lock().expect("capture").push(visitor.0);
+            }
+        }
+    }
+
+    impl CapturedEventNames {
+        fn contains(&self, name: &str) -> bool {
+            self.0.lock().expect("capture").iter().any(|logged| logged == name)
+        }
+    }
+
+    /// Boot a workspace under a subscriber capturing every event name.
+    fn boot_capturing(dir: &std::path::Path) -> (Workspace, CapturedEventNames) {
+        use tracing_subscriber::layer::SubscriberExt;
+        let logged = CapturedEventNames::default();
+        let subscriber = tracing_subscriber::registry().with(logged.clone());
+        let workspace = tracing::subscriber::with_default(subscriber, || {
+            Workspace::new_for_test(dir.to_owned())
+        })
+        .expect("boot");
+        (workspace, logged)
+    }
+
     /// A probe the test steers: a fixed snapshot, and a count of the calls
     /// it answered, so the scheduling around the probe is observable
     /// without a real `claude --version` or a network call.
@@ -15912,7 +16025,7 @@ provider = "anthropic"
             "Default",
             "forge",
             "orchestrator",
-            br#"{"session_id":"id-thread","charter":"a worker charter","kick":"kick off","resume_kick":"resume it"}"#,
+            br#"{"session_id":"id-thread","charter":"a worker charter","kick":"message (Default/forge/lead) and report to `lead` with the verdict","resume_kick":"resume it"}"#,
         )
         .expect("plant the pre-cut thread row");
         {
@@ -15936,7 +16049,7 @@ provider = "anthropic"
             id: forge_primitives::cron::CronId::from("cron-1"),
             project_name: "forge".to_owned(),
             kind: forge_primitives::cron::CronKind::Recurring("* * * * *".to_owned()),
-            prompt: "work".to_owned(),
+            prompt: "message (Default/forge/lead) and report to `lead` with the verdict".to_owned(),
             description: None,
             created_at: SystemTime::UNIX_EPOCH,
             last_fire: None,
@@ -15954,6 +16067,11 @@ provider = "anthropic"
             crons[0].team_role.as_deref(),
             Some("orchestrator-legacy-1"),
             "the durable load already read the migrated row",
+        );
+        assert_eq!(
+            crons[0].prompt,
+            "message (Default/forge/orchestrator) and report to `orchestrator` with the verdict",
+            "the follow-up rewrote the cron prompt before the durable load read it",
         );
         let guard = workspace.db.lock();
         let db = guard.as_ref().expect("the boot's own store");
@@ -15977,8 +16095,16 @@ provider = "anthropic"
             "charter rewritten: {}",
             thread["charter"]
         );
-        assert_eq!(thread["kick"], "kick off");
+        assert_eq!(
+            thread["kick"],
+            "message (Default/forge/orchestrator) and report to `orchestrator` with the verdict",
+            "the follow-up pass rewrote the skipped lead forms before the loads",
+        );
         assert_eq!(thread["resume_kick"], "resume it");
+        assert!(
+            crate::store::reserved_label::lead_forms_applied_at(db).expect("stamp").is_some(),
+            "the follow-up pass ran on the boot's own store",
+        );
         drop(table);
         let reviews = txn
             .open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new("reviews"))
@@ -15991,6 +16117,316 @@ provider = "anthropic"
         );
         drop(reviews);
         drop(txn);
+        drop(guard);
+        drop(workspace);
+    }
+
+    /// **The follow-up pass runs above the dynamic sweep and the durable
+    /// loads on a store the first pass already stamped.** A leftover path
+    /// or label form in a session kick, a retired dynamic row and a cron
+    /// prompt is rewritten before each one is read; the sweep copies the
+    /// rewritten kick onto `sessions` and drops the retired table; a
+    /// second boot reports no change.
+    #[test]
+    fn the_follow_up_rewrites_a_v1_stamped_store_before_the_sweep() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        write_orchestrator_threads_config(dir.path(), project.path());
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(app_support.join("stores")).expect("stores dir");
+        let db = crate::store::Db::open(&crate::store::path_for(&app_support, dir.path()))
+            .expect("open the scratch store");
+        {
+            let txn = db.database().begin_write().expect("begin versions");
+            {
+                let mut versions = txn
+                    .open_table(redb::TableDefinition::<&str, &str>::new("migration_versions"))
+                    .expect("versions");
+                versions.insert("reserved_label_v1", "2026-12-08T17:27:51Z").expect("stamp v1");
+            }
+            txn.commit().expect("commit versions");
+        }
+        crate::store::sessions::put_raw_for_test(
+            &db,
+            "Default",
+            "forge",
+            "growth",
+            br#"{"session_id":"s-growth","kick":"message (Default/forge/lead) and report to `lead` with the verdict"}"#,
+        )
+        .expect("plant the session row");
+        let project_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            &project.path().to_string_lossy(),
+        ));
+        {
+            let txn = db.database().begin_write().expect("begin dynamic");
+            {
+                let mut table = txn
+                    .open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new(
+                        "dynamic_workers",
+                    ))
+                    .expect("dynamic");
+                let body = serde_json::to_vec(&serde_json::json!({
+                    "project_key": project_key,
+                    "label": "steward",
+                    "charter": "a steward",
+                    "kick": "ask (Default/forge/lead) first",
+                    "interactive": false,
+                }))
+                .expect("dynamic bytes");
+                table.insert((project_key.as_str(), "steward"), body.as_slice()).expect("plant");
+            }
+            txn.commit().expect("commit dynamic");
+        }
+        let cron = forge_primitives::cron::CronEntry {
+            id: forge_primitives::cron::CronId::from("cron-1"),
+            project_name: "forge".to_owned(),
+            kind: forge_primitives::cron::CronKind::Recurring("* * * * *".to_owned()),
+            prompt: "message (Default/forge/lead) and report to `lead` with the verdict".to_owned(),
+            description: None,
+            created_at: SystemTime::UNIX_EPOCH,
+            last_fire: None,
+            next_fire: SystemTime::UNIX_EPOCH + Duration::from_secs(3600),
+            team_role: None,
+            wake: true,
+        };
+        crate::store::cron::upsert(&db, &cron).expect("plant the cron");
+        drop(db);
+
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            logged.contains("lead_forms_migration_complete"),
+            "a clean pass logs the complete event"
+        );
+        assert!(!logged.contains("lead_forms_migration_pending"), "a clean pass is not pending");
+        let crons = workspace.crons_for_project("forge");
+        assert_eq!(crons.len(), 1, "the cron loaded");
+        assert_eq!(
+            crons[0].prompt,
+            "message (Default/forge/orchestrator) and report to `orchestrator` with the verdict",
+            "the cron load read the rewritten prompt",
+        );
+        let stored = {
+            let guard = workspace.db.lock();
+            let db = guard.as_ref().expect("the boot's own store");
+            let txn = db.database().begin_read().expect("read");
+            let sessions = txn
+                .open_table(redb::TableDefinition::<(&str, &str, &str), &[u8]>::new("sessions"))
+                .expect("sessions");
+            let growth = sessions
+                .get(("Default", "forge", "growth"))
+                .expect("get")
+                .expect("row")
+                .value()
+                .to_vec();
+            let swept = sessions
+                .get(("Default", "forge", "steward"))
+                .expect("get")
+                .expect("the sweep copied the dynamic row")
+                .value()
+                .to_vec();
+            assert!(
+                matches!(
+                    txn.open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new(
+                        "dynamic_workers"
+                    ))
+                    .err(),
+                    Some(redb::TableError::TableDoesNotExist(_))
+                ),
+                "the drained table is dropped",
+            );
+            (growth, swept)
+        };
+        let growth: serde_json::Value = serde_json::from_slice(&stored.0).expect("growth");
+        assert_eq!(
+            growth["kick"],
+            "message (Default/forge/orchestrator) and report to `orchestrator` with the verdict",
+            "the stored kick was rewritten before the sweep read it",
+        );
+        let swept: serde_json::Value = serde_json::from_slice(&stored.1).expect("swept");
+        assert_eq!(
+            swept["kick"], "ask (Default/forge/orchestrator) first",
+            "the rewritten dynamic kick survived the sweep",
+        );
+        drop(workspace);
+
+        // The second boot reports no change and leaves the rows as they are.
+        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("second boot");
+        let crons = workspace.crons_for_project("forge");
+        assert_eq!(
+            crons[0].prompt,
+            "message (Default/forge/orchestrator) and report to `orchestrator` with the verdict"
+        );
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("store");
+        let txn = db.database().begin_read().expect("read");
+        let sessions = txn
+            .open_table(redb::TableDefinition::<(&str, &str, &str), &[u8]>::new("sessions"))
+            .expect("sessions");
+        let growth = sessions.get(("Default", "forge", "growth")).expect("get").expect("row");
+        assert_eq!(growth.value(), stored.0.as_slice(), "the second boot changed nothing");
+        drop(txn);
+        drop(guard);
+        drop(workspace);
+    }
+
+    /// **A follow-up failure does not refuse the boot.** A v1-stamped
+    /// store whose dynamic_workers table sits under another redb type
+    /// fails the follow-up's read; the boot still comes up, the session
+    /// kick is left as it was, no v2 stamp lands, and the next boot boots
+    /// again and retries.
+    #[test]
+    fn a_failed_follow_up_does_not_refuse_the_boot() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        write_orchestrator_threads_config(dir.path(), project.path());
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(app_support.join("stores")).expect("stores dir");
+        let db = crate::store::Db::open(&crate::store::path_for(&app_support, dir.path()))
+            .expect("open the scratch store");
+        {
+            let txn = db.database().begin_write().expect("begin versions");
+            {
+                let mut versions = txn
+                    .open_table(redb::TableDefinition::<&str, &str>::new("migration_versions"))
+                    .expect("versions");
+                versions.insert("reserved_label_v1", "2026-12-08T17:27:51Z").expect("stamp v1");
+            }
+            txn.commit().expect("commit versions");
+        }
+        crate::store::sessions::put_raw_for_test(
+            &db,
+            "Default",
+            "forge",
+            "growth",
+            br#"{"session_id":"s-growth","kick":"message (Default/forge/lead) and report to `lead` with the verdict"}"#,
+        )
+        .expect("plant the session row");
+        {
+            // The retired table under a key type this build cannot read.
+            let txn = db.database().begin_write().expect("begin dynamic");
+            {
+                let mut table = txn
+                    .open_table(redb::TableDefinition::<&str, &[u8]>::new("dynamic_workers"))
+                    .expect("mismatched table");
+                table.insert("not-a-seat-key", b"not a thread".as_slice()).expect("plant");
+            }
+            txn.commit().expect("commit dynamic");
+        }
+        drop(db);
+
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            logged.contains("lead_forms_migration_failed"),
+            "a failed follow-up is logged at the boot"
+        );
+        {
+            let guard = workspace.db.lock();
+            let db = guard.as_ref().expect("the boot's own store");
+            assert!(
+                crate::store::reserved_label::lead_forms_applied_at(db).expect("stamp").is_none(),
+                "a failed follow-up must not stamp",
+            );
+            let txn = db.database().begin_read().expect("read");
+            let sessions = txn
+                .open_table(redb::TableDefinition::<(&str, &str, &str), &[u8]>::new("sessions"))
+                .expect("sessions");
+            let growth = sessions.get(("Default", "forge", "growth")).expect("get").expect("row");
+            let growth: serde_json::Value = serde_json::from_slice(growth.value()).expect("decode");
+            assert_eq!(
+                growth["kick"],
+                "message (Default/forge/lead) and report to `lead` with the verdict",
+                "a failed pass leaves the kick untouched",
+            );
+        }
+        drop(workspace);
+
+        // The next boot boots again and retries the same failing pass.
+        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("the retry boots");
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("store");
+        assert!(
+            crate::store::reserved_label::lead_forms_applied_at(db).expect("stamp").is_none(),
+            "the retry still withholds the stamp",
+        );
+        drop(guard);
+        drop(workspace);
+    }
+
+    /// **A crons table this build cannot read withholds the stamp and
+    /// warns; the boot continues.** The readable families still rewrite,
+    /// and the next boot retries the pending pass.
+    #[test]
+    fn an_unreadable_crons_table_withholds_the_stamp_at_boot() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        write_orchestrator_threads_config(dir.path(), project.path());
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(app_support.join("stores")).expect("stores dir");
+        let db = crate::store::Db::open(&crate::store::path_for(&app_support, dir.path()))
+            .expect("open the scratch store");
+        {
+            let txn = db.database().begin_write().expect("begin versions");
+            {
+                let mut versions = txn
+                    .open_table(redb::TableDefinition::<&str, &str>::new("migration_versions"))
+                    .expect("versions");
+                versions.insert("reserved_label_v1", "2026-12-08T17:27:51Z").expect("stamp v1");
+            }
+            txn.commit().expect("commit versions");
+        }
+        crate::store::sessions::put_raw_for_test(
+            &db,
+            "Default",
+            "forge",
+            "growth",
+            br#"{"session_id":"s-growth","kick":"message (Default/forge/lead) now"}"#,
+        )
+        .expect("plant the session row");
+        {
+            let txn = db.database().begin_write().expect("begin crons");
+            {
+                let mut table = txn
+                    .open_table(redb::TableDefinition::<[u8; 16], &[u8]>::new("crons"))
+                    .expect("mismatched crons");
+                table.insert([0xFF; 16], b"not a cron".as_slice()).expect("plant");
+            }
+            txn.commit().expect("commit crons");
+        }
+        drop(db);
+
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            logged.contains("lead_forms_migration_pending"),
+            "a pending follow-up is logged at the boot"
+        );
+        {
+            let guard = workspace.db.lock();
+            let db = guard.as_ref().expect("the boot's own store");
+            assert!(
+                crate::store::reserved_label::lead_forms_applied_at(db).expect("stamp").is_none(),
+                "an unreadable crons table withholds the stamp",
+            );
+            let txn = db.database().begin_read().expect("read");
+            let sessions = txn
+                .open_table(redb::TableDefinition::<(&str, &str, &str), &[u8]>::new("sessions"))
+                .expect("sessions");
+            let growth = sessions.get(("Default", "forge", "growth")).expect("get").expect("row");
+            let growth: serde_json::Value = serde_json::from_slice(growth.value()).expect("decode");
+            assert_eq!(
+                growth["kick"], "message (Default/forge/orchestrator) now",
+                "the readable family still rewrites",
+            );
+        }
+        drop(workspace);
+
+        // The next boot boots and retries the pending pass.
+        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("the retry boots");
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("store");
+        assert!(
+            crate::store::reserved_label::lead_forms_applied_at(db).expect("stamp").is_none(),
+            "the retry still withholds the stamp",
+        );
         drop(guard);
         drop(workspace);
     }

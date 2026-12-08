@@ -363,6 +363,12 @@ pub struct DictateSettings {
     /// [`Self::normalizer`] is off.
     #[serde(default)]
     pub cleanup_model: Option<String>,
+    /// Most transcript tokens one cleanup chunk may hold. Absent uses the
+    /// crate's measured default, 400, which sits 3.6x under the earliest
+    /// repetition onset measured for the shipped cleanup model (1,450
+    /// tokens); a different cleanup model is the reason to set it.
+    #[serde(default, deserialize_with = "optional_chunk_tokens")]
+    pub chunk_tokens: Option<u64>,
     /// Spoken language hint. Absent autodetects.
     #[serde(default)]
     pub language: Option<String>,
@@ -398,6 +404,19 @@ fn enabled_by_default() -> bool {
     true
 }
 
+/// A chunk ceiling of zero would hand the model single characters, so it
+/// is refused at load rather than producing nonsense at the first take.
+fn optional_chunk_tokens<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let tokens = Option::<u64>::deserialize(deserializer)?;
+    match tokens {
+        Some(0) => Err(serde::de::Error::custom("chunk_tokens must be at least 1")),
+        other => Ok(other),
+    }
+}
+
 fn default_max_capture_minutes() -> u64 {
     DEFAULT_MAX_CAPTURE_MINUTES
 }
@@ -421,6 +440,7 @@ impl Default for DictateSettings {
             device: None,
             transcribe_model: None,
             cleanup_model: None,
+            chunk_tokens: None,
             language: None,
             normalizer: true,
             max_capture_minutes: DEFAULT_MAX_CAPTURE_MINUTES,
@@ -455,6 +475,15 @@ impl DictateSettings {
         }
         if let Some(language) = self.language.as_deref() {
             builder = builder.language(language);
+        }
+        if let Some(tokens) = self.chunk_tokens {
+            // A failed cast (a u64 too large for a narrower target's usize)
+            // leaves the builder unset, so the crate default applies rather
+            // than a disabled ceiling.
+            if let Some(tokens) = usize::try_from(tokens).ok().and_then(std::num::NonZeroUsize::new)
+            {
+                builder = builder.chunk_tokens(tokens);
+            }
         }
         if !self.normalizer {
             builder = builder.normalizer(None);
@@ -1719,6 +1748,40 @@ mod tests {
         );
     }
 
+    /// The chunk ceiling is a property of the cleanup model, so it is a
+    /// config key; absent passes nothing through and the crate's measured
+    /// default applies.
+    #[test]
+    fn the_chunk_ceiling_defaults_to_unset_and_reaches_the_engine_config() {
+        let defaults: DictateSettings = toml::from_str("").expect("an empty section parses");
+        assert_eq!(defaults.chunk_tokens, None, "unset means the crate's own default");
+        assert_eq!(
+            defaults.to_config().chunk_tokens,
+            None,
+            "an unset ceiling passes nothing through"
+        );
+
+        let set: DictateSettings =
+            toml::from_str("chunk_tokens = 512\n").expect("a positive ceiling parses");
+        assert_eq!(
+            set.to_config().chunk_tokens.map(std::num::NonZeroUsize::get),
+            Some(512),
+            "the configured ceiling is passed on"
+        );
+    }
+
+    /// Zero would hand the model one character per chunk; refuse it at
+    /// load and name the key.
+    #[test]
+    fn a_zero_chunk_ceiling_is_refused() {
+        let err = toml::from_str::<DictateSettings>("chunk_tokens = 0\n")
+            .expect_err("zero is not a usable ceiling");
+        assert!(
+            err.to_string().contains("chunk_tokens"),
+            "the error must name the key, got: {err}"
+        );
+    }
+
     /// The axes are `forge.toml` keys and the crate's own defaults stand
     /// in where they are absent - which is what a client draws as its
     /// unset state and resets to.
@@ -1968,6 +2031,7 @@ mod dictate_lifecycle_tests {
             asr: "hello there".to_owned(),
             stages: crate::Stages::default(),
             truncated: false,
+            normalization: None,
         }));
         assert_eq!(
             landed,
@@ -1980,6 +2044,7 @@ mod dictate_lifecycle_tests {
             asr: "um".to_owned(),
             stages: crate::Stages::default(),
             truncated: false,
+            normalization: None,
         }));
         assert_eq!(empty, DictateOutcome::Empty, "filler-only input normalises to nothing");
 

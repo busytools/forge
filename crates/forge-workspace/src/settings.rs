@@ -242,6 +242,7 @@ fn edit_spec(path: &str) -> EditSpec {
         | "terminal.scrollback_lines"
         | "terminal.idle_minutes"
         | "dictate.max_capture_minutes"
+        | "dictate.chunk_tokens"
         | "tts.max_utterance_seconds"
         | "handoff.at_percent"
         | "handoff.after_compactions"
@@ -1201,6 +1202,19 @@ const DICTATE_KEYS: &[ConfigKey] = &[
         class: EffectClass::Restart,
         rows: |config| {
             vec![number("dictate.max_capture_minutes", config.dictate.max_capture_minutes)]
+        },
+    },
+    ConfigKey {
+        path: "dictate.chunk_tokens",
+        area: "voice",
+        class: EffectClass::Restart,
+        rows: |config| {
+            vec![number(
+                "dictate.chunk_tokens",
+                config.dictate.chunk_tokens.unwrap_or(
+                    u64::try_from(forge_dictate::normalize::CHUNK_TOKENS).unwrap_or(u64::MAX),
+                ),
+            )]
         },
     },
     ConfigKey {
@@ -2200,6 +2214,7 @@ cleanup_model = "m2"
 language = "en"
 normalizer = false
 max_capture_minutes = 10
+chunk_tokens = 512
 bind = "left_cmd"
 mode = "hold"
 styling = "casual"
@@ -3263,6 +3278,25 @@ models = ["m"]
         );
     }
 
+    /// The chunk ceiling's row reports the documented default when the
+    /// file does not set it; the every-key fixture sets 512, so this test
+    /// covers the unset direction.
+    #[test]
+    fn an_unset_chunk_ceiling_row_reports_the_default_400() {
+        let raw = EVERY_KEY.replace("chunk_tokens = 512\n", "");
+        assert!(!raw.contains("chunk_tokens"), "precondition: the key is unset");
+        let config = load(&raw);
+        let key = all_keys()
+            .find(|key| key.path == "dictate.chunk_tokens")
+            .expect("the chunk ceiling is catalogued");
+        let row = (key.rows)(&config).into_iter().next().expect("the key resolves a row");
+        assert_eq!(
+            row.value,
+            serde_json::json!(400),
+            "an unset chunk_tokens reports the default the book documents"
+        );
+    }
+
     /// The voice area holds both directions: every `[dictate]` and `[tts]`
     /// key is carried there rather than under the client that captures.
     #[test]
@@ -3274,7 +3308,7 @@ models = ["m"]
             .iter()
             .find(|area| area.id == "voice")
             .expect("the voice area is carried");
-        assert_eq!(voice.keys.len(), 17, "every [dictate] and [tts] key is carried there");
+        assert_eq!(voice.keys.len(), 18, "every [dictate] and [tts] key is carried there");
         assert!(
             voice
                 .keys

@@ -93,6 +93,9 @@ pub struct Transcript {
     /// host can compare [`Stages::audio`] against its configured cap to
     /// tell the cap from the rest.
     pub truncated: bool,
+    /// The chunked normalize pass's accounting, for the diagnostics record
+    /// only. It crosses no wire and no host reads it.
+    pub(crate) normalization: Option<diagnostics::NormalizationSummary>,
 }
 
 /// What a finished transcription produced.
@@ -136,32 +139,63 @@ pub enum Outcome {
     },
 }
 
+/// What a normalize pass produced: the text and the diagnostics
+/// accounting. A chunk fallback is recorded in the summary, never in the
+/// take's lost-words flag: a fallback keeps every word the chunk had.
+struct NormalizationReport {
+    text: String,
+    summary: Option<diagnostics::NormalizationSummary>,
+}
+
+/// The diagnostics accounting one chunked pass earns: the chunks it used
+/// and why each fallen-back chunk fell back.
+fn normalization_summary(
+    result: &crate::normalize::NormalizedText,
+) -> diagnostics::NormalizationSummary {
+    diagnostics::NormalizationSummary {
+        chunks: result.chunks,
+        reasons: result.fallbacks.iter().map(|reason| reason.as_str().to_owned()).collect(),
+    }
+}
+
 /// Rewrite recognition output, recording what it cost.
 ///
 /// A normalizer that fails mid-session must not cost the speaker their
 /// words: the raw text is returned and `stages.normalize` stays `None`,
 /// which is the same shape as no normalizer being configured. A caller
 /// knows which, because it knows what it configured.
+///
+/// A chunk that degenerates or is cut by its budget falls back to that
+/// chunk's raw text; the rest of the take keeps its normalized text. The
+/// fallback is recorded in the summary, not in the take's lost-words flag.
 fn normalize_text(
     normalizer: Option<&crate::normalize::Normalizer>,
     asr: &str,
     options: crate::normalize::NormalizeOptions,
     stages: &mut Stages,
-) -> String {
-    let Some(normalizer) = normalizer else { return asr.to_owned() };
+    cancel: &CancelToken,
+    take: Option<u128>,
+    chunk_tokens: usize,
+) -> NormalizationReport {
+    let Some(normalizer) = normalizer else {
+        return NormalizationReport { text: asr.to_owned(), summary: None };
+    };
     let started = Instant::now();
-    match normalizer.normalize_with(asr, options) {
-        Ok(clean) => {
+    match normalizer.normalize_chunked(asr, options, chunk_tokens, take, &|| cancel.is_cancelled())
+    {
+        Ok(result) => {
             stages.normalize = Some(started.elapsed());
-            clean
+            let summary = normalization_summary(&result);
+            NormalizationReport { text: result.text, summary: Some(summary) }
         }
         Err(error) => {
             tracing::warn!(
                 event_name = "normalization_failed",
+                take = take.unwrap_or(0),
                 %error,
                 "normalization failed; returning raw text"
             );
-            asr.to_owned()
+            NormalizationReport { text: asr.to_owned(), summary: None }
         }
     }
 }
@@ -291,18 +325,18 @@ fn join_window_texts(parts: &[String]) -> String {
     parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// The joined raw recognition, and the rewritten text over it, in that
-/// order. The order is load-bearing: the normalizer reads the whole
-/// take at once, so a sentence crossing a window boundary is repaired
-/// with full context - normalizing per window would rewrite each
-/// fragment without the context around the cut.
+/// The joined raw recognition, and the rewrite over it, in that order. The
+/// order is load-bearing: the normalizer reads the join, never a window, so
+/// a sentence crossing a window boundary is repaired with the context
+/// around the cut. The join is cut into bounded chunks inside the pass, not
+/// per window.
 fn finalize_transcript(
     parts: &[String],
-    normalize: impl FnOnce(&str) -> String,
-) -> (String, String) {
+    normalize: impl FnOnce(&str) -> NormalizationReport,
+) -> (String, NormalizationReport) {
     let asr = join_window_texts(parts);
-    let text = normalize(&asr);
-    (asr, text)
+    let report = normalize(&asr);
+    (asr, report)
 }
 
 /// One queued transcription.
@@ -321,6 +355,11 @@ struct Job {
     /// `false` on pipelined jobs: one take writes ONE diagnostics
     /// record, from its segmenter at finish, not one per segment.
     diagnose: bool,
+    /// The take's requested stamp, when the job is the one that normalizes
+    /// or records the take. A fallback warning names it; the diagnostics
+    /// directory may be the next free millisecond name when that stamp is
+    /// already taken (#3294).
+    take_id: Option<u128>,
     cancel: CancelToken,
     reply: Sender<Result<Outcome, Error>>,
     queued_at: Instant,
@@ -623,6 +662,7 @@ impl Engine {
                 normalize: Some(options),
                 prejoined: None,
                 diagnose: true,
+                take_id: Some(diagnostics::take_stamp()),
                 cancel: cancel.clone(),
                 reply,
                 queued_at,
@@ -1049,6 +1089,7 @@ fn finish_job(
     truncated: bool,
     mut stages: Stages,
     normalizer: Option<&crate::normalize::Normalizer>,
+    chunk_tokens: usize,
 ) -> JobOutcome {
     // `session.run` is the only place the recognizer observes a cancel, so
     // a take cancelled after its last window has no run left to abort:
@@ -1059,16 +1100,24 @@ fn finish_job(
         let diag = kept_diagnostics(&job.cancel, &answer);
         return JobOutcome { answer, stages, diag };
     }
-    let (asr, text) = finalize_transcript(asr_parts, |raw| match job.normalize {
+    let (asr, normalization) = finalize_transcript(asr_parts, |raw| match job.normalize {
         // A normalizer that fails mid-session must not cost the speaker
         // their words: fall back to the recognised text and say so, where a
         // load failure above is fatal. A raw-only pipelined job skips the
-        // rewrite; its text joins the take's later, under one normalize
-        // pass.
-        Some(options) => normalize_text(normalizer, raw, options, &mut stages),
-        None => raw.to_owned(),
+        // rewrite; its text joins the take's later, under the join's own
+        // chunked pass.
+        Some(options) => normalize_text(
+            normalizer,
+            raw,
+            options,
+            &mut stages,
+            &job.cancel,
+            job.take_id,
+            chunk_tokens,
+        ),
+        None => NormalizationReport { text: raw.to_owned(), summary: None },
     });
-    finish_after_join(job, asr, text, stages, truncated)
+    finish_after_join(job, asr, normalization, stages, truncated)
 }
 
 /// The answer a finished join amounts to.
@@ -1084,14 +1133,20 @@ fn finish_job(
 fn finish_after_join(
     job: &Job,
     asr: String,
-    text: String,
+    normalization: NormalizationReport,
     stages: Stages,
     truncated: bool,
 ) -> JobOutcome {
     let answer = if let Some(error) = failure_before_answer(&job.cancel, None) {
         Err(error)
     } else {
-        let transcript = Transcript { text, asr, stages: stages.clone(), truncated };
+        let transcript = Transcript {
+            text: normalization.text,
+            asr,
+            stages: stages.clone(),
+            truncated,
+            normalization: normalization.summary,
+        };
         Ok(Outcome::Transcript(transcript))
     };
     let diag = kept_diagnostics(&job.cancel, &answer);
@@ -1105,7 +1160,8 @@ fn finish_after_join(
 /// already decided the job earns a record: it is a direct job, the engine
 /// is not stopping, and its answer classified as one worth keeping.
 fn keep_job_record(job: &Job, dir: &Path, record: &diagnostics::TakeRecord<'_>) {
-    diagnostics::capture_take(dir, diagnostics::take_stamp(), record, &job.cancel);
+    let take_id = job.take_id.unwrap_or_else(diagnostics::take_stamp);
+    diagnostics::capture_take(dir, take_id, record, &job.cancel);
 }
 
 /// The take's accumulated state across its windows.
@@ -1219,6 +1275,8 @@ fn worker(
     }
     let mut options = RunOptions::default();
     options.language.clone_from(&cfg.language);
+    let chunk_tokens =
+        cfg.chunk_tokens.map_or(crate::normalize::CHUNK_TOKENS, std::num::NonZeroUsize::get);
     let mut first = true;
 
     while let Ok(job) = queue.recv() {
@@ -1237,10 +1295,11 @@ fn worker(
             session.set_cancel_token(&job.cancel);
         }
         // Only a job that recognizes audio runs a cancellable inference. A
-        // prejoined job only rewrites text the take already has, so
-        // installing it here would let a teardown's cancel discard words
-        // that are already in hand; `finish_after_join` still reads the
-        // take's own token.
+        // prejoined job only rewrites text the take already has, so putting
+        // it in `in_flight` would let a teardown's cancel abort a rewrite
+        // whose words are already in hand; the session token above is
+        // installed but never observed, because no inference runs.
+        // `finish_after_join` still reads the take's own token.
         let recognizing = job.prejoined.is_none();
         if recognizing {
             in_flight
@@ -1307,14 +1366,27 @@ fn worker(
         // answer rather than before it: the cleanup pass sets
         // `Stages::normalize` on the way, so a clone made first would
         // report `normalizer_ran` false for a take that ran it.
-        let JobOutcome { answer, stages: diag_stages, diag } =
-            finish_job(&job, &asr_parts, failure, truncated, stages, normalizer.as_ref());
+        let JobOutcome { answer, stages: diag_stages, diag } = finish_job(
+            &job,
+            &asr_parts,
+            failure,
+            truncated,
+            stages,
+            normalizer.as_ref(),
+            chunk_tokens,
+        );
         // Consumed on a transcript rather than where `stages` is built: an
         // error or a cancel discards the stages, and taking the load cost
         // there would lose it for the process.
         if matches!(&answer, Ok(Outcome::Transcript(_))) {
             first = false;
         }
+        // Read before the answer is moved: the record this take writes names
+        // the normalize pass's chunks and fallbacks.
+        let normalization = match &answer {
+            Ok(Outcome::Transcript(transcript)) => transcript.normalization.clone(),
+            _ => None,
+        };
         in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         let _ = job.reply.send(answer);
 
@@ -1341,6 +1413,7 @@ fn worker(
                 start_lag_ms,
                 processing_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 truncated,
+                normalization: normalization.as_ref(),
                 outcome,
                 recognition_error,
             };
@@ -1608,6 +1681,7 @@ impl TakeSegmenter {
             normalize: None,
             prejoined: None,
             diagnose: false,
+            take_id: None,
             cancel: self.take.cancel.clone(),
             reply,
             queued_at,
@@ -1679,6 +1753,10 @@ impl TakeSegmenter {
     /// progress tally gaining its total.
     fn finish(mut self, finish: FinishTake) {
         let started = Instant::now();
+        // The take's requested stamp, fixed here so the join's fallback
+        // warnings name it; the diagnostics directory may be the next free
+        // millisecond name if this one is already taken (#3294).
+        let take_id = diagnostics::take_stamp();
         self.drain_pending();
         // The tail: whatever grew past the last cut. The recording
         // stopped before the finish message was sent, so the span is
@@ -1718,7 +1796,7 @@ impl TakeSegmenter {
                 Aggregate::NoAudio { peak, audio } => Ok(Outcome::NoAudio { peak, audio }),
                 Aggregate::Join { raws: join_raws, failed } => {
                     let joined = join_window_texts(&join_raws);
-                    match self.normalize_join(&joined, finish.options) {
+                    match self.normalize_join(&joined, finish.options, take_id) {
                         Ok(Outcome::Transcript(mut transcript)) => {
                             // The take's stages: every segment's recognition
                             // work plus the finalize's normalize pass, over
@@ -1747,6 +1825,12 @@ impl TakeSegmenter {
         let diag_stages = match &answer {
             Ok(Outcome::Transcript(transcript)) => transcript.stages.clone(),
             _ => folded_stages,
+        };
+        // The join's chunked-pass accounting, which the worker put on the
+        // transcript it answered with. Read before the answer is sent.
+        let normalization = match &answer {
+            Ok(Outcome::Transcript(transcript)) => transcript.normalization.clone(),
+            _ => None,
         };
         // Teardown reports itself as a stopped engine, and skips its
         // write for the same trade the worker makes: quitting fast
@@ -1792,17 +1876,23 @@ impl TakeSegmenter {
                     finish.truncated,
                     failed_before_join,
                 ),
+                normalization: normalization.as_ref(),
                 outcome,
                 recognition_error: self.failed,
             };
-            diagnostics::capture_take(dir, diagnostics::take_stamp(), &record, &self.take.cancel);
+            diagnostics::capture_take(dir, take_id, &record, &self.take.cancel);
         }
     }
 
     /// Queue the join for normalization on the worker and wait it out.
     /// No silence gate: the job carries text, not audio, and the gate
     /// reads samples.
-    fn normalize_join(&self, joined: &str, options: NormalizeOptions) -> Result<Outcome, Error> {
+    fn normalize_join(
+        &self,
+        joined: &str,
+        options: NormalizeOptions,
+        take_id: u128,
+    ) -> Result<Outcome, Error> {
         let (reply, answer) = channel();
         self.jobs
             .send(Job {
@@ -1813,6 +1903,7 @@ impl TakeSegmenter {
                 normalize: Some(options),
                 prejoined: Some(joined.to_owned()),
                 diagnose: false,
+                take_id: Some(take_id),
                 cancel: self.take.cancel.clone(),
                 reply,
                 queued_at: Instant::now(),
@@ -1868,6 +1959,7 @@ mod tests_engine {
             asr: String::new(),
             stages: Stages::default(),
             truncated: false,
+            normalization: None,
         });
         assert_eq!(
             diagnostic_outcome(&Ok(empty)),
@@ -2240,6 +2332,7 @@ mod tests_engine {
             normalize: Some(NormalizeOptions::default()),
             prejoined: Some("early".to_owned()),
             diagnose: false,
+            take_id: None,
             cancel,
             reply,
             queued_at: Instant::now(),
@@ -2267,7 +2360,15 @@ mod tests_engine {
                 // rather than inventing the text is what makes a landed
                 // transcript assert the join.
                 let parts: Vec<String> = job.prejoined.clone().into_iter().collect();
-                let out = finish_job(&job, &parts, None, false, Stages::default(), None);
+                let out = finish_job(
+                    &job,
+                    &parts,
+                    None,
+                    false,
+                    Stages::default(),
+                    None,
+                    crate::normalize::CHUNK_TOKENS,
+                );
                 let _ = job.reply.send(out.answer);
             }
         })
@@ -2614,6 +2715,115 @@ mod tests_engine {
         worker.join().expect("the fake worker must not panic");
     }
 
+    /// A chunk fallback keeps every word the chunk had, so it must not
+    /// raise the lost-words flag: `truncated` stays false while the
+    /// fallback shows in the normalization accounting. A capped take still
+    /// lands truncated, because the flag keeps its meaning.
+    #[test]
+    fn a_fallback_does_not_mark_the_take_truncated_but_a_cap_does() {
+        let job = prejoined_job(CancelToken::new());
+        let summary =
+            diagnostics::NormalizationSummary { chunks: 3, reasons: vec!["budget".to_owned()] };
+        let out = finish_after_join(
+            &job,
+            "early".to_owned(),
+            NormalizationReport { text: "early".to_owned(), summary: Some(summary.clone()) },
+            Stages::default(),
+            false,
+        );
+        match out.answer {
+            Ok(Outcome::Transcript(transcript)) => {
+                assert!(
+                    !transcript.truncated,
+                    "a fallen-back chunk keeps its words, so the take is not truncated"
+                );
+                assert_eq!(
+                    transcript.normalization,
+                    Some(summary),
+                    "the accounting must ride the transcript to the take's record"
+                );
+            }
+            other => panic!("a live token must build the transcript, got {other:?}"),
+        }
+
+        let capped = finish_after_join(
+            &job,
+            "early".to_owned(),
+            NormalizationReport { text: "early".to_owned(), summary: None },
+            Stages::default(),
+            true,
+        );
+        match capped.answer {
+            Ok(Outcome::Transcript(transcript)) => {
+                assert!(transcript.truncated, "a capped take still lands truncated");
+            }
+            other => panic!("a live token must build the transcript, got {other:?}"),
+        }
+    }
+
+    /// A chunked pass with fallbacks reaches `meta.json` through the
+    /// summary assembly: chunks and reasons on the record, with the
+    /// lost-words flag still clear.
+    #[test]
+    fn a_fallback_carrying_summary_reaches_the_diagnostics_record() {
+        let result = crate::normalize::NormalizedText {
+            text: "Kept raw words.".to_owned(),
+            chunks: 3,
+            fallbacks: vec![
+                crate::normalize::FallbackReason::Budget,
+                crate::normalize::FallbackReason::Empty,
+            ],
+        };
+        let summary = normalization_summary(&result);
+        assert_eq!(summary.chunks, 3);
+        assert_eq!(summary.reasons, ["budget", "empty"], "each reason is recorded in order");
+
+        let dir = tempfile::tempdir().unwrap();
+        let audio = vec![0.5; 16];
+        let stages = Stages::default();
+        let windows = Vec::new();
+        let cfg = ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let models = diagnostics::TakeModels::from_config(&cfg);
+        let record = diagnostics::TakeRecord {
+            audio: &audio,
+            windows: &windows,
+            joined: "Kept raw words.",
+            text: &result.text,
+            stages: &stages,
+            models: &models,
+            start_lag_ms: 0,
+            processing_ms: 0,
+            truncated: false,
+            normalization: Some(&summary),
+            outcome: "transcript",
+            recognition_error: None,
+        };
+        diagnostics::capture_take(
+            dir.path(),
+            diagnostics::take_stamp(),
+            &record,
+            &CancelToken::new(),
+        );
+        let take = std::fs::read_dir(dir.path())
+            .expect("store dir")
+            .flatten()
+            .next()
+            .expect("the take wrote its record")
+            .path();
+        let meta: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(take.join("meta.json")).expect("meta is recorded"),
+        )
+        .expect("meta.json parses");
+        assert_eq!(meta["normalization"]["chunks"], 3, "the chunk count reaches the record");
+        assert_eq!(meta["normalization"]["fell_back"], 2, "one entry per fallen-back chunk");
+        assert_eq!(
+            meta["normalization"]["reasons"],
+            serde_json::json!(["budget", "empty"]),
+            "the reasons reach the record in order"
+        );
+        assert_eq!(meta["truncated"], false, "a fallback does not raise the lost-words flag");
+    }
+
     /// The read after the join's normalize pass: a cancel that lands inside
     /// it is invisible to the boundary read, and this phase is entered with
     /// the token already set. It must answer cancelled, not the words the
@@ -2626,7 +2836,7 @@ mod tests_engine {
         let out = finish_after_join(
             &job,
             "early".to_owned(),
-            "early".to_owned(),
+            NormalizationReport { text: "early".to_owned(), summary: None },
             Stages::default(),
             false,
         );
@@ -2673,6 +2883,7 @@ mod tests_engine {
             asr: "early".to_owned(),
             stages: Stages::default(),
             truncated: false,
+            normalization: None,
         }));
         let cancelled = CancelToken::new();
         cancelled.cancel();
@@ -2707,6 +2918,7 @@ mod tests_engine {
             normalize: Some(NormalizeOptions::default()),
             prejoined: None,
             diagnose: true,
+            take_id: None,
             cancel,
             reply,
             queued_at: Instant::now(),
@@ -2726,6 +2938,7 @@ mod tests_engine {
             start_lag_ms: 0,
             processing_ms: 0,
             truncated: false,
+            normalization: None,
             outcome: "transcript",
             recognition_error: None,
         };
@@ -2745,7 +2958,15 @@ mod tests_engine {
         cancelled.cancel();
         let job = prejoined_job(cancelled);
         let stages = Stages { audio: Duration::from_millis(1500), ..Stages::default() };
-        let out = finish_job(&job, &["early".to_owned()], None, false, stages.clone(), None);
+        let out = finish_job(
+            &job,
+            &["early".to_owned()],
+            None,
+            false,
+            stages.clone(),
+            None,
+            crate::normalize::CHUNK_TOKENS,
+        );
         assert!(
             matches!(out.answer, Err(Error::Cancelled)),
             "a cancelled take with a clean fold must not answer with its words, got {:?}",
@@ -2766,6 +2987,7 @@ mod tests_engine {
             false,
             Stages::default(),
             None,
+            crate::normalize::CHUNK_TOKENS,
         );
         assert!(
             matches!(out.answer, Err(Error::Cancelled)),
@@ -2776,7 +2998,15 @@ mod tests_engine {
         // A live token builds the answer from the prejoined text, which is
         // what the worker does with no normalizer configured.
         let job = prejoined_job(CancelToken::new());
-        let out = finish_job(&job, &["early".to_owned()], None, false, Stages::default(), None);
+        let out = finish_job(
+            &job,
+            &["early".to_owned()],
+            None,
+            false,
+            Stages::default(),
+            None,
+            crate::normalize::CHUNK_TOKENS,
+        );
         match out.answer {
             Ok(Outcome::Transcript(transcript)) => {
                 assert_eq!(transcript.text, "early", "the prejoined text is the answer");
@@ -3108,7 +3338,10 @@ mod tests_windowing {
         let mut seen = Vec::new();
         let (asr, text) = finalize_transcript(&parts, |raw| {
             seen.push(raw.to_owned());
-            raw.replace("alpha and beta continued", "one flow")
+            NormalizationReport {
+                text: raw.replace("alpha and beta continued", "one flow"),
+                summary: None,
+            }
         });
         assert_eq!(asr, "alpha and beta continued", "the raw join is the recognition output");
         assert_eq!(
@@ -3116,7 +3349,7 @@ mod tests_windowing {
             ["alpha and beta continued"],
             "the rewriter must receive the whole joined take, once"
         );
-        assert_eq!(text, "one flow", "the rewrite runs over the joined text");
+        assert_eq!(text.text, "one flow", "the rewrite runs over the joined text");
     }
 
     fn seconds(s: usize) -> usize {
@@ -3670,6 +3903,63 @@ mod tests_real_recognition {
             meta["forge_version"],
             env!("CARGO_PKG_VERSION"),
             "the release the take was made under"
+        );
+        assert_eq!(
+            meta["normalization"]["chunks"], 1,
+            "the direct path records the chunked pass, one chunk for a short take"
+        );
+        assert_eq!(meta["normalization"]["fell_back"], 0, "a clean take records no fallback");
+    }
+
+    /// The configured chunk ceiling reaches the engine: the same short
+    /// take is one chunk at the default and several at a small configured
+    /// ceiling, read back from its own diagnostics record.
+    #[test]
+    #[ignore = "needs both models; run with --run-ignored all after `--example fetch`"]
+    fn a_configured_chunk_ceiling_changes_the_engine_chunk_count() {
+        let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/08_009s.wav");
+        let (pcm, rate) = read_wav(&clip);
+        let recorded_chunks = |tokens: Option<usize>| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut builder = ConfigBuilder::new().language("en").diagnostics_dir(dir.path());
+            if let Some(tokens) = tokens {
+                builder = builder.chunk_tokens(
+                    std::num::NonZeroUsize::new(tokens).expect("a test ceiling is non-zero"),
+                );
+            }
+            let engine = Engine::new(builder.build()).expect("engine must start");
+            let outcome = engine
+                .transcribe(Samples::new(pcm.clone(), rate, 1))
+                .expect("queued")
+                .recv()
+                .expect("recognition must succeed");
+            assert!(
+                matches!(outcome, Outcome::Transcript(_)),
+                "a spoken take must transcribe, got {outcome:?}"
+            );
+            drop(engine);
+            let take = std::fs::read_dir(dir.path())
+                .expect("store dir")
+                .flatten()
+                .next()
+                .expect("the take wrote its record")
+                .path();
+            let meta: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(take.join("meta.json")).expect("meta is recorded"),
+            )
+            .expect("meta.json parses");
+            usize::try_from(meta["normalization"]["chunks"].as_u64().expect("chunks recorded"))
+                .expect("a chunk count fits usize")
+        };
+        let default_chunks = recorded_chunks(None);
+        let small_chunks = recorded_chunks(Some(5));
+        assert_eq!(
+            default_chunks, 1,
+            "the fixture must be one default chunk, got {default_chunks}"
+        );
+        assert!(
+            small_chunks > default_chunks,
+            "a smaller configured ceiling must chunk the take more, got {small_chunks}"
         );
     }
 
