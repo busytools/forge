@@ -2011,25 +2011,23 @@ impl Slack {
         anchor: &ThreadOwnerAnchor,
         since: &str,
     ) {
-        // **An anchor naming a subscription that is no longer live writes
-        // nothing.** The event or pass that supplied it can race an
-        // unsubscribe; writing it would anchor the owner with no live
-        // subscription left to prune it - the permanent delivery the anchor
-        // reconciliation exists to close. **A live id is not enough**: the
-        // watch can have narrowed since the anchor was computed, and an
-        // AllWatch anchor from that stale snapshot would re-anchor an owner
-        // the narrowing dropped, so the class is re-derived from the live
-        // subscription. A legacy anchor is the test-only subscription-less
-        // follow, governed by the alive-owner rule.
+        // **The subscription guard is held across the class check AND the
+        // anchor write** (subscriptions then store, the order every writer
+        // takes): a narrowing or an unsubscribe that lands between the two
+        // must not leave a stale AllWatch anchor behind. **The one-way rule
+        // is the contract**: the follow refuses an AllWatch anchor whose
+        // live subscription no longer records thread high-water; Mention,
+        // Probe and Seed anchors write as computed; and a narrowing drops
+        // AllWatch anchors rather than converting them. A legacy anchor is
+        // the test-only subscription-less follow, governed by the
+        // alive-owner rule.
+        let subs = self.slack_subs.lock();
         if let AnchorOrigin::Subscription(subscription) = anchor.origin() {
-            let current = {
-                let subs = self.slack_subs.lock();
-                subs.iter().find(|live| live.id == subscription).is_some_and(|live| {
-                    live.workspace == workspace
-                        && (anchor.class() != ThreadAnchorClass::AllWatch
-                            || super::records_thread_high_water(live))
-                })
-            };
+            let current = subs.iter().find(|live| live.id == subscription).is_some_and(|live| {
+                live.workspace == workspace
+                    && (anchor.class() != ThreadAnchorClass::AllWatch
+                        || super::records_thread_high_water(live))
+            });
             if !current {
                 // **The drop is explained, not guessed at.** A refused
                 // follow leaves no row, so without this line the only trace
