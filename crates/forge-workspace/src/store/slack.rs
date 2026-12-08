@@ -577,6 +577,19 @@ fn discard_one_undecodable_thread(
     }
 }
 
+/// What one thread write that carries a generation guard did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadWrite {
+    /// The value advanced (or the page cursor landed) and committed.
+    Written,
+    /// Nothing was written: no row, another row's generation, or a value
+    /// that did not move.
+    Unchanged,
+    /// The row no longer decoded: its bytes are quarantined and the row is
+    /// deleted, and that deletion is committed.
+    Discarded,
+}
+
 /// The newest reply each destination was handed, per (thread, owner). The
 /// reply cursor is shared by the thread's destinations and must hold when a
 /// hand-off fails for one of them, so the cursor alone cannot say what a
@@ -631,10 +644,13 @@ pub fn thread_delivery(
 
 /// Record that `owner` was handed the thread's replies through `ts`. The
 /// value only moves forward: an edit handed later can carry an older stamp,
-/// and it must not lower what the destination has seen. Returns whether a
-/// write was actually committed: the no-row and unchanged-high-water arms
-/// commit nothing, while an undecodable row is discarded and that deletion
-/// is committed.
+/// and it must not lower what the destination has seen.
+///
+/// Returns [`ThreadWrite`]: `Written` when the high-water advanced and
+/// committed, `Unchanged` for the no-row, other-generation and
+/// unchanged-high-water arms (which commit nothing), and `Discarded` when
+/// the row no longer decoded - its bytes are quarantined, the row deleted,
+/// and that deletion committed.
 pub fn set_thread_delivery(
     db: &Db,
     workspace: &str,
@@ -643,7 +659,7 @@ pub fn set_thread_delivery(
     owner: &SlackThreadOwner,
     ts: &str,
     generation: u64,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<ThreadWrite> {
     let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
     let thread_key = thread_key(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
@@ -657,11 +673,11 @@ pub fn set_thread_delivery(
         let threads = txn.open_table(THREADS)?;
         let row = threads.get(thread_key.as_str())?.map(|value| value.value().to_owned());
         drop(threads);
-        let Some(bytes) = row else { return Ok(false) };
+        let Some(bytes) = row else { return Ok(ThreadWrite::Unchanged) };
         match serde_json::from_str::<SlackThreadRecord>(&bytes) {
             Ok(record) => {
                 if record.generation != generation {
-                    return Ok(false);
+                    return Ok(ThreadWrite::Unchanged);
                 }
                 let mut table = txn.open_table(THREAD_DELIVERIES)?;
                 let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
@@ -670,10 +686,10 @@ pub fn set_thread_delivery(
                     // hand-off re-records the block's newest ts, so a thread
                     // delivering nothing new would pay a redb commit per
                     // owner per pass for a value already stored.
-                    return Ok(false);
+                    return Ok(ThreadWrite::Unchanged);
                 }
                 table.insert(key.as_str(), ts)?;
-                Some(true)
+                ThreadWrite::Written
             }
             Err(_) => {
                 // **An undecodable row is quarantined and discarded here
@@ -688,12 +704,12 @@ pub fn set_thread_delivery(
                     parent_ts,
                     &bytes,
                 )?;
-                None
+                ThreadWrite::Discarded
             }
         }
     };
     txn.commit()?;
-    Ok(wrote.unwrap_or(false))
+    Ok(wrote)
 }
 
 /// Where each scope's sweep resumes: the conversation a throttled pass
@@ -843,6 +859,11 @@ pub fn reply_resume(
 /// read whose thread was just dropped) would otherwise leave an orphan
 /// page cursor behind a thread that no longer exists, and a re-followed
 /// thread would start from a page nobody read.
+///
+/// Returns [`ThreadWrite`]: `Written` when the mark landed and committed,
+/// `Unchanged` for the no-row and other-generation arms (which commit
+/// nothing), and `Discarded` when the row no longer decoded - its bytes are
+/// quarantined, the row deleted, and that deletion committed.
 pub fn set_reply_resume(
     db: &Db,
     workspace: &str,
@@ -850,11 +871,11 @@ pub fn set_reply_resume(
     parent_ts: &str,
     cursor: Option<&str>,
     generation: u64,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ThreadWrite> {
     let key = reply_key(workspace, conversation, parent_ts);
     let thread = thread_key(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
-    {
+    let wrote = {
         // **The write belongs to the row the walk listed.** A row pruned and
         // re-created under the same key is a different thread with a new
         // generation, and the old walk's page would start the new row's
@@ -863,12 +884,13 @@ pub fn set_reply_resume(
         let threads = txn.open_table(THREADS)?;
         let row = threads.get(thread.as_str())?.map(|value| value.value().to_owned());
         drop(threads);
-        let Some(bytes) = row else { return Ok(()) };
+        let Some(bytes) = row else { return Ok(ThreadWrite::Unchanged) };
         match serde_json::from_str::<SlackThreadRecord>(&bytes) {
             Ok(record) if record.generation == generation => {
                 write_mark_txn(&txn, &key, cursor)?;
+                ThreadWrite::Written
             }
-            Ok(_) => return Ok(()),
+            Ok(_) => return Ok(ThreadWrite::Unchanged),
             Err(_) => {
                 // **An undecodable row is quarantined and discarded here
                 // too**, so the walk that met it is the last to see it: the
@@ -881,11 +903,12 @@ pub fn set_reply_resume(
                     parent_ts,
                     &bytes,
                 )?;
+                ThreadWrite::Discarded
             }
         }
-    }
+    };
     txn.commit()?;
-    Ok(())
+    Ok(wrote)
 }
 
 fn reply_key(workspace: &str, conversation: &str, parent_ts: &str) -> String {
@@ -1305,10 +1328,10 @@ mod tests {
         );
     }
 
-    /// **An unchanged high-water is not a write.** The return says whether
-    /// the transaction committed, which is the no-commit assertion the
-    /// unchanged-skip needs: a repeated hand-off and an out-of-order older
-    /// one both answer false.
+    /// **An unchanged high-water is not a write.** The `Unchanged` answer is
+    /// the no-commit assertion the unchanged-skip needs: a repeated hand-off
+    /// and an out-of-order older one both answer it, while a moved value
+    /// answers `Written`.
     #[test]
     fn an_unchanged_thread_high_water_is_not_a_write() {
         let dir = tempdir().expect("tempdir");
@@ -1317,24 +1340,28 @@ mod tests {
         set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
             .expect("seed the row");
 
-        assert!(
+        assert_eq!(
             set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
                 .expect("first write"),
+            ThreadWrite::Written,
             "a higher high-water is written",
         );
-        assert!(
-            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
+        assert_eq!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
                 .expect("a repeated hand-off"),
+            ThreadWrite::Unchanged,
             "the same ts writes nothing",
         );
-        assert!(
-            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "140.0", 0)
+        assert_eq!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "140.0", 0)
                 .expect("an out-of-order hand-off"),
+            ThreadWrite::Unchanged,
             "an older ts does not move the high-water and writes nothing",
         );
-        assert!(
+        assert_eq!(
             set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0", 0)
                 .expect("a later ts"),
+            ThreadWrite::Written,
             "a newer ts writes",
         );
     }
@@ -1357,19 +1384,27 @@ mod tests {
         fresh.generation = 7;
         set_thread(&db, "acme", "C1", "100.0", &fresh).expect("re-follow");
 
-        set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 0).expect("the stale walk's write");
+        assert_eq!(
+            set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 0)
+                .expect("the stale walk's write"),
+            ThreadWrite::Unchanged,
+            "the stale generation's page cursor is refused",
+        );
         assert_eq!(
             reply_resume(&db, "acme", "C1", "100.0").expect("the page cursor"),
             None,
-            "the stale generation's page cursor is refused",
+            "and nothing was written",
         );
 
-        set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 7)
-            .expect("the current row's write");
+        assert_eq!(
+            set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 7)
+                .expect("the current row's write"),
+            ThreadWrite::Written,
+            "the row's own generation writes",
+        );
         assert_eq!(
             reply_resume(&db, "acme", "C1", "100.0").expect("the page cursor"),
             Some("3".to_owned()),
-            "the row's own generation writes",
         );
     }
 
@@ -1389,18 +1424,20 @@ mod tests {
         fresh.generation = 7;
         set_thread(&db, "acme", "C1", "100.0", &fresh).expect("re-follow");
 
-        assert!(
-            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
+        assert_eq!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
                 .expect("the stale walk's write"),
+            ThreadWrite::Unchanged,
             "the stale generation's high-water is refused",
         );
         assert_eq!(
             thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("the high-water"),
             None,
         );
-        assert!(
+        assert_eq!(
             set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0", 7)
                 .expect("the current row's write"),
+            ThreadWrite::Written,
             "the row's own generation writes",
         );
         assert_eq!(
@@ -2121,7 +2158,7 @@ mod tests {
         let wrote = set_thread_delivery(&db, "acme", "C1", "100.000001", &owner, "200.0", 0)
             .expect("the write answers");
 
-        assert!(!wrote, "no high-water is written for a row that does not decode");
+        assert_eq!(wrote, ThreadWrite::Discarded, "the answer names the discard");
         assert!(
             raw_thread(&db, "acme", "C1", "100.000001").is_none(),
             "the undecodable row is discarded",
@@ -2146,8 +2183,10 @@ mod tests {
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
         write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
 
-        set_reply_resume(&db, "acme", "C1", "100.000001", Some("3"), 0).expect("the write answers");
+        let wrote = set_reply_resume(&db, "acme", "C1", "100.000001", Some("3"), 0)
+            .expect("the write answers");
 
+        assert_eq!(wrote, ThreadWrite::Discarded, "the answer names the discard");
         assert!(
             raw_thread(&db, "acme", "C1", "100.000001").is_none(),
             "the undecodable row is discarded",
