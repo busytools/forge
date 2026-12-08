@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use forge_primitives::slack::{
-    SlackMessage, SlackSubscription, SlackThreadOwner, SlackThreadRecord,
+    SlackMessage, SlackSubscription, SlackThreadOwner, SlackThreadRecord, ThreadAnchorClass,
 };
 use forge_primitives::{AskSink, PendingInteractionKind, SessionSlot};
 use forge_tools::slack::{Slack, SlackEmit, SlackSeams, SlackStore, SlackUpdate, SlackWorkspaces};
@@ -209,6 +209,41 @@ impl SlackStore for SlackPorts {
         let db = self.db.lock();
         let Some(db) = db.as_ref() else { return Ok(Vec::new()) };
         crate::store::slack::threads_for_workspace(db, workspace).map_err(|error| error.to_string())
+    }
+
+    /// **The guard spans the listing and every write.** A follow landing
+    /// between the scan and a row's write would add an anchor this rewrite
+    /// never sees; one lock over the whole pass is what serializes the watch
+    /// change and the prune (the caller mutates the subscriptions first,
+    /// then calls this). A row the rewrite leaves unchanged - a legacy row
+    /// with no anchors included - is not written at all, and a row left with
+    /// no owners and no participants goes with its delivery marks.
+    fn rewrite_thread_anchors(
+        &self,
+        workspace: &str,
+        subscription: Uuid,
+        from: Option<ThreadAnchorClass>,
+        to: Option<ThreadAnchorClass>,
+    ) -> Result<(), String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(()) };
+        let rows = crate::store::slack::threads_for_workspace(db, workspace)
+            .map_err(|error| error.to_string())?;
+        for (conversation, parent_ts, mut record) in rows {
+            let before = record.clone();
+            record.rewrite_anchors(subscription, from, to);
+            if record == before {
+                continue;
+            }
+            if record.owners.is_empty() && record.participants.is_empty() {
+                crate::store::slack::remove_thread(db, workspace, &conversation, &parent_ts)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                crate::store::slack::set_thread(db, workspace, &conversation, &parent_ts, &record)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(())
     }
 
     fn remove_thread(
@@ -649,7 +684,7 @@ mod tests {
 
     use forge_primitives::slack::{
         SlackConfig, SlackDraft, SlackDraftAnswer, SlackDraftEnding, SlackSubscriptionTarget,
-        SlackWatchMode,
+        SlackWatchMode, ThreadOwnerAnchor,
     };
     use forge_tools::slack::{DraftResolution, SlackHost as _, SlackUpdate};
 
@@ -1137,6 +1172,197 @@ mod tests {
             None,
             "the removal must not be undone by an update that read before it",
         );
+    }
+
+    fn anchor(
+        owner: SlackThreadOwner,
+        subscription: Uuid,
+        class: ThreadAnchorClass,
+    ) -> ThreadOwnerAnchor {
+        ThreadOwnerAnchor { owner, subscription: Some(subscription), class }
+    }
+
+    fn seeded_row(
+        anchors: Vec<ThreadOwnerAnchor>,
+        owners: Vec<SlackThreadOwner>,
+    ) -> SlackThreadRecord {
+        SlackThreadRecord {
+            cursor: "1700000000.000100".to_owned(),
+            generation: 0,
+            edit_watermark: None,
+            anchors,
+            owners,
+            participants: Vec::new(),
+            participating: false,
+            dm_class: None,
+        }
+    }
+
+    /// **A narrowing rewrites only that subscription's class.** Its
+    /// all-watch anchors become mention anchors, another subscription's
+    /// anchors and the delivery set stay (#3229 round 3).
+    #[test]
+    fn a_watch_narrowing_rewrites_only_that_subscriptions_class() {
+        let (ws, dir, _rx) = workspace_with_one_slack_workspace("acme");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let ports = Arc::clone(&ws.slack_ports);
+        let narrowed = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let a = SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
+        let b = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+        ports
+            .set_thread(
+                "acme",
+                "C1",
+                "100.0",
+                &seeded_row(
+                    vec![
+                        anchor(a.clone(), narrowed, ThreadAnchorClass::AllWatch),
+                        anchor(b.clone(), narrowed, ThreadAnchorClass::AllWatch),
+                        anchor(a.clone(), other, ThreadAnchorClass::AllWatch),
+                    ],
+                    vec![a.clone(), b.clone()],
+                ),
+            )
+            .expect("seed the thread");
+
+        ports
+            .rewrite_thread_anchors(
+                "acme",
+                narrowed,
+                Some(ThreadAnchorClass::AllWatch),
+                Some(ThreadAnchorClass::Mention),
+            )
+            .expect("the watch narrows");
+
+        let row = ports.thread("acme", "C1", "100.0").expect("read").expect("the row survives");
+        assert_eq!(
+            row.anchors,
+            vec![
+                anchor(a.clone(), narrowed, ThreadAnchorClass::Mention),
+                anchor(b.clone(), narrowed, ThreadAnchorClass::Mention),
+                anchor(a.clone(), other, ThreadAnchorClass::AllWatch),
+            ],
+            "only the narrowing subscription's class moved",
+        );
+        assert_eq!(row.owners, vec![a, b], "and the delivery set is unchanged");
+    }
+
+    /// **A removal drops only that subscription's anchors.** An owner
+    /// another subscription still anchors stays, a participant keeps its
+    /// row alive, and a row left with neither owner nor participant goes.
+    #[test]
+    fn a_removal_drops_only_that_subscriptions_anchors() {
+        let (ws, dir, _rx) = workspace_with_one_slack_workspace("acme");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let ports = Arc::clone(&ws.slack_ports);
+        let removed = Uuid::new_v4();
+        let kept = Uuid::new_v4();
+        let a = SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
+        let joined = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+        let mut shared = seeded_row(
+            vec![
+                anchor(a.clone(), removed, ThreadAnchorClass::Mention),
+                anchor(a.clone(), kept, ThreadAnchorClass::AllWatch),
+            ],
+            vec![a.clone()],
+        );
+        shared.participants.push(joined);
+        ports.set_thread("acme", "C1", "100.0", &shared).expect("seed the shared row");
+        let doomed =
+            seeded_row(vec![anchor(a.clone(), removed, ThreadAnchorClass::Probe)], vec![a.clone()]);
+        ports.set_thread("acme", "C1", "200.0", &doomed).expect("seed the doomed row");
+
+        ports.rewrite_thread_anchors("acme", removed, None, None).expect("the subscription goes");
+
+        let row = ports
+            .thread("acme", "C1", "100.0")
+            .expect("read")
+            .expect("the participant keeps its row");
+        assert_eq!(
+            row.anchors,
+            vec![anchor(a.clone(), kept, ThreadAnchorClass::AllWatch)],
+            "only the kept subscription's anchor remains",
+        );
+        assert_eq!(row.owners, vec![a], "the owner it alone anchored stays, by its other anchor");
+        assert_eq!(row.participants.len(), 1, "participants are not anchors and survive");
+        assert!(
+            ports.thread("acme", "C1", "200.0").expect("read").is_none(),
+            "a row left with no owners and no participants is removed",
+        );
+    }
+
+    /// **A mentions-anchored row survives a watch call.** The round-2 prune
+    /// decided owners from the live subscription set, so a mention anchor
+    /// vanished on any watch pass; the rewrite now touches only the
+    /// subscription whose watch moved, and a class it does not hold.
+    #[test]
+    fn a_mentions_anchored_row_survives_a_watch_call() {
+        let (ws, dir, _rx) = workspace_with_one_slack_workspace("acme");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let ports = Arc::clone(&ws.slack_ports);
+        let mentions = Uuid::new_v4();
+        let widened = Uuid::new_v4();
+        let a = SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
+        ports
+            .set_thread(
+                "acme",
+                "C1",
+                "100.0",
+                &seeded_row(
+                    vec![anchor(a.clone(), mentions, ThreadAnchorClass::Mention)],
+                    vec![a.clone()],
+                ),
+            )
+            .expect("seed the mention-anchored row");
+
+        // Another subscription's watch call, in both shapes a watch change
+        // can take: a narrowing and a removal.
+        ports
+            .rewrite_thread_anchors(
+                "acme",
+                widened,
+                Some(ThreadAnchorClass::Mention),
+                Some(ThreadAnchorClass::AllWatch),
+            )
+            .expect("another watch widens");
+        ports.rewrite_thread_anchors("acme", widened, None, None).expect("another watch goes");
+
+        let row = ports.thread("acme", "C1", "100.0").expect("read").expect("the row survives");
+        assert_eq!(
+            row.anchors,
+            vec![anchor(a.clone(), mentions, ThreadAnchorClass::Mention)],
+            "the mention anchor is untouched by a watch call it does not belong to",
+        );
+        assert_eq!(row.owners, vec![a], "and its owner still receives the thread");
+    }
+
+    /// **A legacy row is not the rewrite's to touch.** A row with owners
+    /// and no anchors predates anchoring; no subscription can claim it, and
+    /// the rewrite leaves both the row and its delivery set as they are.
+    #[test]
+    fn a_legacy_row_survives_the_rewrite() {
+        let (ws, dir, _rx) = workspace_with_one_slack_workspace("acme");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let ports = Arc::clone(&ws.slack_ports);
+        let a = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+        ports
+            .set_thread("acme", "C1", "100.0", &seeded_row(Vec::new(), vec![a.clone()]))
+            .expect("seed the legacy row");
+
+        ports.rewrite_thread_anchors("acme", Uuid::new_v4(), None, None).expect("a removal runs");
+
+        let row = ports.thread("acme", "C1", "100.0").expect("read").expect("the row survives");
+        assert!(row.anchors.is_empty(), "still unanchored");
+        assert_eq!(row.owners, vec![a], "and its pre-anchor owner is untouched");
     }
 
     /// Unsubscribing the last subscription covering a conversation clears
