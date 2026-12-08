@@ -756,6 +756,10 @@ mod tests {
             caught.contains("users_conversations") && caught.contains("conversations_replies"),
             "and carries the per-method counts: {caught}",
         );
+        assert!(
+            caught.contains("\"conversations_info\":2"),
+            "the classless-event lookup's count renders too: {caught}",
+        );
     }
 
     /// **The handoff's brief-size line is the shape instrument.** It is a

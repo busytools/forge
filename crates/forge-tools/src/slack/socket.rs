@@ -2076,6 +2076,48 @@ mod tests {
         );
     }
 
+    /// **The directory warm dies with its pump.** Left running past the
+    /// pump it keeps spending `users.conversations` calls for a workspace
+    /// nothing watches, and a redial's fresh warm would wait behind the
+    /// stale one's single-flight lock. `AbortOnDrop` is what stops that: the
+    /// future is cancelled, not detached.
+    #[tokio::test]
+    async fn the_directory_warm_aborts_with_its_pump() {
+        struct NotifyOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for NotifyOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let guard = {
+            let started = std::sync::Arc::clone(&started);
+            let cancelled = std::sync::Arc::clone(&cancelled);
+            AbortOnDrop(tokio::spawn(async move {
+                let _notify = NotifyOnDrop(cancelled);
+                started.store(true, std::sync::atomic::Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            }))
+        };
+        while !started.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+
+        drop(guard);
+        for _ in 0..10 {
+            if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            cancelled.load(std::sync::atomic::Ordering::SeqCst),
+            "the warm future is cancelled, not detached, when its pump ends",
+        );
+    }
+
     /// A connection is idle only past the deadline: a pong or an event just
     /// inside it keeps the socket alive.
     #[test]
