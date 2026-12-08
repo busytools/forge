@@ -9633,7 +9633,11 @@ mod tests {
             let _guard = tracing::subscriber::set_default(subscriber);
             slack.remove_slack_subscriptions_for_worker("forge", "a");
         }
-        let _log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(
+            log.contains("slack_thread_anchor_prune_failed"),
+            "premise: the failed pass is named: {log}",
+        );
 
         for parent in ["100.0", "200.0"] {
             assert!(
@@ -9682,7 +9686,11 @@ mod tests {
             let _guard = tracing::subscriber::set_default(subscriber);
             h.slack.remove_slack_subscription_owned_by("forge", sub.id, Some("a"));
         }
-        let _log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(
+            log.contains("slack_thread_anchor_prune_failed"),
+            "premise: the failed pass is named: {log}",
+        );
 
         for parent in ["100.0", "200.0"] {
             assert!(
