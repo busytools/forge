@@ -6070,23 +6070,26 @@ def loop_selftest():
             live_path = Path(scratch) / "forge" / "forge.toml"
             live_path.parent.mkdir(parents=True)
             live_path.write_text("[server]\nport = 1\n")
+            # The control follows the run's account: with --account, the
+            # refusal and the block it reads back name that account.
+            account = FIXTURE_ACCOUNT
             try:
                 live_account_block()
             except HarnessError as error:
-                if "no OpenRouter-TM account" not in str(error):
+                if f"no {account} account" not in str(error):
                     raise ValueError(
                         f"an account-less config refused for another reason: {error}"
                     )
             else:
                 raise ValueError("a live config without the account was accepted")
             live_path.write_text(
-                '[[accounts]]\ndisplay_name = "OpenRouter-TM"\n'
-                '[accounts.env]\nOPENROUTER_API_KEY = "selftest"\n'
+                f'[[accounts]]\ndisplay_name = "{account}"\n'
+                '[accounts.env]\nSELFTEST_API_KEY = "selftest"\n'
             )
             read_back = live_account_block()
-            if 'display_name = "OpenRouter-TM"' not in read_back:
+            if f'display_name = "{account}"' not in read_back:
                 raise ValueError("the account block was not read back from its own config")
-            if 'OPENROUTER_API_KEY = "selftest"' not in read_back:
+            if 'SELFTEST_API_KEY = "selftest"' not in read_back:
                 raise ValueError("the account block dropped its env key line")
         finally:
             if previous is None:
@@ -6134,12 +6137,15 @@ def loop_selftest():
                 raise ValueError("the report identity ignores the account override")
         finally:
             FIXTURE_MODEL, FIXTURE_ACCOUNT = saved_model, saved_account
+        # The restored (run-level) values flow unchanged; in a run without
+        # --model/--account these are the module defaults, which the plain
+        # `--loop-selftest` invocation proves.
         write_stack_config(stack, "default-project", repo)
         written = (stack / "config" / "forge" / "forge.toml").read_text()
-        if 'accounts = ["OpenRouter-TM"]' not in written:
-            raise ValueError("the default account no longer flows to write_stack_config")
-        if f'model = "{FIXTURE_MODEL}"' not in written:
-            raise ValueError("the default model no longer flows to write_stack_config")
+        if f'accounts = ["{saved_account}"]' not in written:
+            raise ValueError("the account no longer flows to write_stack_config")
+        if f'model = "{saved_model}"' not in written:
+            raise ValueError("the model no longer flows to write_stack_config")
         if previous_config is None:
             os.environ.pop("CLAUDE_CONFIG_DIR", None)
         else:
@@ -7609,7 +7615,7 @@ INFRA_MARKERS = (
     "parked on a dependency wait",
     "the live server",
     "the scratch forge",
-    "carries no OpenRouter-TM account",
+    "the live config at",
     "timed out after",
     # The runner's own evidence machinery failing is the runner's fault,
     # never an agent change: a collection crash and a closing read that
