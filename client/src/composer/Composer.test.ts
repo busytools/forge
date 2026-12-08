@@ -13662,6 +13662,46 @@ describe('the images a draft carries', () => {
     );
   });
 
+  it('retires the command line once the image it names is removed', async () => {
+    open();
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    type('/model opus');
+    press('Enter');
+    await crossed();
+    expect(drawn(), 'the command names what blocks it').toContain('That command takes no image');
+
+    document.querySelector<HTMLButtonElement>('.comp .paste button')?.click();
+    flushSync();
+    expect(drawn(), 'the line goes with the image it named').not.toContain(
+      'That command takes no image',
+    );
+  });
+
+  it('returns the keyboard to the row when a take has replaced the field', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = open({ dictation: true });
+      paste(fileOf('image/png', new Uint8Array([104, 105])));
+      await read();
+      await beginTake(harness);
+
+      const button = document.querySelector<HTMLButtonElement>('.comp .paste button');
+      button?.focus();
+      button?.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }),
+      );
+      flushSync();
+      expect(chips(), 'the chip is gone').toHaveLength(0);
+      expect(
+        document.activeElement?.classList.contains('line'),
+        'with no field mounted, the row takes the keyboard rather than the page top',
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps an image off a command the core answers itself', async () => {
     const harness = open();
     paste(fileOf('image/png', new Uint8Array([104, 105])));

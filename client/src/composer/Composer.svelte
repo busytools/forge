@@ -2237,16 +2237,24 @@
             {image}
             onremove={(fromKeyboard) => {
               box.removeAttachment(image.id);
+              // **The line about the images goes with the image it named.**
+              // The command refusal says to remove the image, the count line
+              // names a paste the reader is fixing; a line left over an
+              // action already taken reads as one that did not work.
+              box.pasteLine = null;
               // **The chip and its button go with the press**, so a keyboard
               // removal hands the keyboard back to the field rather than
               // dropping it on the body.
-              if (fromKeyboard) field?.focus();
+              if (fromKeyboard) (field ?? inputBox)?.focus();
             }}
           />
         {/each}
       </div>
     {/if}
-    <div class="line" class:takeline={rowPhase !== null} bind:this={inputBox}>
+    <!-- `tabindex="-1"` so the row can take the keyboard when a chip is
+         removed while a take has replaced the field: focus going back to the
+         page top is the alternative. -->
+    <div class="line" class:takeline={rowPhase !== null} tabindex="-1" bind:this={inputBox}>
       {#if rowPhase !== null}
         <!-- **The take is the body's own row.** The words would be typed into
              this row, so they arrive on it: nothing is added and nothing moves
