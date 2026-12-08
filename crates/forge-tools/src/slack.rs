@@ -1887,7 +1887,7 @@ pub enum WalkStop {
     Complete,
     /// The slice's budget ran out; `resume` continues next pass.
     Budget,
-    /// [`MAX_CONVERSATION_PAGES`] ended the slice; `resume` continues next
+    /// The page cap (`MAX_CONVERSATION_PAGES`) ended the slice; `resume` continues next
     /// pass, so a directory wider than the cap is read across passes.
     PageCap,
     /// The server handed back a page cursor this walk had already used.
