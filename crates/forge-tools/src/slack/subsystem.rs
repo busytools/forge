@@ -9315,20 +9315,48 @@ mod tests {
     /// Thread teardown removes that thread's subscriptions - and only
     /// its own - from the active set, and prunes its thread rows in the
     /// same pass, so a delivery for it cannot fall through to the orchestrator.
+    /// **The follows are real subscription anchors**: a subscription-less
+    /// test anchor matches no rewrite, so a teardown bug would leave the
+    /// row standing while this test passed.
     #[test]
     fn worker_teardown_removes_its_subscriptions_and_threads_only() {
-        let (host, slack, _store) = host_with_c1_subscriber("forge", Some("a"));
-        slack.add_slack_subscription(sub_for_conversation("forge", Some("b"), "C1"), true);
-        let parent = recent_ts();
-        host.follow_thread("acme", "C1", &parent, owner("forge", Some("a")), &parent);
-        host.follow_thread("acme", "C1", &parent, owner("forge", Some("b")), &parent);
+        let (host, slack, store) = host_with_c1_subscriber("forge", Some("a"));
+        let b_sub = sub_for_conversation("forge", Some("b"), "C1");
+        slack.add_slack_subscription(b_sub.clone(), true);
+        let a_sub = slack
+            .slack_subscriptions_for_project("forge")
+            .into_iter()
+            .find(|sub| sub.team_role.as_deref() == Some("a"))
+            .expect("a's subscription");
+        let shared = recent_ts();
+        let solitary = recent_ts();
+        let a_anchor = ThreadOwnerAnchor {
+            owner: owner("forge", Some("a")),
+            subscription: Some(a_sub.id),
+            class: ThreadAnchorClass::AllWatch,
+        };
+        let b_anchor = ThreadOwnerAnchor {
+            owner: owner("forge", Some("b")),
+            subscription: Some(b_sub.id),
+            class: ThreadAnchorClass::AllWatch,
+        };
+        // One row both subscriptions anchored, one a alone anchored.
+        host.follow_thread_anchored("acme", "C1", &shared, a_anchor.clone(), &shared);
+        host.follow_thread_anchored("acme", "C1", &shared, b_anchor, &shared);
+        host.follow_thread_anchored("acme", "C1", &solitary, a_anchor, &solitary);
 
         slack.remove_slack_subscriptions_for_worker("forge", "a");
 
         let left = slack.slack_subscriptions_for_project("forge");
         assert_eq!(left.len(), 1, "a's subscription is gone, b's remains");
         assert_eq!(left[0].team_role.as_deref(), Some("b"));
+        assert!(
+            store.thread("acme", "C1", &solitary).is_none(),
+            "the row a alone anchored is gone with its owner",
+        );
         let threads = host.followed_threads("acme", "C1");
+        assert_eq!(threads.len(), 1, "only the shared row survives: {threads:?}");
+        assert_eq!(threads[0].parent_ts, shared, "the shared row is the survivor");
         assert_eq!(
             threads[0].owners,
             vec![owner("forge", Some("b"))],
