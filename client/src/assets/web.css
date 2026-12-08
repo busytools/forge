@@ -2081,6 +2081,15 @@ details.sfold div.wk:hover { background: none; }
   font-family: var(--mono); font-size: var(--fs-data); color: var(--muted); }
 .attrow .gl { color: var(--dim); }
 .attrow .n { color: var(--dim); }
+/* An image attachment opens onto the picture it was pasted as, in the same
+   shape a tool result's image draws: the line is the summary, the shot its
+   body. A document, and an image the wire sent no payload for, stay the line
+   alone - there is nothing to open. */
+details.attshot > summary { list-style: none; cursor: pointer; }
+details.attshot > summary::-webkit-details-marker { display: none; }
+details.attshot > summary .arw { margin-left: auto; color: var(--dim); flex: none; }
+details.attshot > .shot { margin-top: 8px; }
+details.attshot[open] > summary .arw { color: var(--accent); }
 /* The rest of the markdown a message carries. A heading is the terminal's own
    mark: every level is one bold line with a blank line before it. The other
    three marks are this sheet's, named as differences rather than claimed as

@@ -714,7 +714,7 @@ describe('one turn, as the page draws it', () => {
     );
   });
 
-  it('names what a turn attached, and draws none of its pixels', () => {
+  it('names what a turn attached, keeping its pixels behind the open', () => {
     const attached = {
       type: 'user',
       message: {
@@ -737,11 +737,12 @@ describe('one turn, as the page draws it', () => {
     const body = draw(attached);
     // The words are read inside the turn's own block; what came with them draws
     // after the prose, so its name and its size are asserted on the page.
-    const mine = between(body, '<div class="mine"', '<div class="attrow"');
+    const mine = between(body, '<div class="mine"', '<summary class="attrow"');
     expect(mine, 'the words are still the turn').toContain('what is wrong with this layout?');
     expect(body, 'and what came with them is named').toContain('image/png');
     expect(body, 'with the size the payload states').toContain('68 B');
-    expect(body, 'and no bytes in the page').not.toContain('iVBORw0KGgo');
+    expect(body, 'the row opens like a tool result').toContain('<details class="attshot"');
+    expect(body, 'and a closed row decodes nothing').not.toContain('iVBORw0KGgo');
   });
 
   it('draws no size for an attachment the wire gave as a url', () => {

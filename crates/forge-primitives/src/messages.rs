@@ -798,8 +798,8 @@ impl Message {
 
     /// [`Self::display_only_user`] with the image blocks a prompt's
     /// attachments draw as, placed before the words: the caller builds them
-    /// from the attachments it holds, so a dispatch never clones a payload it
-    /// will not draw.
+    /// from the attachments it holds, and each carries the payload its row
+    /// opens onto as the picture.
     pub fn display_only_user_with_blocks(
         text: String,
         images: Vec<ContentBlock>,

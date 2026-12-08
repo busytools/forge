@@ -289,10 +289,18 @@ of its own.
   A sequence the page cannot draw (a cursor move, an erase, the extended
   colour forms) is dropped rather than printed, and a command that wrote no
   colour draws in the box's own tone.
-- **A message's image** draws as the file row a turn attached does: the
-  picture named, and its source printed beside it. The page fetches nothing
-  for it - a message is text someone else wrote, so the host it names is
-  never asked for.
+- **A turn's attachment** - a file the prompt carried beside its words - is
+  one row per file, naming its mime and stating the size its payload weighs;
+  the wire carries no file name, so the mime is what there is to name it by.
+  **An image whose payload rode opens onto the picture it was pasted as**, on
+  the same disclosure a tool result's image draws, read from the payload's
+  own data URL and drawn only while the row is open. A document, and an
+  image the wire sent no payload for (a URL, or a read turn's measured row),
+  is the line alone - there is nothing to open.
+- **A message's image** draws as the closed line of that same file row: the
+  picture named, and its source printed beside it. It never opens onto the
+  host's bytes - a message is text someone else wrote, so the host it names
+  is never asked for.
 - **A settled failure with nothing to open onto** says so in words rather
   than drawing an empty body.
 - **A `redacted_thinking` block is anchored to the call it continues.** The

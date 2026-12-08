@@ -3091,8 +3091,8 @@ describe('one turn folded into the units a view draws', () => {
     ]);
     expect(multi[0]?.kind === 'user' ? multi[0].text : '').toBe('What is wrong with this layout?');
     expect(multi[0]?.kind === 'user' ? multi[0].files : []).toEqual([
-      { kind: 'image', mime: 'image/png', bytes: null },
-      { kind: 'document', mime: 'application/pdf', bytes: null },
+      { kind: 'image', mime: 'image/png', bytes: null, data: null },
+      { kind: 'document', mime: 'application/pdf', bytes: null, data: null },
     ]);
   });
 
@@ -3119,7 +3119,7 @@ describe('one turn folded into the units a view draws', () => {
     expect(
       only[0]?.kind === 'user' ? only[0].files : [],
       'four base64 characters carry three bytes',
-    ).toEqual([{ kind: 'image', mime: 'image/png', bytes: 3 }]);
+    ).toEqual([{ kind: 'image', mime: 'image/png', bytes: 3, data: 'AAAA' }]);
   });
 
   it('draws a queued peer envelope as the peer card it is', () => {
@@ -3261,7 +3261,7 @@ describe('one turn folded into the units a view draws', () => {
     ]);
 
     expect(linked[0]?.kind === 'user' ? linked[0].files : []).toEqual([
-      { kind: 'image', mime: 'image/png', bytes: null },
+      { kind: 'image', mime: 'image/png', bytes: null, data: null },
     ]);
   });
 
@@ -3283,7 +3283,7 @@ describe('one turn folded into the units a view draws', () => {
     expect(
       read[0]?.kind === 'user' ? read[0].files : [],
       'the row states the size the read path measured for it',
-    ).toEqual([{ kind: 'image', mime: 'image/png', bytes: 180207 }]);
+    ).toEqual([{ kind: 'image', mime: 'image/png', bytes: 180207, data: null }]);
   });
 
   it('draws what a user turn attached', () => {
@@ -3307,12 +3307,20 @@ describe('one turn folded into the units a view draws', () => {
     expect(unit?.kind === 'user' ? unit.text : '').toBe('Reply with the single word DONE.');
     expect(unit?.kind === 'user' ? unit.files : []).toEqual([
       // 92 characters of base64 carry 68 bytes, and the row says the bytes.
-      { kind: 'image', mime: 'image/png', bytes: 68 },
+      {
+        kind: 'image',
+        mime: 'image/png',
+        bytes: 68,
+        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      },
     ]);
 
     // A document, with no words beside it: the same arm, and a turn of the
-    // reader's own rather than a row dropped. Its payload is redacted in the
-    // capture this shape comes from, so only the name is asserted.
+    // reader's own rather than a row dropped. **Its payload is not kept**: a
+    // document's row draws its name, and nothing opens onto its bytes - so
+    // even a block that carried one leaves `data` null. Its payload is
+    // redacted in the capture this shape comes from, so only the name is
+    // asserted.
     const pdf = fold([
       heard([
         {
@@ -3322,9 +3330,10 @@ describe('one turn folded into the units a view draws', () => {
       ]),
     ]);
     expect(kinds(pdf), 'a document with no words is a turn of its own').toEqual(['user']);
-    expect(pdf[0]?.kind === 'user' ? pdf[0].files.map((file) => file.mime) : []).toEqual([
-      'application/pdf',
-    ]);
+    expect(
+      pdf[0]?.kind === 'user' ? pdf[0].files : [],
+      'a document keeps its name and drops its payload',
+    ).toEqual([{ kind: 'document', mime: 'application/pdf', bytes: 7, data: null }]);
   });
 
   it('draws the fatal error the CLI sends, and finalizes the call it left open', () => {

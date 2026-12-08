@@ -11339,11 +11339,11 @@ async fn a_started_prompts_row_reaches_every_client_with_its_attachments() {
             "the row names the mime",
         );
         assert_eq!(
-            extras.get("forge_bytes").and_then(serde_json::Value::as_u64),
-            Some(8),
-            "and the eight bytes the payload weighed, never the payload",
+            source.get("data").and_then(serde_json::Value::as_str),
+            Some(image.data.as_str()),
+            "and carries the payload its row opens onto",
         );
-        assert_eq!(source.get("data"), None, "no base64 payload rides the frame");
+        assert!(extras.get("forge_bytes").is_none(), "with no measured size standing in for it");
     }
 }
 
