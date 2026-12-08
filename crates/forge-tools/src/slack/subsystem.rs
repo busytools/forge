@@ -824,6 +824,11 @@ pub struct Slack {
     /// (#3289).
     #[cfg(any(test, feature = "testing"))]
     slack_follow_check_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// Fires inside a watch change, after its subscription write and before
+    /// its anchor rewrite, outside the subscription guard. Test-only: the
+    /// window two racing watch changes interleave in (#3290).
+    #[cfg(any(test, feature = "testing"))]
+    slack_watch_rewrite_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
     /// Per-workspace pump liveness for the Inspector's SLACK section.
     /// Keyed by label for the same reason.
     slack_connected: Mutex<BTreeMap<String, bool>>,
@@ -1000,6 +1005,8 @@ impl Slack {
             slack_prune_row_hook: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             slack_follow_check_hook: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            slack_watch_rewrite_hook: Mutex::new(None),
             slack_connected: Mutex::new(BTreeMap::new()),
             slack_inflight: Mutex::new(HashMap::new()),
             slack_user_ids: Mutex::new(BTreeMap::new()),
@@ -3397,14 +3404,52 @@ impl Slack {
         // no-op by construction: its id is fresh, so no anchor can carry it
         // - only a mode change has anchors to move.
         if moved {
-            let (from, to) = if matches!(mode, SlackWatchMode::MentionsOnly) {
-                (Some(ThreadAnchorClass::AllWatch), None)
-            } else {
-                (Some(ThreadAnchorClass::Mention), Some(ThreadAnchorClass::AllWatch))
+            Self::run_watch_rewrite_hook(self);
+            // **The rewrite runs under the subscription guard, and its
+            // direction comes from the mode the live record now holds.**
+            // Two watch changes racing on one subscription must apply
+            // serially: a narrowing whose rewrite ran on the mode it was
+            // called with, after a widening had already landed, deleted the
+            // AllWatch anchors the widening had just converted - the live
+            // subscription ended all-replies with no anchor, and thread
+            // replies stopped until a sweep re-anchored the parent (#3290).
+            // Under the guard the late rewrite sees the live mode and
+            // becomes a no-op against the widening's work. **This is the one
+            // store write that keeps the guard**: it is a mode change's
+            // cost, a user action, not the sweep's - the prune and follow
+            // paths run often and release it (#3289).
+            let rewrite = {
+                let subs = self.slack_subs.lock();
+                let live_mode = subs.iter().find(|live| live.id == sub.id).and_then(|live| {
+                    match &live.target {
+                        SlackSubscriptionTarget::Conversation { id, mode, .. }
+                            if id == conversation =>
+                        {
+                            Some(*mode)
+                        }
+                        _ => None,
+                    }
+                });
+                match live_mode {
+                    Some(SlackWatchMode::MentionsOnly) => self.store.rewrite_thread_anchors(
+                        workspace,
+                        sub.id,
+                        Some(ThreadAnchorClass::AllWatch),
+                        None,
+                    ),
+                    Some(SlackWatchMode::All) => self.store.rewrite_thread_anchors(
+                        workspace,
+                        sub.id,
+                        Some(ThreadAnchorClass::Mention),
+                        Some(ThreadAnchorClass::AllWatch),
+                    ),
+                    // The subscription went away under this call; its removal
+                    // path owns the anchors.
+                    None => ThreadAnchorRewrite::default(),
+                }
             };
             // Removals are settled before the error is logged: a failed
             // pass still deleted every row it reached.
-            let rewrite = self.store.rewrite_thread_anchors(workspace, sub.id, from, to);
             self.settle_removed_thread_rows(workspace, rewrite.removed);
             if let Some(error) = rewrite.error {
                 tracing::warn!(
@@ -3454,6 +3499,14 @@ impl Slack {
         *self.slack_follow_check_hook.lock() = Some(hook);
     }
 
+    /// Install a hook that fires inside a watch change, after its
+    /// subscription write and before its anchor rewrite. Test-only: the
+    /// window two racing watch changes interleave in (#3290).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_watch_rewrite_hook(&self, hook: Box<dyn FnMut() + Send>) {
+        *self.slack_watch_rewrite_hook.lock() = Some(hook);
+    }
+
     /// Run the between-check-and-write hook, if a test installed one.
     fn run_follow_check_hook(slack: &Self) {
         #[cfg(not(any(test, feature = "testing")))]
@@ -3461,6 +3514,23 @@ impl Slack {
         #[cfg(any(test, feature = "testing"))]
         if let Some(hook) = slack.slack_follow_check_hook.lock().as_mut() {
             hook();
+        }
+    }
+
+    /// Run the watch-rewrite hook, if a test installed one. **The hook is
+    /// taken out and put back**, so a hook that parks a race does not hold
+    /// its own mutex and block the change it is racing. The take is its own
+    /// statement: a `lock()` temporary in the `if let` scrutinee would live
+    /// through the body and hold exactly that mutex.
+    fn run_watch_rewrite_hook(slack: &Self) {
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = slack;
+        #[cfg(any(test, feature = "testing"))]
+        let taken = slack.slack_watch_rewrite_hook.lock().take();
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(mut hook) = taken {
+            hook();
+            *slack.slack_watch_rewrite_hook.lock() = Some(hook);
         }
     }
 
@@ -10516,6 +10586,96 @@ mod tests {
 
         assert!(fired.load(Ordering::SeqCst), "the prune wrote a row");
         assert_guard_released(&h);
+    }
+
+    /// **A watch-mode rewrite acts on the live mode, not its call-time
+    /// intent.** Two watch changes racing on one subscription used to apply
+    /// out of order: the widening's rewrite converted the row's Mention
+    /// anchor to AllWatch, and the narrowing's rewrite - still carrying the
+    /// mode it was called with - then deleted the AllWatch anchor the
+    /// widening had just written. The live subscription ended all-replies
+    /// with no anchor, and thread replies stopped until a sweep re-anchored
+    /// the parent (#3290).
+    #[test]
+    fn a_racing_widening_keeps_the_all_watch_anchor_the_live_mode_holds() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        // A Mention anchor the subscription left on a thread during an
+        // earlier mentions-only stretch.
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::Mention,
+        );
+        h.store.inner.lock().threads.insert(
+            ("acme".to_owned(), "C1".to_owned(), "100.0".to_owned()),
+            SlackThreadRecord {
+                cursor: "100.0".to_owned(),
+                generation: 0,
+                dm_class: None,
+                edit_watermark: None,
+                anchors: vec![anchor],
+                owners: vec![owner("forge", Some("a"))],
+                participants: Vec::new(),
+                participating: false,
+            },
+        );
+
+        // The narrowing parks after its own subscription write, before its
+        // rewrite; the widening runs to completion while it is parked.
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let first = Arc::new(AtomicBool::new(true));
+        let seen_first = Arc::clone(&first);
+        h.slack.set_watch_rewrite_hook(Box::new(move || {
+            if seen_first.swap(false, Ordering::SeqCst) {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+            }
+        }));
+        let narrowing = {
+            let slack = Arc::clone(&h.slack);
+            std::thread::spawn(move || {
+                slack.watch_slack_conversation(
+                    "acme",
+                    "forge",
+                    Some("a"),
+                    "C1",
+                    SlackWatchMode::MentionsOnly,
+                    true,
+                );
+            })
+        };
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the narrowing reached its rewrite");
+
+        // The widening lands while the narrowing is parked; its rewrite
+        // converts the Mention anchor to AllWatch.
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let _ = release_tx.send(());
+        narrowing.join().expect("the narrowing finishes");
+
+        let row = h
+            .store
+            .thread("acme", "C1", "100.0")
+            .expect("the widening's AllWatch anchor keeps the row");
+        assert!(
+            row.anchors.iter().any(|anchor| anchor.class() == ThreadAnchorClass::AllWatch),
+            "the live all-replies subscription keeps its anchor: {row:?}",
+        );
     }
 
     /// **A follow releases the guard across its store write.** The class
