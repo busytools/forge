@@ -234,7 +234,9 @@ pub trait SlackHost: Send + Sync {
 
     /// When this thread was last read whole, if it ever was. **The attempt
     /// is stamped whether or not the read lands**, so a thread that errors or
-    /// is past the page cap backs off instead of retrying every tick.
+    /// is past the page cap backs off instead of retrying every tick. The
+    /// row read behind this may heal an undecodable row (quarantined and
+    /// deleted), so it is not a query-only call.
     fn thread_full_read_at(
         &self,
         workspace: &str,
@@ -260,7 +262,9 @@ pub trait SlackHost: Send + Sync {
     /// keep the mark, or the replay guard is lost for the row's life. A first
     /// walk filters by `ts` alone: its seed is `latest_reply`, which an edit
     /// does not move, so an edit-aware filter would hand over corrections the
-    /// previous row already had.
+    /// previous row already had. The row read behind this may heal an
+    /// undecodable row (quarantined and deleted), so it is not a query-only
+    /// call.
     fn thread_first_walk(&self, workspace: &str, conversation: &str, parent_ts: &str) -> bool;
 
     /// The generation of a followed thread's row right now. `Ok(None)` when
@@ -291,7 +295,9 @@ pub trait SlackHost: Send + Sync {
     /// Clear the first-walk mark, once that walk has actually read the
     /// thread. Bound to the row the walk listed: `generation` is the row's
     /// generation as the walk read it, so a stale walk cannot clear a row
-    /// re-created under the same key.
+    /// re-created under the same key. The row read behind this may heal an
+    /// undecodable row (quarantined and deleted), so it is not a query-only
+    /// call.
     fn clear_thread_first_walk(
         &self,
         workspace: &str,
@@ -306,7 +312,8 @@ pub trait SlackHost: Send + Sync {
     /// otherwise be behind the cursor forever. **Durable with the thread
     /// row**, not process state: a restart that lost it would judge every
     /// edited reply against nothing and re-offer corrections already
-    /// delivered.
+    /// delivered. The row read behind this may heal an undecodable row
+    /// (quarantined and deleted), so it is not a query-only call.
     fn thread_edit_watermark(
         &self,
         workspace: &str,

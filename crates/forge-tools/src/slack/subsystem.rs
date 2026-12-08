@@ -257,6 +257,9 @@ pub trait SlackStore: Send + Sync {
     fn set_watermark(&self, workspace: &str, conversation: &str, ts: &str) -> Result<(), String>;
     fn remove_watermark(&self, workspace: &str, conversation: &str) -> Result<bool, String>;
     fn watermark_conversations(&self, workspace: &str) -> Result<Vec<String>, String>;
+    /// One followed thread's row, or `None`. **A healing read**: an
+    /// undecodable row is quarantined and deleted and answers `None`, so the
+    /// caller's guarded update can create the row afresh.
     fn thread(
         &self,
         workspace: &str,
@@ -300,11 +303,16 @@ pub trait SlackStore: Send + Sync {
         update: &mut dyn FnMut(&mut Option<SlackThreadRecord>),
     ) -> Result<(Option<SlackThreadRecord>, bool), String>;
 
+    /// One conversation's followed threads. **A healing read** like
+    /// [`Self::thread`]: undecodable rows are quarantined and deleted, in
+    /// one transaction, before the answer returns.
     fn threads_for(
         &self,
         workspace: &str,
         conversation: &str,
     ) -> Result<Vec<(String, SlackThreadRecord)>, String>;
+    /// Every followed thread of one workspace. **A healing read** like
+    /// [`Self::thread`].
     fn threads_for_workspace(
         &self,
         workspace: &str,
@@ -2387,9 +2395,13 @@ impl Slack {
     /// The conversations this workspace holds any followed thread in. The
     /// sweep widens its candidate list by this, so a thread that outlived
     /// its subscription is still walked: a thread row names its conversation
-    /// id, which is what both sweep scopes key on. Read-only - the listing
-    /// that prunes is [`Self::slack_followed_threads`], which runs once per
-    /// candidate conversation.
+    /// id, which is what both sweep scopes key on.
+    ///
+    /// **A healing read, not a query-only one**: an undecodable row is
+    /// quarantined and deleted while listed (one transaction, one summary
+    /// warn), so the next follow re-anchors it. The listing that prunes
+    /// owners and idle rows is [`Self::slack_followed_threads`], which runs
+    /// once per candidate conversation.
     pub fn slack_followed_conversations(&self, workspace: &str) -> Vec<String> {
         if !self.store.available() {
             return Vec::new();
