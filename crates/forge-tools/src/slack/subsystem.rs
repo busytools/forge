@@ -3291,14 +3291,6 @@ impl Slack {
         sub
     }
 
-    /// The subscription snapshot an anchor prune reconciles against: the
-    /// live ids, the alive owners, and the records the legacy rule reads.
-    /// **Every prune re-reads this per row, before the guarded update and
-    /// never inside it.** A subscription added after the pass listed its
-    /// rows must keep the anchor its follow just wrote; a pass-wide snapshot
-    /// would reconcile that fresh id as dead. The read stays outside the
-    /// update closure because the closure runs under the store's lock, and
-    /// the subscription lock is never taken under it.
     /// Install a hook that fires before each prune row is reconciled,
     /// outside the subscription guard. Test-only: the between-rows window is
     /// where a subscription can land without deadlocking on the guard, so it

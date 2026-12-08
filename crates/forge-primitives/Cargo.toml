@@ -13,8 +13,10 @@ publish = false
 workspace = true
 
 [features]
-# Cross-crate test helpers. Currently exposes
-# `SessionSlot::from_str_for_test`. Production builds don't see it.
+# Cross-crate test helpers: `SessionSlot::from_str_for_test`,
+# `BrowserProfileKey::from_parts_for_test` and `ThreadOwnerAnchor::legacy`
+# (the subscription-less anchor a fixture synthesizes). Production builds
+# don't see them, so nothing outside a test can fabricate a legacy anchor.
 test-helpers = []
 
 [dependencies]
