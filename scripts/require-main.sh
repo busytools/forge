@@ -95,17 +95,25 @@ if [ "$fetch_bound" -gt 86400 ]; then
     echo "[ERROR] FORGE_FETCH_BOUND must be a whole number of seconds between 1 and 86400, got '${FORGE_FETCH_BOUND:-}'" >&2
     exit 1
 fi
+# The take-down walks the fetch's children with pgrep, or with ps and awk
+# where pgrep is absent; with none of them the walk would silently see
+# nothing and kill the root alone, so say so up front.
+if ! command -v pgrep >/dev/null 2>&1 &&
+    { ! command -v ps >/dev/null 2>&1 || ! command -v awk >/dev/null 2>&1; }; then
+    echo "[WARN] no pgrep and no ps+awk on PATH - the fetch take-down cannot walk its children" >&2
+fi
 # The fetch stays in the guard's own process group, so a helper that reads
 # the terminal (the user's own ssh command prompting for a passphrase or host
 # key) runs in the foreground group and is not stopped with SIGTTIN. The
 # bound is enforced by a detached background watchdog that takes the fetch's
 # child tree down: children are TERMed first and the walk repeats until no
-# new child appears, the root is signalled last, and the re-walk after it
-# catches anything forked in that window, so every helper still in the tree
-# at the bound, and anything it forks while the tree is being taken down, is
-# gone. A helper that detaches itself (double fork or setsid) before the
-# take-down leaves the tree entirely and is the known residual. The
-# watchdog's own streams are detached so it never holds them either.
+# new child appears, the root is signalled last, and the walk runs again
+# after it for anything still reachable; every pid seen while the root was
+# alive is KILLed by pid afterwards, so a helper whose parent died is still
+# ended. A helper that detaches itself through a double fork, or any
+# reparenting such as an intermediate parent exiting, before the take-down
+# leaves the tree entirely and is the known residual. The watchdog's own
+# streams are detached so it never holds them either.
 fetch_pid=""
 watchdog_pid=""
 if ! fetch_stop_marker=$(mktemp "${TMPDIR:-/tmp}/forge-fetch-stop.XXXXXX" 2>/dev/null); then
@@ -123,7 +131,7 @@ child_pids() {
         pgrep -P "$1" 2>/dev/null
         return 0
     fi
-    ps -A -o pid= -o ppid= 2>/dev/null | awk -v parent="$1" '$2 == parent { print $1 }'
+    ps -A -o pid= -o ppid= 2>/dev/null | awk -v parent="$1" '$2 == parent { print $1 }' 2>/dev/null
 }
 fetch_tree_children() {
     local parent=$1 child
@@ -132,12 +140,14 @@ fetch_tree_children() {
         printf '%s\n' "$child"
     done
 }
+fetch_seen=""
 take_down() {
     local signal=$1 pids pid last="" rounds=0
     while [ "$rounds" -lt 50 ]; do
         rounds=$((rounds + 1))
         pids=$(fetch_tree_children "$fetch_pid")
         [ -n "$pids" ] || return 0
+        fetch_seen=$(printf '%s\n%s\n' "$fetch_seen" "$pids")
         # No change since the last pass means the survivors ignore this
         # signal; the next phase, or the KILL pass, is what ends them.
         [ "$pids" = "$last" ] && return 0
@@ -150,13 +160,24 @@ take_down() {
 }
 stop_fetch() {
     [ -n "$fetch_pid" ] || return 0
+    local pid
+    fetch_seen=""
     # Children first, root last, and the walk repeats after the root's own
     # signal: a helper forked in the window between a walk and the root's
     # TERM would otherwise escape the tree it was forked into.
     take_down TERM
     kill -TERM "$fetch_pid" 2>/dev/null || true
+    # A helper forked in response to the root's signal needs a moment to
+    # exist and initialise before a walk can see and signal it.
+    sleep 0.05
     take_down TERM
     sleep 0.25
+    # Every pid seen while the root was alive is KILLed by pid: once the
+    # root dies, its children reparent and leave the tree the walks are
+    # rooted at, but their pids are still known.
+    for pid in $fetch_seen; do
+        kill -KILL "$pid" 2>/dev/null || true
+    done
     take_down KILL
     kill -KILL "$fetch_pid" 2>/dev/null || true
     take_down KILL

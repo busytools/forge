@@ -9,9 +9,10 @@ happened on 2026-11-07, when five merged fixes were "installed" from the
 release commit because local main was five commits stale.
 
 `require-main.sh` fast-forwards a clean main and refuses everything else. Each
-case drives a real clone against a real repository; the ssh cases stub the
-helper itself and some cases wrap `git`, because the guard's own handling is
-what is being proven.
+case runs the guard in a real clone created from a real repository; most
+repoint origin at a test server or a fake ssh host, the ssh cases stub the
+helper, and some wrap `git`, because the guard's own handling is what is
+being proven.
 
 Stdlib only, like the other script tests.
 """
@@ -100,12 +101,17 @@ class RequireMain(unittest.TestCase):
         )
 
     def bashes(self) -> list[str]:
-        # The one on PATH and the system 3.2, deduped: the process cases run
-        # on both, which is the condition the design was chosen under.
+        # The one on PATH and the system 3.2, deduped by real path: on Linux
+        # /usr/bin/bash and /bin/bash are one file, and the process cases
+        # would run twice for no extra coverage.
         found: list[str] = []
+        seen: set[str] = set()
         for candidate in (shutil.which("bash"), "/bin/bash"):
-            if candidate and Path(candidate).exists() and candidate not in found:
-                found.append(candidate)
+            if candidate and Path(candidate).exists():
+                real = os.path.realpath(candidate)
+                if real not in seen:
+                    seen.add(real)
+                    found.append(candidate)
         return found
 
     def env_clean(self, path: str, **overrides: str) -> dict[str, str]:
@@ -288,7 +294,7 @@ class RequireMain(unittest.TestCase):
 
     def test_a_slow_but_healthy_fetch_completes(self) -> None:
         # A real fetch paced at 5 KB/s, above git's 1000 B/s floor, and slower
-        # than the 30 s bound the round-1 hanging case used: a working
+        # than the 30 s wall clock the original guard kept: a working
         # transfer must be left alone and finish.
         rate = 5000  # bytes per second, five times the low-speed floor
         root = self.root
@@ -463,6 +469,8 @@ class RequireMain(unittest.TestCase):
         for bad in (
             "abc",
             "0",
+            "86401",
+            "99999",
             "18446744073709551616",
             "99999999999999999999",
         ):
@@ -481,6 +489,21 @@ class RequireMain(unittest.TestCase):
                     invalid.stderr,
                 )
                 self.assertNotIn("[ERROR] fetching origin/main", invalid.stderr)
+                # git's own transport line would also be missing if the
+                # guard had already started a fetch.
+                self.assertNotIn("unable to access", invalid.stderr)
+                self.assertNotIn("Failed to connect", invalid.stderr)
+        # The top of the range is accepted: the guard goes on to the dead
+        # origin and fails there, not on validation.
+        accepted = self.guard(
+            env=self.env_clean(
+                os.environ.get("PATH", "/usr/bin:/bin"), FORGE_FETCH_BOUND="86400"
+            ),
+            timeout=30,
+        )
+        self.assertEqual(accepted.returncode, 1, accepted.stderr)
+        self.assertNotIn("between 1 and 86400", accepted.stderr)
+        self.assertIn("[ERROR] fetching origin/main", accepted.stderr)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         hanging = bin_dir / "ssh"
@@ -566,9 +589,11 @@ class RequireMain(unittest.TestCase):
                 if sys.platform == "darwin":
                     pty_cmd = ["script", "-q", "/dev/null", bash, str(SCRIPT)]
                 else:
+                    # util-linux returns the child's status only with -e.
                     pty_cmd = [
                         "script",
                         "-q",
+                        "-e",
                         "-c",
                         shlex.join([bash, str(SCRIPT)]),
                         "/dev/null",
@@ -660,25 +685,82 @@ class RequireMain(unittest.TestCase):
                     elapsed, 15, f"the kill did not end the fetch ({elapsed:.1f}s)"
                 )
 
+    def test_a_term_ignoring_helper_of_a_dead_root_is_killed(self) -> None:
+        # git dies on TERM; a child that ignored it reparents, so a walk
+        # rooted at git can no longer see it. The pids seen while the root
+        # was alive are what the KILL pass must use.
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        pidfile = self.root / "helper.pid"
+        stub = bin_dir / "ssh"
+        stub.write_text(
+            "#!/bin/bash\n"
+            "trap '' TERM\n"
+            f"echo $$ > {shlex.quote(str(pidfile))}\n"
+            "sleep 45\n"
+            "exit 255\n"
+        )
+        stub.chmod(0o755)
+        run(
+            self.work,
+            "remote",
+            "set-url",
+            "origin",
+            "ssh://example.invalid/repo.git",
+        )
+        env = self.env_clean(
+            os.pathsep.join(
+                [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
+            ),
+            GIT_SSH_COMMAND=str(stub),
+            FORGE_FETCH_BOUND="2",
+        )
+        started = time.monotonic()
+        result = self.guard(env=env, timeout=20)
+        elapsed = time.monotonic() - started
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("did not finish within 2s", result.stderr)
+        self.assertLessEqual(
+            elapsed, 10, f"the caller waited past the bound ({elapsed:.1f}s)"
+        )
+        helper = int(pidfile.read_text().strip())
+        for _ in range(40):
+            try:
+                os.kill(helper, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(helper, signal.SIGKILL)
+            self.fail(f"the helper outlived the dead root ({helper})")
+
     def test_a_helper_forked_on_the_root_signal_is_taken_down(self) -> None:
         # The take-down walks the tree, then signals the root. A helper
-        # forked in that window (here, on the root's own TERM) must not
-        # escape the tree it was forked into.
+        # forked in that window (here, on the root's own TERM) must be
+        # TERMed by the re-walk: the helper records the TERM, and the KILL
+        # pass ends it afterwards.
         real_git = shutil.which("git")
         self.assertIsNotNone(real_git)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         helper_file = self.root / "helper.pid"
+        term_marker = self.root / "term.marker"
         wrapper = bin_dir / "git"
         wrapper.write_text(
             "#!/bin/bash\n"
             'for arg in "$@"; do\n'
             '    if [ "$arg" = "fetch" ]; then\n'
+            # The helper is a fork of this shell running a compound command,
+            # so it installs its TERM trap within microseconds of the fork
+            # rather than after an exec; the marker then proves the re-walk
+            # TERMed it, and the KILL pass ends it afterwards.
             "        trap 'if [ ! -s "
             + str(helper_file)
-            + ' ]; then bash -c "echo \\$\\$ > '
+            + ' ]; then ( trap "echo term >> '
+            + str(term_marker)
+            + '" TERM; while :; do sleep 0.1; done ) </dev/null >/dev/null 2>&1 & echo $! > '
             + str(helper_file)
-            + '; exec sleep 45" </dev/null >/dev/null 2>&1 & fi\' TERM\n'
+            + "; fi' TERM\n"
             "        while :; do sleep 0.1; done\n"
             "    fi\n"
             "done\n"
@@ -699,10 +781,14 @@ class RequireMain(unittest.TestCase):
             FORGE_FETCH_BOUND="2",
         )
         # The take-down's re-walks are bounded but stretch under load, so the
-        # case gets generous room; it normally ends in about ten seconds.
+        # case gets generous room; it normally ends in about thirty seconds.
         result = self.guard(env=env, timeout=60)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertTrue(helper_file.exists(), "the fetch root never forked on TERM")
+        self.assertTrue(
+            term_marker.exists(),
+            "the forked helper was never TERMed by the re-walk",
+        )
         helper = int(helper_file.read_text().strip())
         for _ in range(40):
             try:
@@ -745,6 +831,45 @@ class RequireMain(unittest.TestCase):
         self.assertLessEqual(
             elapsed, 10, f"the caller waited past the bound ({elapsed:.1f}s)"
         )
+
+    def test_a_path_without_pgrep_or_awk_is_named(self) -> None:
+        # With neither lookup the walk cannot see children at all; the guard
+        # says so instead of silently degrading to killing the root alone.
+        bin_dir = self.root / "limited-bin"
+        bin_dir.mkdir()
+        for tool in ("git", "mktemp", "rm", "sleep", "ps", "bash"):
+            target = shutil.which(tool)
+            self.assertIsNotNone(target, tool)
+            os.symlink(str(target), bin_dir / tool)
+        stub = self.root / "ssh"
+        stub.write_text(
+            "#!/bin/bash\n"
+            # Stderr detached, so the caller's pipes close with the guard;
+            # stdout is git's protocol channel and stays open.
+            "exec 2>/dev/null\n"
+            "sleep 45\n"
+            "exit 255\n"
+        )
+        stub.chmod(0o755)
+        run(
+            self.work,
+            "remote",
+            "set-url",
+            "origin",
+            "ssh://example.invalid/repo.git",
+        )
+        env = {
+            "PATH": str(bin_dir),
+            "HOME": str(self.home),
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_SSH_COMMAND": str(stub),
+            "FORGE_FETCH_BOUND": "2",
+        }
+        result = self.guard(env=env, timeout=20, bash=str(bin_dir / "bash"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("cannot walk its children", result.stderr)
+        self.assertIn("did not finish within 2s", result.stderr)
 
     def test_the_tree_kill_survives_a_path_without_pgrep(self) -> None:
         # A PATH without pgrep used to degrade the walk to the root alone,
@@ -895,6 +1020,47 @@ class RequireMain(unittest.TestCase):
                             os.kill(helper_pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
+
+    def test_a_configured_core_askpass_is_still_consulted(self) -> None:
+        # The guard closes the terminal prompt path only; core.askPass is
+        # git's own configuration and is deliberately left alone.
+        class Unauthorized(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="forge"')
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Unauthorized)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            run(
+                self.work,
+                "remote",
+                "set-url",
+                "origin",
+                f"http://127.0.0.1:{port}/repo.git",
+            )
+            marker = self.root / "askpass.ran"
+            logger = self.root / "askpass-logger"
+            logger.write_text("#!/bin/bash\n" f"echo ran >> {marker}\n" "exit 1\n")
+            logger.chmod(0o755)
+            run(self.work, "config", "core.askPass", str(logger))
+            result = self.guard(
+                env=self.env_clean(os.environ.get("PATH", "/usr/bin:/bin")),
+                timeout=20,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(marker.exists(), "the configured core.askPass never ran")
 
     def test_the_terminal_prompt_path_is_closed(self) -> None:
         class Unauthorized(http.server.BaseHTTPRequestHandler):
@@ -1113,7 +1279,7 @@ class RequireMain(unittest.TestCase):
         self.assertIn(f"http.lowSpeedLimit={low_speed_limit}", shell)
         low_speed_time = rust_value(r"http\.lowSpeedTime=(\d+)")
         self.assertIn(f"http.lowSpeedTime={low_speed_time}", shell)
-        # The backstop's own default: most cases override it to run in
+        # The backstop's own default: eight cases override it to run in
         # seconds and the slow-fetch case runs under it, so this is the only
         # place 300 is pinned.
         self.assertIn("${FORGE_FETCH_BOUND:-300}", shell)
