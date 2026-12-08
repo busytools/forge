@@ -1523,12 +1523,9 @@ mod tests {
         );
         assert_eq!(rewrite, ThreadAnchorRewrite::default(), "the watch narrows cleanly");
 
-        let mut raced = 0;
+        let mut hit_rows = 0;
         for parent in ["100.0", "200.0"] {
-            let row = ports
-                .thread("acme", "C1", parent)
-                .expect("read")
-                .expect("the row survives");
+            let row = ports.thread("acme", "C1", parent).expect("read").expect("the row survives");
             assert!(
                 row.anchors.iter().any(|held| held.owner().team_role.as_deref() == Some("a")
                     && held.class() == ThreadAnchorClass::Mention),
@@ -1539,13 +1536,13 @@ mod tests {
                 held.owner().team_role.as_deref() == Some("race")
                     && held.class() == ThreadAnchorClass::Probe
             }) {
-                raced += 1;
+                hit_rows += 1;
                 assert_eq!(row.owners.len(), 2, "the raced row keeps both destinations");
             } else {
                 assert_eq!(row.owners.len(), 1, "the row the follow did not target keeps one");
             }
         }
-        assert_eq!(raced, 1, "the racer's follow landed on exactly one row");
+        assert_eq!(hit_rows, 1, "the racer's follow landed on exactly one row");
     }
 
     /// **A mentions-anchored row survives a watch call.** The round-2 prune
@@ -1686,12 +1683,7 @@ mod tests {
         ports.set_thread("acme", "C1", "100.0", &record).expect("seed the row");
 
         let (read, landed) = ports
-            .update_thread(
-                "acme",
-                "C1",
-                "100.0",
-                &mut |_: &mut Option<SlackThreadRecord>| {},
-            )
+            .update_thread("acme", "C1", "100.0", &mut |_: &mut Option<SlackThreadRecord>| {})
             .expect("the no-op update answers");
 
         assert_eq!(read, Some(record), "the row is handed back as it stands");

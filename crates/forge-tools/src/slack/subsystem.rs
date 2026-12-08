@@ -3644,8 +3644,7 @@ impl Slack {
                     // install's rows are all legacy.
                     if !load_failed {
                         existing.owners.retain(|owner| {
-                            alive_owners
-                                .contains(&(owner.project.clone(), owner.team_role.clone()))
+                            alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                         });
                     }
                 } else {
@@ -9399,7 +9398,11 @@ mod tests {
         h.slack.follow_slack_thread("acme", "C2", "200.0", &kept, &recent_ts());
         h.slack.prune_slack_threads("acme");
         let row = h.store.thread("acme", "C2", "200.0").expect("an all watch's anchor is live");
-        assert_eq!(row.anchors, vec![kept.clone()], "the recording watch keeps its AllWatch anchor");
+        assert_eq!(
+            row.anchors,
+            vec![kept.clone()],
+            "the recording watch keeps its AllWatch anchor"
+        );
         assert_eq!(row.owners, vec![owner("forge", Some("k"))]);
     }
 
@@ -9453,10 +9456,11 @@ mod tests {
         // caller that logs the error without settling its partial removals
         // leaves this watermark behind.
         assert!(
-            !h.slack
-                .slack_thread_edit_watermarks
-                .lock()
-                .contains_key(&("acme".to_owned(), "C1".to_owned(), "100.0".to_owned())),
+            !h.slack.slack_thread_edit_watermarks.lock().contains_key(&(
+                "acme".to_owned(),
+                "C1".to_owned(),
+                "100.0".to_owned()
+            )),
             "the removed row's clocks are settled before the failure is logged",
         );
     }

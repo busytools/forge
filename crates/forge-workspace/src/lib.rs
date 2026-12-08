@@ -124,7 +124,7 @@ pub mod testing {
             "forge",
             Some("a"),
             "C1",
-            &forge_tools::slack::DeliveryClass::MixedBlock,
+            forge_tools::slack::DeliveryClass::MixedBlock,
             false,
         );
     }

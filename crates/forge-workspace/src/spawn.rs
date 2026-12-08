@@ -1050,7 +1050,7 @@ pub(crate) fn record_slack_delivery_class(
     project: &str,
     team_role: Option<&str>,
     conversation: &str,
-    class: &forge_tools::slack::DeliveryClass,
+    class: forge_tools::slack::DeliveryClass,
     records: bool,
 ) {
     tracing::debug!(
@@ -1148,7 +1148,7 @@ pub(crate) fn deliver_slack_block(
     // **The record can answer why a block stamped nothing.** The class is
     // the pump's pass snapshot; a MixedBlock or Single delivery records no
     // high-water, and this line names the class the block carried.
-    record_slack_delivery_class(project, team_role, &conversation, &class, thread_stamp.records);
+    record_slack_delivery_class(project, team_role, &conversation, class, thread_stamp.records);
 
     if let Some(role) = team_role
         && let Some(thread_key) = team_thread_key(workspace, project, role)

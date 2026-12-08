@@ -455,9 +455,9 @@ impl<'de> Deserialize<'de> for ThreadOwnerAnchor {
             AnchorOrigin::Legacy if raw.class == ThreadAnchorClass::Seed => {
                 Ok(Self::legacy(raw.owner))
             }
-            AnchorOrigin::Legacy => Err(serde::de::Error::custom(
-                "a legacy thread anchor is always Seed",
-            )),
+            AnchorOrigin::Legacy => {
+                Err(serde::de::Error::custom("a legacy thread anchor is always Seed"))
+            }
             AnchorOrigin::Subscription(subscription) => {
                 Ok(Self::subscribed(raw.owner, subscription, raw.class))
             }
@@ -637,9 +637,9 @@ impl SlackThreadRecord {
             AnchorOrigin::Legacy => {
                 alive.contains(&(anchor.owner.project.clone(), anchor.owner.team_role.clone()))
             }
-            AnchorOrigin::Subscription(id) => live.get(&id).is_some_and(|records| {
-                *records || anchor.class != ThreadAnchorClass::AllWatch
-            }),
+            AnchorOrigin::Subscription(id) => live
+                .get(&id)
+                .is_some_and(|records| *records || anchor.class != ThreadAnchorClass::AllWatch),
         });
         self.refresh_owners();
     }
@@ -1280,10 +1280,8 @@ mod tests {
 
         let recording: std::collections::HashMap<Uuid, bool> =
             [(narrowed, true)].into_iter().collect();
-        let mut kept = record(
-            vec![anchor(a.clone(), narrowed, ThreadAnchorClass::AllWatch)],
-            vec![a.clone()],
-        );
+        let mut kept =
+            record(vec![anchor(a.clone(), narrowed, ThreadAnchorClass::AllWatch)], vec![a.clone()]);
         kept.reconcile_anchors(Some(&recording), &alive);
         assert_eq!(kept.anchors.len(), 1, "an all-replies watch's AllWatch anchor is live");
         assert_eq!(kept.owners, vec![a], "and its owner stays");
