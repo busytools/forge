@@ -9623,10 +9623,23 @@ mod tests {
             );
         }
         store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
-
-        slack.remove_slack_subscriptions_for_worker("forge", "a");
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            slack.remove_slack_subscriptions_for_worker("forge", "a");
+        }
+        let _log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
 
         for parent in ["100.0", "200.0"] {
+            assert!(
+                store.thread("acme", "C1", parent).is_none(),
+                "the row is gone after the call: {parent}",
+            );
             assert!(
                 !slack.slack_thread_edit_watermarks.lock().contains_key(&(
                     "acme".to_owned(),
@@ -9659,10 +9672,23 @@ mod tests {
             );
         }
         h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
-
-        h.slack.remove_slack_subscription_owned_by("forge", sub.id, Some("a"));
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            h.slack.remove_slack_subscription_owned_by("forge", sub.id, Some("a"));
+        }
+        let _log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
 
         for parent in ["100.0", "200.0"] {
+            assert!(
+                h.store.thread("acme", "C1", parent).is_none(),
+                "the row is gone after the call: {parent}",
+            );
             assert!(
                 !h.slack.slack_thread_edit_watermarks.lock().contains_key(&(
                     "acme".to_owned(),
