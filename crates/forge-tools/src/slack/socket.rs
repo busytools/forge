@@ -582,14 +582,16 @@ fn event_conversation(channel: &str, channel_type: Option<&str>) -> SlackConvers
 /// spends a `users.info` too - and its bound is [`CLASS_LOOKUP_TIMEOUT`],
 /// not [`REQUEST_TIMEOUT`]: the delivery worker is single and a missing
 /// lookup may not hold the queue behind a full request. A fill-wait was the
-/// alternative and it guessed at a walk's timing. **A failure is negatively
-/// cached per (workspace, conversation) for
+/// alternative and it guessed at a walk's timing. **A classification
+/// failure is negatively cached per (workspace, conversation) for
 /// [`CLASS_LOOKUP_FAILURE_TTL`]**, so a failing conversation costs no
 /// repeated calls; the event is handled with its own shape and the first
 /// failure is reported per workspace, because the notice it could not
-/// classify is the news. **A 429 is the exception**: it is handed up so the
-/// pump's workspace-wide rate-limit window opens, exactly as for any other
-/// event-path call.
+/// classify is the news. **A 429 is not one of those failures**: it is not
+/// cached (the workspace's rate-limit window is its backoff), it does not
+/// take the fallback shape, and the event is dropped - handed up so the
+/// pump's workspace-wide window opens, exactly as for any other event-path
+/// call.
 async fn directory_conversation(
     host: &dyn SlackHost,
     api: &dyn SlackApi,

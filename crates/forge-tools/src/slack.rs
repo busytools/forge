@@ -617,6 +617,11 @@ pub trait SlackHost: Send + Sync {
     /// cache window. **A failing conversation costs no repeated calls**: a
     /// classless event that finds this set falls back to its own shape
     /// without spending another `conversations.info`.
+    ///
+    /// **The default is the no-cache double**: a host that has not modelled
+    /// the negative cache reports no failure and records nothing, so its
+    /// classless events keep spending lookups. The production host overrides
+    /// both methods.
     fn class_lookup_failed_recently(&self, _workspace: &str, _conversation: &str) -> bool {
         false
     }
@@ -624,7 +629,9 @@ pub trait SlackHost: Send + Sync {
     /// Record that this conversation's class lookup failed now, so the next
     /// classless event in it falls back until the window expires. A success
     /// is remembered through [`Self::remember_conversation_class`] instead;
-    /// this is only the failure half.
+    /// this is only the failure half, and a 429 is never recorded here (its
+    /// backoff is the rate-limit window). The default is the no-cache
+    /// double, as above.
     fn remember_class_lookup_failure(&self, _workspace: &str, _conversation: &str) {}
 
     /// How long the oldest live post call in `conversation` has been in
