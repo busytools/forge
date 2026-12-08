@@ -19454,6 +19454,44 @@ mod tests {
         );
     }
 
+    /// **A hold extended while the worker sleeps extends the wait.** The
+    /// worker re-reads the window after each sleep, so a second, longer 429
+    /// cannot leave it waking inside a window Slack is still enforcing.
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_re_reads_an_extended_rate_limit_window() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let window = super::RateLimitWindow::new();
+        window.hold(Duration::from_millis(50));
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(SocketEvent::Message(socket_message("D1", "im", "100.1", "U9", "hello")))
+            .await
+            .expect("queue the event");
+        drop(tx);
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let started = tokio::time::Instant::now();
+        let task = tokio::spawn(super::socket::deliver_events(
+            host_side,
+            api_side,
+            "acme".to_owned(),
+            window.clone(),
+            rx,
+        ));
+        // The worker sleeps inside the first window; the extension starts
+        // at the second hold, not at the first.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        window.hold(Duration::from_millis(300));
+        task.await.expect("the worker ends");
+
+        let held = started.elapsed();
+        assert!(
+            held >= Duration::from_millis(310),
+            "the worker waited the extended window, not the first: {held:?}",
+        );
+        assert_eq!(host.delivered().len(), 1, "the event is handled once the window closes");
+    }
+
     /// **A failing class lookup is remembered, per conversation.** A
     /// conversation whose lookup keeps failing costs one call inside the
     /// window: the second classless event falls back to its own shape

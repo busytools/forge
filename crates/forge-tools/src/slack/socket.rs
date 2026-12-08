@@ -106,7 +106,7 @@ const SOCKET_DRAIN_BOUND: Duration = SOCKET_CONNECT_TIMEOUT;
 /// a fresh connection cannot spend its first acked event inside a window an
 /// older connection discovered.
 #[derive(Clone, Default)]
-pub struct RateLimitWindow(std::sync::Arc<parking_lot::Mutex<Option<Instant>>>);
+pub struct RateLimitWindow(std::sync::Arc<parking_lot::Mutex<Option<tokio::time::Instant>>>);
 
 /// A shutdown signal that may be polled any number of times. **A oneshot
 /// receiver panics if it is polled after it completed**, and every pump
@@ -150,9 +150,11 @@ impl RateLimitWindow {
     }
 
     /// **The later deadline wins.** A second 429 with a shorter retry-after
-    /// must not shorten a window Slack is still enforcing.
+    /// must not shorten a window Slack is still enforcing. The deadline is
+    /// a tokio instant so a paused-time test sees the same clock the pump
+    /// sleeps on.
     pub(crate) fn hold(&self, delay: Duration) {
-        let deadline = Instant::now() + delay;
+        let deadline = tokio::time::Instant::now() + delay;
         let mut window = self.0.lock();
         *window = Some(window.map_or(deadline, |held| held.max(deadline)));
     }
@@ -160,7 +162,7 @@ impl RateLimitWindow {
     /// The window still open, if any.
     pub(crate) fn remaining(&self) -> Option<Duration> {
         let at = (*self.0.lock())?;
-        let left = at.saturating_duration_since(Instant::now());
+        let left = at.saturating_duration_since(tokio::time::Instant::now());
         (!left.is_zero()).then_some(left)
     }
 
@@ -1291,8 +1293,11 @@ pub(crate) async fn deliver_events(
         // **The 429 window belongs to the workspace, not to this worker.**
         // It lives in `window`, which the supervisor owns across
         // connections, so a redial cannot spend its first event inside a
-        // window an older connection discovered.
-        if let Some(delay) = window.remaining() {
+        // window an older connection discovered. **The wait re-reads the
+        // window after each sleep**: a second, longer 429 landing while
+        // this worker sleeps must extend the wait, not leave it waking
+        // inside a window Slack is still enforcing.
+        while let Some(delay) = window.remaining() {
             tokio::time::sleep(delay).await;
         }
         let mut calls = SweepCalls::default();
@@ -2153,25 +2158,28 @@ mod tests {
         );
     }
 
-    /// **A hold keeps the later deadline.** Two throttles with different
-    /// retry-afters must leave the longer window: assigning the second would
-    /// shorten a window Slack is still enforcing.
-    #[tokio::test]
+    /// **A hold keeps the later deadline.** With paused time the assertion
+    /// is exact: the shorter second hold leaves the first deadline standing
+    /// (plain assignment would leave 40 ms), and a longer one is taken.
+    #[tokio::test(start_paused = true)]
     async fn a_hold_keeps_the_later_deadline() {
         let window = RateLimitWindow::new();
         window.hold(Duration::from_millis(200));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(window.remaining(), Some(Duration::from_millis(150)));
+
         window.hold(Duration::from_millis(40));
-        let remaining = window.remaining().expect("the window is open");
-        assert!(
-            remaining > Duration::from_millis(120),
-            "the shorter second hold does not shorten the window: {remaining:?}",
+        assert_eq!(
+            window.remaining(),
+            Some(Duration::from_millis(150)),
+            "a shorter second hold does not shorten the window",
         );
 
         window.hold(Duration::from_millis(400));
-        let remaining = window.remaining().expect("the window is open");
-        assert!(
-            remaining > Duration::from_millis(300),
-            "a longer second hold extends it: {remaining:?}",
+        assert_eq!(
+            window.remaining(),
+            Some(Duration::from_millis(400)),
+            "a longer second hold extends it",
         );
     }
 
