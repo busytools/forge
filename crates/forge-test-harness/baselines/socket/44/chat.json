@@ -196,8 +196,14 @@
     "type"
   ],
   "/message/content[]/content[]": [
+    "source",
     "text",
     "tool_name",
+    "type"
+  ],
+  "/message/content[]/content[]/source": [
+    "data",
+    "media_type",
     "type"
   ],
   "/message/content[]/input": [
@@ -446,11 +452,21 @@
     "type"
   ],
   "/tool_use_result/file": [
+    "base64",
     "content",
+    "dimensions",
     "filePath",
     "numLines",
+    "originalSize",
     "startLine",
-    "totalLines"
+    "totalLines",
+    "type"
+  ],
+  "/tool_use_result/file/dimensions": [
+    "displayHeight",
+    "displayWidth",
+    "originalHeight",
+    "originalWidth"
   ],
   "/tool_use_result/gitOperation": [
     "branch",
