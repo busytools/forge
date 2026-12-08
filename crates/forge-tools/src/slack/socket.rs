@@ -1691,6 +1691,7 @@ pub(crate) async fn sleep_backoff(shutdown: &mut Shutdown, delay: Duration) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use forge_primitives::slack::AnchorOrigin;
 
     #[test]
     fn an_envelope_acknowledges_with_its_own_id() {
@@ -2056,12 +2057,12 @@ mod tests {
             SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
         let first = ThreadOwnerAnchor {
             owner: owner.clone(),
-            subscription: Some(uuid::Uuid::new_v4()),
+            origin: AnchorOrigin::Subscription(uuid::Uuid::new_v4()),
             class: ThreadAnchorClass::AllWatch,
         };
         let second = ThreadOwnerAnchor {
             owner: owner.clone(),
-            subscription: Some(uuid::Uuid::new_v4()),
+            origin: AnchorOrigin::Subscription(uuid::Uuid::new_v4()),
             class: ThreadAnchorClass::AllWatch,
         };
 
