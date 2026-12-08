@@ -262,6 +262,15 @@ export class Box {
    * dismisses it the way every other notice goes.
    */
   pasteLine = $state<{ tone: string; text: string } | null>(null);
+  /**
+   * The last press whose frame crossed, and whether images rode it.
+   *
+   * A refusal that lands AFTER the crossing (the core refuses a prompt it
+   * already accepted) is matched to the box by its dispatch id, and this is
+   * what lets that box say the images went with the refusal. Not `$state`:
+   * nothing draws from it, only the line it leads to does.
+   */
+  lastCarried: { dispatch: number; images: boolean } | null = null;
 
   /**
    * Take one pasted file into the draft.
@@ -415,6 +424,17 @@ export class Boxes {
   answered(dispatch: number): Box | undefined {
     for (const box of this.#held.values()) {
       if (box.answeredDispatch === dispatch) return box;
+    }
+    return undefined;
+  }
+
+  /**
+   * The box whose last crossed press a dispatch refusal names, when that
+   * press carried images: the one that has to say they did not go.
+   */
+  carriedBy(dispatch: number): Box | undefined {
+    for (const box of this.#held.values()) {
+      if (box.lastCarried?.dispatch === dispatch && box.lastCarried.images) return box;
     }
     return undefined;
   }

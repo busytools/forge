@@ -13658,6 +13658,45 @@ describe('the images a draft carries', () => {
     );
   });
 
+  it('keeps an image off a command the core answers itself', async () => {
+    const harness = open();
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    type('/model opus');
+    press('Enter');
+    await crossed();
+
+    expect(harness.sent, 'the command never reached the socket').toHaveLength(0);
+    expect(chips(), 'the image stays in the box').toHaveLength(1);
+    expect(drawn(), 'and the line says the command cannot take it').toContain(
+      'That command takes no image; remove it to run the command.',
+    );
+  });
+
+  it('says the images did not go when a crossed prompt is refused', async () => {
+    const harness = open();
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    type('look at this');
+    press('Enter');
+    await crossed();
+    expect(chips(), 'the crossing took the image').toHaveLength(0);
+
+    const dispatch = (harness.sent[0]?.command['prompt_under'] ?? {})['dispatch_id'];
+    expect(typeof dispatch, 'the press named itself').toBe('number');
+    harness.say({
+      kind: 'error',
+      what: 'dispatch',
+      why: 'the seat went away',
+      dispatch_id: dispatch as number,
+    });
+    flushSync();
+
+    expect(drawn(), 'the box says the images went with the refusal').toContain(
+      'The images did not go with the refused prompt.',
+    );
+  });
+
   it('words an image-only failure for the retry the pile does not have', async () => {
     const shared = wire();
     open({}, shared);

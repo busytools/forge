@@ -1301,6 +1301,17 @@
             refused.sent = null;
             refused.ended = { tone: 'warn', text: message.why };
           }
+        } else {
+          // **A crossed prompt refused later takes its images with it.** The
+          // pile's retry is words-only, so the box that sent them says so
+          // rather than letting the reader believe they went.
+          const sent = boxes.carriedBy(message.dispatch_id);
+          if (sent !== undefined) {
+            sent.pasteLine = {
+              tone: 'bad',
+              text: 'The images did not go with the refused prompt.',
+            };
+          }
         }
         return;
       }
@@ -1383,6 +1394,17 @@
     // like everything else here.
     const advertised = advisoriesFrom(record.slash_commands).map((row) => row.name);
     const answered = coreAnswers(first, advertised);
+    // **A core-answered command takes no prompt and no image.** The command
+    // runs and the prompt never reaches a model, so an image-bearing press
+    // would discard its chips with no word; the draft keeps them and says
+    // which command cannot take them.
+    if (answered && riding.length > 0) {
+      at.pasteLine = {
+        tone: 'bad',
+        text: 'That command takes no image; remove it to run the command.',
+      };
+      return;
+    }
     // The prompt's own id is minted here and rides the frame: the CLI emits
     // that prompt's lifecycle frames only under a client-supplied uuid, and
     // the queued row the core echoes back carries the same id - so this send,
@@ -1450,6 +1472,9 @@
         // failed send left described that draft, so it goes with it.
         at.clearAttachments(carried);
         at.pasteLine = null;
+        // What a refusal arriving after this crossing needs to disclose: the
+        // press it names, and whether it carried images the refusal lost.
+        at.lastCarried = { dispatch, images: carried.length > 0 };
         // The transport took the frame; the core's word is what the row waits
         // for next, and the 30 s bound is measured from here.
         echoes.accept(atKey, uuid, Date.now());
