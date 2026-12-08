@@ -1654,22 +1654,29 @@ impl SlackHeldDelivery {
     /// Advance each carried reply's thread to the newest reply this delivery
     /// handed its destination, on the row as it stands now.
     ///
-    /// **Only a claim whose delivery records a high-water stamps at all**:
-    /// that class was read when the claim was taken and never re-read here,
-    /// so a watch-mode flip inside the window cannot turn a mention into a
-    /// stamp that hides the non-mention replies it never carried.
-    /// **The row's own guard is repeated from the batch path**: a
-    /// conversation block admits replies above the conversation watermark, so
-    /// a reply is only above the thread's cursor when that cursor was at or
-    /// above the watermark - only then is every reply between the two one
-    /// this delivery carried, and a high-water above them cannot hide one.
-    /// **The stamp stops below every reply another hand-off holds in
-    /// flight**: its outcome is unknown, and a high-water above it filters it
-    /// out of every later walk if the holder releases it - the walk being the
-    /// only path to a parent outside the newest history page.
-    /// **A missing row is not a followed thread**, so nothing walks it to
-    /// re-offer the reply; a read error is not a missing row, and its retry
-    /// is a duplicate rather than a loss.
+    /// Three guards decide what may be written, all mirrored from the pump:
+    ///
+    /// - **The class the pass matched**, recorded on the claim when it was
+    ///   taken and never re-read here: only a delivery that carried every
+    ///   reply of its thread stamps. A watch-mode flip inside the window
+    ///   cannot turn a mention into a stamp that hides the replies it never
+    ///   carried.
+    /// - **The stamp stops below every reply another hand-off holds in
+    ///   flight**: its outcome is unknown, and a high-water above it filters
+    ///   it out of every later walk if the holder releases it - the walk
+    ///   being the only path to a parent outside the newest history page.
+    /// - **The row's cursor is at or above the conversation watermark**: a
+    ///   block admits replies above that watermark, so only then is every
+    ///   reply between the two one this delivery carried.
+    ///
+    /// The read-through half needs no check here. Replies reach a delivery
+    /// three ways: a block's whole replies read, the thread walk's whole
+    /// read, or a single-message socket event. The first two carry every
+    /// reply from the row's cursor, which is what the class records; the
+    /// event carries one message, so the seam classes it non-recording and
+    /// nothing here stamps it. **A missing row is not a followed thread**,
+    /// so nothing walks it to re-offer the reply; a read error is not a
+    /// missing row, and its retry is a duplicate rather than a loss.
     fn settle_thread_high_water(&self, workspace: &crate::Workspace) {
         use forge_tools::slack::SlackStore as _;
 
