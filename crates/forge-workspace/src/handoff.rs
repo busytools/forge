@@ -1671,10 +1671,11 @@ impl SlackHeldDelivery {
     ///
     /// The read-through half needs no check here. Replies reach a delivery
     /// three ways: a block's whole replies read, the thread walk's whole
-    /// read, or a single-message socket event. The first two carry every
-    /// reply from the row's cursor, which is what the class records; the
-    /// event carries one message, so the seam classes it non-recording and
-    /// nothing here stamps it. **A missing row is not a followed thread**,
+    /// read, or a single-message delivery (a socket event, or a mention
+    /// sweep's hit). The first two carry every reply from the row's cursor,
+    /// which is what the class records; a single message carries only
+    /// itself, so the seam classes it non-recording and nothing here stamps
+    /// it. **A missing row is not a followed thread**,
     /// so nothing walks it to re-offer the reply; a read error is not a
     /// missing row, and its retry is a duplicate rather than a loss.
     fn settle_thread_high_water(&self, workspace: &crate::Workspace) {
