@@ -2126,10 +2126,12 @@ mod tests {
         set_thread(&db, "acme", "C1", "100.000001", &thread_record("100.0", &[])).expect("seed");
         write_raw_thread(&db, "acme", "C2", "200.000001", "not a record");
 
-        let rows = threads_for_workspace(&db, "acme").expect("the listing answers");
+        let log = captured(|| {
+            let rows = threads_for_workspace(&db, "acme").expect("the listing answers");
+            assert_eq!(rows.len(), 1, "only the decodable row is listed");
+            assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), ("C1", "100.000001"));
+        });
 
-        assert_eq!(rows.len(), 1, "only the decodable row is listed");
-        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), ("C1", "100.000001"));
         assert!(
             raw_thread(&db, "acme", "C2", "200.000001").is_none(),
             "the undecodable row is discarded here too",
@@ -2139,6 +2141,12 @@ mod tests {
             Some("not a record"),
             "and its raw bytes are quarantined",
         );
+        assert_eq!(
+            log.matches("slack_thread_records_quarantined").count(),
+            1,
+            "one summary warn for the pass: {log}",
+        );
+        assert!(log.contains("discarded=1"), "and it names the count: {log}");
     }
 
     /// **An undecodable row reads as absent, is quarantined and discarded**,
