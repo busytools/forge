@@ -802,6 +802,12 @@ pub struct Slack {
     /// the held guard exists to close.
     #[cfg(any(test, feature = "testing"))]
     slack_prune_row_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// Fires between a follow's class check and its store write, while the
+    /// guard must still be held. Test-only: the second seam beside the
+    /// store's in-write probe, so a release-then-reacquire of the guard is
+    /// caught where the in-write probe alone cannot see it.
+    #[cfg(any(test, feature = "testing"))]
+    slack_follow_check_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
     /// Per-workspace pump liveness for the Inspector's SLACK section.
     /// Keyed by label for the same reason.
     slack_connected: Mutex<BTreeMap<String, bool>>,
@@ -975,6 +981,8 @@ impl Slack {
             slack_start_probe: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             slack_prune_row_hook: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            slack_follow_check_hook: Mutex::new(None),
             slack_connected: Mutex::new(BTreeMap::new()),
             slack_inflight: Mutex::new(HashMap::new()),
             slack_user_ids: Mutex::new(BTreeMap::new()),
@@ -2070,6 +2078,11 @@ impl Slack {
                 return;
             }
         }
+        // The class check and the write are one critical section: this seam
+        // sits between them, so a test can prove the guard is still held
+        // here (the store's in-write probe alone cannot see a release and
+        // re-acquire around it). A no-op unless a test installs a hook.
+        Self::run_follow_check_hook(self);
         if !self.store.available() {
             return;
         }
@@ -3318,6 +3331,24 @@ impl Slack {
         let _ = slack;
         #[cfg(any(test, feature = "testing"))]
         if let Some(hook) = slack.slack_prune_row_hook.lock().as_mut() {
+            hook();
+        }
+    }
+
+    /// Install a hook that fires between a follow's class check and its
+    /// store write, while the guard must still be held. Test-only: the
+    /// second seam a release-then-reacquire of the guard cannot slip past.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_follow_check_hook(&self, hook: Box<dyn FnMut() + Send>) {
+        *self.slack_follow_check_hook.lock() = Some(hook);
+    }
+
+    /// Run the between-check-and-write hook, if a test installed one.
+    fn run_follow_check_hook(slack: &Self) {
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = slack;
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(hook) = slack.slack_follow_check_hook.lock().as_mut() {
             hook();
         }
     }
@@ -10266,6 +10297,42 @@ mod tests {
         h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
 
         assert!(fired.load(Ordering::SeqCst), "the follow wrote a row");
+        assert_guard_released(&h);
+    }
+
+    /// **The follow's class check and its write share one critical
+    /// section.** A probe fired between them catches a release-and-
+    /// reacquire of the guard that the in-write probe alone cannot see.
+    #[test]
+    fn a_follow_holds_the_subscription_guard_between_its_check_and_its_write() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let fired = Arc::new(AtomicBool::new(false));
+        let slack = Arc::clone(&h.slack);
+        let seen = Arc::clone(&fired);
+        h.slack.set_follow_check_hook(Box::new(move || {
+            seen.store(true, Ordering::SeqCst);
+            assert!(
+                slack.slack_subs.try_lock().is_none(),
+                "the follow's check and write share the subscription guard",
+            );
+        }));
+
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+
+        assert!(fired.load(Ordering::SeqCst), "the between-check probe fired");
         assert_guard_released(&h);
     }
 
