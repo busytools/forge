@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use forge_primitives::slack::{
     SlackConversation, SlackFile, SlackMessage, SlackReaction, SlackSubscriptionTarget,
-    SlackThreadOwner,
+    SlackThreadOwner, ThreadAnchorClass, ThreadOwnerAnchor,
 };
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -475,6 +475,10 @@ struct Target {
     /// The watch class the pass or event matched the destination under: the
     /// snapshot the claim records, never a live subscription read.
     class: DeliveryClass,
+    /// The anchor a follow should add, when the target came from a
+    /// subscription that owns threads. A target from a followed-row fallback
+    /// carries none: its row already has the anchors that put it there.
+    anchor: Option<ThreadOwnerAnchor>,
 }
 
 fn push_target(
@@ -482,15 +486,19 @@ fn push_target(
     owner: SlackThreadOwner,
     follow: bool,
     class: DeliveryClass,
+    anchor: Option<ThreadOwnerAnchor>,
 ) {
     if let Some(existing) = targets.iter_mut().find(|target| target.owner == owner) {
         existing.follow |= follow;
         // The class of the first match stands. Every event-path call site
         // passes a non-recording class (Single or MentionsOnly), so a
         // target matched twice is non-recording either way.
+        if existing.anchor.is_none() {
+            existing.anchor = anchor;
+        }
         return;
     }
-    targets.push(Target { owner, follow, class });
+    targets.push(Target { owner, follow, class, anchor });
 }
 
 /// The token user's identity for one event, with any name the host already
@@ -574,14 +582,18 @@ fn event_targets(
             // earlier replies may have been missed while the socket was
             // down, and the walk is the only path to them; recording this
             // reply's high-water would hide them for good.
+            let owns = owns_threads(subscription, conversation);
+            let anchor =
+                owns.then(|| super::subscribed_anchor(subscription, ThreadAnchorClass::AllWatch));
             push_target(
                 &mut targets,
                 SlackThreadOwner {
                     project: subscription.project.clone(),
                     team_role: subscription.team_role.clone(),
                 },
-                owns_threads(subscription, conversation),
+                owns,
                 DeliveryClass::Single,
+                anchor,
             );
         }
     }
@@ -600,6 +612,7 @@ fn event_targets(
                     },
                     true,
                     DeliveryClass::MentionsOnly,
+                    Some(super::subscribed_anchor(subscription, ThreadAnchorClass::Probe)),
                 );
             }
         }
@@ -616,7 +629,8 @@ fn event_targets(
             .find(|row| row.parent_ts == parent)
     {
         for owner in row.owners.into_iter().chain(row.participants) {
-            push_target(&mut targets, owner, false, DeliveryClass::Single);
+            // No anchor: the row already has the anchors that put it here.
+            push_target(&mut targets, owner, false, DeliveryClass::Single, None);
         }
     }
     // A session that posted through forge still receives everyone else's
@@ -666,14 +680,11 @@ fn seed_own_thread_follow(
     }
     for subscription in &subscriptions {
         if matches!(subscription.target, SlackSubscriptionTarget::Mentions) {
-            host.follow_thread(
+            host.follow_thread_anchored(
                 workspace,
                 &conversation.id,
                 parent,
-                SlackThreadOwner {
-                    project: subscription.project.clone(),
-                    team_role: subscription.team_role.clone(),
-                },
+                super::subscribed_anchor(subscription, ThreadAnchorClass::Seed),
                 &message.ts,
             );
         }
@@ -770,10 +781,16 @@ async fn deliver_event_message(
             continue;
         }
         delivered += 1;
-        if target.follow
+        if let Some(anchor) = target.anchor
             && let Some(parent_ts) = parent.as_deref()
         {
-            host.follow_thread(workspace, &message.channel, parent_ts, target.owner, &message.ts);
+            host.follow_thread_anchored(
+                workspace,
+                &message.channel,
+                parent_ts,
+                anchor,
+                &message.ts,
+            );
         }
     }
     // A mention pulls the session into the conversation, exactly as the

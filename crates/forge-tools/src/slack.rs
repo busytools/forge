@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 use forge_primitives::slack::{
     SlackBookmark, SlackConversation, SlackFile, SlackFollowedThread, SlackMessage, SlackPin,
     SlackSearchMatch, SlackSubscription, SlackSubscriptionTarget, SlackThreadOwner, SlackUser,
-    SlackWatchMode,
+    SlackWatchMode, ThreadAnchorClass, ThreadOwnerAnchor,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -379,10 +379,27 @@ pub trait SlackHost: Send + Sync {
     /// a sweep or a settlement pass.
     fn first_sweep_mark_failure(&self, workspace: &str, scope: &str, kind: &str) -> bool;
 
-    /// Track a thread, owned by the matching subscription. A new row's cursor
-    /// starts at `since`, which the caller picks to be recent enough to
-    /// survive the idle window and below everything still worth delivering.
-    /// Tracking again by another owner adds that owner and keeps the cursor.
+    /// Track a thread, anchored by an owner and the subscription that put
+    /// it there. A new row's cursor starts at `since`, which the caller
+    /// picks to be recent enough to survive the idle window and below
+    /// everything still worth delivering. Tracking again by another anchor
+    /// adds that anchor and keeps the cursor; the row's `owners` are the
+    /// materialized delivery set derived from its anchors.
+    fn follow_thread_anchored(
+        &self,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        anchor: ThreadOwnerAnchor,
+        since: &str,
+    );
+
+    /// A follow with no anchoring subscription: the shape a test fixture
+    /// writes when it only needs a row to exist. It synthesizes the
+    /// subscription-less legacy anchor, governed by the alive-owner rule.
+    /// **Test-only**: no production path follows a thread without knowing
+    /// the subscription that asked for it.
+    #[cfg(any(test, feature = "testing"))]
     fn follow_thread(
         &self,
         workspace: &str,
@@ -390,7 +407,15 @@ pub trait SlackHost: Send + Sync {
         parent_ts: &str,
         owner: SlackThreadOwner,
         since: &str,
-    );
+    ) {
+        self.follow_thread_anchored(
+            workspace,
+            conversation,
+            parent_ts,
+            ThreadOwnerAnchor { owner, subscription: None, class: ThreadAnchorClass::Seed },
+            since,
+        );
+    }
 
     /// Liveness for the Inspector's status line.
     fn set_connected(&self, workspace: &str, connected: bool);
@@ -1198,6 +1223,35 @@ fn followed_parent_of(message: &SlackHistoryMessage) -> Option<String> {
     message.thread_ts.clone().or_else(|| is_thread_parent(message).then(|| message.ts.clone()))
 }
 
+/// The anchor a subscription's own rule puts on a thread it follows: its
+/// owner, its id, and the class the rule gives the thread. The conversation
+/// wrap and the DM class anchor every reply; a mentions-mode watch anchors
+/// only what named the user.
+fn subscribed_anchor(
+    subscription: &SlackSubscription,
+    class: ThreadAnchorClass,
+) -> ThreadOwnerAnchor {
+    ThreadOwnerAnchor {
+        owner: SlackThreadOwner {
+            project: subscription.project.clone(),
+            team_role: subscription.team_role.clone(),
+        },
+        subscription: Some(subscription.id),
+        class,
+    }
+}
+
+/// The anchor a conversation-level follow puts on a thread: AllWatch for a
+/// watch that owns its replies, Mention for a mentions-mode one.
+fn thread_anchor(subscription: &SlackSubscription) -> ThreadOwnerAnchor {
+    let class = if records_thread_high_water(subscription) {
+        ThreadAnchorClass::AllWatch
+    } else {
+        ThreadAnchorClass::Mention
+    };
+    subscribed_anchor(subscription, class)
+}
+
 /// The corrections one conversation block handed over, per parent and per
 /// destination: a correction's stamp is shared, but which corrections a
 /// destination holds is not. Each destination's entry is its corrected
@@ -1256,7 +1310,13 @@ fn hand_over_message(
             }
         }
     }
-    host.follow_thread(workspace, conversation, &parent_ts, owner, &message.ts);
+    host.follow_thread_anchored(
+        workspace,
+        conversation,
+        &parent_ts,
+        thread_anchor(subscription),
+        &message.ts,
+    );
 }
 
 /// Whether a message is a thread's parent, which is what decides whose
@@ -3379,14 +3439,11 @@ async fn sweep_pass(
                     .iter()
                     .filter(|subscription| owns_threads(subscription, conversation))
                 {
-                    host.follow_thread(
+                    host.follow_thread_anchored(
                         workspace,
                         &conversation.id,
                         &message.ts,
-                        SlackThreadOwner {
-                            project: subscription.project.clone(),
-                            team_role: subscription.team_role.clone(),
-                        },
+                        thread_anchor(subscription),
                         &since,
                     );
                 }
@@ -3428,14 +3485,11 @@ async fn sweep_pass(
             for subscription in
                 subscriptions.iter().filter(|subscription| owns_threads(subscription, conversation))
             {
-                host.follow_thread(
+                host.follow_thread_anchored(
                     workspace,
                     &conversation.id,
                     parent,
-                    SlackThreadOwner {
-                        project: subscription.project.clone(),
-                        team_role: subscription.team_role.clone(),
-                    },
+                    thread_anchor(subscription),
                     &since,
                 );
             }
@@ -5318,14 +5372,11 @@ async fn sweep_mentions_pass(
             // continues under the parent, not the channel.
             for subscription in &mention_subscriptions {
                 if let Some(parent_ts) = hit.thread_ts.clone() {
-                    host.follow_thread(
+                    host.follow_thread_anchored(
                         workspace,
                         &hit.conversation_id,
                         &parent_ts,
-                        SlackThreadOwner {
-                            project: subscription.project.clone(),
-                            team_role: subscription.team_role.clone(),
-                        },
+                        subscribed_anchor(subscription, ThreadAnchorClass::Probe),
                         &hit.ts,
                     );
                 }
@@ -5410,16 +5461,16 @@ async fn probe_threads(
     // A probe with no destination is a search call for nothing: the mention
     // targets are the sessions that asked to be told, and none means no one
     // to hand a thread to.
-    let owners: Vec<SlackThreadOwner> = host
+    let mentions_subscriptions: Vec<SlackSubscription> = host
         .subscriptions(workspace)
-        .iter()
+        .into_iter()
         .filter(|subscription| matches!(subscription.target, SlackSubscriptionTarget::Mentions))
-        .map(|subscription| SlackThreadOwner {
-            project: subscription.project.clone(),
-            team_role: subscription.team_role.clone(),
-        })
         .collect();
-    if owners.is_empty() {
+    let anchors: Vec<ThreadOwnerAnchor> = mentions_subscriptions
+        .iter()
+        .map(|subscription| subscribed_anchor(subscription, ThreadAnchorClass::Probe))
+        .collect();
+    if anchors.is_empty() {
         return Ok(SweepOutcome { delivered: 0, ..Default::default() });
     }
     let user_id = host.user_id(workspace).unwrap_or_default();
@@ -5437,7 +5488,7 @@ async fn probe_threads(
     // dropped its budget record on the failure arms left the meter blind to
     // exactly the episode it exists to explain.
     let mut calls = SweepCalls::default();
-    let outcome = probe_threads_pass(host, api, workspace, &owners, &mut calls).await;
+    let outcome = probe_threads_pass(host, api, workspace, &anchors, &mut calls).await;
     let rate_limited = outcome.as_ref().ok().and_then(|outcome| outcome.rate_limited);
     calls.report_probe(workspace, rate_limited);
     outcome
@@ -5447,7 +5498,7 @@ async fn probe_threads_pass(
     host: &dyn SlackHost,
     api: &dyn SlackApi,
     workspace: &str,
-    owners: &[SlackThreadOwner],
+    anchors: &[ThreadOwnerAnchor],
     calls: &mut SweepCalls,
 ) -> Result<SweepOutcome, SlackError> {
     // `from:` takes the handle, not the id, and `auth.test` is the one call
@@ -5484,8 +5535,14 @@ async fn probe_threads_pass(
             // parent names no thread to follow.
             continue;
         };
-        for owner in owners {
-            host.follow_thread(workspace, &hit.conversation_id, &parent_ts, owner.clone(), &hit.ts);
+        for anchor in anchors {
+            host.follow_thread_anchored(
+                workspace,
+                &hit.conversation_id,
+                &parent_ts,
+                anchor.clone(),
+                &hit.ts,
+            );
         }
         calls.followed += 1;
     }
@@ -9223,12 +9280,12 @@ mod tests {
             }
         }
 
-        fn follow_thread(
+        fn follow_thread_anchored(
             &self,
             workspace: &str,
             conversation: &str,
             parent_ts: &str,
-            owner: SlackThreadOwner,
+            anchor: ThreadOwnerAnchor,
             since: &str,
         ) {
             let key = format!("{workspace}/{conversation}/{parent_ts}");
@@ -9254,9 +9311,7 @@ mod tests {
                         participating: false,
                     }
                 });
-                if !record.owners.contains(&owner) {
-                    record.owners.push(owner);
-                }
+                record.add_anchor(anchor);
                 created
             };
             if created {
