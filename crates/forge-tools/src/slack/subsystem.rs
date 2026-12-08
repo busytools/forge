@@ -2433,13 +2433,19 @@ impl Slack {
                 return Vec::new();
             }
         };
-        // **The live ids reconcile the anchors** beside the alive owners: an
-        // anchor whose subscription is gone is dropped, and a failed durable
-        // load skips that reconciliation rather than reading the empty set
-        // as "every subscription is dead".
+        // **The live subscriptions reconcile the anchors** beside the alive
+        // owners: an anchor whose subscription is gone is dropped, and so is
+        // an AllWatch anchor whose live subscription narrowed to
+        // mentions-only after the anchor's snapshot was taken. Each id maps
+        // to whether its subscription records thread high-water. A failed
+        // durable load skips the reconciliation rather than reading the
+        // empty set as "every subscription is dead".
         let subs = self.slack_subs.lock();
-        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
-            subs.iter().filter(|sub| sub.workspace == workspace).map(|sub| sub.id).collect()
+        let live: Option<HashMap<Uuid, bool>> = (!self.slack_subscription_load_failed()).then(|| {
+            subs.iter()
+                .filter(|sub| sub.workspace == workspace)
+                .map(|sub| (sub.id, super::records_thread_high_water(sub)))
+                .collect()
         });
         let alive_owners: HashSet<(String, Option<String>)> = subs
             .iter()
@@ -2477,7 +2483,7 @@ impl Slack {
                             alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                         });
                     } else {
-                        existing.prune_subscriptionless_anchors(live.as_ref(), &alive_owners);
+                        existing.reconcile_anchors(live.as_ref(), &alive_owners);
                     }
                     empty = existing.owners.is_empty() && existing.participants.is_empty();
                     // **A participating row is never idle-pruned (#3192.3).**
@@ -3247,12 +3253,17 @@ impl Slack {
         // paths share.
         let subscriptions = self.slack_subs.lock().clone();
         // A failed durable load skips reconciliation: an empty set would
-        // read as every subscription being dead.
-        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
+        // read as every subscription being dead. Each live id carries
+        // whether its subscription records thread high-water, so an
+        // AllWatch anchor a stale snapshot wrote after a narrowing is
+        // reconciled away here.
+        let live: Option<HashMap<Uuid, bool>> = (!self.slack_subscription_load_failed()).then(|| {
             subscriptions
                 .iter()
                 .filter(|subscription| subscription.workspace == workspace)
-                .map(|subscription| subscription.id)
+                .map(|subscription| {
+                    (subscription.id, super::records_thread_high_water(subscription))
+                })
                 .collect()
         });
         for (held_conversation, parent_ts, _record) in rows {
@@ -3285,7 +3296,7 @@ impl Slack {
                         )
                     });
                 } else {
-                    existing.prune_subscriptionless_anchors(live.as_ref(), &alive);
+                    existing.reconcile_anchors(live.as_ref(), &alive);
                 }
                 if existing.owners.is_empty() && existing.participants.is_empty() {
                     dropped = Some((
@@ -3557,13 +3568,19 @@ impl Slack {
                 return;
             }
         };
-        // **The live ids reconcile the anchors** beside the alive owners: an
-        // anchor whose subscription is gone is dropped, and a failed durable
-        // load skips that reconciliation rather than reading the empty set
-        // as "every subscription is dead".
+        // **The live subscriptions reconcile the anchors** beside the alive
+        // owners: an anchor whose subscription is gone is dropped, and so is
+        // an AllWatch anchor whose live subscription narrowed to
+        // mentions-only after the anchor's snapshot was taken. Each id maps
+        // to whether its subscription records thread high-water. A failed
+        // durable load skips the reconciliation rather than reading the
+        // empty set as "every subscription is dead".
         let subs = self.slack_subs.lock();
-        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
-            subs.iter().filter(|sub| sub.workspace == workspace).map(|sub| sub.id).collect()
+        let live: Option<HashMap<Uuid, bool>> = (!self.slack_subscription_load_failed()).then(|| {
+            subs.iter()
+                .filter(|sub| sub.workspace == workspace)
+                .map(|sub| (sub.id, super::records_thread_high_water(sub)))
+                .collect()
         });
         let alive_owners: HashSet<(String, Option<String>)> = subs
             .iter()
@@ -3591,7 +3608,7 @@ impl Slack {
                         alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                     });
                 } else {
-                    existing.prune_subscriptionless_anchors(live.as_ref(), &alive_owners);
+                    existing.reconcile_anchors(live.as_ref(), &alive_owners);
                 }
                 let empty = existing.owners.is_empty() && existing.participants.is_empty();
                 // **A participating row is never idle-pruned (#3192.3).** The
@@ -9233,6 +9250,86 @@ mod tests {
         h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
         let row = h.store.thread("acme", "C1", "100.0").expect("the live anchor writes");
         assert_eq!(row.owners, vec![owner("forge", Some("a"))]);
+    }
+
+    /// **A live id does not keep a stale AllWatch anchor.** A sweep or event
+    /// holding a pre-narrowing snapshot can write an AllWatch anchor for a
+    /// subscription that has since narrowed to mentions-only; the id is
+    /// live, so id reconciliation alone would keep the owner delivering
+    /// every reply for ever. The prune drops the anchor whose live
+    /// subscription no longer records thread high-water, while a mentions
+    /// side's own probe anchor stands and an all-replies watch's anchor
+    /// survives.
+    #[test]
+    fn a_stale_all_watch_anchor_on_a_narrowed_subscription_is_pruned() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let mentions = mentions_subscription("forge", Some("m"));
+        h.slack.add_slack_subscription(mentions.clone(), true);
+        let stale = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let probe = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("m")),
+            mentions.id,
+            ThreadAnchorClass::Probe,
+        );
+        // The watch narrows; only then does the stale snapshot's follow land.
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &stale, &recent_ts());
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
+        let row = h.store.thread("acme", "C1", "100.0").expect("the follows wrote the row");
+        assert_eq!(
+            row.anchors,
+            vec![stale.clone(), probe.clone()],
+            "precondition: both anchors landed",
+        );
+
+        h.slack.prune_slack_threads("acme");
+
+        let row = h.store.thread("acme", "C1", "100.0").expect("the probe anchor keeps the row");
+        assert_eq!(
+            row.anchors,
+            vec![probe.clone()],
+            "the stale all-watch anchor is dropped and the probe anchor stands",
+        );
+        assert_eq!(row.owners, vec![owner("forge", Some("m"))], "its owner leaves with it");
+
+        // The control: an all-replies watch's own AllWatch anchor survives.
+        let kept_watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("k"),
+            "C2",
+            SlackWatchMode::All,
+            true,
+        );
+        let kept = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("k")),
+            kept_watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C2", "200.0", &kept, &recent_ts());
+        h.slack.prune_slack_threads("acme");
+        let row = h.store.thread("acme", "C2", "200.0").expect("an all watch's anchor is live");
+        assert_eq!(row.anchors, vec![kept.clone()], "the recording watch keeps its AllWatch anchor");
+        assert_eq!(row.owners, vec![owner("forge", Some("k"))]);
     }
 
     /// **The learned class is per workspace.** Two workspaces can hold a
