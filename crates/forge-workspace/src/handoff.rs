@@ -1628,8 +1628,9 @@ impl ThreadStamp {
     }
 
     /// A claim whose settlement writes no high-water: a mentions-only or
-    /// search-driven delivery, or a park's drain, whose thread stamp the pump
-    /// already settled.
+    /// search-driven delivery, or a park's drain, whose thread stamp the
+    /// pump has already decided - written for a class that records one, none
+    /// otherwise.
     pub(crate) fn none() -> Self {
         Self::default()
     }
@@ -1669,12 +1670,19 @@ impl SlackHeldDelivery {
     ///   block admits replies above that watermark, so only then is every
     ///   reply between the two one this delivery carried.
     ///
-    /// The read-through half needs no check here. Replies reach a delivery
-    /// three ways: a block's whole replies read, the thread walk's whole
-    /// read, or a single-message socket event. The first two carry every
-    /// reply from the row's cursor, which is what the class records; the
-    /// event carries one message, so the seam classes it non-recording and
-    /// nothing here stamps it. **A missing row is not a followed thread**,
+    /// **The read-through guarantee lives in the class, not in a check
+    /// here.** The stamp requires the recording class, and the pump declines
+    /// to hand one over when any reply in the block has a parent it did not
+    /// read whole - so a block mixing a broadcast reply carried from the
+    /// history page with a whole-read parent's replies records no stamp at
+    /// all. Replies reach a delivery three ways: a block whose replies were
+    /// all read through, the thread walk's whole read, or a single-message
+    /// delivery (a socket event, or a mention sweep's hit). The first two
+    /// carry every reply from the row's cursor, which is what the class
+    /// records; a single message carries only itself, so the seam classes
+    /// it non-recording. **The residual is a duplicate, never a loss**: a
+    /// mixed block's whole-read replies can be re-offered once after a
+    /// restart. **A missing row is not a followed thread**,
     /// so nothing walks it to re-offer the reply; a read error is not a
     /// missing row, and its retry is a duplicate rather than a loss.
     fn settle_thread_high_water(&self, workspace: &crate::Workspace) {
