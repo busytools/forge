@@ -19486,8 +19486,8 @@ mod tests {
 
         let held = started.elapsed();
         assert!(
-            held >= Duration::from_millis(310),
-            "the worker waited the extended window, not the first: {held:?}",
+            held >= Duration::from_millis(310) && held <= Duration::from_millis(325),
+            "the worker waited the extended window, not the first and not longer: {held:?}",
         );
         assert_eq!(host.delivered().len(), 1, "the event is handled once the window closes");
     }
