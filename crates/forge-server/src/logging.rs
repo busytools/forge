@@ -114,14 +114,23 @@ impl LoggingRuntime {
 ///
 /// `forge_tools::slack::throttle` carries the sweep's per-pass throttle
 /// detail, which was demoted to `debug` once the warning moved to one per
-/// episode. A workspace Slack throttles is that workspace's own rate limit
-/// rather than forge's health, so the repeated numbers are `debug`; the
-/// dedicated target keeps the module's per-sweep chatter out of the default
-/// filter while these stay readable. `forge_tools::slack::budget` carries
-/// the same per-pass accounting without a throttle - what each Web API
-/// method spent and what the thread slice deferred - which is how the
-/// budget is read against Slack's per-method tiers rather than inferred
-/// from 429s.
+/// episode - and the classless-event throttle record
+/// (`slack_event_class_lookup_throttled`), which names the one event a
+/// rate-limit window dropped. A workspace Slack throttles is that
+/// workspace's own rate limit rather than forge's health, so the repeated
+/// numbers are `debug`; the dedicated target keeps the module's per-sweep
+/// chatter out of the default filter while these stay readable.
+/// `forge_tools::slack::budget` carries the same per-pass accounting
+/// without a throttle - what each Web API method spent and what the thread
+/// slice deferred - under the one event record `slack_sweep_budget`, which
+/// the socket path writes with scope `socket` too; that is how the budget is
+/// read against Slack's per-method tiers rather than inferred from 429s.
+///
+/// `forge_tools::slack::anchor` carries the refused-follow record
+/// (`slack_thread_anchor_stale`): the only trace of a follow the class gate
+/// dropped, and so of a thread that will not deliver. It is `debug` because
+/// the drop is the connector's own race handling rather than forge's
+/// health, and without the directive it lands nowhere.
 ///
 /// `forge_workspace::drive` carries the drive's nudge record, which is a
 /// `debug` and would otherwise land nowhere: without the directive the

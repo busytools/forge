@@ -374,7 +374,7 @@ pub enum ThreadAnchorClass {
 /// before anchors existed.
 ///
 /// A [`AnchorOrigin::Legacy`] anchor is always [`ThreadAnchorClass::Seed`]:
-/// [`ThreadOwnerAnchor::legacy`] cannot name another class, and the
+/// `ThreadOwnerAnchor::legacy` cannot name another class, and the
 /// deserializer refuses a stored payload that does, so the fabricated pair
 /// `{origin: Legacy, class: AllWatch}` neither compiles outside this crate
 /// nor decodes. No subscription rewrite or live-id reconciliation matches a
