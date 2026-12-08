@@ -7660,21 +7660,27 @@ mod tests {
         );
         let corrected = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
         let c = correction(PARENT, "1700000206.000000", "1700000300.000000");
-        edit_claim(&workspace, "dm-proof", vec![corrected], vec![c.clone()]).commit(&workspace);
+        edit_claim(&workspace, "dm-proof", vec![corrected], vec![c]).commit(&workspace);
         assert_eq!(
             workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
             Some("1700000050.000000"),
             "the other project's DM subscriber holds the mark",
         );
 
-        // An unknown class does not add the DM subscribers; the same
-        // carried correction settles.
+        // An unknown class does not add the DM subscribers; a carried
+        // correction this claim's messages hold settles the mark.
         seed_edit_thread(&workspace, &owner, Vec::new(), None);
-        let corrected = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
-        edit_claim(&workspace, "dm-proof", vec![corrected], vec![c]).commit(&workspace);
+        let corrected = edited_reply("1700000207.000000", PARENT, "1700000310.000000");
+        edit_claim(
+            &workspace,
+            "dm-proof",
+            vec![corrected],
+            vec![correction(PARENT, "1700000207.000000", "1700000310.000000")],
+        )
+        .commit(&workspace);
         assert_eq!(
             workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
-            Some("1700000300.000000"),
+            Some("1700000310.000000"),
             "an unknown class takes the walk's channel rule and the mark advances",
         );
     }
