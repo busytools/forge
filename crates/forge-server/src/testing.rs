@@ -237,29 +237,29 @@ impl Fleet {
         self.workspace.seed_test_user_preferences(preferences);
     }
 
-    /// Give `project` a live lead session, registering the domain a spawn
+    /// Give `project` a live orchestrator session, registering the domain a spawn
     /// would.
     pub fn start(&self, org: &str, project: &str) -> Result<(), FixtureError> {
-        self.workspace.register_domain_session(SessionSlot::lead(org, project), None);
+        self.workspace.register_domain_session(SessionSlot::orchestrator(org, project), None);
         Ok(())
     }
 
-    /// Put `label` under `project` as a worker that has run before: a
+    /// Put `label` under `project` as a thread that has run before: a
     /// persisted row, so it is offered, plus a live entry, so it is not
     /// asleep.
     pub fn add_worker(&self, org: &str, project: &str, label: &str) -> Result<(), FixtureError> {
         let key = self.project_key(project)?;
-        self.workspace.seed_test_worker_row(&key, label);
-        self.workspace.insert_live_worker(
+        self.workspace.seed_test_thread_row(&key, label);
+        self.workspace.insert_live_thread(
             &key,
-            forge_workspace::WorkerEntry {
+            forge_workspace::ThreadEntry {
                 label: label.to_owned(),
                 charter: format!("charter for {label}"),
-                slot: SessionSlot::worker(org, project, label),
+                slot: SessionSlot::thread(org, project, label),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead(org, project),
+                spawned_by: SessionSlot::orchestrator(org, project),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -267,11 +267,11 @@ impl Fleet {
                 kick: None,
             },
         );
-        self.workspace.register_domain_session(SessionSlot::worker(org, project, label), None);
+        self.workspace.register_domain_session(SessionSlot::thread(org, project, label), None);
         Ok(())
     }
 
-    /// A worker label with no live registry entry: the row a despawned worker
+    /// A thread label with no live registry entry: the row a despawned thread
     /// leaves behind, which is drawn until the label is despawned.
     ///
     /// The project's directory has to exist for the label to be offered at
@@ -279,15 +279,15 @@ impl Fleet {
     /// is there.
     pub fn add_despawned_worker(&self, project: &str, label: &str) -> Result<(), FixtureError> {
         let key = self.project_key(project)?;
-        self.workspace.seed_test_worker_row(&key, label);
+        self.workspace.seed_test_thread_row(&key, label);
         Ok(())
     }
 
-    /// [`Self::add_worker`] for a worker spawned in a git repo, whose tree
+    /// [`Self::add_worker`] for a thread spawned in a git repo, whose tree
     /// is the worktree under the project rather than the project root.
     ///
     /// The two reads differ, which is the whole point: a fixture that puts
-    /// every worker in the project's own tree cannot tell a per-seat read
+    /// every thread in the project's own tree cannot tell a per-seat read
     /// from a per-project one.
     pub fn add_git_worker(
         &self,
@@ -296,17 +296,17 @@ impl Fleet {
         label: &str,
     ) -> Result<(), FixtureError> {
         let key = self.project_key(project)?;
-        self.workspace.seed_test_git_worker_row(&key, label);
-        self.workspace.insert_live_worker(
+        self.workspace.seed_test_git_thread_row(&key, label);
+        self.workspace.insert_live_thread(
             &key,
-            forge_workspace::WorkerEntry {
+            forge_workspace::ThreadEntry {
                 label: label.to_owned(),
                 charter: format!("charter for {label}"),
-                slot: SessionSlot::worker(org, project, label),
+                slot: SessionSlot::thread(org, project, label),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead(org, project),
+                spawned_by: SessionSlot::orchestrator(org, project),
                 needs_tag: false,
                 is_git_repo_at_spawn: true,
                 cwd: None,
@@ -314,7 +314,7 @@ impl Fleet {
                 kick: None,
             },
         );
-        self.workspace.register_domain_session(SessionSlot::worker(org, project, label), None);
+        self.workspace.register_domain_session(SessionSlot::thread(org, project, label), None);
         Ok(())
     }
 
@@ -358,10 +358,10 @@ impl Fleet {
         label: &str,
         rows: &[&str],
     ) -> Result<SessionSlot, FixtureError> {
-        let slot = if label == "lead" {
-            SessionSlot::lead(org, project)
+        let slot = if label == "orchestrator" {
+            SessionSlot::orchestrator(org, project)
         } else {
-            SessionSlot::worker(org, project, label)
+            SessionSlot::thread(org, project, label)
         };
         let cwd = self
             .workspace
@@ -395,10 +395,10 @@ impl Fleet {
         project: &str,
         label: &str,
     ) -> Result<(), FixtureError> {
-        let slot = if label == "lead" {
-            SessionSlot::lead(org, project)
+        let slot = if label == "orchestrator" {
+            SessionSlot::orchestrator(org, project)
         } else {
-            SessionSlot::worker(org, project, label)
+            SessionSlot::thread(org, project, label)
         };
         let cwd = self
             .workspace
@@ -436,10 +436,10 @@ impl Fleet {
         project: &str,
         label: &str,
     ) -> mpsc::UnboundedReceiver<forge_primitives::AgentCommand> {
-        let slot = if label == "lead" {
-            SessionSlot::lead(org, project)
+        let slot = if label == "orchestrator" {
+            SessionSlot::orchestrator(org, project)
         } else {
-            SessionSlot::worker(org, project, label)
+            SessionSlot::thread(org, project, label)
         };
         self.workspace.install_testing_stub(&slot)
     }
@@ -485,10 +485,10 @@ impl Fleet {
     /// Give `slot` the core's own record of a spawn that failed, as the
     /// connection-failure path leaves one.
     pub fn fail_spawn(&self, org: &str, project: &str, label: &str, reason: &str) {
-        let slot = if label == "lead" {
-            SessionSlot::lead(org, project)
+        let slot = if label == "orchestrator" {
+            SessionSlot::orchestrator(org, project)
         } else {
-            SessionSlot::worker(org, project, label)
+            SessionSlot::thread(org, project, label)
         };
         self.workspace.record_spawn_failure_for_test(&slot, reason);
     }
@@ -511,7 +511,7 @@ impl Fleet {
         self.workspace.seed_test_awaiting_login(slot);
     }
 
-    /// Put `label` under `project` as a worker whose spawn has not
+    /// Put `label` under `project` as a thread whose spawn has not
     /// connected yet, so its row reads as starting rather than asleep.
     pub fn add_starting_worker(
         &self,
@@ -520,17 +520,17 @@ impl Fleet {
         label: &str,
     ) -> Result<(), FixtureError> {
         let key = self.project_key(project)?;
-        self.workspace.seed_test_worker_row(&key, label);
-        self.workspace.insert_live_worker(
+        self.workspace.seed_test_thread_row(&key, label);
+        self.workspace.insert_live_thread(
             &key,
-            forge_workspace::WorkerEntry {
+            forge_workspace::ThreadEntry {
                 label: label.to_owned(),
                 charter: format!("charter for {label}"),
-                slot: SessionSlot::worker(org, project, label),
+                slot: SessionSlot::thread(org, project, label),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Spawning,
+                status: forge_primitives::ThreadLiveness::Spawning,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead(org, project),
+                spawned_by: SessionSlot::orchestrator(org, project),
                 needs_tag: false,
                 is_git_repo_at_spawn: false,
                 cwd: None,
@@ -538,7 +538,7 @@ impl Fleet {
                 kick: None,
             },
         );
-        self.workspace.register_domain_session(SessionSlot::worker(org, project, label), None);
+        self.workspace.register_domain_session(SessionSlot::thread(org, project, label), None);
         Ok(())
     }
 
@@ -578,7 +578,7 @@ impl Fleet {
             detail: None,
             status: TaskStatus::InProgress,
             kind: forge_primitives::tasks::TaskKind::Finite,
-            owner: Some(SessionSlot::worker(org, project, owner)),
+            owner: Some(SessionSlot::thread(org, project, owner)),
             parent: None,
             waiting_on: None,
             request: None,
@@ -682,7 +682,7 @@ impl Fleet {
     /// creating the project directories, so a fixture that creates one itself
     /// gets a key that moves under it: anything registered before it appeared
     /// is registered under a key nothing looks up again, and the failure is
-    /// silent - an empty worker list rather than an error.
+    /// silent - an empty thread list rather than an error.
     fn project_key(&self, project: &str) -> Result<ProjectKey, FixtureError> {
         self.project_view(project).map(|view| view.key)
     }

@@ -260,7 +260,7 @@
     return () => git.show(null);
   });
   /** The files slip is mandatory: it draws for every seat with a record,
-   *  naming the tree it opens - a worker's worktree by its own name, the
+   *  naming the tree it opens - a thread's worktree by its own name, the
    *  project's checkout as just the files. */
   $effect(() => {
     const cwd = record === null ? null : record.state.scan_cwd;
@@ -317,20 +317,22 @@
   const asked = new SvelteSet<string>();
 
   /**
-   * Start a lead nothing is running behind, which is the same rail click the
-   * view this client replaced made. A seat the roster names as awake is up
-   * or on its way, and switching to it is what the route this page is on
-   * already did.
+   * Start an orchestrator nothing is running behind, which is the same rail
+   * click the view this client replaced made. A seat the roster names as
+   * awake is up or on its way, and switching to it is what the route this
+   * page is on already did.
    *
-   * **A named lead the roster has landed asleep is the same wake** (#1704's
-   * rule: opening the page starts it), and the page's own words promise the
-   * spawn either way - so the ask goes for a sleeping lead too, and the latch
-   * clears the moment the seat is up, so a seat that goes away again in the
-   * same mount is a fresh wake rather than a promise nothing keeps.
+   * **A named orchestrator the roster has landed asleep is the same wake**
+   * (#1704's rule: opening the page starts it), and the page's own words
+   * promise the spawn either way - so the ask goes for a sleeping
+   * orchestrator too, and the latch clears the moment the seat is up, so a
+   * seat that goes away again in the same mount is a fresh wake rather than
+   * a promise nothing keeps.
    *
-   * A project's own lead is the one seat the core can start by name: a worker
-   * is spawned by the lead that owns it, so a worker seat with nothing behind
-   * it stays as it is rather than asking for a spawn the core cannot place.
+   * A project's own orchestrator is the one seat the core can start by name:
+   * a thread is spawned by the orchestrator that owns it, so a thread seat
+   * with nothing behind it stays as it is rather than asking for a spawn the
+   * core cannot place.
    *
    * **A seat this client just closed is never asked**: the mark is in force
    * because the close was made here, and the roster landing the seat asleep
@@ -344,7 +346,7 @@
     const open = connection;
     const seatSlot = slot;
     const key = subjectKey({ session: seatSlot });
-    // The states the page starts a lead for: nothing named, asleep, and a
+    // The states the page starts an orchestrator for: nothing named, asleep, and a
     // seat a session ENDED on - the death is recorded, the page is where
     // it comes back, and the respawn is not silent (the row carried the
     // failure, and the recovery announces itself).
@@ -363,7 +365,7 @@
       if (asked.has(key)) asked.delete(key);
       return;
     }
-    if (seatSlot.label !== 'lead' || closingSeat(seatSlot)) return;
+    if (seatSlot.label !== 'orchestrator' || closingSeat(seatSlot)) return;
     if (asked.has(key)) return;
     asked.add(key);
     try {
@@ -795,8 +797,8 @@
       </button>
       <span class="dot {seat.mark}"></span>
       <!-- **The name leads and the org qualifies it** (#1707): the org shows
-           only where the fleet makes the name ambiguous - a lead's seat shows
-           its project, a worker's its own label. -->
+           only where the fleet makes the name ambiguous - an orchestrator's
+           seat shows its project, a thread's its own label. -->
       {#if collides}<span class="mono dim f-org">{slot.org}/</span>{/if}
       <span class="nm">{seat.name}</span>
       {#if facts !== null}
@@ -936,9 +938,9 @@
       {:else if seat.waking || seat.lifecycle === 'Spawning'}
         <!-- The seat's own state. **The waking line is the band's**, so this
              column draws nothing for a seat coming up; the one line it keeps
-             is the worker's, whose seat has no spawn coming and says so. -->
+             is the thread's, whose seat has no spawn coming and says so. -->
         <div class="conv">
-          {#if !(seat.lifecycle === 'Spawning' || slot.label === 'lead')}
+          {#if !(seat.lifecycle === 'Spawning' || slot.label === 'orchestrator')}
             <div class="hold off">
               not running
               <span class="sub">{seat.reason ?? 'this seat has no session behind it'}</span>

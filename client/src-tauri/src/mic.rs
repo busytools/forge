@@ -1525,7 +1525,7 @@ mod tests {
             rig.bridge.showing(Some(serde_json::json!({
                 "org": "Busytools",
                 "project": "forge",
-                "label": "lead",
+                "label": "orchestrator",
             })));
 
             // Nothing held: the device is opened, and the line has to be there
@@ -1623,7 +1623,7 @@ mod tests {
                 .into_iter()
                 .filter(|line| {
                     line.message.contains("client_mic_press")
-                        && line.message.contains("session Busytools/forge/lead")
+                        && line.message.contains("session Busytools/forge/orchestrator")
                 })
                 .collect();
             assert_eq!(

@@ -243,7 +243,7 @@ mod tests {
     /// fields a reader greps are part of the contract.
     #[test]
     fn a_held_stamp_warns_once_per_bound() {
-        let held = sample(0, Some(("Busytools/forge/lead: PromptUnder", 30_000)));
+        let held = sample(0, Some(("Busytools/forge/orchestrator: PromptUnder", 30_000)));
         let mut detector = Detector::new(STALL_BOUND, STALL_BOUND);
 
         let caught = crate::test_support::logged(|| {
@@ -273,7 +273,7 @@ mod tests {
             assert!(fields.contains(&format!("elapsed_ms={elapsed}")), "and its elapsed: {fields}");
             assert!(fields.contains("bound_seconds=60"), "and the bound it crossed: {fields}");
             assert!(
-                fields.contains("subject=Busytools/forge/lead: PromptUnder"),
+                fields.contains("subject=Busytools/forge/orchestrator: PromptUnder"),
                 "and the last recorded subject: {fields}",
             );
             assert!(
@@ -522,7 +522,7 @@ mod tests {
         let caught = crate::test_support::logged(|| {
             super::log_emit_panic(
                 Duration::from_secs(61),
-                Some("Busytools/forge/lead: PromptUnder"),
+                Some("Busytools/forge/orchestrator: PromptUnder"),
             );
         });
 
@@ -537,7 +537,7 @@ mod tests {
         );
         assert!(fields.contains("elapsed_ms=61000"), "and the stall it carried: {fields}");
         assert!(
-            fields.contains("subject=Busytools/forge/lead: PromptUnder"),
+            fields.contains("subject=Busytools/forge/orchestrator: PromptUnder"),
             "and the subject: {fields}",
         );
         assert!(

@@ -21,7 +21,7 @@ function hold<T>(view: Readable<T>): Readable<T> {
   return view;
 }
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 const OTHER: SessionSlot = { org: 'Busytools', project: 'forge', label: 'w1' };
 
 /** A socket that records what was asked and can be made to speak. */
@@ -66,21 +66,23 @@ function fakeSocket() {
 describe('the document read', () => {
   it('asks the server for the document when the route opens', () => {
     const socket = fakeSocket();
-    const view = hold(watchDocument(socket.connection, LEAD, '/proj/docs/plan.md', true));
+    const view = hold(watchDocument(socket.connection, ORCHESTRATOR, '/proj/docs/plan.md', true));
 
     const held = get(view);
 
-    expect(socket.reads).toEqual([{ slot: LEAD, path: '/proj/docs/plan.md', reviewable: true }]);
+    expect(socket.reads).toEqual([
+      { slot: ORCHESTRATOR, path: '/proj/docs/plan.md', reviewable: true },
+    ]);
     expect(held.state, 'nothing has landed yet').toBe('reading');
   });
 
   it('draws the answer that names its seat and its document', () => {
     const socket = fakeSocket();
-    const view = hold(watchDocument(socket.connection, LEAD, '/proj/docs/plan.md', true));
+    const view = hold(watchDocument(socket.connection, ORCHESTRATOR, '/proj/docs/plan.md', true));
 
     socket.emit({
       kind: 'document_read',
-      session: LEAD,
+      session: ORCHESTRATOR,
       path: '/proj/docs/plan.md',
       document_kind: 'markdown',
       bytes: btoa('# hi\n'),
@@ -128,7 +130,7 @@ describe('the document read', () => {
    */
   it('ignores an answer for another seat or another document', () => {
     const socket = fakeSocket();
-    const view = hold(watchDocument(socket.connection, LEAD, '/proj/docs/plan.md', false));
+    const view = hold(watchDocument(socket.connection, ORCHESTRATOR, '/proj/docs/plan.md', false));
 
     socket.emit({
       kind: 'document_read',
@@ -143,7 +145,7 @@ describe('the document read', () => {
     });
     socket.emit({
       kind: 'document_read',
-      session: LEAD,
+      session: ORCHESTRATOR,
       path: '/proj/docs/other.md',
       document_kind: 'text',
       bytes: btoa('other doc'),
@@ -164,11 +166,13 @@ describe('the document read', () => {
    */
   it('lands when the answer carries the canonical spelling of the asked path', () => {
     const socket = fakeSocket();
-    const view = hold(watchDocument(socket.connection, LEAD, '/tmp/proj/docs/plan.md', false));
+    const view = hold(
+      watchDocument(socket.connection, ORCHESTRATOR, '/tmp/proj/docs/plan.md', false),
+    );
 
     socket.emit({
       kind: 'document_read',
-      session: LEAD,
+      session: ORCHESTRATOR,
       path: '/private/tmp/proj/docs/plan.md',
       document_kind: 'markdown',
       bytes: btoa('# hi\n'),
@@ -185,13 +189,13 @@ describe('the document read', () => {
 
   it("draws the server's refusal in its own words", () => {
     const socket = fakeSocket();
-    const view = hold(watchDocument(socket.connection, LEAD, 'gone.md', false));
+    const view = hold(watchDocument(socket.connection, ORCHESTRATOR, 'gone.md', false));
 
     socket.emit({
       kind: 'error',
       what: 'document_read',
       why: 'no document at gone.md',
-      seat: LEAD,
+      seat: ORCHESTRATOR,
     });
 
     const held = get(view);
@@ -205,7 +209,7 @@ describe('the document read', () => {
     const socket = fakeSocket();
     socket.drop();
 
-    const held = get(watchDocument(socket.connection, LEAD, '/proj/docs/plan.md', false));
+    const held = get(watchDocument(socket.connection, ORCHESTRATOR, '/proj/docs/plan.md', false));
 
     expect(held.state).toBe('refused');
     expect(held.refused).toContain('connection');
@@ -216,7 +220,7 @@ describe('the document read', () => {
    * than leaving the page on "opening..." for good. */
   it('asks again after a drop that killed the read', () => {
     const socket = fakeSocket();
-    hold(watchDocument(socket.connection, LEAD, '/proj/docs/plan.md', false));
+    hold(watchDocument(socket.connection, ORCHESTRATOR, '/proj/docs/plan.md', false));
     socket.drop();
 
     socket.reopen();

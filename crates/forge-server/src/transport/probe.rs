@@ -106,7 +106,7 @@ mod tests {
     use std::time::Instant;
 
     fn seat(label: &str) -> SessionSlot {
-        SessionSlot::lead("TestOrg", label)
+        SessionSlot::orchestrator("TestOrg", label)
     }
 
     fn reading(percent: u8, max_tokens: u64) -> ContextUsage {
@@ -200,7 +200,7 @@ mod tests {
 
     /// An entry older than the interval refuses nothing, so it is dropped
     /// rather than held for the life of the process - one per seat the socket
-    /// has ever asked, on a machine that has spawned workers since boot.
+    /// has ever asked, on a machine that has spawned threads since boot.
     #[test]
     fn a_seat_that_asked_long_ago_is_not_held() {
         let mut probes = ContextProbe::default();

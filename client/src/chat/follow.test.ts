@@ -63,7 +63,7 @@ const { clearObservers, installResizeObserver, resized } = await import('./testi
 
 installResizeObserver();
 
-const LEAD: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 /** The seat the column is moved to, for the test that changes it under a reader. */
 const OTHER: SessionSlot = { org: 'Busytools', project: 'forge', label: 'other' };
 
@@ -221,14 +221,14 @@ function stub() {
   /** One frame arriving on the seat, the way a running turn's do. */
   const frameMessage = (): ServerMessage => ({
     kind: 'update',
-    update: { chat_appended: { key: LEAD, msg: said('a line arriving') } },
+    update: { chat_appended: { key: ORCHESTRATOR, msg: said('a line arriving') } },
   });
   /** The reader's own prompt, as the dispatch forges it on the seat. */
   const promptMessage = (): ServerMessage => ({
     kind: 'update',
     update: {
       chat_appended: {
-        key: LEAD,
+        key: ORCHESTRATOR,
         source: 'you',
         msg: {
           type: 'user',
@@ -248,7 +248,13 @@ function stub() {
    * has to make that press, or the frame is a stranger's.
    */
   const localPress = (running: boolean): void => {
-    echoes.post(subjectKey({ session: LEAD }), 'said-once', 'what is this', running, echoes.mint());
+    echoes.post(
+      subjectKey({ session: ORCHESTRATOR }),
+      'said-once',
+      'what is this',
+      running,
+      echoes.mint(),
+    );
   };
 
   return {
@@ -265,14 +271,30 @@ function stub() {
      * what lets the column ask for them at all - `null` is a page with nothing
      * behind it, and no ask follows.
      */
-    page(turns: unknown[], seat: SessionSlot = LEAD, cursor: string | null = null): void {
+    page(turns: unknown[], seat: SessionSlot = ORCHESTRATOR, cursor: string | null = null): void {
       send({ kind: 'page', conversation: seat, turns, cursor });
+    },
+    /**
+     * The desktop's catch-up record, which carries its own newest page
+     * (#3199): the landing a return's held tail has to be reached from, and
+     * the one whose page may start the history walk.
+     */
+    catchUp(turns: unknown[], cursor: string | null = null): void {
+      send({
+        kind: 'snapshot',
+        subject: { session: ORCHESTRATOR },
+        reconciled: true,
+        data: {
+          header: {},
+          conversation: { turns, cursor, compaction_count: 0 },
+        },
+      });
     },
     /** The seat changes occupant under the column, the way `/new` lands. */
     replaced(to = 'new-occupant'): void {
       send({
         kind: 'update',
-        update: { session_replaced: { key: LEAD, session_id: to } },
+        update: { session_replaced: { key: ORCHESTRATOR, session_id: to } },
       });
     },
     /**
@@ -298,7 +320,7 @@ function stub() {
         kind: 'update',
         update: {
           chat_appended: {
-            key: LEAD,
+            key: ORCHESTRATOR,
             msg: { type: 'result', uuid: `result-${results}` },
           },
         },
@@ -334,7 +356,7 @@ function stub() {
      * palette carry no row of their own, and the id is what says the words are
      * this client's.
      */
-    ownFrame(uuid: string, text: string, seat: SessionSlot = LEAD): void {
+    ownFrame(uuid: string, text: string, seat: SessionSlot = ORCHESTRATOR): void {
       send({
         kind: 'update',
         update: {
@@ -369,7 +391,7 @@ function stub() {
     },
     /**
      * A prose turn the core forged for words that are nobody's send: forge's
-     * own machinery writing as a user row - an auto-continue, a worker kick,
+     * own machinery writing as a user row - an auto-continue, a thread kick,
      * a board notice. It rides the frame a person's own send does, and the
      * source is the one thing that tells the two apart.
      */
@@ -378,7 +400,7 @@ function stub() {
         kind: 'update',
         update: {
           chat_appended: {
-            key: LEAD,
+            key: ORCHESTRATOR,
             source,
             msg: {
               type: 'user',
@@ -396,13 +418,13 @@ function stub() {
     repaired(...texts: string[]): void {
       send({
         kind: 'seat_frames',
-        slot: LEAD,
+        slot: ORCHESTRATOR,
         epoch: null,
         frames: texts.map((text, at) => ({
           seq: at + 1,
           update: {
             chat_appended: {
-              key: LEAD,
+              key: ORCHESTRATOR,
               source: 'you',
               msg: {
                 type: 'user',
@@ -419,7 +441,7 @@ function stub() {
       send({
         kind: 'update',
         update: {
-          prompt_lifecycle: { key: LEAD, uuid: 'said-once', state: 'sent', source: 'cli' },
+          prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'said-once', state: 'sent', source: 'cli' },
         },
       });
     },
@@ -427,14 +449,14 @@ function stub() {
     startedFor(uuid: string): void {
       send({
         kind: 'update',
-        update: { prompt_lifecycle: { key: LEAD, uuid, state: 'sent', source: 'cli' } },
+        update: { prompt_lifecycle: { key: ORCHESTRATOR, uuid, state: 'sent', source: 'cli' } },
       });
     },
     /** The seat's own record naming its occupant, the way a subscribe does. */
     session(id: string): void {
       send({
         kind: 'snapshot',
-        subject: { session: LEAD },
+        subject: { session: ORCHESTRATOR },
         data: { header: { session_id: id } },
       });
     },
@@ -442,7 +464,7 @@ function stub() {
     inflight(on = true): void {
       send({
         kind: 'snapshot',
-        subject: { session: LEAD },
+        subject: { session: ORCHESTRATOR },
         data: { header: { turn_in_flight: on } },
       });
     },
@@ -457,7 +479,7 @@ function stub() {
     readQueue(rows: Array<{ uuid: string; source: string; text: string }>): void {
       send({
         kind: 'snapshot',
-        subject: { session: LEAD },
+        subject: { session: ORCHESTRATOR },
         data: { header: { turn_in_flight: true }, state: { queue: rows } },
       });
     },
@@ -474,7 +496,9 @@ function stub() {
       if (source === 'you') localPress(true);
       send({
         kind: 'update',
-        update: { prompt_queued: { key: LEAD, uuid: 'said-once', source, text: 'what is this' } },
+        update: {
+          prompt_queued: { key: ORCHESTRATOR, uuid: 'said-once', source, text: 'what is this' },
+        },
       });
     },
     /**
@@ -486,7 +510,7 @@ function stub() {
         kind: 'update',
         update: {
           chat_appended: {
-            key: LEAD,
+            key: ORCHESTRATOR,
             source: 'you',
             msg: {
               type: 'user',
@@ -634,7 +658,7 @@ async function draw(server: ReturnType<typeof stub>): Promise<void> {
   setMeasured(TOTAL, VIEWPORT);
   app = mount(Chat, {
     target: document.body,
-    props: { slot: LEAD, connection: server.connection },
+    props: { slot: ORCHESTRATOR, connection: server.connection },
   });
   // The column listens on the effect that mounts it, so the page has to go out
   // after that has run.
@@ -660,7 +684,7 @@ beforeEach(() => {
   // **The saved places outlive the connection**, so they outlive a test too.
   // Every case starts from no place of its own: a place is a fact about a
   // conversation, and two tests are two app runs.
-  for (const which of [LEAD, OTHER]) {
+  for (const which of [ORCHESTRATOR, OTHER]) {
     const seat = subjectKey({ session: which });
     places.forget(seat);
     echoes.clearSeat(seat);
@@ -684,6 +708,58 @@ describe('whether the column follows the newest end', () => {
     // height: a second look finding the same foot is a write and an event per
     // frame, which is the cost issue #1710 measured.
     expect(pinned(), 'the page landing pins the foot by itself').toEqual([PIN]);
+  });
+
+  it('lands a catch-up page over a forge-minted tail without walking it', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    // The seat's held page ends in the machinery's own row: a nudge queued
+    // into a running turn, which the transcript carries on an attachment row
+    // whose attachment.source_uuid names the prompt id - not a user row under
+    // that id (2026-12-06's orchestrator seat). The page has no cursor, so no fill
+    // follows it.
+    server.page([
+      {
+        key: 'nudge',
+        messages: [
+          {
+            type: 'user',
+            uuid: 'forge_nudge_12_ab12cd34',
+            message: { role: 'user', content: [{ type: 'text', text: 'task board: feed it' }] },
+          },
+        ],
+      },
+    ]);
+    await settle();
+    await drained();
+
+    // The return's catch-up page shares no frame with the held nudge. Before
+    // the target rule the walk chased that turn down the whole history, one
+    // page per landing, and every landing moved the foot.
+    clear();
+    server.catchUp([turn('t2'), turn('t3')], 'c1');
+    await settle();
+    await drained();
+
+    expect(
+      server.asks.filter((before) => before !== null),
+      'a forge-minted tail is no walk target, so no cursor page is asked',
+    ).toEqual([]);
+    // **The landing's own pin is what makes the quiet below mean something**:
+    // a column that never pinned would pass a 0 === 0 compare while a real
+    // regression wrote the scroll on every pass.
+    expect(pinned().length, 'the catch-up landing pins the foot').toBeGreaterThan(0);
+    clear();
+    await settle();
+    await settle();
+    expect(pinned(), 'and no later pass writes the scroll again').toEqual([]);
   });
 
   it('pins the foot again when a frame lands below the reader', async () => {
@@ -1118,7 +1194,9 @@ describe('whether the column follows the newest end', () => {
     clear();
     const parked = element.offset;
 
-    const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+    const chat = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    )?.chat;
     expect(chat, 'precondition: the column holds the seat conversation').toBeDefined();
     chat?.following(true);
     await settle();
@@ -1142,7 +1220,9 @@ describe('whether the column follows the newest end', () => {
     await settle();
     clear();
 
-    const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+    const chat = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    )?.chat;
     expect(chat, 'precondition: the column holds the seat conversation').toBeDefined();
     chat?.following(true);
     await settle();
@@ -1225,11 +1305,11 @@ describe('whether the column follows the newest end', () => {
     setMeasured(500, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     // A cursor: there IS something above this page to ask for.
-    server.page([turn('t1')], LEAD, 'older');
+    server.page([turn('t1')], ORCHESTRATOR, 'older');
     await settle();
 
     // The mount's own first load asks with no cursor; the ask under test is
@@ -1476,7 +1556,9 @@ describe('whether the column follows the newest end', () => {
     // gesture aimed at the foot leaves when its landing lands short.
     machineAt(FOOT - 100);
     await settle();
-    const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+    const chat = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    )?.chat;
     expect(chat, 'precondition: the column holds the seat conversation').toBeDefined();
     chat?.following(true);
     await settle();
@@ -2018,7 +2100,7 @@ describe('whether the column follows the newest end', () => {
   });
 
   it('opens at the foot after the seat changes under a scrolled-up reader', async () => {
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
     clearObservers();
@@ -2054,7 +2136,7 @@ describe('whether the column follows the newest end', () => {
     // and the list is not re-created for a seat change - so returning to one
     // runs no mount reset, and a reader parked on the seat they are leaving
     // would otherwise open the kept conversation wherever that number falls.
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
     clearObservers();
@@ -2079,7 +2161,7 @@ describe('whether the column follows the newest end', () => {
 
     // Back to the first, whose conversation is kept and whose list is the one
     // already mounted.
-    seat.set(LEAD);
+    seat.set(ORCHESTRATOR);
     flushSync();
     await settle();
 
@@ -2096,7 +2178,7 @@ describe('whether the column follows the newest end', () => {
     // somewhere up and then it scrolls down to the bottom". An open PLACES
     // its reader rather than following a foot that moved, so the first pin
     // must write the element's own foot, not the model's short one.
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
     clearObservers();
@@ -2121,7 +2203,7 @@ describe('whether the column follows the newest end', () => {
     // The way back: the element counts the kept conversation's rows before
     // the list has measured them.
     setElement(TOTAL + 2000, VIEWPORT);
-    seat.set(LEAD);
+    seat.set(ORCHESTRATOR);
     flushSync();
     await settle();
 
@@ -2139,7 +2221,7 @@ describe('whether the column follows the newest end', () => {
     // model's short one and walk the reader down as the measurement lands.
     // The entry tests above see only the first pin, which the switch's own
     // clear already explains; this is the pass after it.
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
     clearObservers();
@@ -2164,7 +2246,7 @@ describe('whether the column follows the newest end', () => {
     // The way back: the element counts the kept conversation's rows before
     // the list has measured them.
     setElement(TOTAL + 2000, VIEWPORT);
-    seat.set(LEAD);
+    seat.set(ORCHESTRATOR);
     flushSync();
     await settle();
     clear();
@@ -2187,7 +2269,7 @@ describe('whether the column follows the newest end', () => {
     // arriving below grow the element further. Holding at the model's short
     // foot would pull the reader up and then glide them back down as it
     // measured - the entry walk again, one pass later.
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
     clearObservers();
@@ -2213,7 +2295,7 @@ describe('whether the column follows the newest end', () => {
     // makes the column a follower from here on.
     setModel(TOTAL + 3000);
     setElement(TOTAL + 2000, VIEWPORT);
-    seat.set(LEAD);
+    seat.set(ORCHESTRATOR);
     flushSync();
     await settle();
     const placedAt = Math.floor(TOTAL + 2000) - VIEWPORT;
@@ -2248,7 +2330,7 @@ describe('whether the column follows the newest end', () => {
     setMeasured(VIEWPORT, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.session('s1');
@@ -2298,7 +2380,7 @@ describe('whether the column follows the newest end', () => {
     // reader who parks on a seat and moves to another one comes back to the
     // row they left, the way the view this client replaced did with its
     // per-session `auto_scroll`.
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
     clearObservers();
@@ -2327,7 +2409,7 @@ describe('whether the column follows the newest end', () => {
     // And comes back: the kept conversation opens at the row they left. The
     // rows this seat's conversation draws are new elements, and jsdom lays
     // nothing out.
-    seat.set(LEAD);
+    seat.set(ORCHESTRATOR);
     flushSync();
     layOut(40);
     await settle();
@@ -2357,7 +2439,7 @@ describe('whether the column follows the newest end', () => {
     await settle();
     clear();
 
-    seat.set(LEAD);
+    seat.set(ORCHESTRATOR);
     flushSync();
     await settle();
 
@@ -2371,7 +2453,7 @@ describe('whether the column follows the newest end', () => {
     // handler re-arms the follow over the place being restored and deletes it
     // before the restore's first frame runs, so the reader lands at the foot
     // instead of the row they left.
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
     clearObservers();
@@ -2396,7 +2478,7 @@ describe('whether the column follows the newest end', () => {
     await settle();
     clear();
 
-    seat.set(LEAD);
+    seat.set(ORCHESTRATOR);
     flushSync();
     // The transient the returning mount reports: a short element at its start,
     // which the foot arithmetic reads as the end. Its rows then measure and
@@ -2425,7 +2507,7 @@ describe('whether the column follows the newest end', () => {
     // follow over the place being restored and deletes it, and the reader is
     // carried down to the foot as the turn measures: "it starts somewhere up
     // and then it scrolls down to the bottom" (the maintainer, 2026-11-05).
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
     clearObservers();
@@ -2453,7 +2535,7 @@ describe('whether the column follows the newest end', () => {
     // The way back, short: the element reports only its viewport while the
     // restore's frame runs, so the write to the saved row clamps.
     setElement(VIEWPORT, VIEWPORT);
-    seat.set(LEAD);
+    seat.set(ORCHESTRATOR);
     flushSync();
     // **The restore's own passes are drained before the element grows.**
     // `settle` pumps a fixed count of frames, and a loaded machine pushes the
@@ -2561,7 +2643,7 @@ describe('whether the column follows the newest end', () => {
     //
     // This drives one shape of that re-run: the same three parts, handed
     // over as a fresh object.
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
     clearObservers();
@@ -2576,7 +2658,7 @@ describe('whether the column follows the newest end', () => {
     clear();
 
     // The same seat, handed over again.
-    seat.set({ ...LEAD });
+    seat.set({ ...ORCHESTRATOR });
     flushSync();
     await settle();
 
@@ -2621,7 +2703,7 @@ describe('whether the column follows the newest end', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     // No cursor: nothing above this page, so the reader's scroll asks for
@@ -2658,7 +2740,7 @@ describe('whether the column follows the newest end', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -2667,7 +2749,7 @@ describe('whether the column follows the newest end', () => {
     readerAt(50);
     await settle();
     clear();
-    places.forget(subjectKey({ session: LEAD }));
+    places.forget(subjectKey({ session: ORCHESTRATOR }));
 
     // Every drawn row sits below the top edge, further than the room: the
     // capture finds no row to hold.
@@ -2703,7 +2785,7 @@ describe('whether the column follows the newest end', () => {
     };
     readerAt(50);
     expect(
-      places.of(subjectKey({ session: LEAD })),
+      places.of(subjectKey({ session: ORCHESTRATOR })),
       'no row under the edge is no place',
     ).toBeUndefined();
 
@@ -2720,7 +2802,7 @@ describe('whether the column follows the newest end', () => {
     await frame();
 
     expect(
-      places.of(subjectKey({ session: LEAD }))?.anchor.key,
+      places.of(subjectKey({ session: ORCHESTRATOR }))?.anchor.key,
       'the retry took the row two frames agreed on, not the first it saw',
     ).toBe(rows[1]?.getAttribute('data-k') ?? undefined);
   });
@@ -2736,7 +2818,7 @@ describe('whether the column follows the newest end', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     // Rows that draw, so the reader has a row to park on.
@@ -2746,7 +2828,7 @@ describe('whether the column follows the newest end', () => {
     readerAt(50);
     await settle();
     expect(
-      places.of(subjectKey({ session: LEAD })),
+      places.of(subjectKey({ session: ORCHESTRATOR })),
       'precondition: the reader parked on a row',
     ).toBeDefined();
     clear();
@@ -2771,7 +2853,7 @@ describe('whether the column follows the newest end', () => {
     for (let at = 0; at < 8; at += 1) await frame();
 
     expect(
-      places.of(subjectKey({ session: LEAD })),
+      places.of(subjectKey({ session: ORCHESTRATOR })),
       'the capture gave up rather than holding the old row',
     ).toBeUndefined();
     // **The log says which give-up it was.** The desktop shell names the
@@ -2801,7 +2883,7 @@ describe('whether the column follows the newest end', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -2812,7 +2894,9 @@ describe('whether the column follows the newest end', () => {
     await settle();
     // The follow is turned on by an arrival while the reader stays parked -
     // the state the pin's gate holds.
-    const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+    const chat = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    )?.chat;
     expect(chat, 'precondition: the column holds the seat conversation').toBeDefined();
     chat?.following(true);
     await settle();
@@ -2838,7 +2922,9 @@ describe('whether the column follows the newest end', () => {
     layOut(40);
     readerAt(50);
     await settle();
-    const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+    const chat = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    )?.chat;
     expect(chat, 'precondition: the column holds the seat conversation').toBeDefined();
     chat?.following(true);
     await settle();
@@ -2899,7 +2985,7 @@ describe('whether the column follows the newest end', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     // One turn of two rows, both keyed by their position: no frame carries an
@@ -2949,7 +3035,7 @@ describe('whether the column follows the newest end', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
@@ -3045,10 +3131,10 @@ describe('whether the column follows the newest end', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
-    server.page([spoken('t1'), spoken('t2'), spoken('t3')], LEAD, 'c1');
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
     await settle();
 
     // 40px rows, the reader 50 down - inside the second row, near enough to the
@@ -3082,10 +3168,10 @@ describe('whether the column follows the newest end', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
-    server.page([spoken('t1'), spoken('t2'), spoken('t3')], LEAD, 'c1');
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
     await settle();
 
     layOut(40);
@@ -3120,10 +3206,10 @@ describe('whether the column follows the newest end', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
-    server.page([spoken('t1'), spoken('t2'), spoken('t3')], LEAD, 'c1');
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
     await settle();
 
     // Parked near the top with an ask in flight, then the seat changes
@@ -3170,10 +3256,10 @@ describe('whether the column follows the newest end', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
-    server.page([spoken('t1'), spoken('t2'), spoken('t3')], LEAD, 'c1');
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
     await settle();
 
     layOut(40);
@@ -3190,7 +3276,7 @@ describe('whether the column follows the newest end', () => {
     expect(element.offset, 'the ask this seat is holding is still armed').toBe(50);
 
     // This seat's own refusal drains it, and the observer's path restores.
-    server.refuse(LEAD);
+    server.refuse(ORCHESTRATOR);
     await settle();
     resized();
     await settle();
@@ -3265,7 +3351,7 @@ describe('whether the column follows the newest end', () => {
 
   it('does not bring a parked reader back for a prose turn the core forged', async () => {
     // **The append half of #1614's snap, named by its arm.** forge's own
-    // machinery writes prose as a user row - an auto-continue, a worker kick,
+    // machinery writes prose as a user row - an auto-continue, a thread kick,
     // a board notice - on the same frame a person's send uses, and a re-arm
     // for one of them carries a reader parked above the foot to the bottom on
     // the next pass. Only the frame's `source` tells the two apart.
@@ -3315,7 +3401,13 @@ describe('whether the column follows the newest end', () => {
 
     // The press this client made before the drop: the echo carries its prompt
     // id, and the read's queue row names the same one.
-    echoes.post(subjectKey({ session: LEAD }), 'said-once', 'what is this', false, echoes.mint());
+    echoes.post(
+      subjectKey({ session: ORCHESTRATOR }),
+      'said-once',
+      'what is this',
+      false,
+      echoes.mint(),
+    );
     server.readQueue([{ uuid: 'said-once', source: 'you', text: 'what is this' }]);
     await settle();
     server.started();
@@ -3834,7 +3926,7 @@ describe('a return to the seat the reader left', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -3860,7 +3952,7 @@ describe('a return to the seat the reader left', () => {
   function returned(server: ReturnType<typeof stub>): void {
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     // The fresh list's rows are new elements, and jsdom lays nothing out.
@@ -3913,7 +4005,7 @@ describe('a return to the seat the reader left', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -3981,7 +4073,9 @@ describe('a return to the seat the reader left', () => {
     returned(server);
 
     // The follow can be armed while the restore is still placing the reader.
-    const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+    const chat = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    )?.chat;
     expect(chat, 'precondition: the column holds the seat conversation').toBeDefined();
     chat?.following(true);
 
@@ -4067,7 +4161,9 @@ describe('a return to the seat the reader left', () => {
     // An arrival arms the follow while the reader stays parked, so the trip to
     // the foot changes no published state and no pin follows it - the foot
     // branch's own clear is the only thing that can drop the place.
-    const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+    const chat = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    )?.chat;
     expect(chat, 'precondition: the column holds the seat conversation').toBeDefined();
     chat?.following(true);
     await settle();
@@ -4130,7 +4226,7 @@ describe('a return to the seat the reader left', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     // Enough rows to park below the disarm slack without reaching the foot.
@@ -4144,7 +4240,9 @@ describe('a return to the seat the reader left', () => {
     expect(following(server), 'precondition: the reader parked, so the follow is off').toBe(false);
 
     // An arrival re-arms the follow while the reader stays parked.
-    const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+    const chat = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    )?.chat;
     expect(chat, 'precondition: the column holds the seat conversation').toBeDefined();
     chat?.following(true);
     await settle();
@@ -4186,7 +4284,9 @@ describe('a return to the seat the reader left', () => {
     // between it and the frame that would put the row back.
     await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
     flushSync();
-    const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+    const chat = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    )?.chat;
     expect(chat, 'precondition: the column holds the seat conversation').toBeDefined();
     chat?.following(true);
     await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
@@ -4352,7 +4452,7 @@ describe('a return to the seat the reader left', () => {
     setMeasured(total, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([splitTurn('t-big', 130)]);
@@ -4368,7 +4468,7 @@ describe('a return to the seat the reader left', () => {
 
     // The place is the harness's own seam: what a parked reader would have
     // recorded, without the follow's disarm arithmetic in the way.
-    places.keep(subjectKey({ session: LEAD }), null, { key: anchor, into: 10 });
+    places.keep(subjectKey({ session: ORCHESTRATOR }), null, { key: anchor, into: 10 });
 
     await ontoDocument();
     returned(server);
@@ -4386,7 +4486,7 @@ describe('a return to the seat the reader left', () => {
 
     // The place keeps a turn this conversation still holds, but names a row it
     // no longer draws - the re-key a fold can make in place.
-    const which = subjectKey({ session: LEAD });
+    const which = subjectKey({ session: ORCHESTRATOR });
     const place = places.of(which);
     expect(place, 'precondition: the column recorded a place').toBeDefined();
     if (place !== undefined) {
@@ -4414,7 +4514,7 @@ describe('a return to the seat the reader left', () => {
    */
   it('opens an unvisited seat at the foot and a parked one at its place', async () => {
     const server = stub();
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     clear();
     clearObservers();
     setMeasured(TOTAL, VIEWPORT);
@@ -4444,7 +4544,7 @@ describe('a return to the seat the reader left', () => {
     // switch back puts the reader there rather than at the foot. The rows
     // this seat's conversation draws are new elements, and jsdom lays nothing
     // out.
-    seat.set(LEAD);
+    seat.set(ORCHESTRATOR);
     flushSync();
     layOut(40);
     await settle();
@@ -4466,7 +4566,7 @@ async function parkedColumn(server: ReturnType<typeof stub>): Promise<void> {
   setMeasured(TOTAL, VIEWPORT);
   app = mount(Chat, {
     target: document.body,
-    props: { slot: LEAD, connection: server.connection },
+    props: { slot: ORCHESTRATOR, connection: server.connection },
   });
   flushSync();
   server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -4485,7 +4585,7 @@ async function parkedWith(server: ReturnType<typeof stub>, session: string): Pro
   setMeasured(TOTAL, VIEWPORT);
   app = mount(Chat, {
     target: document.body,
-    props: { slot: LEAD, connection: server.connection },
+    props: { slot: ORCHESTRATOR, connection: server.connection },
   });
   flushSync();
   server.session(session);
@@ -4496,7 +4596,7 @@ async function parkedWith(server: ReturnType<typeof stub>, session: string): Pro
   await settle();
   expect(element.offset, 'precondition: the reader is parked').toBe(50);
   expect(
-    places.of(subjectKey({ session: LEAD }))?.session,
+    places.of(subjectKey({ session: ORCHESTRATOR }))?.session,
     'precondition: the place is tagged with the occupant',
   ).toBe(session);
 }
@@ -4508,7 +4608,9 @@ function badge(): string | null {
 
 /** The seat's follow flag, which the entry, a send and a notch return change. */
 function following(server: ReturnType<typeof stub>): boolean | undefined {
-  const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+  const chat = conversationsFor(server.connection).live.get(
+    subjectKey({ session: ORCHESTRATOR }),
+  )?.chat;
   return chat === undefined ? undefined : get(chat.value).following;
 }
 
@@ -4528,7 +4630,7 @@ describe('a saved place outliving the connection', () => {
     const first = stub();
     await parkedColumn(first);
     expect(
-      places.of(subjectKey({ session: LEAD })),
+      places.of(subjectKey({ session: ORCHESTRATOR })),
       'the place is recorded while the reader is parked',
     ).toBeDefined();
 
@@ -4538,7 +4640,7 @@ describe('a saved place outliving the connection', () => {
     // exercises the path a closed seat takes rather than only the unmount.
     if (app !== null) await unmount(app);
     app = null;
-    releaseConversation(first.connection, subjectKey({ session: LEAD }));
+    releaseConversation(first.connection, subjectKey({ session: ORCHESTRATOR }));
     document.body.innerHTML = '';
     element.offset = 0;
     clear();
@@ -4547,7 +4649,7 @@ describe('a saved place outliving the connection', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: second.connection },
+      props: { slot: ORCHESTRATOR, connection: second.connection },
     });
     flushSync();
     second.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -4561,7 +4663,7 @@ describe('a saved place outliving the connection', () => {
   it("releases a seat's conversation and keeps its place", async () => {
     const server = stub();
     await parkedColumn(server);
-    const key = subjectKey({ session: LEAD });
+    const key = subjectKey({ session: ORCHESTRATOR });
     const held = conversationsFor(server.connection);
     const live = held.live.get(key);
     expect(live, 'precondition: the seat is live').toBeDefined();
@@ -4603,7 +4705,10 @@ describe('a saved place outliving the connection', () => {
     // conversation. The place belonged to the occupant that left.
     server.replaced('another-session');
     await settle();
-    expect(places.of(subjectKey({ session: LEAD })), 'the old place is gone').toBeUndefined();
+    expect(
+      places.of(subjectKey({ session: ORCHESTRATOR })),
+      'the old place is gone',
+    ).toBeUndefined();
 
     clear();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -4623,7 +4728,10 @@ describe('a saved place outliving the connection', () => {
     // so the place is not the outgoing occupant's to lose.
     server.replaced('s1');
     await settle();
-    expect(places.of(subjectKey({ session: LEAD })), 'the place survived its own').toBeDefined();
+    expect(
+      places.of(subjectKey({ session: ORCHESTRATOR })),
+      'the place survived its own',
+    ).toBeDefined();
 
     // The successor's page, then a document return: the row is owed back.
     // **The element starts at the top**, or the offset the outgoing list left
@@ -4646,7 +4754,7 @@ describe('a saved place outliving the connection', () => {
     clear();
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     layOut(40);
@@ -4667,7 +4775,7 @@ describe('a saved place outliving the connection', () => {
     await settle();
     clear();
 
-    server.page([spoken('n1'), spoken('n2'), spoken('n3')], LEAD, 'cursor-above');
+    server.page([spoken('n1'), spoken('n2'), spoken('n3')], ORCHESTRATOR, 'cursor-above');
     layOut(40);
     await settle();
     await settle();
@@ -4690,7 +4798,7 @@ describe('a saved place outliving the connection', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.session('s1');
@@ -4729,7 +4837,7 @@ describe('a saved place outliving the connection', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.session('s1');
@@ -4770,7 +4878,7 @@ describe('a saved place outliving the connection', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -4786,7 +4894,7 @@ describe('a saved place outliving the connection', () => {
     // The reader parks on a page row, five pixels into it.
     readerAt(50);
     await settle();
-    const which = subjectKey({ session: LEAD });
+    const which = subjectKey({ session: ORCHESTRATOR });
     const place = places.of(which);
     expect(place, 'the park recorded a place').toBeDefined();
     if (place === undefined) return;
@@ -4807,7 +4915,7 @@ describe('a saved place outliving the connection', () => {
     // The return puts them on the same row, at the same offset.
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     layOut(40);
@@ -4844,13 +4952,13 @@ describe('a saved place outliving the connection', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: second.connection },
+      props: { slot: ORCHESTRATOR, connection: second.connection },
     });
     flushSync();
     // The newest page starts above the row the reader held, and says there is
     // more above it.
     second.session('s1');
-    second.page([spoken('n1'), spoken('n2'), spoken('n3')], LEAD, 'cursor-above');
+    second.page([spoken('n1'), spoken('n2'), spoken('n3')], ORCHESTRATOR, 'cursor-above');
     layOut(40);
     await settle();
     await settle();
@@ -4859,10 +4967,13 @@ describe('a saved place outliving the connection', () => {
       second.asks,
       'the restore asked for the page above instead of forgetting the place',
     ).toContain('cursor-above');
-    expect(places.of(subjectKey({ session: LEAD })), 'and the place is still held').toBeDefined();
+    expect(
+      places.of(subjectKey({ session: ORCHESTRATOR })),
+      'and the place is still held',
+    ).toBeDefined();
 
     // The page above carries the row, and the reader is placed on it.
-    second.page([spoken('t1'), spoken('t2'), spoken('t3')], LEAD, null);
+    second.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, null);
     layOut(40);
     await settle();
     await settle();
@@ -4887,11 +4998,11 @@ describe('a saved place outliving the connection', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: second.connection },
+      props: { slot: ORCHESTRATOR, connection: second.connection },
     });
     flushSync();
     second.session('s1');
-    second.page([spoken('n1'), spoken('n2'), spoken('n3')], LEAD, 'cursor-above');
+    second.page([spoken('n1'), spoken('n2'), spoken('n3')], ORCHESTRATOR, 'cursor-above');
     layOut(40);
     await settle();
     await settle();
@@ -4900,7 +5011,7 @@ describe('a saved place outliving the connection', () => {
     // page that still does not carry the row.
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2_000);
     try {
-      second.page([spoken('n4'), spoken('n5')], LEAD, 'cursor-above');
+      second.page([spoken('n4'), spoken('n5')], ORCHESTRATOR, 'cursor-above');
       layOut(40);
       await settle();
       await settle();
@@ -4909,7 +5020,7 @@ describe('a saved place outliving the connection', () => {
     }
 
     expect(
-      places.of(subjectKey({ session: LEAD })),
+      places.of(subjectKey({ session: ORCHESTRATOR })),
       'the give-up kept the place for the next return',
     ).toBeDefined();
     expect(element.offset, 'and carried the reader to the latest').toBe(
@@ -4930,7 +5041,7 @@ describe('a saved place outliving the connection', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: second.connection },
+      props: { slot: ORCHESTRATOR, connection: second.connection },
     });
     flushSync();
     // The occupant first, as a subscribe answers, then the page.
@@ -4956,7 +5067,7 @@ describe('a saved place outliving the connection', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: second.connection },
+      props: { slot: ORCHESTRATOR, connection: second.connection },
     });
     flushSync();
     second.session('s2');
@@ -4969,7 +5080,7 @@ describe('a saved place outliving the connection', () => {
       Math.floor(TOTAL) - VIEWPORT,
     );
     expect(
-      places.of(subjectKey({ session: LEAD })),
+      places.of(subjectKey({ session: ORCHESTRATOR })),
       'and the place went with the occupant that left',
     ).toBeUndefined();
   });
@@ -5065,7 +5176,7 @@ describe('the badge on the way back', () => {
     // never runs on it: the switch's own run must arm its marker before the
     // first arrival, or that arrival is the run that arms it and the badge
     // never counts the turn that woke it.
-    const seat = writable(LEAD);
+    const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
     clearObservers();
@@ -5091,7 +5202,7 @@ describe('the badge on the way back', () => {
 
     // Back to the first seat, and park it: its marker is the one the next
     // switch has to drop.
-    seat.set(LEAD);
+    seat.set(ORCHESTRATOR);
     flushSync();
     await settle();
     layOut(40);
@@ -5143,7 +5254,7 @@ describe('the badge on the way back', () => {
     expect(following(server), 'precondition: the reader is parked').toBe(false);
     clear();
 
-    echoes.remember(subjectKey({ session: LEAD }), 'pressed-here');
+    echoes.remember(subjectKey({ session: ORCHESTRATOR }), 'pressed-here');
     server.ownFrame('pressed-here', 'what is this');
     await settle();
 
@@ -5205,7 +5316,7 @@ describe('the motion of a following column', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -5306,7 +5417,7 @@ describe('the motion of a following column', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -5577,7 +5688,7 @@ describe('the motion of a following column', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -5586,7 +5697,7 @@ describe('the motion of a following column', () => {
     readerAt(50);
     await settle();
     expect(following(server), 'precondition: the reader is parked').toBe(false);
-    const seat = subjectKey({ session: LEAD });
+    const seat = subjectKey({ session: ORCHESTRATOR });
     expect(places.of(seat), 'precondition: the parked reader holds a place').toBeDefined();
     clear();
 
@@ -5649,7 +5760,7 @@ describe('a prompt answered under the column', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -5766,7 +5877,7 @@ describe('the freeze a parked column keeps', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -5798,7 +5909,7 @@ describe('the freeze a parked column keeps', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
@@ -5832,13 +5943,15 @@ describe('the freeze a parked column keeps', () => {
     setMeasured(TOTAL, VIEWPORT);
     app = mount(Chat, {
       target: document.body,
-      props: { slot: LEAD, connection: server.connection },
+      props: { slot: ORCHESTRATOR, connection: server.connection },
     });
     flushSync();
-    server.page([spoken('t1')], LEAD, 'cursor-seed');
+    server.page([spoken('t1')], ORCHESTRATOR, 'cursor-seed');
     await settle();
     layOut(40);
-    const chat = conversationsFor(server.connection).live.get(subjectKey({ session: LEAD }))?.chat;
+    const chat = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    )?.chat;
     expect(chat, 'precondition: the column holds the seat conversation').toBeDefined();
     if (chat === undefined) return;
     expect(get(chat.value).loaded, 'precondition: the seed landed').toBe(true);
@@ -5851,7 +5964,7 @@ describe('the freeze a parked column keeps', () => {
     readerAt(10);
     await settle();
     expect(server.asks.length, 'precondition: an older ask went out').toBeGreaterThanOrEqual(1);
-    server.page([huge('huge', 9 << 20)], LEAD, 'cursor-older');
+    server.page([huge('huge', 9 << 20)], ORCHESTRATOR, 'cursor-older');
     await settle();
     // The rows the older page brought are new elements, and jsdom lays
     // nothing out; then the top edge moves into its huge turn.
@@ -5865,7 +5978,7 @@ describe('the freeze a parked column keeps', () => {
       'the older page landed',
     ).toBe(true);
     expect(
-      places.of(subjectKey({ session: LEAD }))?.anchor.key,
+      places.of(subjectKey({ session: ORCHESTRATOR }))?.anchor.key,
       'precondition: the reader holds a row of the older page',
     ).toMatch(/^huge:/);
     clear();

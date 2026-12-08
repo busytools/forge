@@ -8,7 +8,7 @@
 //!
 //! Two classes are held here rather than folded per view. The turn
 //! signal [`DomainSession::runtime_state`] is the one the workspace needs
-//! authoritatively for its worker-liveness and prompt-interception
+//! authoritatively for its thread-liveness and prompt-interception
 //! guards, and [`DomainSession::background_work`],
 //! [`DomainSession::available_commands`] and
 //! [`DomainSession::available_agents`] are held so a view arriving late
@@ -73,9 +73,9 @@ pub struct HandoffState {
     pub probing: bool,
     /// The reading that fired this handoff, carried to the row.
     pub fill: Option<crate::handoff::FillReading>,
-    /// The token of the swap gate this handoff opened, so a build that lost
-    /// the seat cannot spawn.
-    pub swap_token: Option<u64>,
+    /// The attempt of the swap window this handoff opened, so a build that
+    /// lost the seat cannot spawn.
+    pub swap_token: Option<crate::handoff::Attempt>,
     /// The judgment turn forge sent is running.
     pub awaiting: bool,
     /// The id the judgment prompt was sent under, so the swap waits for
@@ -222,26 +222,26 @@ pub struct DomainSession {
     /// on `Respond*` commands; bridge inserts on every `*Request` event.
     pub pending_interactions: PendingInteractions,
     /// `--new` boot-wave flag, stamped at spawn time from
-    /// `SessionLaunchSettings.force_new`. For a project lead it makes
+    /// `SessionLaunchSettings.force_new`. For a project orchestrator it makes
     /// the Connected-time respawn skip the store lookup
-    /// (`resume_existing = None` for every worker), so they come
-    /// up fresh alongside their fresh lead. `false` for every non-boot
+    /// (`resume_existing = None` for every thread), so they come
+    /// up fresh alongside their fresh orchestrator. `false` for every non-boot
     /// spawn.
     pub spawned_force_new: bool,
-    /// A boot spawn's lead restart note, waiting for the Connected hook
-    /// to deliver it as the lead's first turn. `None` for every other
+    /// A boot spawn's orchestrator restart note, waiting for the Connected hook
+    /// to deliver it as the orchestrator's first turn. `None` for every other
     /// spawn, and cleared by the hook so a reconnect repeats nothing.
-    pub pending_lead_resume_note: Option<String>,
-    /// Whether the spawn that opened this session wrote the worker's
+    pub pending_orchestrator_resume_note: Option<String>,
+    /// Whether the spawn that opened this session wrote the thread's
     /// durable row rather than adopting one that was already there.
     /// Stamped at spawn time from the spawn's role, and read by the
     /// tag-write rollback to decide whether the row goes with the spawn
-    /// it is discarding. `false` for every lead and every non-worker.
+    /// it is discarding. `false` for every orchestrator and every non-thread.
     pub spawn_wrote_row: bool,
     /// Latest runtime liveness mirrored from the session's
     /// `session_state_changed` wire messages. Operational turn state
     /// otherwise lives on the view's own session record; this one signal is
-    /// duplicated here so the workspace's worker-liveness and
+    /// duplicated here so the workspace's thread-liveness and
     /// prompt-interception guards can tell an in-flight turn from an
     /// idle one (a view's own gate alone can race a just-delivered
     /// peer / cron / gotify / slack prompt). `None` until the first
@@ -269,7 +269,7 @@ pub struct DomainSession {
     /// turn whose opening is thinking and prose reads NOT in flight on the
     /// wire until its first tool call, and a client drawing from the header
     /// shows no running row for that stretch - measured at 41 seconds on a
-    /// resumed worker (2026-10-09), where the terminal showed it running and
+    /// resumed thread (2026-10-09), where the terminal showed it running and
     /// the client did not.
     pub turn_open: bool,
     /// Whether the reader asked to stop the in-flight turn. Stamped
@@ -343,6 +343,20 @@ pub struct DomainSession {
     /// word and reads as delivered. Cleared when a new prompt is queued, so it
     /// never stands beside a queue that has moved on.
     pub queue_ending: Option<crate::protocol::QueueEnding>,
+    /// The replacement attempt this task is the closer of: the window it
+    /// opened for its own `/new`/`/resume`/handoff, or the one a spawn
+    /// adopted on the task's behalf. **A task's teardown closes only this
+    /// attempt**, so a superseded task cannot take a later spawn's window.
+    pub adopted_attempt: Option<crate::handoff::Attempt>,
+    /// The Slack claim a carried prompt rides, by the id it was routed
+    /// under. **Settled at the prompt's own lifecycle, not at route**: a
+    /// started prompt commits it, every pre-start ending releases it, and
+    /// `take` makes it exactly once (#3225).
+    slack_claims: HashMap<String, crate::handoff::SlackHeldDelivery>,
+    /// A handoff's judgment prompt that was still in the command channel when
+    /// its handoff ended: the id the task drops on sight rather than running
+    /// the procedure turn as an ordinary prompt on the successor (#3225).
+    pub abandoned_judgment: Option<String>,
     /// The prompts this occupant's forge has drawn in the conversation, in
     /// the order they started, newest last and bounded.
     ///
@@ -676,9 +690,12 @@ impl DomainSession {
     /// when it changes.
     ///
     /// The queued prompts are handed back rather than dropped: they died with
-    /// the process that held them, so the caller owns the row each one still
-    /// deserves.
-    pub(crate) fn drop_background_tasks(&mut self) -> Vec<crate::protocol::QueuedPrompt> {
+    /// the process that held them, so the caller carries them to a successor
+    /// or owns the row each one still deserves.
+    pub(crate) fn drop_background_tasks(
+        &mut self,
+    ) -> (Vec<crate::protocol::QueuedPrompt>, Vec<(String, crate::handoff::SlackHeldDelivery)>)
+    {
         self.background_work = false;
         self.background_tasks.clear();
         self.live_tasks.clear();
@@ -700,7 +717,13 @@ impl DomainSession {
         // successor's read must not draw it beside its own empty queue.
         self.queue_ending = None;
         self.occupant_since_ms = now_ms();
-        std::mem::take(&mut self.prompt_queue)
+        // **The claims come back with the queue.** A claim whose prompt the
+        // new occupant carries must keep riding it, and one whose prompt is
+        // ending must be released by id; the caller is the only half that can
+        // tell the two apart, so neither is left in a map nothing will
+        // settle (#3225, M2).
+        let claims = std::mem::take(&mut self.slack_claims).into_iter().collect();
+        (std::mem::take(&mut self.prompt_queue), claims)
     }
 
     /// Record a prompt as waiting, at the dispatch site.
@@ -719,7 +742,52 @@ impl DomainSession {
             source,
             text: text.to_owned(),
             attachments,
+            pending_send: false,
         });
+    }
+
+    /// Mark `uuid`'s queue entry as recorded before its own send: the init
+    /// drain leaves it to the dispatch that settles it after the send
+    /// returns (#3225, R6).
+    pub(crate) fn mark_queued_prompt_pending_send(&mut self, uuid: &str) {
+        if let Some(prompt) = self.prompt_queue.iter_mut().find(|prompt| prompt.uuid == uuid) {
+            prompt.pending_send = true;
+        }
+    }
+
+    /// The dispatch's send has returned: the entry is no longer waiting to
+    /// be sent, so the init drain is free to settle it (#3225, R6).
+    pub(crate) fn clear_queued_prompt_pending_send(&mut self, uuid: &str) {
+        if let Some(prompt) = self.prompt_queue.iter_mut().find(|prompt| prompt.uuid == uuid) {
+            prompt.pending_send = false;
+        }
+    }
+
+    /// Put back entries the init drain left alone, in order, so their own
+    /// dispatch settles them.
+    pub(crate) fn restore_queued_prompts(&mut self, prompts: Vec<crate::protocol::QueuedPrompt>) {
+        self.prompt_queue.extend(prompts);
+    }
+
+    /// Record the Slack claim a prompt routed into this occupant carries.
+    /// The prompt's own lifecycle settles it; the queue entry and the claim
+    /// are one thing by id.
+    pub(crate) fn record_slack_claim(
+        &mut self,
+        uuid: &str,
+        claim: crate::handoff::SlackHeldDelivery,
+    ) {
+        self.slack_claims.insert(uuid.to_owned(), claim);
+    }
+
+    /// Take the claim `uuid` carries, if it is still in flight. **One
+    /// settlement per claim**: a second lifecycle state for the same prompt
+    /// finds nothing to settle.
+    pub(crate) fn take_slack_claim(
+        &mut self,
+        uuid: &str,
+    ) -> Option<crate::handoff::SlackHeldDelivery> {
+        self.slack_claims.remove(uuid)
     }
 
     /// Record the last prompt that left without being sent, for a page that
@@ -862,11 +930,14 @@ impl DomainSession {
             pending_interactions: PendingInteractions::default(),
             prompt_queue: Vec::new(),
             queue_ending: None,
+            adopted_attempt: None,
+            slack_claims: HashMap::new(),
+            abandoned_judgment: None,
             delivered_prompts: std::collections::VecDeque::new(),
             occupant_since_ms: now_ms(),
             lifecycle_frames: None,
             spawned_force_new: false,
-            pending_lead_resume_note: None,
+            pending_orchestrator_resume_note: None,
             spawn_wrote_row: false,
             runtime_state: None,
             turn_pending: false,
@@ -916,7 +987,7 @@ impl DomainSession {
     /// and in none of the captured session JSONL, so it may never
     /// arrive.
     ///
-    /// Shared by the prompt-interception guards and the worker
+    /// Shared by the prompt-interception guards and the thread
     /// activity derivation so the two cannot drift apart.
     pub fn turn_in_flight(&self) -> bool {
         self.turn_pending
@@ -1060,7 +1131,7 @@ mod tests {
     /// One prompt is one record, and the order is the order it started in.
     #[test]
     fn a_delivered_prompt_is_recorded_once_in_start_order() {
-        let slot = forge_primitives::SessionSlot::new("Org", "proj", "lead");
+        let slot = forge_primitives::SessionSlot::new("Org", "proj", "orchestrator");
         let mut domain = DomainSession::new(slot, None);
         domain.record_delivered_prompt("forge_prompt_1", "first");
         domain.record_delivered_prompt("forge_prompt_2", "second");
@@ -1093,7 +1164,7 @@ mod tests {
     /// and the newest time, and only the id can tell them apart.
     #[test]
     fn a_full_delivery_ring_is_told_apart_by_its_newest_id() {
-        let slot = forge_primitives::SessionSlot::new("Org", "proj", "lead");
+        let slot = forge_primitives::SessionSlot::new("Org", "proj", "orchestrator");
         let mut domain = DomainSession::new(slot, None);
         for at in 0..DELIVERED_PROMPTS_KEPT {
             domain.record_delivered_prompt(&format!("forge_prompt_{at}"), "words");
@@ -1200,7 +1271,7 @@ mod tests {
     /// life of the seat.
     #[test]
     fn a_prompt_queued_into_a_running_turn_joins_its_single_result() {
-        let mut domain = DomainSession::new(SessionSlot::lead("Org", "proj"), None);
+        let mut domain = DomainSession::new(SessionSlot::orchestrator("Org", "proj"), None);
         domain.commit_turn();
         domain.commit_turn();
 

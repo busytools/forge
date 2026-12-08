@@ -65,13 +65,14 @@ these changed before it landed. Each is now drawn:
   `usage.json` is a third subject that no page in this slice draws.
 - **A seat's own working tree crosses on its row.** `agents[]` gained
   `work`, the read of that seat's OWN directory - the worktree for a git
-  worker, the project's path for a lead - so a worker's row draws its own
-  branch rather than its project's, which is what `ProjectWire.work` states
-  and is the lead's seat whatever row it lands on. `null` is a seat forge
-  holds no directory for, and it draws the blank rather than borrowing one.
+  thread, the project's path for the orchestrator - so a thread's row draws
+  its own branch rather than its project's, which is what `ProjectWire.work`
+  states and is the orchestrator's seat whatever row it lands on. `null` is
+  a seat forge holds no directory for, and it draws the blank rather than
+  borrowing one.
   The fixture's fleet puts no session in a worktree and its project directory
   is not there, so what it pins is the field and a tree reading `gone`;
-  `a_workers_row_carries_its_own_tree_and_not_the_projects` pins the populated
+  `a_threads_row_carries_its_own_tree_and_not_the_projects` pins the populated
   one, and `a_seat_with_no_directory_borrows_no_tree` pins the `null`.
 - **A session's conversation crosses as TURNS.** `conversation` was
   `{messages, compaction_count}` and is `{turns, compaction_count}`, each turn

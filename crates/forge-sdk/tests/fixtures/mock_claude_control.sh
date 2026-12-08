@@ -71,6 +71,19 @@ print(json.dumps({
     case "$subtype" in
         mcp_status)
             response_payload='{"mcpServers":[]}'
+            # Optional: a test can pin the status the engine reports (e.g.
+            # connected-with-tools for the sdk heal's restore arm, or a
+            # pending row for its failure arm).
+            if [[ -n "${FORGED_MOCK_MCP_STATUS_FILE:-}" && -f "${FORGED_MOCK_MCP_STATUS_FILE}" ]]; then
+                response_payload=$(cat "${FORGED_MOCK_MCP_STATUS_FILE}")
+            fi
+            ;;
+        mcp_set_servers)
+            response_payload='{}'
+            # Optional: a test can pin the re-add echo (e.g. added:[forge]).
+            if [[ -n "${FORGED_MOCK_MCP_SET_SERVERS_FILE:-}" && -f "${FORGED_MOCK_MCP_SET_SERVERS_FILE}" ]]; then
+                response_payload=$(cat "${FORGED_MOCK_MCP_SET_SERVERS_FILE}")
+            fi
             ;;
         get_context_usage)
             response_payload='{"categories":[],"totalTokens":0,"maxTokens":200000,"rawMaxTokens":200000,"percentage":0,"model":"claude-opus-4-5","isAutoCompactEnabled":false,"memoryFiles":[],"mcpTools":[],"agents":[],"gridRows":[]}'

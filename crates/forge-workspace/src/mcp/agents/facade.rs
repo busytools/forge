@@ -5,23 +5,25 @@
 use std::sync::Arc;
 
 use crate::SessionSlot;
-use crate::mcp::agents::target::{AgentTarget, LEAD_LABEL};
+use crate::mcp::agents::target::{AgentTarget, ORCHESTRATOR_LABEL};
 use crate::mcp::peers::facade::{DeliverError, WorkspaceFacade};
 use crate::mcp::peers::types::WrappedPrompt;
-use crate::mcp::workers::facade::{WorkerDeliverError, WorkerFacade, WorkerLeadDeliverError};
+use crate::mcp::threads::facade::{
+    ThreadDeliverError, ThreadFacade, ThreadOrchestratorDeliverError,
+};
 
 /// The two engines, both held: a target inside the caller's project is
-/// served by the workers engine and one outside it by the peers
+/// served by the threads engine and one outside it by the peers
 /// engine. Keeping both is what makes this a dispatcher rather than a
 /// third implementation.
 pub struct AgentDispatcher {
     peers: Arc<dyn WorkspaceFacade>,
-    workers: Arc<dyn WorkerFacade>,
+    threads: Arc<dyn ThreadFacade>,
 }
 
 impl AgentDispatcher {
-    pub fn new(peers: Arc<dyn WorkspaceFacade>, workers: Arc<dyn WorkerFacade>) -> Self {
-        Self { peers, workers }
+    pub fn new(peers: Arc<dyn WorkspaceFacade>, threads: Arc<dyn ThreadFacade>) -> Self {
+        Self { peers, threads }
     }
 
     /// The cross-project engine, for listing configured projects and
@@ -30,10 +32,10 @@ impl AgentDispatcher {
         &self.peers
     }
 
-    /// The in-project engine, for the caller's own workers and every
-    /// worker lifecycle verb.
-    pub fn workers(&self) -> &Arc<dyn WorkerFacade> {
-        &self.workers
+    /// The in-project engine, for the caller's own threads and every
+    /// thread lifecycle verb.
+    pub fn threads(&self) -> &Arc<dyn ThreadFacade> {
+        &self.threads
     }
 
     /// Hand `wrapped` to `target`'s seat. The engine's own answer is
@@ -42,7 +44,7 @@ impl AgentDispatcher {
     ///
     /// Three of the four paths are the ones the two families already
     /// had, unchanged. The fourth is the reach the merge adds: a
-    /// worker address in another project, which the peers engine
+    /// thread address in another project, which the peers engine
     /// cannot serve because it resolves a project to that project's
     /// own agent.
     pub async fn deliver(
@@ -55,7 +57,7 @@ impl AgentDispatcher {
         if own_project {
             return self.deliver_within_own_project(caller, target, wrapped).await;
         }
-        if target.label() == LEAD_LABEL {
+        if target.label() == ORCHESTRATOR_LABEL {
             return match self.peers.deliver_peer_prompt(caller, target.project(), wrapped) {
                 Ok(()) => Ok(()),
                 Err(DeliverError::UnknownTarget { .. }) => Err(format!(
@@ -71,8 +73,8 @@ impl AgentDispatcher {
             };
         }
         match self
-            .workers
-            .deliver_worker_prompt_to_project(
+            .threads
+            .deliver_thread_prompt_to_project(
                 caller,
                 target.org(),
                 target.project(),
@@ -82,7 +84,7 @@ impl AgentDispatcher {
             .await
         {
             Ok(_) => Ok(()),
-            Err(err) => Err(worker_deliver_message(target, &err)),
+            Err(err) => Err(thread_deliver_message(target, &err)),
         }
     }
 
@@ -92,35 +94,35 @@ impl AgentDispatcher {
         target: &AgentTarget,
         wrapped: WrappedPrompt,
     ) -> Result<(), String> {
-        if target.label() == LEAD_LABEL {
-            return match self.workers.deliver_prompt_to_lead(caller, wrapped).await {
+        if target.label() == ORCHESTRATOR_LABEL {
+            return match self.threads.deliver_prompt_to_orchestrator(caller, wrapped).await {
                 Ok(_) => Ok(()),
-                Err(err) => Err(lead_deliver_message(&err)),
+                Err(err) => Err(orchestrator_deliver_message(&err)),
             };
         }
-        match self.workers.deliver_worker_prompt(caller, target.label(), wrapped).await {
+        match self.threads.deliver_thread_prompt(caller, target.label(), wrapped).await {
             Ok(_) => Ok(()),
-            Err(err) => Err(worker_deliver_message(target, &err)),
+            Err(err) => Err(thread_deliver_message(target, &err)),
         }
     }
 }
 
-fn worker_deliver_message(target: &AgentTarget, err: &WorkerDeliverError) -> String {
+fn thread_deliver_message(target: &AgentTarget, err: &ThreadDeliverError) -> String {
     match err {
-        WorkerDeliverError::UnknownLabel { project_key, label } => format!(
-            "worker '{label}' is not available (no live worker by that label in '{project_key}', \
+        ThreadDeliverError::UnknownLabel { project_key, label } => format!(
+            "thread '{label}' is not available (no live thread by that label in '{project_key}', \
              the project you addressed as '{}'/'{}'). Call agents__list with `all_projects: \
-             true` for the live workers.",
+             true` for the live threads.",
             target.org(),
             target.project(),
         ),
-        WorkerDeliverError::NotLive { project_key, label } => format!(
-            "worker '{label}' in '{project_key}' is not live - its row is kept because it \
+        ThreadDeliverError::NotLive { project_key, label } => format!(
+            "thread '{label}' in '{project_key}' is not live - its row is kept because it \
              crashed or was closed, so the message did not land. Nothing was delivered; \
              respawn the label (agents__spawn with resume_session) if you need it back.",
         ),
-        WorkerDeliverError::DispatchFailed { message } => format!(
-            "worker '{}' did not take the message ({message}). Nothing was delivered, so do not \
+        ThreadDeliverError::DispatchFailed { message } => format!(
+            "thread '{}' did not take the message ({message}). Nothing was delivered, so do not \
              wait on an answer from it; check agents__list with `all_projects: true` and send \
              again if the label is still there.",
             target.label(),
@@ -128,26 +130,26 @@ fn worker_deliver_message(target: &AgentTarget, err: &WorkerDeliverError) -> Str
     }
 }
 
-/// `label` naming a project's own agent is worker-only addressing: a
-/// lead has no lead above it to talk back to.
-fn lead_deliver_message(err: &WorkerLeadDeliverError) -> String {
+/// `label` naming a project's own agent is thread-only addressing: an
+/// orchestrator has no orchestrator above it to talk back to.
+fn orchestrator_deliver_message(err: &ThreadOrchestratorDeliverError) -> String {
     match err {
-        WorkerLeadDeliverError::UnknownCaller => {
+        ThreadOrchestratorDeliverError::UnknownCaller => {
             "could not resolve caller to a known session (forge bug)".to_owned()
         }
-        WorkerLeadDeliverError::LeadCallerHasNoLead => {
-            "the label 'lead' addresses your own project's agent, which is worker-only: this \
+        ThreadOrchestratorDeliverError::OrchestratorCallerHasNoOrchestrator => {
+            "the label 'orchestrator' addresses your own project's agent, which is thread-only: this \
              session IS that agent, so it has nothing above it. Address another project by its \
              org and project name instead."
                 .to_owned()
         }
-        WorkerLeadDeliverError::LeadGone => {
-            "your lead is not available (its session closed since this worker was spawned)."
+        ThreadOrchestratorDeliverError::OrchestratorGone => {
+            "your orchestrator is not available (its session closed since this thread was spawned)."
                 .to_owned()
         }
-        WorkerLeadDeliverError::DispatchFailed { message } => format!(
-            "your lead's session did not take the message ({message}). Nothing was delivered, so \
-             do not wait on an answer; send again if the lead is still up."
+        ThreadOrchestratorDeliverError::DispatchFailed { message } => format!(
+            "your orchestrator's session did not take the message ({message}). Nothing was delivered, so \
+             do not wait on an answer; send again if the orchestrator is still up."
         ),
     }
 }
@@ -158,24 +160,24 @@ mod tests {
     use crate::ProjectKey;
     use crate::mcp::peers::facade::MockWorkspaceFacade;
     use crate::mcp::peers::types::{MessageId, PeerLiveness, PeerStatus, WrappedKind};
-    use crate::mcp::workers::facade::{CallerProject, MockWorkerFacade};
-    use forge_primitives::{WorkerLiveness, WorkerStatus};
+    use crate::mcp::threads::facade::{CallerProject, MockThreadFacade};
+    use forge_primitives::{ThreadLiveness, ThreadStatus};
 
     /// Two projects: the caller's own (`acme`/`core`) and another
-    /// (`other`/`proj`). The other project has a lead and one worker.
-    fn host() -> (Arc<MockWorkspaceFacade>, Arc<MockWorkerFacade>, AgentDispatcher) {
+    /// (`other`/`proj`). The other project has an orchestrator and one thread.
+    fn host() -> (Arc<MockWorkspaceFacade>, Arc<MockThreadFacade>, AgentDispatcher) {
         let peers = Arc::new(MockWorkspaceFacade::new());
         peers.peers.lock().extend([configured("acme", "core"), configured("other", "proj")]);
-        let workers = Arc::new(MockWorkerFacade::new());
+        let threads = Arc::new(MockThreadFacade::new());
         // `core` is the caller's project key; `proj` names the other
         // project, which the project-keyed delivery resolves by name.
-        workers.workers.lock().insert("core".to_owned(), vec![worker("acme", "core", "w1")]);
-        workers.workers.lock().insert("proj".to_owned(), vec![worker("other", "proj", "w1")]);
+        threads.threads.lock().insert("core".to_owned(), vec![thread("acme", "core", "w1")]);
+        threads.threads.lock().insert("proj".to_owned(), vec![thread("other", "proj", "w1")]);
         let dispatcher = AgentDispatcher::new(
             Arc::clone(&peers) as Arc<dyn WorkspaceFacade>,
-            Arc::clone(&workers) as Arc<dyn WorkerFacade>,
+            Arc::clone(&threads) as Arc<dyn ThreadFacade>,
         );
-        (peers, workers, dispatcher)
+        (peers, threads, dispatcher)
     }
 
     #[tokio::test]
@@ -183,8 +185,8 @@ mod tests {
         // `core` exists under both orgs here, which the config loader would
         // refuse - it is the pair the dispatcher compares, and this is
         // that comparison on its own rather than a state forge can reach.
-        let (peers, _workers, dispatcher) = host();
-        let caller = SessionSlot::lead("acme", "core");
+        let (peers, _threads, dispatcher) = host();
+        let caller = SessionSlot::orchestrator("acme", "core");
         dispatcher
             .deliver(&caller, &target("other", "core", None), message())
             .await
@@ -202,15 +204,15 @@ mod tests {
         }
     }
 
-    fn worker(org: &str, project: &str, label: &str) -> WorkerStatus {
-        WorkerStatus {
+    fn thread(org: &str, project: &str, label: &str) -> ThreadStatus {
+        ThreadStatus {
             label: label.to_owned(),
             charter: format!("{label}'s charter"),
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             session_id: format!("{label}-session"),
-            slot: SessionSlot::worker(org, project, label),
+            slot: SessionSlot::thread(org, project, label),
             spawned_at: std::time::SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead(org, project),
+            spawned_by: SessionSlot::orchestrator(org, project),
             diagnostic: None,
             heal_attempt: None,
             heal_next_at: None,
@@ -232,60 +234,60 @@ mod tests {
         WrappedPrompt {
             id: MessageId::mint(),
             kind: WrappedKind::Message,
-            sender_name: "lead".to_owned(),
+            sender_name: "orchestrator".to_owned(),
             sender_org: "Personal".to_owned(),
             body: "hi".to_owned(),
         }
     }
 
-    fn caller_in_own_project(workers: &MockWorkerFacade) -> SessionSlot {
-        let slot = SessionSlot::lead("acme", "core");
-        workers.callers.lock().insert(
+    fn caller_in_own_project(threads: &MockThreadFacade) -> SessionSlot {
+        let slot = SessionSlot::orchestrator("acme", "core");
+        threads.callers.lock().insert(
             slot.clone(),
-            CallerProject { project_key: ProjectKey::new("core"), is_lead: true },
+            CallerProject { project_key: ProjectKey::new("core"), is_orchestrator: true },
         );
         slot
     }
 
     #[tokio::test]
-    async fn a_worker_in_the_callers_own_project_goes_through_the_workers_engine() {
-        let (peers, workers, dispatcher) = host();
-        let caller = caller_in_own_project(&workers);
+    async fn a_thread_in_the_callers_own_project_goes_through_the_threads_engine() {
+        let (peers, threads, dispatcher) = host();
+        let caller = caller_in_own_project(&threads);
         dispatcher
             .deliver(&caller, &target("acme", "core", Some("w1")), message())
             .await
             .expect("w1 is live in the caller's project");
 
-        assert_eq!(workers.deliver_calls.lock().len(), 1, "the workers engine carried it");
+        assert_eq!(threads.deliver_calls.lock().len(), 1, "the threads engine carried it");
         assert!(peers.deliver_calls.lock().is_empty(), "the peers engine was not used");
     }
 
     #[tokio::test]
     async fn another_projects_agent_goes_through_the_peers_engine() {
-        let (peers, workers, dispatcher) = host();
-        let caller = caller_in_own_project(&workers);
+        let (peers, threads, dispatcher) = host();
+        let caller = caller_in_own_project(&threads);
         dispatcher
             .deliver(&caller, &target("other", "proj", None), message())
             .await
             .expect("proj is a configured project");
 
         assert_eq!(peers.deliver_calls.lock().len(), 1, "the peers engine carried it");
-        assert!(workers.deliver_calls.lock().is_empty(), "the workers engine was not used");
+        assert!(threads.deliver_calls.lock().is_empty(), "the threads engine was not used");
     }
 
     #[tokio::test]
-    async fn a_named_worker_in_another_project_goes_through_the_workers_engine() {
-        // The reach the merge adds: a slot, not a project lead, may be
+    async fn a_named_thread_in_another_project_goes_through_the_threads_engine() {
+        // The reach the merge adds: a slot, not a project orchestrator, may be
         // the target from anywhere.
-        let (peers, workers, dispatcher) = host();
-        let caller = caller_in_own_project(&workers);
+        let (peers, threads, dispatcher) = host();
+        let caller = caller_in_own_project(&threads);
         dispatcher
             .deliver(&caller, &target("other", "proj", Some("w1")), message())
             .await
             .expect("w1 is live in proj");
 
-        let calls = workers.deliver_to_project_calls.lock();
-        assert_eq!(calls.len(), 1, "the workers engine carried it, keyed to the target project");
+        let calls = threads.deliver_to_project_calls.lock();
+        assert_eq!(calls.len(), 1, "the threads engine carried it, keyed to the target project");
         assert_eq!(calls[0].org, "other", "addressed by the target's org");
         assert_eq!(calls[0].project, "proj", "addressed by the target's project");
         assert!(peers.deliver_calls.lock().is_empty(), "the peers engine was not used");
@@ -293,12 +295,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_label_that_is_not_live_is_refused_rather_than_dropped() {
-        let (_peers, workers, dispatcher) = host();
-        let caller = caller_in_own_project(&workers);
+        let (_peers, threads, dispatcher) = host();
+        let caller = caller_in_own_project(&threads);
         let err = dispatcher
             .deliver(&caller, &target("other", "proj", Some("ghost")), message())
             .await
-            .expect_err("no live worker by that label");
+            .expect_err("no live thread by that label");
         assert!(err.contains("ghost"), "the refusal names the label: {err}");
     }
 
@@ -308,8 +310,8 @@ mod tests {
     /// (#2342).
     #[tokio::test]
     async fn a_refused_delivery_says_nothing_was_delivered() {
-        let (peers, workers, dispatcher) = host();
-        let caller = caller_in_own_project(&workers);
+        let (peers, threads, dispatcher) = host();
+        let caller = caller_in_own_project(&threads);
         *peers.force_deliver_error.lock() = Some(DeliverError::DispatchFailed {
             message: "the target's running session did not take the message (closed)".to_owned(),
         });

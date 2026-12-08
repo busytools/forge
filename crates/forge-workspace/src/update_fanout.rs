@@ -77,7 +77,7 @@ const SEAT_RING: usize = crate::conversation_window::CONVERSATION_CAP;
 ///
 /// **A ring exists to fill a copy that is behind**, so a ring allowed to weigh
 /// more than the copy it repairs bounds nothing a reader feels. The count alone
-/// left a released seat (a despawned worker, a lead closed for the day) pinning
+/// left a released seat (a despawned thread, an orchestrator closed for the day) pinning
 /// up to the full frame count for the process's life, and one
 /// `FileIndexChanged` frame holds a whole tree's index: at a hundred thousand
 /// files that is 15 MB per retained frame.
@@ -808,7 +808,7 @@ mod tests {
         let fanout = UpdateFanout::default();
         let mut first = fanout.subscribe(SubscriberRole::Answering);
         let mut second = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(fanout.send(a_turn_ends(&seat)), "both subscribers receive it");
         let one = first.try_recv().expect("the first subscriber's frame");
@@ -855,7 +855,7 @@ mod tests {
     fn a_seats_frames_carry_their_own_numbers() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
         assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
@@ -873,7 +873,7 @@ mod tests {
     fn an_occupant_change_restarts_the_seats_numbers() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
         assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
@@ -902,7 +902,7 @@ mod tests {
     fn a_fresh_connect_opens_its_epoch_at_one() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(
             fanout.send(SessionUpdate::Connected {
@@ -935,7 +935,7 @@ mod tests {
     fn a_frame_for_no_seat_rides_unnumbered() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(fanout.send(status("boot")), "a subscribed fan-out delivers");
         assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
@@ -962,7 +962,7 @@ mod tests {
     fn a_take_frame_rides_unnumbered() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(
             fanout.send(SessionUpdate::DictateStarted {
@@ -997,22 +997,30 @@ mod tests {
     fn two_seats_keep_independent_counters() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let lead = seat("lead");
-        let worker = seat("worker");
+        let orchestrator = seat("orchestrator");
+        let thread = seat("thread");
 
-        assert!(fanout.send(a_turn_ends(&lead)), "a subscribed fan-out delivers");
-        assert!(fanout.send(a_turn_ends(&worker)), "a subscribed fan-out delivers");
-        assert!(fanout.send(a_turn_ends(&lead)), "a subscribed fan-out delivers");
-        assert!(fanout.send(a_turn_ends(&worker)), "a subscribed fan-out delivers");
+        assert!(fanout.send(a_turn_ends(&orchestrator)), "a subscribed fan-out delivers");
+        assert!(fanout.send(a_turn_ends(&thread)), "a subscribed fan-out delivers");
+        assert!(fanout.send(a_turn_ends(&orchestrator)), "a subscribed fan-out delivers");
+        assert!(fanout.send(a_turn_ends(&thread)), "a subscribed fan-out delivers");
 
-        assert_eq!(next_seq(&mut rx, "lead"), Some(1), "the lead's first frame is number 1");
         assert_eq!(
-            next_seq(&mut rx, "worker"),
+            next_seq(&mut rx, "orchestrator"),
             Some(1),
-            "the worker's own run opens at 1 rather than continuing the lead's",
+            "the orchestrator's first frame is number 1"
         );
-        assert_eq!(next_seq(&mut rx, "lead"), Some(2), "the lead's next is the successor");
-        assert_eq!(next_seq(&mut rx, "worker"), Some(2), "and so is the worker's");
+        assert_eq!(
+            next_seq(&mut rx, "thread"),
+            Some(1),
+            "the thread's own run opens at 1 rather than continuing the orchestrator's",
+        );
+        assert_eq!(
+            next_seq(&mut rx, "orchestrator"),
+            Some(2),
+            "the orchestrator's next is the successor"
+        );
+        assert_eq!(next_seq(&mut rx, "thread"), Some(2), "and so is the thread's");
     }
 
     /// **An occupant change leaves the ring holding only the new epoch.** The
@@ -1025,7 +1033,7 @@ mod tests {
     fn an_occupant_change_leaves_the_ring_on_the_new_epoch_alone() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
         assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
@@ -1064,7 +1072,7 @@ mod tests {
     fn a_release_advances_the_counter_it_is_numbered_on() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
         assert!(
@@ -1092,7 +1100,7 @@ mod tests {
     fn the_release_is_the_number_the_ring_cannot_serve() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
         assert!(
@@ -1133,7 +1141,7 @@ mod tests {
     fn a_release_keeps_the_frames_before_it_reachable() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
         assert!(
@@ -1165,7 +1173,7 @@ mod tests {
     fn a_released_seat_keeps_only_what_its_byte_ceiling_holds() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
         // Two of these frames fit; the ceiling is what sheds them, not a
         // count a fixture had to reach.
         fanout.set_ring_cap_bytes(10_000);
@@ -1205,7 +1213,7 @@ mod tests {
     fn a_frame_over_the_ceiling_survives_alone() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
         fanout.set_ring_cap_bytes(10_000);
 
         // About 18 KB, over the ceiling on its own.
@@ -1233,7 +1241,7 @@ mod tests {
 
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
         let line = "x".repeat(4_000);
 
         assert!(
@@ -1296,7 +1304,7 @@ mod tests {
     fn a_frame_is_charged_by_its_serialised_size() {
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
 
         assert!(
             fanout.send(SessionUpdate::Notice {
@@ -1326,7 +1334,7 @@ mod tests {
     #[test]
     fn a_ringed_frame_is_charged_its_json_envelope_and_overhead() {
         let fanout = UpdateFanout::default();
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
         let frame = a_turn_ends(&seat);
         let json = serde_json::to_vec(&frame).expect("a frame encodes").len();
 
@@ -1345,7 +1353,7 @@ mod tests {
     #[test]
     fn a_frame_that_reached_nobody_still_advances_its_seats_number() {
         let fanout = UpdateFanout::default();
-        let seat = seat("lead");
+        let seat = seat("orchestrator");
         assert!(!fanout.send(a_turn_ends(&seat)), "nothing has attached to take it");
         assert!(!fanout.send(a_turn_ends(&seat)), "nothing has attached to take it");
 

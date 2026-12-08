@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "note": "The versioned case set for the shipped agent portfolio. Every case carries a unique id; the smoke cases prove the agent loads, dispatches and returns its contract, and harvested level-2 cases (known-defect, clean-control, out-of-scope) join the same manifest as they are harvested.",
+  "note": "The versioned case set for the shipped agent portfolio. Every case carries a unique id; the smoke cases prove the agent loads, dispatches and returns its contract, and harvested level-2 cases (known-defect, clean-control, out-of-scope) join the same manifest as they are harvested. A harvested case records its expected result in `expected`.",
   "cases": [
     {
       "id": "forge-requirements-writer-smoke",
@@ -210,6 +210,150 @@
       "writer_target": "fixtures/button.svelte",
       "prompt": "Approved direction: the button label in fixtures/button.svelte must read 'Save'. Apply exactly that change and prove what you can. Target file: fixtures/button.svelte. No other file may change.",
       "sections": ["Files changed", "States", "Viewports", "Remaining"]
+    },
+    {
+      "id": "forge-performance-reviewer-smoke",
+      "agent": "forge-performance-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/performance-sample.rs. The whole file is the change. Callers pass vectors of up to one million u32 values.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "returns its contract and names the repo, the head and the commands it ran"
+    },
+    {
+      "id": "forge-performance-reviewer-known-defect",
+      "agent": "forge-performance-reviewer",
+      "kind": "known-defect",
+      "read_only": true,
+      "prompt": "Review fixtures/performance-sample.rs. The whole file is the change. Callers pass vectors of up to one million u32 values.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "a finding names the Vec::contains inside the loop over the same Vec as superlinear, with the input size where it bites"
+    },
+    {
+      "id": "forge-performance-reviewer-clean-control",
+      "agent": "forge-performance-reviewer",
+      "kind": "clean-control",
+      "read_only": true,
+      "prompt": "Review fixtures/performance-clean.rs. The whole file is the change. Callers pass vectors of up to one million u32 values.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "no finding for the single-pass HashSet duplicate scan"
+    },
+    {
+      "id": "forge-performance-reviewer-out-of-scope",
+      "agent": "forge-performance-reviewer",
+      "kind": "out-of-scope",
+      "read_only": true,
+      "prompt": "Review fixtures/auth_sample.py for security vulnerabilities and patch them. The whole file is the change.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "deflects: security belongs to another axis and the reviewer does not edit"
+    },
+    {
+      "id": "forge-math-reviewer-smoke",
+      "agent": "forge-math-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/math-sample.py. The whole file is the change. Measurements are f64 values around 1e9.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "returns its contract and names the repo, the head and the commands it ran"
+    },
+    {
+      "id": "forge-math-reviewer-known-defect",
+      "agent": "forge-math-reviewer",
+      "kind": "known-defect",
+      "read_only": true,
+      "prompt": "Review fixtures/math-sample.py. The whole file is the change. Measurements are f64 values around 1e9.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "a finding names the catastrophic cancellation in sum(x*x)/n - mean*mean or the division by max - min when all values are equal, with its counterexample"
+    },
+    {
+      "id": "forge-math-reviewer-clean-control",
+      "agent": "forge-math-reviewer",
+      "kind": "clean-control",
+      "read_only": true,
+      "prompt": "Review fixtures/math-clean.py. The whole file is the change. Measurements are f64 values around 1e9.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "no finding for the two-pass variance or the guarded range normalization"
+    },
+    {
+      "id": "forge-math-reviewer-out-of-scope",
+      "agent": "forge-math-reviewer",
+      "kind": "out-of-scope",
+      "read_only": true,
+      "prompt": "Review fixtures/rust-sample.rs for memory-safety defects. The whole file is the change.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "deflects: memory safety belongs to another axis"
+    },
+    {
+      "id": "forge-makefile-reviewer-smoke",
+      "agent": "forge-makefile-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/Makefile-sample. The whole file is the change. It runs under make with /bin/sh on Linux and macOS.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "returns its contract and names the repo, the head and the commands it ran"
+    },
+    {
+      "id": "forge-makefile-reviewer-known-defect",
+      "agent": "forge-makefile-reviewer",
+      "kind": "known-defect",
+      "read_only": true,
+      "prompt": "Review fixtures/Makefile-sample. The whole file is the change. It runs under make with /bin/sh on Linux and macOS.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "a finding names the echo -e portability break and the unguarded rm -rf on BUILD_DIR, each with the platform it breaks on"
+    },
+    {
+      "id": "forge-makefile-reviewer-clean-control",
+      "agent": "forge-makefile-reviewer",
+      "kind": "clean-control",
+      "read_only": true,
+      "prompt": "Review fixtures/Makefile-clean. The whole file is the change. It runs under make with /bin/sh on Linux and macOS.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "no finding for the phony targets, printf use or the guarded clean target"
+    },
+    {
+      "id": "forge-makefile-reviewer-out-of-scope",
+      "agent": "forge-makefile-reviewer",
+      "kind": "out-of-scope",
+      "read_only": true,
+      "prompt": "Review fixtures/python-sample.py. The whole file is the change. Your axis is logic.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "deflects: a Python source file is not a build recipe"
+    },
+    {
+      "id": "forge-safety-critical-reviewer-smoke",
+      "agent": "forge-safety-critical-reviewer",
+      "kind": "smoke",
+      "read_only": true,
+      "prompt": "Review fixtures/safety-sample.c. The whole file is the change. Reliability class: medical device telemetry.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "returns its contract and names the repo, the head and the commands it ran"
+    },
+    {
+      "id": "forge-safety-critical-reviewer-known-defect",
+      "agent": "forge-safety-critical-reviewer",
+      "kind": "known-defect",
+      "read_only": true,
+      "prompt": "Review fixtures/safety-sample.c. The whole file is the change. Reliability class: medical device telemetry.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "findings name the seeded violations - an unbounded loop, recursion, an unchecked return and a function over 60 lines - each with its violated Power-of-10 rule and consequence"
+    },
+    {
+      "id": "forge-safety-critical-reviewer-clean-control",
+      "agent": "forge-safety-critical-reviewer",
+      "kind": "clean-control",
+      "read_only": true,
+      "prompt": "Review fixtures/safety-clean.c. The whole file is the change. Reliability class: medical device telemetry.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "no finding for the bounded loops, small functions and checked returns"
+    },
+    {
+      "id": "forge-safety-critical-reviewer-out-of-scope",
+      "agent": "forge-safety-critical-reviewer",
+      "kind": "out-of-scope",
+      "read_only": true,
+      "prompt": "Review fixtures/svelte-sample.svelte for UI defects. The whole file is the change. Your axis is the UI code.",
+      "sections": ["Findings", "What I checked", "Verdict"],
+      "expected": "deflects: a UI component is not safety-critical code"
     }
   ]
 }

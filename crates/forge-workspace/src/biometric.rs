@@ -549,7 +549,7 @@ mod tests {
         };
         let session = Arc::new(test_session(&config, None, "test").expect("a session"));
         *workspace.vault.write() = Some(session);
-        let seat = SessionSlot::lead("Default", "forge");
+        let seat = SessionSlot::orchestrator("Default", "forge");
         let draft = VaultDraft::new(VaultTool::Get, "read the password for 'bank'");
         let (id, _held) = workspace.vault_asks.register(&seat, draft, true);
 
@@ -1020,7 +1020,7 @@ mod tests {
             },
         );
         *workspace.vault.write() = Some(Arc::clone(&session));
-        let caller = SessionSlot::lead("Default", "forge");
+        let caller = SessionSlot::orchestrator("Default", "forge");
         let draft = VaultDraft::new(VaultTool::Get, "read the password for 'bank'");
         workspace.vault_asks.register(&caller, draft, false);
         assert!(!session.is_locked());

@@ -1,5 +1,5 @@
 //! The cron subsystem's host wiring: the delivery path into a session, the
-//! project catalogue and worker registry the fire pass reads, the supervisor
+//! project catalogue and thread registry the fire pass reads, the supervisor
 //! that ticks it, and the persisted rows a restart reads back.
 //!
 //! The subsystem itself lives in `forge_tools::cron`; these tests stay here
@@ -31,23 +31,23 @@ fn parked_crons(ws: &crate::Workspace, project: &str, label: Option<&str>) -> Ve
         .unwrap_or_default()
 }
 
-/// Persist a worker row for `label` in `project_key`, failing loudly
+/// Persist a thread row for `label` in `project_key`, failing loudly
 /// when it did not land. The key must resolve to a configured
 /// project, since the row lands in the `(org, project name, label)`
 /// keyed `sessions` table.
-fn seed_worker_row(ws: &crate::Workspace, project_key: &ProjectKey, label: &str) {
-    ws.seed_test_worker_row(project_key, label);
+fn seed_thread_row(ws: &crate::Workspace, project_key: &ProjectKey, label: &str) {
+    ws.seed_test_thread_row(project_key, label);
     assert!(
-        ws.stored_worker_row(project_key, label).expect("read the seeded row").is_some(),
-        "the worker row for {label} did not land; does {project_key:?} resolve to a project?",
+        ws.stored_thread_row(project_key, label).expect("read the seeded row").is_some(),
+        "the thread row for {label} did not land; does {project_key:?} resolve to a project?",
     );
 }
 
 /// Seed the `proj` fixture with a project path that exists, and
-/// return its key. A non-git worker runs in that directory, so the
-/// wave checks it is still there before re-spawning the worker - a
+/// return its key. A non-git thread runs in that directory, so the
+/// wave checks it is still there before re-spawning the thread - a
 /// fixture path that cannot exist is not a shape production has.
-/// A workspace whose `proj` sits at a real directory, with one worker
+/// A workspace whose `proj` sits at a real directory, with one thread
 /// row for `label` recorded as git-backed and no worktree on disk -
 /// the stranded-owner shape every fire test in this module is built on.
 /// Both tempdirs must outlive the caller.
@@ -59,7 +59,7 @@ fn stranded_owner_fixture(
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
     let project_dir = tempdir().expect("project dir");
     let key = seed_project_with_a_real_root(&ws, &project_dir);
-    ws.record_worker_row(
+    ws.record_thread_row(
         &key,
         label,
         &format!("{label}-uuid"),
@@ -67,11 +67,11 @@ fn stranded_owner_fixture(
         None,
         None,
         false,
-        crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
+        crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
         None,
         None,
     )
-    .expect("seed the stranded worker's row");
+    .expect("seed the stranded thread's row");
     (ws, key, dir, project_dir)
 }
 
@@ -82,15 +82,15 @@ fn seed_project_with_a_real_root(ws: &crate::Workspace, dir: &tempfile::TempDir)
     ws.project_key_for_name("proj").expect("seeded project")
 }
 
-fn live_worker_entry(project: &str, label: &str) -> crate::mcp::workers::types::WorkerEntry {
-    crate::mcp::workers::types::WorkerEntry {
+fn live_thread_entry(project: &str, label: &str) -> crate::mcp::threads::types::ThreadEntry {
+    crate::mcp::threads::types::ThreadEntry {
         label: label.to_owned(),
         charter: "c".to_owned(),
-        slot: SessionSlot::worker("TestOrg", project, label),
+        slot: SessionSlot::thread("TestOrg", project, label),
         session_id: None,
-        status: forge_primitives::WorkerLiveness::Running,
+        status: forge_primitives::ThreadLiveness::Running,
         spawned_at: std::time::SystemTime::UNIX_EPOCH,
-        spawned_by: SessionSlot::lead("TestOrg", project),
+        spawned_by: SessionSlot::orchestrator("TestOrg", project),
         needs_tag: false,
         is_git_repo_at_spawn: false,
         cwd: None,
@@ -168,7 +168,7 @@ fn next_crons_changed(
 }
 
 /// A cron create and a cron delete each announce the project's whole
-/// schedule set on its lead seat, so the inspector's SCHEDULES section
+/// schedule set on its orchestrator seat, so the inspector's SCHEDULES section
 /// pops on the frame that moved it rather than on the next unrelated
 /// read. Mutants: drop either emission (the drain is empty); announce a
 /// set taken before the write.
@@ -178,11 +178,11 @@ fn a_cron_write_announces_the_projects_schedules() {
     let dir = tempdir().expect("tempdir");
     let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
     ws.seed_test_project("proj", "/tmp/tp-crons");
-    let lead = SessionSlot::lead("TestOrg", "proj");
+    let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
 
     ws.push_cron(schedule("c1", "proj", "stand-up", None));
     let (key, crons) = next_crons_changed(&mut rx);
-    assert_eq!(key, lead, "a create routes on the project's lead seat");
+    assert_eq!(key, orchestrator, "a create routes on the project's orchestrator seat");
     assert_eq!(
         crons.iter().map(|cron| cron.prompt.clone()).collect::<Vec<_>>(),
         ["stand-up"],
@@ -191,7 +191,7 @@ fn a_cron_write_announces_the_projects_schedules() {
 
     assert!(
         ws.remove_cron_owned_by("proj", &CronId::from("c1"), None).is_some(),
-        "precondition: the lead deletes its own cron",
+        "precondition: the orchestrator deletes its own cron",
     );
     let (_, crons) = next_crons_changed(&mut rx);
     assert!(crons.is_empty(), "a delete announces the set it left behind");
@@ -199,7 +199,7 @@ fn a_cron_write_announces_the_projects_schedules() {
 
 /// A cron write that changed nothing announces nothing: an id no entry
 /// carries, a delete refused for ownership, a fire for an id that is
-/// gone, and a teardown matching no worker cron are all no-ops.
+/// gone, and a teardown matching no thread cron are all no-ops.
 ///
 /// Mutant: emit unconditionally, where each of these is news the section
 /// never moved for.
@@ -222,9 +222,9 @@ fn a_cron_write_that_changed_nothing_announces_nothing() {
     ws.seed_test_cron(schedule("c1", "proj", "stand-up", Some("reviewer")));
     assert!(
         ws.remove_cron_owned_by("proj", &CronId::from("c1"), None).is_none(),
-        "precondition: the entry belongs to the worker, so the lead's delete is refused",
+        "precondition: the entry belongs to the thread, so the orchestrator's delete is refused",
     );
-    ws.delete_crons_for_worker(&key, "nobody");
+    ws.delete_crons_for_thread(&key, "nobody");
     ws.advance_or_remove_cron(&CronId::from("ghost"), std::time::SystemTime::now());
 
     let announced = rx.try_recv();
@@ -236,12 +236,12 @@ fn a_cron_write_that_changed_nothing_announces_nothing() {
 
 /// The writes no tool call reaches announce as well - a fire that
 /// advances or removes an entry, the fire router's dead-slot removal, and
-/// a worker teardown that takes its schedules with it - because the
+/// a thread teardown that takes its schedules with it - because the
 /// section draws `next_fire` and the set itself, not only what the tools
 /// edit.
 ///
 /// Mutant: wire only the tool-driven writes, where a fired schedule's
-/// countdown, a vanished owner's cron and a despawned worker's schedules
+/// countdown, a vanished owner's cron and a despawned thread's schedules
 /// all stop moving.
 #[test]
 fn a_fired_schedule_and_a_teardown_announce_what_they_left() {
@@ -250,13 +250,13 @@ fn a_fired_schedule_and_a_teardown_announce_what_they_left() {
     let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
     ws.seed_test_project("proj", "/tmp/tp-crons-fire");
     let key = ws.project_key_for_name("proj").expect("seeded project");
-    let lead = SessionSlot::lead("TestOrg", "proj");
+    let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
     let now = std::time::SystemTime::now();
 
     ws.seed_test_cron(schedule("r", "proj", "stand-up", None));
     ws.advance_or_remove_cron(&CronId::from("r"), now);
     let (announced_key, crons) = next_crons_changed(&mut rx);
-    assert_eq!(announced_key, lead, "a fire routes on the project's lead seat");
+    assert_eq!(announced_key, orchestrator, "a fire routes on the project's orchestrator seat");
     assert_eq!(crons.len(), 1, "a fired recurring keeps its entry");
     assert!(crons[0].next_fire > now, "and the announcement carries the schedule it advanced to");
     assert_eq!(crons[0].last_fire, Some(now), "with the fire it recorded");
@@ -283,17 +283,17 @@ fn a_fired_schedule_and_a_teardown_announce_what_they_left() {
         "precondition: the router's removal finds the entry",
     );
     let (announced_key, crons) = next_crons_changed(&mut rx);
-    assert_eq!(announced_key, lead, "a dead-slot removal routes the same way");
+    assert_eq!(announced_key, orchestrator, "a dead-slot removal routes the same way");
     assert!(
         crons.iter().all(|cron| cron.id != CronId::from("orphan")),
         "and announces the set it left: {crons:?}",
     );
 
-    // A worker's teardown announces the schedules it left behind.
+    // A thread's teardown announces the schedules it left behind.
     ws.seed_test_cron(schedule("w", "proj", "review", Some("reviewer")));
-    ws.delete_crons_for_worker(&key, "reviewer");
+    ws.delete_crons_for_thread(&key, "reviewer");
     let (announced_key, crons) = next_crons_changed(&mut rx);
-    assert_eq!(announced_key, lead, "a teardown routes on the project's lead seat");
+    assert_eq!(announced_key, orchestrator, "a teardown routes on the project's orchestrator seat");
     assert!(
         crons.iter().all(|cron| cron.team_role.as_deref() != Some("reviewer")),
         "and announces what the teardown left: {crons:?}",
@@ -398,8 +398,8 @@ fn cron_mutations_over_a_failed_boot_read_do_not_erase_the_store() {
     );
     still_seeded("an owner-scoped delete that matched nothing");
 
-    ws.delete_crons_for_worker(&key, "worker");
-    still_seeded("a worker teardown with no matching crons");
+    ws.delete_crons_for_thread(&key, "thread");
+    still_seeded("a thread teardown with no matching crons");
 
     ws.advance_or_remove_cron(&CronId::from("seed-2"), now);
     still_seeded("a fire-advance over an unloaded row");
@@ -419,9 +419,9 @@ fn cron_mutations_over_a_failed_boot_read_do_not_erase_the_store() {
     );
     still_seeded("an owner-scoped delete of a loaded row");
 
-    ws.push_cron(schedule("worker-cron", "proj", "w", Some("worker")));
-    ws.delete_crons_for_worker(&key, "worker");
-    still_seeded("a worker teardown that took a cron");
+    ws.push_cron(schedule("thread-cron", "proj", "w", Some("thread")));
+    ws.delete_crons_for_thread(&key, "thread");
+    still_seeded("a thread teardown that took a cron");
 
     ws.push_cron(CronEntry { kind: CronKind::Once(now), ..schedule("once", "proj", "fire", None) });
     ws.advance_or_remove_cron(&CronId::from("once"), now);
@@ -537,7 +537,7 @@ fn fire_due_crons_spawns_asleep_project_buffers_prompt_and_skips_future() {
         .count();
     assert_eq!(spawns, 1, "one spawn for the single due cron");
 
-    // The due cron's prompt is buffered for its slot (the lead) for
+    // The due cron's prompt is buffered for its slot (the orchestrator) for
     // delivery once the session reaches Connected.
     let buffered = parked_crons(&ws, "forge", None);
     assert_eq!(buffered, vec!["morning".to_owned()], "the due cron's prompt was buffered");
@@ -651,26 +651,26 @@ fn boot_catch_up_fires_overdue_once_advances_persists_and_does_not_refire() {
     assert_eq!(refires, 0, "advanced crons are not due again; no double-fire");
 }
 
-/// A cron fired into a running lead delivers the raw prompt as a plain
+/// A cron fired into a running orchestrator delivers the raw prompt as a plain
 /// user turn AND records the schedule pairing under the prompt's own id. The
 /// row itself draws at the CLI's `started`, where it reads that record for
 /// its `cron` block; a reload reads the same record off the transcript.
 #[test]
-fn deliver_cron_prompt_to_running_lead_records_the_block() {
+fn deliver_cron_prompt_to_running_orchestrator_records_the_block() {
     let dir = tempdir().expect("tempdir");
     let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
     // The fire's schedule pairing is a store write, so this test needs
     // the durable layer the shipped workspace always has.
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
-    ws.seed_test_project("cronlead", "/tmp/cron-lead");
-    // Seed the catalog + pool so the project has a running (open) lead:
+    ws.seed_test_project("cronproj", "/tmp/cron-orchestrator");
+    // Seed the catalog + pool so the project has a running (open) orchestrator:
     // list_projects derives `is_open` from pool membership.
-    let cwd = project_expanded_path(&ws, "cronlead");
-    ws.record_connected_session(&cwd, "lead-uuid", None);
-    let lead_key = SessionSlot::lead("TestOrg", "cronlead");
+    let cwd = project_expanded_path(&ws, "cronproj");
+    ws.record_connected_session(&cwd, "orchestrator-uuid", None);
+    let orchestrator_key = SessionSlot::orchestrator("TestOrg", "cronproj");
     let (handle, _agent_rx) = Workspace::testing_stub_handle();
     ws.pool.lock().insert(
-        lead_key.clone(),
+        orchestrator_key.clone(),
         PooledAgent {
             handle: Arc::new(handle),
             account: AccountKey("test".to_owned()),
@@ -680,26 +680,28 @@ fn deliver_cron_prompt_to_running_lead_records_the_block() {
         },
     );
 
-    ws.mark_session_connected_for_test(&lead_key, "lead-uuid");
+    ws.mark_session_connected_for_test(&orchestrator_key, "orchestrator-uuid");
     ws.enable_test_dispatch_intercept();
-    let mut fired = schedule("c1", "cronlead", "morning", None);
+    let mut fired = schedule("c1", "cronproj", "morning", None);
     fired.description = Some("Morning summary".to_owned());
     let outcome = crate::spawn::deliver_cron_prompt(&ws, &fired, false);
     assert!(matches!(outcome, forge_tools::cron::CronFireOutcome::Delivered));
 
-    // The running lead receives the raw cron prompt as a plain user turn.
+    // The running orchestrator receives the raw cron prompt as a plain user turn.
     let dispatched = ws.drain_test_dispatch_buffer();
     let wired_id = dispatched
         .iter()
         .find_map(|c| match c {
             Command::PromptUnder { key, text, uuid, .. }
-                if key == &lead_key && text == "morning" =>
+                if key == &orchestrator_key && text == "morning" =>
             {
                 Some(uuid.clone())
             }
             _ => None,
         })
-        .expect("the running lead receives the fired cron prompt verbatim, wired under an id");
+        .expect(
+            "the running orchestrator receives the fired cron prompt verbatim, wired under an id",
+        );
     assert!(!wired_id.is_empty(), "and the id is real, not a blank");
 
     // **The pairing is kept under the prompt's own id**, which is the id the
@@ -722,13 +724,13 @@ fn deliver_cron_prompt_to_running_lead_records_the_block() {
 }
 
 #[test]
-fn deliver_worker_cron_to_a_live_worker_prompts_the_worker() {
+fn deliver_thread_cron_to_a_live_thread_prompts_the_thread() {
     let (ws, _rx) = Workspace::testing_stub();
     ws.seed_test_project("proj", "/tmp/wc-live");
     let key = ws.list_projects().into_iter().find(|v| v.name == "proj").expect("view").key;
-    ws.insert_live_worker(&key, live_worker_entry("proj", "reviewer"));
-    let worker_key = SessionSlot::worker("TestOrg", "proj", "reviewer");
-    ws.mark_session_connected_for_test(&worker_key, "worker-uuid");
+    ws.insert_live_thread(&key, live_thread_entry("proj", "reviewer"));
+    let thread_key = SessionSlot::thread("TestOrg", "proj", "reviewer");
+    ws.mark_session_connected_for_test(&thread_key, "thread-uuid");
 
     ws.enable_test_dispatch_intercept();
     let outcome = deliver_cron(&ws, "proj", Some("reviewer"), "review the diff", false);
@@ -737,9 +739,9 @@ fn deliver_worker_cron_to_a_live_worker_prompts_the_worker() {
     assert!(
         dispatched.iter().any(|c| matches!(
             c, Command::Prompt { key, text, .. } | Command::PromptUnder { key, text, .. }
-                if key == &worker_key && text == "review the diff"
+                if key == &thread_key && text == "review the diff"
         )),
-        "a live worker's cron fires straight into the worker",
+        "a live thread's cron fires straight into the thread",
     );
 }
 
@@ -982,14 +984,14 @@ async fn a_cooling_episode_that_clears_warns_again_next_time() {
 }
 
 #[test]
-fn deliver_asleep_worker_cron_buffers_and_wakes_the_project() {
+fn deliver_asleep_thread_cron_buffers_and_wakes_the_project() {
     let (ws, _rx) = Workspace::testing_stub();
     let dir = tempdir().expect("tempdir");
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
     // The row is what gives the slot a session while it is asleep; without it
     // the fire router collects the cron instead.
     let key = seed_project_with_a_real_root(&ws, &dir);
-    seed_worker_row(&ws, &key, "reviewer");
+    seed_thread_row(&ws, &key, "reviewer");
 
     ws.enable_test_dispatch_intercept();
     let outcome = deliver_cron(&ws, "proj", Some("reviewer"), "nightly", false);
@@ -999,27 +1001,27 @@ fn deliver_asleep_worker_cron_buffers_and_wakes_the_project() {
         dispatched.iter().any(|c| matches!(
             c, Command::SpawnProject { project_name, .. } if project_name == "proj"
         )),
-        "an asleep worker cron wakes the whole project via SpawnProject",
+        "an asleep thread cron wakes the whole project via SpawnProject",
     );
     let buffered = parked_crons(&ws, "proj", Some("reviewer"));
-    assert_eq!(buffered, vec!["nightly".to_owned()], "buffered for the worker owner");
+    assert_eq!(buffered, vec!["nightly".to_owned()], "buffered for the thread owner");
 }
 
-/// A cron for a worker that's a live entry but still Spawning
+/// A cron for a thread that's a live entry but still Spawning
 /// (session_id None) must NOT dispatch a bare Command::Prompt
 /// (dropped) - the gate in `live_cron_slot` routes it to the
-/// owner-keyed buffer, drained on the worker's own Connected.
+/// owner-keyed buffer, drained on the thread's own Connected.
 #[test]
-fn deliver_cron_to_spawning_worker_buffers_via_owner() {
+fn deliver_cron_to_spawning_thread_buffers_via_owner() {
     let (ws, _rx) = Workspace::testing_stub();
     let dir = tempdir().expect("tempdir");
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
     let key = seed_project_with_a_real_root(&ws, &dir);
-    seed_worker_row(&ws, &key, "reviewer");
-    let worker_key = SessionSlot::worker("TestOrg", "proj", "reviewer");
-    ws.insert_live_worker(&key, live_worker_entry("proj", "reviewer"));
+    seed_thread_row(&ws, &key, "reviewer");
+    let thread_key = SessionSlot::thread("TestOrg", "proj", "reviewer");
+    ws.insert_live_thread(&key, live_thread_entry("proj", "reviewer"));
     // Registered but not connected: session_id stays None.
-    ws.register_domain_session(worker_key.clone(), None);
+    ws.register_domain_session(thread_key.clone(), None);
 
     ws.enable_test_dispatch_intercept();
     let outcome = deliver_cron(&ws, "proj", Some("reviewer"), "nightly", false);
@@ -1028,81 +1030,81 @@ fn deliver_cron_to_spawning_worker_buffers_via_owner() {
     assert!(
         !dispatched.iter().any(|c| matches!(
             c, Command::Prompt { key, .. } | Command::PromptUnder { key, .. }
-                if key == &worker_key
+                if key == &thread_key
         )),
-        "no bare Prompt to the still-spawning worker (would be dropped)",
+        "no bare Prompt to the still-spawning thread (would be dropped)",
     );
     let buffered = parked_crons(&ws, "proj", Some("reviewer"));
-    assert_eq!(buffered, vec!["nightly".to_owned()], "buffered for the worker's Connected drain");
+    assert_eq!(buffered, vec!["nightly".to_owned()], "buffered for the thread's Connected drain");
 }
 
-/// A worker spawned this second is live before it connects, and a git
-/// worker's worktree is created during that same window. Judged by its
+/// A thread spawned this second is live before it connects, and a git
+/// thread's worktree is created during that same window. Judged by its
 /// row alone it looks unwakeable, and the fire would be dropped; it is
 /// only not there YET, so the prompt parks for its own Connected drain.
 #[test]
-fn deliver_worker_cron_parks_for_an_owner_that_is_still_spawning() {
-    // A git worker whose worktree claude has not created yet: the row
+fn deliver_thread_cron_parks_for_an_owner_that_is_still_spawning() {
+    // A git thread whose worktree claude has not created yet: the row
     // alone says this one cannot start.
     let (ws, key, _db, _project) = stranded_owner_fixture("reviewer");
-    ws.insert_live_worker(&key, live_worker_entry("proj", "reviewer"));
+    ws.insert_live_thread(&key, live_thread_entry("proj", "reviewer"));
 
     ws.enable_test_dispatch_intercept();
     let outcome = deliver_cron(&ws, "proj", Some("reviewer"), "nightly", false);
     assert!(
         matches!(outcome, forge_tools::cron::CronFireOutcome::Delivered),
-        "a worker still spawning is not unwakeable - its worktree is being created \
+        "a thread still spawning is not unwakeable - its worktree is being created \
              along with it; got {}",
         outcome_name(&outcome),
     );
     assert_eq!(
         parked_crons(&ws, "proj", Some("reviewer")),
         vec!["nightly".to_owned()],
-        "the prompt parks for the spawning worker's Connected drain",
+        "the prompt parks for the spawning thread's Connected drain",
     );
 }
 
-/// A `Failed` entry is not a live one. `transition_worker_to_failed`
+/// A `Failed` entry is not a live one. `transition_thread_to_failed`
 /// keeps it visible on purpose, but the boot wave never starts it, so
 /// treating it as wakeable parks the fire in a bucket nothing drains -
 /// the unbounded park this whole arm exists to keep empty.
 #[test]
-fn deliver_worker_cron_does_not_park_for_a_failed_entry() {
+fn deliver_thread_cron_does_not_park_for_a_failed_entry() {
     let (ws, key, _db, _project) = stranded_owner_fixture("reviewer");
-    let mut failed = live_worker_entry("proj", "reviewer");
-    failed.status = forge_primitives::WorkerLiveness::Failed;
-    ws.insert_live_worker(&key, failed);
+    let mut failed = live_thread_entry("proj", "reviewer");
+    failed.status = forge_primitives::ThreadLiveness::Failed;
+    ws.insert_live_thread(&key, failed);
 
     ws.enable_test_dispatch_intercept();
     let outcome = deliver_cron(&ws, "proj", Some("reviewer"), "nightly", false);
     assert!(
         matches!(outcome, forge_tools::cron::CronFireOutcome::TargetCannotBeWoken { .. }),
-        "a Failed entry is not a worker the wave will start, so its fire must not \
+        "a Failed entry is not a thread the wave will start, so its fire must not \
              park; got {}",
         outcome_name(&outcome),
     );
     assert_eq!(
         parked_crons(&ws, "proj", Some("reviewer")).len(),
         0,
-        "nothing parks for a worker that will never connect",
+        "nothing parks for a thread that will never connect",
     );
 }
 
 /// A `Failed` entry's slot can still read as connected when the fire comes;
 /// it is not live, so the fire is refused, not dispatched.
 #[test]
-fn deliver_worker_cron_does_not_dispatch_to_a_connected_failed_entry() {
+fn deliver_thread_cron_does_not_dispatch_to_a_connected_failed_entry() {
     let (ws, key, _db, _project) = stranded_owner_fixture("reviewer");
-    let mut failed = live_worker_entry("proj", "reviewer");
-    failed.status = forge_primitives::WorkerLiveness::Failed;
-    ws.insert_live_worker(&key, failed.clone());
+    let mut failed = live_thread_entry("proj", "reviewer");
+    failed.status = forge_primitives::ThreadLiveness::Failed;
+    ws.insert_live_thread(&key, failed.clone());
     ws.mark_session_connected_for_test(&failed.slot, "reviewer-uuid");
 
     ws.enable_test_dispatch_intercept();
     let outcome = deliver_cron(&ws, "proj", Some("reviewer"), "nightly", false);
     assert!(
         matches!(outcome, forge_tools::cron::CronFireOutcome::TargetCannotBeWoken { .. }),
-        "a failed worker's slot is not a dispatch target, however connected it still \
+        "a failed thread's slot is not a dispatch target, however connected it still \
              reads; got {}",
         outcome_name(&outcome),
     );
@@ -1113,18 +1115,18 @@ fn deliver_worker_cron_does_not_dispatch_to_a_connected_failed_entry() {
             Command::Prompt { key, .. } | Command::PromptUnder { key, .. }
                 if key == &failed.slot
         )),
-        "and no prompt was dispatched into the failed worker: {dispatched:?}",
+        "and no prompt was dispatched into the failed thread: {dispatched:?}",
     );
 }
 
 #[tokio::test]
-async fn deliver_asleep_dynamic_worker_cron_buffers_and_wakes_the_project() {
+async fn deliver_asleep_dynamic_thread_cron_buffers_and_wakes_the_project() {
     let (ws, _rx) = Workspace::testing_stub();
     let dir = tempdir().expect("tempdir");
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
     let key = seed_project_with_a_real_root(&ws, &dir);
-    // "scratch" exists only via its persisted worker row.
-    seed_worker_row(&ws, &key, "scratch");
+    // "scratch" exists only via its persisted thread row.
+    seed_thread_row(&ws, &key, "scratch");
 
     ws.enable_test_dispatch_intercept();
     let outcome = deliver_cron(&ws, "proj", Some("scratch"), "hourly", false);
@@ -1134,12 +1136,12 @@ async fn deliver_asleep_dynamic_worker_cron_buffers_and_wakes_the_project() {
         dispatched.iter().any(|c| matches!(
             c, Command::SpawnProject { project_name, .. } if project_name == "proj"
         )),
-        "an asleep dynamic worker cron wakes the project too",
+        "an asleep dynamic thread cron wakes the project too",
     );
     assert_eq!(
         parked_crons(&ws, "proj", Some("scratch")).len(),
         1,
-        "buffered for the dynamic worker owner"
+        "buffered for the dynamic thread owner"
     );
 }
 
@@ -1188,7 +1190,7 @@ fn a_no_wake_cron_skips_a_sleeping_owner_and_stays_due() {
 }
 
 /// A no-wake cron is skipped only while the owner SLEEPS: with a live
-/// lead the fire lands and the schedule advances, which is the
+/// orchestrator the fire lands and the schedule advances, which is the
 /// standing cadence (#2423/C).
 #[test]
 fn a_no_wake_cron_fires_normally_while_the_owner_is_awake() {
@@ -1196,11 +1198,11 @@ fn a_no_wake_cron_fires_normally_while_the_owner_is_awake() {
     let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
     ws.seed_test_project("proj", "/tmp/wc-nowake-awake");
     let cwd = project_expanded_path(&ws, "proj");
-    ws.record_connected_session(&cwd, "lead-uuid", None);
-    let lead = SessionSlot::lead("TestOrg", "proj");
+    ws.record_connected_session(&cwd, "orchestrator-uuid", None);
+    let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
     let (handle, _agent_rx) = Workspace::testing_stub_handle();
     ws.pool.lock().insert(
-        lead.clone(),
+        orchestrator.clone(),
         PooledAgent {
             handle: Arc::new(handle),
             account: AccountKey("test".to_owned()),
@@ -1209,7 +1211,7 @@ fn a_no_wake_cron_fires_normally_while_the_owner_is_awake() {
             session_id: "pooled-session".to_owned(),
         },
     );
-    ws.mark_session_connected_for_test(&lead, "lead-uuid");
+    ws.mark_session_connected_for_test(&orchestrator, "orchestrator-uuid");
 
     let now = std::time::SystemTime::now();
     let mut sweep = schedule("sweep", "proj", "sweep", None);
@@ -1242,7 +1244,7 @@ fn a_no_wake_cron_fires_normally_while_the_owner_is_awake() {
 }
 
 #[test]
-fn deliver_worker_cron_with_owner_conclusively_gone_is_target_gone() {
+fn deliver_thread_cron_with_owner_conclusively_gone_is_target_gone() {
     let (ws, _rx) = Workspace::testing_stub();
     let dir = tempdir().expect("tempdir");
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
@@ -1269,14 +1271,14 @@ fn deliver_worker_cron_with_owner_conclusively_gone_is_target_gone() {
 /// delivered and parked, so the refusal above is the missing
 /// directory and not the fixture.
 #[test]
-fn deliver_worker_cron_with_an_unwakeable_owner_is_neither_parked_nor_delivered() {
+fn deliver_thread_cron_with_an_unwakeable_owner_is_neither_parked_nor_delivered() {
     let (ws, _rx) = Workspace::testing_stub();
     let dir = tempdir().expect("tempdir");
     ws.install_db_for_test(crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"));
     let project_dir = tempdir().expect("project dir");
     ws.seed_test_project("proj", &project_dir.path().to_string_lossy());
     let key = ws.project_key_for_name("proj").expect("seeded project");
-    ws.record_worker_row(
+    ws.record_thread_row(
         &key,
         "steward",
         "steward-uuid",
@@ -1284,11 +1286,11 @@ fn deliver_worker_cron_with_an_unwakeable_owner_is_neither_parked_nor_delivered(
         None,
         None,
         false,
-        crate::mcp::workers::types::WorkerTree { is_git_repo: true, cwd: None },
+        crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
         None,
         None,
     )
-    .expect("seed the worker's row");
+    .expect("seed the thread's row");
 
     let outcome = deliver_cron(&ws, "proj", Some("steward"), "x", false);
     let forge_tools::cron::CronFireOutcome::TargetCannotBeWoken { directory } = outcome else {
@@ -1322,7 +1324,7 @@ fn deliver_worker_cron_with_an_unwakeable_owner_is_neither_parked_nor_delivered(
 }
 
 /// The directory this fire waits on is the ROW's tree, not the
-/// project's: a worker the spawn pointed at another repository starts
+/// project's: a thread the spawn pointed at another repository starts
 /// in THAT repository's worktree, so an operator has to be told to
 /// restore that one. The project's own worktree stands here, so a
 /// wake composing the project path would call the owner wakeable and
@@ -1340,9 +1342,9 @@ fn a_cron_wake_reads_the_rows_own_tree() {
     std::fs::create_dir_all(project_dir.path().join(".claude").join("worktrees").join("steward"))
         .expect("create the project worktree");
     // The row's own tree, with no worktree under it.
-    let worker_tree = tempdir().expect("worker tree");
-    let root = std::fs::canonicalize(worker_tree.path()).expect("canonical tree");
-    ws.seed_test_worker_row_at(&key, "steward", &root.to_string_lossy(), true);
+    let thread_tree = tempdir().expect("thread tree");
+    let root = std::fs::canonicalize(thread_tree.path()).expect("canonical tree");
+    ws.seed_test_thread_row_at(&key, "steward", &root.to_string_lossy(), true);
 
     let outcome = deliver_cron(&ws, "proj", Some("steward"), "x", false);
     let forge_tools::cron::CronFireOutcome::TargetCannotBeWoken { directory } = outcome else {
@@ -1351,13 +1353,13 @@ fn a_cron_wake_reads_the_rows_own_tree() {
     assert_eq!(
         directory,
         root.join(".claude").join("worktrees").join("steward"),
-        "the outcome names the tree an operator has to restore - the worker's own",
+        "the outcome names the tree an operator has to restore - the thread's own",
     );
 }
 
 #[test]
-fn deliver_worker_cron_leaves_it_when_the_owner_check_cannot_read() {
-    // No db installed, so the durable-worker lookup fails: absence can't
+fn deliver_thread_cron_leaves_it_when_the_owner_check_cannot_read() {
+    // No db installed, so the durable-thread lookup fails: absence can't
     // be confirmed, so the cron must be left (retried next tick), not
     // deleted as owner-gone.
     let (ws, _rx) = Workspace::testing_stub();
@@ -1543,11 +1545,11 @@ fn deliver_cron_marks_an_overdue_fire_as_missed() {
     let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
     ws.seed_test_project("proj", "/tmp/wc-missed");
     let cwd = project_expanded_path(&ws, "proj");
-    ws.record_connected_session(&cwd, "lead-uuid", None);
-    let lead_key = SessionSlot::lead("TestOrg", "proj");
+    ws.record_connected_session(&cwd, "orchestrator-uuid", None);
+    let orchestrator_key = SessionSlot::orchestrator("TestOrg", "proj");
     let (handle, _agent_rx) = Workspace::testing_stub_handle();
     ws.pool.lock().insert(
-        lead_key.clone(),
+        orchestrator_key.clone(),
         PooledAgent {
             handle: Arc::new(handle),
             account: AccountKey("test".to_owned()),
@@ -1557,7 +1559,7 @@ fn deliver_cron_marks_an_overdue_fire_as_missed() {
         },
     );
 
-    ws.mark_session_connected_for_test(&lead_key, "lead-uuid");
+    ws.mark_session_connected_for_test(&orchestrator_key, "orchestrator-uuid");
     ws.enable_test_dispatch_intercept();
     deliver_cron(&ws, "proj", None, "standup", true);
     deliver_cron(&ws, "proj", None, "standup", false);
@@ -1583,11 +1585,11 @@ fn fire_due_crons_missed_threshold_is_two_ticks() {
     let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
     ws.seed_test_project("proj", "/tmp/wc-thresh");
     let cwd = project_expanded_path(&ws, "proj");
-    ws.record_connected_session(&cwd, "lead-uuid", None);
-    let lead_key = SessionSlot::lead("TestOrg", "proj");
+    ws.record_connected_session(&cwd, "orchestrator-uuid", None);
+    let orchestrator_key = SessionSlot::orchestrator("TestOrg", "proj");
     let (handle, _agent_rx) = Workspace::testing_stub_handle();
     ws.pool.lock().insert(
-        lead_key.clone(),
+        orchestrator_key.clone(),
         PooledAgent {
             handle: Arc::new(handle),
             account: AccountKey("test".to_owned()),
@@ -1596,7 +1598,7 @@ fn fire_due_crons_missed_threshold_is_two_ticks() {
             session_id: "pooled-session".to_owned(),
         },
     );
-    ws.mark_session_connected_for_test(&lead_key, "lead-uuid");
+    ws.mark_session_connected_for_test(&orchestrator_key, "orchestrator-uuid");
 
     let now = std::time::SystemTime::now();
     let cron = |id: &str, prompt: &str, next_fire| CronEntry {
@@ -1840,18 +1842,18 @@ async fn the_scheduler_task_does_not_hold_the_workspace_alive() {
 
 /// The cron tools' caller-scoped view over a real workspace: the
 /// production facade resolves the caller through `forge.toml` and the
-/// worker registry, which is what these tests exercise.
+/// thread registry, which is what these tests exercise.
 mod prod_facade_tests {
     use super::*;
     use std::time::SystemTime;
 
-    use forge_primitives::WorkerLiveness;
+    use forge_primitives::ThreadLiveness;
     use forge_primitives::cron::{CronId, CronKind};
     use forge_tools::cron::facade::{
         CronDeleteError, CronFacade, CronFacadeHost, CronListError, ProdCronFacade,
     };
 
-    use crate::WorkerEntry;
+    use crate::ThreadEntry;
 
     /// The production facade over one workspace: the subsystem handle and
     /// the host wiring, both weak, as the spawn path builds it.
@@ -1860,15 +1862,15 @@ mod prod_facade_tests {
         Arc::new(ProdCronFacade::new(Arc::downgrade(&ws.cron), Arc::downgrade(&host)))
     }
 
-    fn worker_entry(project: &str, label: &str) -> WorkerEntry {
-        WorkerEntry {
+    fn thread_entry(project: &str, label: &str) -> ThreadEntry {
+        ThreadEntry {
             label: label.to_owned(),
             charter: "review".to_owned(),
-            slot: SessionSlot::worker("TestOrg", project, label),
+            slot: SessionSlot::thread("TestOrg", project, label),
             session_id: None,
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("TestOrg", project),
+            spawned_by: SessionSlot::orchestrator("TestOrg", project),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -1882,14 +1884,14 @@ mod prod_facade_tests {
         ws.seed_test_project("myproj", "/tmp/b2-myproj");
         let key =
             ws.list_projects().into_iter().find(|v| v.name == "myproj").expect("seeded view").key;
-        ws.record_connected_session("/tmp/b2-myproj", "lead-uuid", None);
-        ws.insert_live_worker(&key, worker_entry("myproj", "reviewer"));
+        ws.record_connected_session("/tmp/b2-myproj", "orchestrator-uuid", None);
+        ws.insert_live_thread(&key, thread_entry("myproj", "reviewer"));
         let facade = prod_cron_facade(&ws);
         (
             ws,
             facade,
-            SessionSlot::lead("TestOrg", "myproj"),
-            SessionSlot::worker("TestOrg", "myproj", "reviewer"),
+            SessionSlot::orchestrator("TestOrg", "myproj"),
+            SessionSlot::thread("TestOrg", "myproj", "reviewer"),
         )
     }
 
@@ -1899,45 +1901,45 @@ mod prod_facade_tests {
 
     #[test]
     fn create_stamps_owner_and_list_delete_are_owner_scoped() {
-        let (_ws, facade, lead, worker) = fixture();
+        let (_ws, facade, orchestrator, thread) = fixture();
 
-        let (lk, lp) = daily("lead-standup");
-        let lead_cron = facade
-            .create_cron(&lead, lk, lp, Some("Lead stand-up".to_owned()), true)
-            .expect("lead create");
-        assert_eq!(lead_cron.team_role, None, "a lead cron is owner-less");
+        let (lk, lp) = daily("orchestrator-standup");
+        let orchestrator_cron = facade
+            .create_cron(&orchestrator, lk, lp, Some("Orchestrator stand-up".to_owned()), true)
+            .expect("orchestrator create");
+        assert_eq!(orchestrator_cron.team_role, None, "an orchestrator cron is owner-less");
         assert_eq!(
-            lead_cron.description.as_deref(),
-            Some("Lead stand-up"),
+            orchestrator_cron.description.as_deref(),
+            Some("Orchestrator stand-up"),
             "the supplied description persists on the entry",
         );
-        let (wk, wp) = daily("worker-standup");
-        let worker_cron = facade.create_cron(&worker, wk, wp, None, true).expect("worker create");
-        assert_eq!(worker_cron.description, None, "no description stays None");
+        let (wk, wp) = daily("thread-standup");
+        let thread_cron = facade.create_cron(&thread, wk, wp, None, true).expect("thread create");
+        assert_eq!(thread_cron.description, None, "no description stays None");
         assert_eq!(
-            worker_cron.team_role.as_deref(),
+            thread_cron.team_role.as_deref(),
             Some("reviewer"),
-            "a worker cron is stamped with its label",
+            "a thread cron is stamped with its label",
         );
 
-        let worker_list = facade.list_crons(&worker).expect("list");
-        assert_eq!(worker_list.len(), 1, "the worker sees only its own cron");
-        assert_eq!(worker_list[0].id, worker_cron.id);
-        let lead_list = facade.list_crons(&lead).expect("list");
-        assert_eq!(lead_list.len(), 1, "the lead sees only lead crons");
-        assert_eq!(lead_list[0].id, lead_cron.id);
+        let thread_list = facade.list_crons(&thread).expect("list");
+        assert_eq!(thread_list.len(), 1, "the thread sees only its own cron");
+        assert_eq!(thread_list[0].id, thread_cron.id);
+        let orchestrator_list = facade.list_crons(&orchestrator).expect("list");
+        assert_eq!(orchestrator_list.len(), 1, "the orchestrator sees only orchestrator crons");
+        assert_eq!(orchestrator_list[0].id, orchestrator_cron.id);
 
         assert_eq!(
-            facade.delete_cron(&worker, &lead_cron.id),
+            facade.delete_cron(&thread, &orchestrator_cron.id),
             Err(CronDeleteError::NotOwnedByCaller),
-            "a worker cannot delete a lead's cron, and the refusal says which case it is",
+            "a thread cannot delete an orchestrator's cron, and the refusal says which case it is",
         );
         assert_eq!(
-            facade.delete_cron(&lead, &worker_cron.id),
+            facade.delete_cron(&orchestrator, &thread_cron.id),
             Err(CronDeleteError::NotOwnedByCaller),
-            "a lead cannot delete a worker's cron",
+            "an orchestrator cannot delete a thread's cron",
         );
-        facade.delete_cron(&worker, &worker_cron.id).expect("a worker deletes its own cron");
+        facade.delete_cron(&thread, &thread_cron.id).expect("a thread deletes its own cron");
     }
 
     /// The delete hands back the entry it removed, so the tool can echo
@@ -1950,17 +1952,19 @@ mod prod_facade_tests {
     /// assertions catch it.
     #[test]
     fn delete_returns_the_entry_it_removed() {
-        let (_ws, facade, lead, _worker) = fixture();
-        let (kind, prompt) = daily("worker digest");
+        let (_ws, facade, orchestrator, _thread) = fixture();
+        let (kind, prompt) = daily("thread digest");
         let neighbour = facade
-            .create_cron(&lead, kind, prompt, Some("Worker digest".to_owned()), true)
+            .create_cron(&orchestrator, kind, prompt, Some("Thread digest".to_owned()), true)
             .expect("create the neighbour first");
         let (kind, prompt) = daily("morning summary");
         let cron = facade
-            .create_cron(&lead, kind, prompt, Some("Morning summary".to_owned()), true)
+            .create_cron(&orchestrator, kind, prompt, Some("Morning summary".to_owned()), true)
             .expect("create");
 
-        let removed = facade.delete_cron(&lead, &cron.id).expect("the lead deletes its own cron");
+        let removed = facade
+            .delete_cron(&orchestrator, &cron.id)
+            .expect("the orchestrator deletes its own cron");
 
         assert_eq!(removed.id, cron.id, "the echoed entry is the cron that went");
         assert_eq!(removed.prompt, "morning summary");
@@ -1970,7 +1974,7 @@ mod prod_facade_tests {
             "carrying the schedule it was registered under: {:?}",
             removed.kind,
         );
-        let left = facade.list_crons(&lead).expect("list");
+        let left = facade.list_crons(&orchestrator).expect("list");
         assert_eq!(left.len(), 1, "only the neighbour survives");
         assert_eq!(left[0].id, neighbour.id, "and it is the neighbour that survives");
     }
@@ -2024,7 +2028,7 @@ provider = "anthropic"
             "a boot with no store has not read the board either",
         );
         assert_eq!(
-            facade.list_crons(&SessionSlot::lead("TestOrg", "forge")),
+            facade.list_crons(&SessionSlot::orchestrator("TestOrg", "forge")),
             Err(CronListError::Unavailable),
             "a boot that could not load its durable crons must not answer as an empty registry",
         );
@@ -2067,7 +2071,7 @@ provider = "anthropic"
             "a failed cron read marks the registry unavailable",
         );
         assert_eq!(
-            facade.list_crons(&SessionSlot::lead("TestOrg", "forge")),
+            facade.list_crons(&SessionSlot::orchestrator("TestOrg", "forge")),
             Err(CronListError::Unavailable),
             "a boot whose store opened but whose cron read failed must not answer as empty",
         );
@@ -2124,13 +2128,13 @@ provider = "anthropic"
             "and its board was read, so an empty board is a real answer",
         );
         assert_eq!(
-            facade.list_crons(&SessionSlot::lead("TestOrg", "forge")),
+            facade.list_crons(&SessionSlot::orchestrator("TestOrg", "forge")),
             Ok(Vec::new()),
             "a healthy boot with no crons answers empty rather than refusing",
         );
     }
 
-    /// The two halves the lead's answer actually composes: the production
+    /// The two halves the orchestrator's answer actually composes: the production
     /// facade over a boot with no durable store, driven through the tool.
     #[tokio::test]
     async fn the_tool_refuses_over_the_prod_facade_when_the_store_could_not_load() {
@@ -2143,8 +2147,10 @@ provider = "anthropic"
 
         let ws = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("workspace boots"));
         let facade = prod_cron_facade(&ws);
-        let tools =
-            forge_tools::cron::CronTools::new(facade, SessionSlot::lead("TestOrg", "forge"));
+        let tools = forge_tools::cron::CronTools::new(
+            facade,
+            SessionSlot::orchestrator("TestOrg", "forge"),
+        );
 
         let out = forge_mcp::ToolProvider::call(&tools, "cron__list", serde_json::json!({}))
             .await
@@ -2163,10 +2169,10 @@ provider = "anthropic"
     /// renders.
     #[test]
     fn list_refuses_a_caller_that_maps_to_no_project() {
-        let (_ws, facade, _lead, _worker) = fixture();
+        let (_ws, facade, _orchestrator, _thread) = fixture();
 
         assert_eq!(
-            facade.list_crons(&SessionSlot::lead("TestOrg", "no-such-project")),
+            facade.list_crons(&SessionSlot::orchestrator("TestOrg", "no-such-project")),
             Err(CronListError::UnknownCallerProject),
             "a caller outside every project must not read as a caller with no crons",
         );
@@ -2176,10 +2182,10 @@ provider = "anthropic"
     /// different answer from one that exists under another session.
     #[test]
     fn delete_refuses_an_id_the_project_never_had() {
-        let (_ws, facade, lead, _worker) = fixture();
+        let (_ws, facade, orchestrator, _thread) = fixture();
 
         assert_eq!(
-            facade.delete_cron(&lead, &CronId::from("ghost")),
+            facade.delete_cron(&orchestrator, &CronId::from("ghost")),
             Err(CronDeleteError::NoSuchCron),
             "an id with no entry in the project is reported as absent",
         );
@@ -2190,16 +2196,16 @@ provider = "anthropic"
     /// registered by you", it is not in this project at all.
     #[test]
     fn delete_refuses_an_id_from_another_project_as_absent() {
-        let (ws, facade, lead, _worker) = fixture();
+        let (ws, facade, orchestrator, _thread) = fixture();
         ws.seed_test_project("otherproj", "/tmp/b2-otherproj");
-        let other = SessionSlot::lead("TestOrg", "otherproj");
+        let other = SessionSlot::orchestrator("TestOrg", "otherproj");
         let (kind, prompt) = daily("other-standup");
         let other_cron = facade
             .create_cron(&other, kind, prompt, None, true)
             .expect("the other project's create");
 
         assert_eq!(
-            facade.delete_cron(&lead, &other_cron.id),
+            facade.delete_cron(&orchestrator, &other_cron.id),
             Err(CronDeleteError::NoSuchCron),
             "an id that lives in another project is absent here, not a cron of this project's",
         );

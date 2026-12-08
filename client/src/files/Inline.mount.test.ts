@@ -4,7 +4,7 @@
  * re-mounted where CodeMirror re-mounts it**: a write changes the block key
  * and CM tears the card down and builds it again, so any state the card
  * keeps itself is state the reader loses. The resolved card's collapsed/
- * opened split is the worked case (the lead's gate, 2026-10-17): pressing
+ * opened split is the worked case (the orchestrator's gate, 2026-10-17): pressing
  * edit moves the reply slot, the key moves with it, and a locally-held
  * `opened` folded the thread back to its marker before its own edit box
  * could draw.
@@ -26,7 +26,7 @@ const THREAD: ReviewThreadRecord = {
     line: 3,
     content_hash: '1',
     context: ['ctx'],
-    base_ref: 'tree:Busytools/forge/lead',
+    base_ref: 'tree:Busytools/forge/orchestrator',
   },
   comments: [
     {

@@ -45,8 +45,8 @@ const line: Notice = { kind: 'line', tone: 'bad', text: 'no input device is avai
 /** A record from a server older than the generation field. */
 const older: Notice = { kind: 'landed', text: 'this read is the whole input', truncated: false };
 
-const SEAT = 'session:Busytools/forge/lead';
-const ELSEWHERE = 'session:Busytools/forge/worker';
+const SEAT = 'session:Busytools/forge/orchestrator';
+const ELSEWHERE = 'session:Busytools/forge/thread';
 
 describe('a landing', () => {
   /**
@@ -218,6 +218,160 @@ describe('a landing', () => {
       landing.place(SEAT, olderCarried),
       'the old server cannot route per client, so its re-hand places',
     ).toBe('old server words');
+  });
+
+  /**
+   * **The carried record of this page's own take is its landing** (#3193).
+   * The seat patch that carries the landed words replaces the whole composer,
+   * which drops the take the landing would match its generation against - so
+   * the arm is what still says the words are this box's, and the surface is
+   * what says the take was this page's.
+   */
+  it("places the carried record of this page's own take, once", () => {
+    const own: Notice = {
+      kind: 'landed',
+      text: 'spoken on the share sheet',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'share',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    // The record draws the take with no notice: the shared layer keeps the
+    // generation from the draw itself, which is how every surface's arm is
+    // fed (the review's shared-layer fix).
+    landing.place(SEAT, null, 7);
+    expect(
+      landing.place(SEAT, own, null),
+      'the arm and the drawn take generation prove the words are its own',
+    ).toBe('spoken on the share sheet');
+    landing.placed(own);
+    expect(landing.place(SEAT, own, null), 'and the record re-hand places once').toBeNull();
+  });
+
+  /// **The take's own start frame is the other source of the generation**:
+  /// a busy seat's record may never draw the take, so the frame's number
+  /// feeds the arm directly.
+  it('keeps a generation the take frame named before the record drew it', () => {
+    const own: Notice = {
+      kind: 'landed',
+      text: 'from the frame',
+      truncated: false,
+      generation: 9,
+      carried: true,
+      surface: 'share',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    landing.noteTake(SEAT, 9);
+    expect(landing.place(SEAT, own, null)).toBe('from the frame');
+  });
+
+  /// **Another surface's carried record is not this arm's**: the arm stands
+  /// for a take this page began, and these words are some other page's.
+  it("places nothing for another surface's carried record under this arm", () => {
+    const foreign: Notice = {
+      kind: 'landed',
+      text: 'spoken in the composer',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'composer',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    landing.noteTake(SEAT, 7);
+    expect(landing.place(SEAT, foreign, null)).toBeNull();
+    expect(landing.armed, 'and the arm survives for the landing it is owed').toBe(true);
+  });
+
+  /// **The take's own start frame wins over a record draw** (#3221 review):
+  /// the record can still be showing the previous take when the arm is set,
+  /// and the frame that answers this page's own start is the current number.
+  it('lets the take frame replace a generation the record drew', () => {
+    const own: Notice = {
+      kind: 'landed',
+      text: 'the current take',
+      truncated: false,
+      generation: 9,
+      carried: true,
+      surface: 'share',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    landing.place(SEAT, null, 7);
+    landing.noteTake(SEAT, 9);
+    expect(landing.place(SEAT, own, null)).toBe('the current take');
+  });
+
+  /// **The arm is tied to its seat and its take's generation** (#3193
+  /// review): a carried record for another seat, or for another take on the
+  /// same seat, is not this arm's - and the arm survives both for its own.
+  it('places nothing for another seat, or another generation, under this arm', () => {
+    const own: Notice = {
+      kind: 'landed',
+      text: 'spoken on the share sheet',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'share',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    landing.noteTake(SEAT, 7);
+
+    expect(landing.place(ELSEWHERE, own, null), "another seat is not the arm's").toBeNull();
+    expect(landing.armed, 'and the arm still stands for its own seat').toBe(true);
+    expect(
+      landing.place(SEAT, { ...own, generation: 8 }, null),
+      "another take's carried words are not this arm's",
+    ).toBeNull();
+    expect(landing.armed, 'and the arm still stands for its own take').toBe(true);
+    expect(landing.place(SEAT, own, null)).toBe('spoken on the share sheet');
+    expect(landing.armed, 'the own landing spends it').toBe(false);
+  });
+
+  /// **A stale cancelling frame cannot disarm a newer take** (#3193 review):
+  /// the frame's generation is compared with the arm's, and only its own
+  /// take's end drops it.
+  it('drops the arm only for its own generation, seat and surface', () => {
+    const own: Notice = {
+      kind: 'landed',
+      text: 'my words',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'share',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    landing.place(SEAT, null, 7);
+    landing.cancelled(SEAT, 6);
+    expect(landing.armed, "another take's cancellation disarmed this one").toBe(true);
+    expect(landing.place(SEAT, own, null), 'and the own landing still places').toBe('my words');
+
+    landing.arm(SEAT, null);
+    landing.place(SEAT, null, 7);
+    landing.cancelled(ELSEWHERE, 7);
+    expect(landing.armed, "another seat's cancellation disarmed this one").toBe(true);
+    landing.cancelled(SEAT, 7);
+    expect(landing.armed, 'its own cancellation left the arm standing').toBe(false);
+  });
+
+  /// **A record older than the generation field still places by the arm**:
+  /// the sheet's own take cannot be told by a number it never sent.
+  it('places a generation-less carried record under its own arm', () => {
+    const old: Notice = {
+      kind: 'landed',
+      text: 'old server words',
+      truncated: false,
+      carried: true,
+      surface: 'share',
+    };
+    const landing = new Landing('share');
+    landing.arm(SEAT, null);
+    expect(landing.place(SEAT, old, null)).toBe('old server words');
   });
 
   /**

@@ -286,7 +286,7 @@ describe('the home page as it draws', () => {
             attention: [
               {
                 task: 't1',
-                owner: 'lead',
+                owner: 'orchestrator',
                 subject: 'the parser',
                 words: 'sign this off',
                 at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
@@ -298,7 +298,7 @@ describe('the home page as it draws', () => {
     });
     expect(
       body.match(/aria-label="1 decision wait on you"/g)?.length,
-      'the project row and the lead chip each carry it',
+      'the project row and the orchestrator chip each carry it',
     ).toBe(2);
     expect(body, 'and the words ride the hover title').toContain(
       'title="1 decision wait on you: sign this off"',
@@ -308,7 +308,7 @@ describe('the home page as it draws', () => {
   /// **The mark is not a lift** (the maintainer, 2026-11-03): a task wait is often future
   /// work and its seat can be asleep, so the project keeps the group its own
   /// seats put it in while the mark and its count stay on the row. The
-  /// fixture's lead holds a permission ask, cleared here to leave the wait as
+  /// fixture's orchestrator holds a permission ask, cleared here to leave the wait as
   /// the row's only claim.
   it('marks a project holding a decision wait without pulling it into needs you', () => {
     const [fleet] = homeWire.fleet;
@@ -324,7 +324,7 @@ describe('the home page as it draws', () => {
             attention: [
               {
                 task: 't1',
-                owner: 'lead',
+                owner: 'orchestrator',
                 subject: 'the parser',
                 words: 'sign this off',
                 at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
@@ -340,7 +340,7 @@ describe('the home page as it draws', () => {
     );
     expect(
       body.match(/aria-label="1 decision wait on you"/g)?.length,
-      'the project row and the lead chip each carry the mark',
+      'the project row and the orchestrator chip each carry the mark',
     ).toBe(2);
   });
 
@@ -352,7 +352,7 @@ describe('the home page as it draws', () => {
    */
   it("groups the fleet under the rail's headings", () => {
     const body = draw();
-    // The fixture's one lead holds a permission ask.
+    // The fixture's one orchestrator holds a permission ask.
     expect(body, 'the ask puts the project under needs you').toContain('class="state needs"');
     expect(body, 'the heading carries its count').toMatch(/needs you <span class="n">1<\/span>/);
     expect(body, 'nothing asleep draws no fold').not.toContain('class="gfold"');
@@ -386,7 +386,7 @@ describe('the home page as it draws', () => {
             },
           },
         ],
-        fleet: [...homeWire.fleet, { ...fleet, project: 'notes', live_workers: 0 }],
+        fleet: [...homeWire.fleet, { ...fleet, project: 'notes', live_threads: 0 }],
       },
     });
     const at = body.indexOf('<details');
@@ -437,12 +437,12 @@ describe('the home page as it draws', () => {
   });
 
   /**
-   * **The row is the way into the lead's chat** - the way-in the per-seat
+   * **The row is the way into the orchestrator's chat** - the way-in the per-seat
    * rows gave before the fleet replaced them: the name's link stretches
    * over the whole row (the sheet draws that), and a seat chip is its own
    * link to its own seat.
    */
-  it('leads the row into the lead, and a chip into its seat', () => {
+  it('leads the row into the orchestrator, and a chip into its seat', () => {
     // Two seats, because with one the chip's target and the row's are the
     // same string - a chip wired to the row's href would pass everything.
     const [first] = homeWire.agents;
@@ -455,13 +455,13 @@ describe('the home page as it draws', () => {
       ],
     };
     const body = draw({ wire });
-    expect(body, 'the row opens the lead').toMatch(
-      /class="fleet-name fleet-go" href="\/session\/TestOrg\/proj\/lead"/,
+    expect(body, 'the row opens the orchestrator').toMatch(
+      /class="fleet-name fleet-go" href="\/session\/TestOrg\/proj\/orchestrator"/,
     );
-    expect(body, 'the lead chip opens the lead').toMatch(
-      /class="fleet-seat" href="\/session\/TestOrg\/proj\/lead"/,
+    expect(body, 'the orchestrator chip opens the orchestrator').toMatch(
+      /class="fleet-seat" href="\/session\/TestOrg\/proj\/orchestrator"/,
     );
-    expect(body, 'a worker chip opens its own seat').toMatch(
+    expect(body, 'a thread chip opens its own seat').toMatch(
       /class="fleet-seat" href="\/session\/TestOrg\/proj\/w1"/,
     );
   });
@@ -550,7 +550,7 @@ describe('the home page as it draws', () => {
    */
   /**
    * The link a row carries is built by `hrefForSlot`, and the fixture's
-   * label is `lead`, so a raw template in place of the encoder passes every
+   * label is `orchestrator`, so a raw template in place of the encoder passes every
    * other test. A label with a space in it is what tells them apart.
    */
   it('encodes the project its board links to', () => {
@@ -567,7 +567,7 @@ describe('the home page as it draws', () => {
 
   it('draws the fleet mark the strongest seat state names', () => {
     const body = draw();
-    // The fixture's lead holds a permission prompt beside an Idle lifecycle -
+    // The fixture's orchestrator holds a permission prompt beside an Idle lifecycle -
     // a pairing this fixture was hand-made with, since the production shape of
     // an ask is a running seat - so the ask is the strongest seat state and
     // the fleet row wears it (#1885), in the same vocabulary a seat row draws.

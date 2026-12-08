@@ -2,13 +2,13 @@
   "slot": {
     "org": "TestOrg",
     "project": "proj",
-    "label": "lead"
+    "label": "orchestrator"
   },
   "state": {
     "slot": {
       "org": "TestOrg",
       "project": "proj",
-      "label": "lead"
+      "label": "orchestrator"
     },
     "scan_cwd": "<fixture>/proj",
     "queue": [],

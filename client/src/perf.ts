@@ -137,6 +137,40 @@ export interface ScrollMove {
   name?: string;
 }
 
+/** Why a history walk stopped, as its closing record names it. */
+export type WalkStop = 'reached' | 'end' | 'limit' | 'cut' | 'replaced' | 'lost' | 'retarget';
+
+/**
+ * One line of the conversation column's own window machinery: the trim and
+ * the history walk.
+ *
+ * **These two moved a reader's foot with no frame behind it** (2026-12-06): a
+ * walk toward a turn no page could carry fetched 96 budget-capped pages in
+ * 4.3 s, and the trim cutting them off at the foot made the client half of
+ * the loop invisible in a log that only had the server's page pattern. The
+ * fields are the ones that loop is read from, named so the shell writes them.
+ */
+export interface ChatMove {
+  /** Which machinery this line records: a window trim or a walk step. */
+  what: 'trim' | 'walk';
+  /** A `walk`: the turn key it is walking toward. */
+  target?: string;
+  /**
+   * A `walk`: how many walk steps it has asked, this step included. A
+   * standing cut's pay asks a page but spends no step, so one walk can issue
+   * more page asks than this counts.
+   */
+  step?: number;
+  /** A `walk`: why it stopped, on the walk's closing line only. */
+  stopped?: WalkStop;
+  /** A `trim`: the held window's bytes before the trim. */
+  bytes?: number;
+  /** A `trim`: how many held rows it dropped. */
+  dropped?: number;
+  /** A `trim`: whether THIS trim cut inside the newest page, arming `pageCut`. */
+  page_cut?: boolean;
+}
+
 /** One line of the perf log, as the shell writes it. */
 export interface PerfRecord {
   schema: string;
@@ -158,7 +192,8 @@ export interface PerfRecord {
     | 'input'
     | 'paint'
     | 'tick'
-    | 'dictate';
+    | 'dictate'
+    | 'chat';
   run_id: string;
   ts_ms: number;
   version?: string;
@@ -321,6 +356,22 @@ export interface PerfRecord {
    * cleared too early**: which frame cleared it, and what it was before.
    */
   before?: TakePhase;
+  /**
+   * A `chat`: one line of the column's own window machinery, named by
+   * `what` (see [`ChatMove`]). `what: 'walk'` carries the target and the
+   * step, and on its closing line why it stopped; `what: 'trim'` carries the
+   * held bytes before the trim, how many rows it dropped, and whether THIS
+   * trim cut inside the newest page. **Every one of these has
+   * to be named in the shell's `ClientPerfRecord`**, or the desktop write
+   * parses it away.
+   */
+  what?: ChatMove['what'];
+  target?: string;
+  step?: number;
+  stopped?: WalkStop;
+  bytes?: number;
+  dropped?: number;
+  page_cut?: boolean;
 }
 
 /** The transitions a received dictate frame announces, as a `dictate` record
@@ -372,6 +423,13 @@ interface PerfProbe {
    * invisible without this line.
    */
   noteScrollMove(move: ScrollMove): void;
+  /**
+   * One line of the column's own window machinery: a trim or a history walk
+   * step, with the seat it happened on. **The seat travels here** because a
+   * seat the reader has left still trims on every landing, and the probe's
+   * current session is the one being drawn.
+   */
+  noteChatMove(seat: string, move: ChatMove): void;
   /** A click on a seat, at the handler that takes it (#2513). */
   noteSeatClick(seat: string): void;
   /** A subscribe written to the socket, with the seat its subject names when
@@ -1288,6 +1346,17 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
         session: session ?? openSeat,
       });
     },
+    noteChatMove(seat: string, move: ChatMove): void {
+      emit({
+        schema: SCHEMA,
+        kind: 'chat',
+        run_id: runId,
+        ts_ms: Date.now(),
+        ...move,
+        surface: 'session',
+        session: seat,
+      });
+    },
     noteSeatClick(seat: string): void {
       const at = now();
       // **A click on the seat already on screen opens nothing**: no switch,
@@ -1487,6 +1556,16 @@ export function notePainted(): void {
 /** A scroll the column's own handler read as the machine's, not the reader's. */
 export function noteScrollMove(move: ScrollMove): void {
   running?.noteScrollMove(move);
+}
+
+/**
+ * One line of the column's own window machinery (see [`ChatMove`]): a trim or
+ * a history walk step. **The seat is passed here rather than taken from the
+ * probe**, because a seat the reader has left pulls and trims on every
+ * landing while the probe's current session is the one being drawn.
+ */
+export function noteChatMove(slot: SessionSlot, move: ChatMove): void {
+  running?.noteChatMove(seatLabel(slot), move);
 }
 
 /** A click landed on `slot`, in the shell's delegated handler (#2513). */

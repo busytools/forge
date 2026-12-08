@@ -26,7 +26,7 @@ const idle = {
  */
 describe("the composer's props as the session page builds them", () => {
   it('take the record and the seat the page holds, with no cast', () => {
-    const slot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+    const slot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
     const props: ComposerProps = {
       record: sessionFrom(session),
       slot,

@@ -71,7 +71,7 @@ pub struct SlackTools {
 }
 
 impl SlackTools {
-    /// Called for BOTH lead and worker sessions (any-caller), so the host
+    /// Called for BOTH orchestrator and thread sessions (any-caller), so the host
     /// registers this provider whenever the family is selected. `subscribe`
     /// / `unsubscribe` are scoped to the caller's own records, so they need
     /// the caller slot.
@@ -2499,7 +2499,7 @@ mod tests {
     }
 
     fn caller_slot() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "forge")
+        SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     #[tokio::test]

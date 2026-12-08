@@ -462,7 +462,10 @@ port = {gateway_port}
             &forge_workspace::store::sessions::SessionRecord {
                 org: "Default".to_owned(),
                 project: (*name).to_owned(),
-                label: forge_workspace::store::sessions::LEAD_LABEL.to_owned(),
+                // The row the previous build wrote for a project seat: the
+                // boot's reserved-label migration re-keys it, and the wave
+                // opens it.
+                label: "lead".to_owned(),
                 session_id: None,
                 charter: None,
                 kick: None,
@@ -897,7 +900,7 @@ async fn the_boot_installs_the_wizard_over_an_existing_handoff_skill() {
             let (home, config) = write_fixture(dir.path(), port, gateway);
             let handoff = forge_workspace::shipped_skills()
                 .iter()
-                .find(|skill| skill.name == "handoff")
+                .find(|skill| skill.name == "forge-handoff")
                 .expect("handoff ships");
             forge_workspace::install_skill(&config, handoff).expect("pre-install handoff");
             Scratch { home, config, bin: None }
@@ -906,20 +909,20 @@ async fn the_boot_installs_the_wizard_over_an_existing_handoff_skill() {
     )
     .await;
 
-    let wizard = config.join("skills").join("wizard");
+    let wizard = config.join("skills").join("forge-wizard");
     assert_eq!(
         std::fs::read(wizard.join("SKILL.md")).expect("the wizard lands over an unchanged handoff"),
-        shipped_file("wizard", "SKILL.md"),
+        shipped_file("forge-wizard", "SKILL.md"),
         "the wizard's skill file is the shipped one",
     );
     assert_eq!(
         std::fs::read(wizard.join("template.sh")).expect("the wizard's template lands"),
-        shipped_file("wizard", "template.sh"),
+        shipped_file("forge-wizard", "template.sh"),
     );
     assert_eq!(
-        std::fs::read(config.join("skills").join("handoff").join("SKILL.md"))
+        std::fs::read(config.join("skills").join("forge-handoff").join("SKILL.md"))
             .expect("handoff stays installed"),
-        shipped_file("handoff", "SKILL.md"),
+        shipped_file("forge-handoff", "SKILL.md"),
         "handoff's installed bytes are untouched",
     );
 
@@ -938,7 +941,7 @@ async fn a_poisoned_handoff_skill_does_not_stop_the_wizard() {
         two_free_ports,
         |port, gateway| {
             let (home, config) = write_fixture(dir.path(), port, gateway);
-            std::fs::create_dir_all(config.join("skills").join("handoff").join("SKILL.md"))
+            std::fs::create_dir_all(config.join("skills").join("forge-handoff").join("SKILL.md"))
                 .expect("poison handoff");
             Scratch { home, config, bin: None }
         },
@@ -946,10 +949,10 @@ async fn a_poisoned_handoff_skill_does_not_stop_the_wizard() {
     )
     .await;
 
-    let wizard = config.join("skills").join("wizard");
+    let wizard = config.join("skills").join("forge-wizard");
     assert_eq!(
         std::fs::read(wizard.join("SKILL.md")).expect("the other skill still installs"),
-        shipped_file("wizard", "SKILL.md"),
+        shipped_file("forge-wizard", "SKILL.md"),
     );
     assert!(wizard.join("template.sh").exists(), "the whole wizard installs");
 
@@ -978,7 +981,7 @@ async fn a_failed_wizard_install_is_logged_with_its_consequence() {
         two_free_ports,
         |port, gateway| {
             let (home, config) = write_fixture(dir.path(), port, gateway);
-            std::fs::create_dir_all(config.join("skills").join("wizard").join("template.sh"))
+            std::fs::create_dir_all(config.join("skills").join("forge-wizard").join("template.sh"))
                 .expect("poison the wizard's template");
             Scratch { home, config, bin: None }
         },
@@ -987,9 +990,9 @@ async fn a_failed_wizard_install_is_logged_with_its_consequence() {
     .await;
 
     assert_eq!(
-        std::fs::read(config.join("skills").join("handoff").join("SKILL.md"))
+        std::fs::read(config.join("skills").join("forge-handoff").join("SKILL.md"))
             .expect("handoff still installs"),
-        shipped_file("handoff", "SKILL.md"),
+        shipped_file("forge-handoff", "SKILL.md"),
     );
 
     // **The log is read after the stop**, when the appender has flushed;

@@ -51,7 +51,7 @@ the pile's height, so nothing paints over it.
 you, `cron`, `gotify`, `slack`, `board` for the task board's chase, and
 `peer` for another session's envelope - whose card draws its body alone,
 since the envelope's raw head is plumbing and the sender is the chip's own
-word. Forge's own machinery - a worker kick, an auto-continue - carries
+word. Forge's own machinery - a thread kick, an auto-continue - carries
 `forge`, which is neither the reader's nor a connector's.
 
 **A row that was not sent says so, in its own words, with the reason.**

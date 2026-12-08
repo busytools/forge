@@ -214,6 +214,36 @@ pub struct ClientPerfRecord {
     /// the write, so it has to be here to reach the log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// A `chat` record: one line of the conversation column's own window
+    /// machinery, named by `what`.
+    ///
+    /// **`what: "walk"`** carries the turn it walked toward (`target`), how
+    /// many walk steps it has asked (`step`, this step included; a standing
+    /// cut's pay asks a page but spends no step), and - on
+    /// the closing line only - why it stopped (`stopped`: `reached`, `end`,
+    /// `limit`, `cut`, `replaced`, `lost` or `retarget`). **`what: "trim"`**
+    /// carries the held window's bytes before the cut (`bytes`), how many
+    /// rows it dropped (`dropped`), and whether THIS trim cut inside the
+    /// newest page and armed the cut (`page_cut`). A trim that only drops
+    /// older runs writes `false` even while an earlier trim's cut still
+    /// stands. The pair is what the
+    /// 2026-12-06 foot storm is read from: a walk feeding a window that
+    /// keeps trimming it. A field this struct does not name is parsed away
+    /// before the write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_cut: Option<bool>,
 }
 
 /// Every field the kinds do not fill, for a record built here rather than
@@ -395,7 +425,7 @@ mod tests {
             frame: Some(3),
             ms: Some(120.0),
             surface: Some("session".to_owned()),
-            session: Some("forge/lead".to_owned()),
+            session: Some("forge/orchestrator".to_owned()),
             ..ClientPerfRecord::default()
         }
     }
@@ -408,7 +438,7 @@ mod tests {
     fn a_slow_frames_hidden_flag_survives_the_page_shape() {
         let line = r#"{"schema":"forge-perf/v1","kind":"frame","run_id":"run-1","ts_ms":12,
             "frame":3,"ms":21000.0,"hidden":true,"worker_beats":20,
-            "surface":"session","session":"forge/lead"}"#
+            "surface":"session","session":"forge/orchestrator"}"#
             .replace('\n', "");
         let held: ClientPerfRecord = serde_json::from_str(&line).expect("the page's line parses");
         assert_eq!(held.hidden, Some(true), "hidden was parsed away before the write");
@@ -488,7 +518,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(lines[1]).expect("a JSON line");
         assert_eq!(parsed["kind"], "frame");
         assert_eq!(parsed["ms"], 120.0);
-        assert_eq!(parsed["session"], "forge/lead");
+        assert_eq!(parsed["session"], "forge/orchestrator");
         assert_eq!(parsed["schema"], "forge-perf/v1");
     }
 
@@ -580,11 +610,11 @@ mod tests {
     /// fixture is a hand copy of the page's type, not a link to it.
     #[test]
     fn the_pages_scroll_record_survives_the_write() {
-        let line = r#"{"schema":"forge-perf/v1","kind":"scroll","run_id":"r","ts_ms":12,"from":1204.0,"to":1150.0,"height":9000.0,"room":812.0,"shrank":true,"rose":true,"foot":false,"reader":false,"aimed":false,"restore_owed":true,"pin":false,"name":"capture-gave-up","surface":"session","session":"Busytools/forge/lead"}"#;
+        let line = r#"{"schema":"forge-perf/v1","kind":"scroll","run_id":"r","ts_ms":12,"from":1204.0,"to":1150.0,"height":9000.0,"room":812.0,"shrank":true,"rose":true,"foot":false,"reader":false,"aimed":false,"restore_owed":true,"pin":false,"name":"capture-gave-up","surface":"session","session":"Busytools/forge/orchestrator"}"#;
         let parsed: ClientPerfRecord =
             serde_json::from_str(line).expect("the page's scroll record parses");
         let frame: ClientPerfRecord = serde_json::from_str(
-            r#"{"schema":"forge-perf/v1","kind":"frame","run_id":"r","ts_ms":18,"frame":3,"ms":12.5,"surface":"session","session":"Busytools/forge/lead"}"#,
+            r#"{"schema":"forge-perf/v1","kind":"frame","run_id":"r","ts_ms":18,"frame":3,"ms":12.5,"surface":"session","session":"Busytools/forge/orchestrator"}"#,
         )
         .expect("the page's frame record parses");
 
@@ -713,7 +743,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let page = concat!(
             r#"{"schema":"forge-perf/v1","kind":"dictate","run_id":"r","ts_ms":1,"#,
-            r#""phase":"transcribing","session":"Busytools/forge/lead","generation":7,"#,
+            r#""phase":"transcribing","session":"Busytools/forge/orchestrator","generation":7,"#,
             r#""before":"recording"}"#,
             "\n",
             r#"{"schema":"forge-perf/v1","kind":"frame","run_id":"r","ts_ms":2,"frame":1,"ms":9.5}"#,
@@ -729,7 +759,7 @@ mod tests {
             text.lines().map(|line| serde_json::from_str(line).expect("a JSON line")).collect();
         assert_eq!(lines[0]["phase"], "transcribing", "the transition survives: {text}");
         assert_eq!(
-            lines[0]["session"], "Busytools/forge/lead",
+            lines[0]["session"], "Busytools/forge/orchestrator",
             "and the seat rides the log's own key: {text}"
         );
         assert_eq!(lines[0]["generation"], 7, "and the take's own number: {text}");
@@ -742,6 +772,66 @@ mod tests {
         }
     }
 
+    /// **The chat machinery's lines survive the write.** A trim and a walk's
+    /// closing line are what the 2026-12-06 foot storm is read from, and this
+    /// struct is the boundary: a field it does not name is parsed away before
+    /// the log, which loses the very evidence the trim and the walk exist to
+    /// carry. A trim line carries the window's bytes, the rows it dropped and
+    /// the cut it took; a walk's closing line carries the turn it walked
+    /// toward, the step it reached and why it stopped.
+    #[test]
+    fn the_chat_machinery_lines_survive_the_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let page = concat!(
+            r#"{"schema":"forge-perf/v1","kind":"chat","run_id":"r","ts_ms":1,"#,
+            r#""what":"trim","bytes":8600000,"dropped":4,"page_cut":true,"#,
+            r#""session":"Busytools/forge/orchestrator"}"#,
+            "\n",
+            r#"{"schema":"forge-perf/v1","kind":"chat","run_id":"r","ts_ms":2,"#,
+            r#""what":"walk","target":"forge_nudge_12_ab12cd34","step":12,"#,
+            r#""stopped":"limit","session":"Busytools/forge/orchestrator"}"#,
+            "\n",
+            r#"{"schema":"forge-perf/v1","kind":"chat","run_id":"r","ts_ms":3,"#,
+            r#""what":"trim","bytes":9000000,"dropped":1,"page_cut":false,"#,
+            r#""session":"Busytools/forge/orchestrator"}"#,
+        );
+        let records: Vec<ClientPerfRecord> = page
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("the page's line parses"))
+            .collect();
+        append(dir.path(), &records, MAX_BYTES).expect("append");
+
+        let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
+        let lines: Vec<serde_json::Value> =
+            text.lines().map(|line| serde_json::from_str(line).expect("a JSON line")).collect();
+        assert_eq!(lines[0]["what"], "trim", "the trim's own line survives: {text}");
+        assert_eq!(lines[0]["bytes"], 8_600_000_u64, "with the window before the cut: {text}");
+        assert_eq!(lines[0]["dropped"], 4, "and the rows it dropped: {text}");
+        assert_eq!(lines[0]["page_cut"], true, "and the cut it took: {text}");
+        for key in ["target", "step", "stopped"] {
+            assert!(lines[0].get(key).is_none(), "a trim carries no walk-only key ({key}): {text}");
+        }
+        assert_eq!(lines[1]["what"], "walk", "the walk's closing line survives: {text}");
+        assert_eq!(
+            lines[1]["target"], "forge_nudge_12_ab12cd34",
+            "with the turn it walked toward: {text}"
+        );
+        assert_eq!(lines[1]["step"], 12, "and the step it reached: {text}");
+        assert_eq!(lines[1]["stopped"], "limit", "and why it stopped: {text}");
+        for key in ["bytes", "dropped", "page_cut"] {
+            assert!(lines[1].get(key).is_none(), "a walk carries no trim-only key ({key}): {text}");
+        }
+        // **A false cut is a fact, not an absent key.** A trim that only
+        // dropped older runs writes `page_cut: false` while an earlier trim's
+        // cut may still stand; a writer that skipped the false would leave
+        // the two cases indistinguishable in the log.
+        assert_eq!(lines[2]["what"], "trim", "a run-only trim's line survives: {text}");
+        assert_eq!(
+            lines[2]["page_cut"], false,
+            "and its false cut survives as false, not as an absent key: {text}"
+        );
+    }
+
     /// **The switch gap's marks survive the write (#2513).** The click, the
     /// subscribe with its unprompted flag, the snapshot's size and parse, and
     /// the connection window's counters are the evidence this instrument
@@ -750,7 +840,7 @@ mod tests {
     fn the_switch_gap_marks_survive_the_write() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut click = record("click");
-        click.session = Some("forge/lead".to_owned());
+        click.session = Some("forge/orchestrator".to_owned());
         let mut subscribe = record("subscribe");
         subscribe.auto = Some(true);
         subscribe.declare = Some(false);
@@ -790,7 +880,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let page = concat!(
             r#"{"schema":"forge-perf/v1","kind":"subscribe","run_id":"r","ts_ms":1,"#,
-            r#""session":"forge/lead","declare":false,"auto":true,"since_click_ms":1750.5,"#,
+            r#""session":"forge/orchestrator","declare":false,"auto":true,"since_click_ms":1750.5,"#,
             r#""write_waited_ms":12.5}"#,
             "\n",
             r#"{"schema":"forge-perf/v1","kind":"snapshot","run_id":"r","ts_ms":2,"#,

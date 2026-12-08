@@ -114,16 +114,16 @@ impl ProdWorkspaceFacade {
     }
 }
 
-/// Return the first non-worker session in `view.sessions`, i.e. the
-/// project's lead. Worker sessions land in `view.sessions` once their
+/// Return the first non-thread session in `view.sessions`, i.e. the
+/// project's orchestrator. Thread sessions land in `view.sessions` once their
 /// `Connected` lands and the catalog indexes them; keying on the slot a
-/// spawn stated is what keeps a worker from shadowing its lead, so no
+/// spawn stated is what keeps a thread from shadowing its orchestrator, so no
 /// filter over the catalog is needed.
-fn lead_for(
+fn orchestrator_for(
     ws: &crate::workspace::Workspace,
     view: &crate::views::ProjectView,
 ) -> (SessionSlot, bool) {
-    let slot = SessionSlot::lead(&view.org, &view.name);
+    let slot = SessionSlot::orchestrator(&view.org, &view.name);
     let running = ws.session_is_pooled(&slot);
     (slot, running)
 }
@@ -134,14 +134,14 @@ impl WorkspaceFacade for ProdWorkspaceFacade {
         ws.list_projects()
             .into_iter()
             .map(|view| {
-                let (lead, running) = lead_for(&ws, &view);
+                let (orchestrator, running) = orchestrator_for(&ws, &view);
                 let liveness = if running { PeerLiveness::Running } else { PeerLiveness::Sleeping };
                 PeerStatus {
                     name: view.name,
                     org: view.org,
                     path: view.path,
                     status: liveness,
-                    spawned_at: ws.session_last_activity(&lead),
+                    spawned_at: ws.session_last_activity(&orchestrator),
                 }
             })
             .collect()
@@ -150,21 +150,22 @@ impl WorkspaceFacade for ProdWorkspaceFacade {
     fn whoami(&self, caller: &SessionSlot) -> Option<PeerStatus> {
         let ws = self.0.upgrade()?;
         let cx = crate::mcp::caller_context::caller_context(&ws, caller)?;
-        // Liveness keys off the LEAD's session, not the caller's:
-        // `PeerStatus` represents project-level peer identity. A worker
+        // Liveness keys off the ORCHESTRATOR's session, not the caller's:
+        // `PeerStatus` represents project-level peer identity. A thread
         // calling `whoami` sees its project's peer identity (the same
         // identity another peer would see when targeting this project),
-        // not its own session - the lead-only match the pre-#298 impl
-        // gated on was wrong because workers also legitimately ask "who
+        // not its own session - the orchestrator-only match the pre-#298 impl
+        // gated on was wrong because threads also legitimately ask "who
         // am I as a peer?".
-        let status = if cx.lead_running { PeerLiveness::Running } else { PeerLiveness::Sleeping };
+        let status =
+            if cx.orchestrator_running { PeerLiveness::Running } else { PeerLiveness::Sleeping };
         // The stamp is the caller's own seat, the value the row
-        // `agents__list` shows for it: a live worker's row carries its
+        // `agents__list` shows for it: a live thread's row carries its
         // spawn time, a project's own row its session's last activity.
-        let spawned_at = if cx.is_lead {
-            ws.session_last_activity(&cx.lead)
+        let spawned_at = if cx.is_orchestrator {
+            ws.session_last_activity(&cx.orchestrator)
         } else {
-            ws.list_live_workers(&cx.project_key)
+            ws.list_live_threads(&cx.project_key)
                 .iter()
                 .find(|w| w.slot == *caller)
                 .map(|w| w.spawned_at)
@@ -276,7 +277,7 @@ impl WorkspaceFacade for MockWorkspaceFacade {
         // Mock's `whoami` answers from the mock's pre-loaded peers list
         // with the row named for the caller's label - the mock's stand-in
         // for the caller's own stamp, which the prod impl builds from the
-        // caller's live worker entry or its project's own row.
+        // caller's live thread entry or its project's own row.
         // Tests that want a specific identity pre-load the peers with an
         // entry whose name matches their caller key convention.
         self.peers.lock().iter().find(|p| p.name == caller.label()).cloned()
@@ -374,7 +375,7 @@ mod tests {
         mock.peers.lock().push(fake_peer("alpha", PeerLiveness::Running));
         mock.peers.lock().push(fake_peer("beta", PeerLiveness::Sleeping));
         // Convention in the mock: caller key string == project name.
-        // The prod impl matches by SessionSlot ↔ lead-session lookup.
+        // The prod impl matches by SessionSlot ↔ orchestrator-session lookup.
         let identity = mock.whoami(&fake_key("alpha"));
         assert!(identity.is_some());
         assert_eq!(identity.unwrap().name, "alpha");
@@ -412,34 +413,34 @@ mod tests {
     }
 }
 
-/// Worker-shadow resolution for `lead_session_view` - the shared gate
+/// Thread-shadow resolution for `orchestrator_session_view` - the shared gate
 /// `list_peers` / `whoami` / `deliver_peer_prompt` all route through.
 /// Behind `test-helpers` because the fixtures use the cross-crate
 /// `ProjectView` / `SessionView` constructors.
 #[cfg(all(test, feature = "test-helpers"))]
-mod lead_resolution_tests {
-    use super::{DeliverError, HandoffError, ProdWorkspaceFacade, lead_for};
+mod orchestrator_resolution_tests {
+    use super::{DeliverError, HandoffError, ProdWorkspaceFacade, orchestrator_for};
     use crate::mcp::peers::types::WrappedKind;
     use crate::target::ProjectKey;
     use crate::views::{ProjectView, SessionView};
     use crate::workspace::Workspace;
-    use crate::{MessageId, SessionSlot, WorkerEntry, WrappedPrompt};
-    use forge_primitives::WorkerLiveness;
+    use crate::{MessageId, SessionSlot, ThreadEntry, WrappedPrompt};
+    use forge_primitives::ThreadLiveness;
     use std::time::{Duration, SystemTime};
 
     fn session(id: &str) -> SessionView {
         SessionView::new_for_test(forge_primitives::SessionId::new(id), id, true, None)
     }
 
-    fn worker_entry(slot: SessionSlot) -> WorkerEntry {
-        WorkerEntry {
+    fn thread_entry(slot: SessionSlot) -> ThreadEntry {
+        ThreadEntry {
             label: "reviewer".into(),
             charter: "review the diff".into(),
             slot,
             session_id: None,
-            status: WorkerLiveness::Running,
+            status: ThreadLiveness::Running,
             spawned_at: SystemTime::UNIX_EPOCH,
-            spawned_by: SessionSlot::lead("Test", "forge"),
+            spawned_by: SessionSlot::orchestrator("Test", "forge"),
             needs_tag: false,
             is_git_repo_at_spawn: false,
             cwd: None,
@@ -449,39 +450,40 @@ mod lead_resolution_tests {
     }
 
     #[test]
-    fn names_the_lead_slot_when_no_lead_row_is_catalogued() {
-        // A project with no lead transcript still has a lead slot: the
+    fn names_the_orchestrator_slot_when_no_orchestrator_row_is_catalogued() {
+        // A project with no orchestrator transcript still has a orchestrator slot: the
         // triple names it, so the catalog cannot take it away.
         let (ws, _rx) = Workspace::testing_stub();
         let key = ProjectKey::new("p".to_owned());
-        let lead = session("lead-uuid");
-        let view = ProjectView::new_for_test(key, "forge", "/tmp/forge", vec![lead.clone()]);
-        let (resolved, running) = lead_for(&ws, &view);
-        assert_eq!(resolved, SessionSlot::lead("Test", "forge"));
+        let orchestrator = session("orchestrator-uuid");
+        let view =
+            ProjectView::new_for_test(key, "forge", "/tmp/forge", vec![orchestrator.clone()]);
+        let (resolved, running) = orchestrator_for(&ws, &view);
+        assert_eq!(resolved, SessionSlot::orchestrator("Test", "forge"));
         assert!(!running, "nothing is pooled for it here");
     }
 
     #[test]
-    fn names_the_lead_slot_even_when_every_session_is_a_live_worker() {
-        // LeadGone: the lead disconnected and only workers remain in
-        // the catalog. The slot still names the lead; only its
+    fn names_the_orchestrator_slot_even_when_every_session_is_a_live_thread() {
+        // OrchestratorGone: the orchestrator disconnected and only threads remain in
+        // the catalog. The slot still names the orchestrator; only its
         // liveness is gone, which is what the caller reads.
         let (ws, _rx) = Workspace::testing_stub();
         let key = ProjectKey::new("p".to_owned());
-        let worker = session("worker-uuid");
+        let thread = session("thread-uuid");
         let view =
-            ProjectView::new_for_test(key.clone(), "forge", "/tmp/forge", vec![worker.clone()]);
-        ws.insert_live_worker(
+            ProjectView::new_for_test(key.clone(), "forge", "/tmp/forge", vec![thread.clone()]);
+        ws.insert_live_thread(
             &key,
-            worker_entry(SessionSlot::from_str_for_test(worker.session.as_str())),
+            thread_entry(SessionSlot::from_str_for_test(thread.session.as_str())),
         );
-        let (resolved, running) = lead_for(&ws, &view);
+        let (resolved, running) = orchestrator_for(&ws, &view);
         assert_eq!(
             resolved,
-            SessionSlot::lead("Test", "forge"),
-            "an all-worker project still names its lead"
+            SessionSlot::orchestrator("Test", "forge"),
+            "an all-thread project still names its orchestrator"
         );
-        assert!(!running, "and the lead is not running");
+        assert!(!running, "and the orchestrator is not running");
     }
 
     fn wrapped() -> WrappedPrompt {
@@ -502,7 +504,7 @@ mod lead_resolution_tests {
     fn a_delivery_no_session_can_take_is_not_acked() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("beta", "/tmp/beta");
-        let slot = SessionSlot::lead("TestOrg", "beta");
+        let slot = SessionSlot::orchestrator("TestOrg", "beta");
         let (handle, _commands) = Workspace::testing_stub_handle();
         ws.pool.lock().insert(
             slot,
@@ -534,7 +536,7 @@ mod lead_resolution_tests {
                 "the refusal is the running branch's own answer, not an unknown target: {message}",
             ),
             other => panic!(
-                "a prompt the pooled lead's missing task cannot take is a refusal; got {other:?}"
+                "a prompt the pooled orchestrator's missing task cannot take is a refusal; got {other:?}"
             ),
         }
     }
@@ -554,50 +556,50 @@ mod lead_resolution_tests {
     }
 
     #[test]
-    fn whoami_none_when_caller_leads_no_project() {
+    fn whoami_none_when_caller_heads_no_project() {
         let (ws, _rx) = Workspace::testing_stub();
         let facade = ProdWorkspaceFacade::from_arc(&ws);
         assert!(facade.whoami(&SessionSlot::from_str_for_test("nobody")).is_none());
     }
 
-    /// #298 Cause 1: workers can call `agents__whoami` and see their
+    /// #298 Cause 1: threads can call `agents__whoami` and see their
     /// project's peer identity. Pre-fix, the impl required the caller
-    /// to be the lead session, which returned None for any worker.
+    /// to be the orchestrator session, which returned None for any thread.
     #[test]
-    fn whoami_resolves_worker_caller_to_project_peer_identity() {
+    fn whoami_resolves_thread_caller_to_project_peer_identity() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("myproj", "/tmp/myproj");
-        ws.record_connected_session("/tmp/myproj", "lead-uuid", None);
+        ws.record_connected_session("/tmp/myproj", "orchestrator-uuid", None);
         let pk = crate::ProjectKey::new(
             forge_agent::userdata::catalog::scan::project_key_for_directory(Some("/tmp/myproj")),
         );
-        let worker = SessionSlot::worker("TestOrg", "myproj", "worker-uuid");
-        ws.insert_live_worker(&pk, worker_entry(worker.clone()));
+        let thread = SessionSlot::thread("TestOrg", "myproj", "thread-uuid");
+        ws.insert_live_thread(&pk, thread_entry(thread.clone()));
 
         let facade = ProdWorkspaceFacade::from_arc(&ws);
         let status =
-            facade.whoami(&worker).expect("worker caller resolves to its project's peer identity");
+            facade.whoami(&thread).expect("thread caller resolves to its project's peer identity");
         assert_eq!(status.name, "myproj");
         assert_eq!(status.org, "TestOrg");
 
-        // Regression lock: the pre-existing lead-only path still
+        // Regression lock: the pre-existing orchestrator-only path still
         // resolves to the same project identity.
-        let lead_status = facade
-            .whoami(&SessionSlot::lead("TestOrg", "myproj"))
-            .expect("lead caller still resolves");
-        assert_eq!(lead_status.name, "myproj");
+        let orchestrator_status = facade
+            .whoami(&SessionSlot::orchestrator("TestOrg", "myproj"))
+            .expect("orchestrator caller still resolves");
+        assert_eq!(orchestrator_status.name, "myproj");
     }
 
-    /// A worker entry for `label` in the fixture's project, carrying a
+    /// A thread entry for `label` in the fixture's project, carrying a
     /// chosen spawn stamp so a test can tell whose stamp a read carried.
-    fn entry_stamped(label: &str, spawned_at: SystemTime) -> WorkerEntry {
-        let slot = SessionSlot::worker("TestOrg", "myproj", label);
-        WorkerEntry { label: label.to_owned(), spawned_at, ..worker_entry(slot) }
+    fn entry_stamped(label: &str, spawned_at: SystemTime) -> ThreadEntry {
+        let slot = SessionSlot::thread("TestOrg", "myproj", label);
+        ThreadEntry { label: label.to_owned(), spawned_at, ..thread_entry(slot) }
     }
 
     /// #1716: `whoami` answers with the caller's own seat - the stamp the
-    /// `agents__list` row for that seat carries. A worker caller reads its
-    /// own spawn time rather than the lead's; a lead caller reads its
+    /// `agents__list` row for that seat carries. A thread caller reads its
+    /// own spawn time rather than the orchestrator's; a orchestrator caller reads its
     /// project's own row, unchanged.
     #[test]
     fn whoami_stamps_the_callers_own_seat() {
@@ -606,64 +608,66 @@ mod lead_resolution_tests {
         let pk = crate::ProjectKey::new(
             forge_agent::userdata::catalog::scan::project_key_for_directory(Some("/tmp/myproj")),
         );
-        // The lead is live and has a row, so its own stamp is a real value
+        // The orchestrator is live and has a row, so its own stamp is a real value
         // a wrongly-keyed read carries rather than reading as absent.
-        let lead = SessionSlot::lead("TestOrg", "myproj");
-        ws.seed_test_running_session_id(&lead, "lead-session");
-        ws.record_connected_session("/tmp/myproj", "lead-session", None);
-        let lead_stamp = ws.session_last_activity(&lead).expect("the lead's row is seeded");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "myproj");
+        ws.seed_test_running_session_id(&orchestrator, "orchestrator-session");
+        ws.record_connected_session("/tmp/myproj", "orchestrator-session", None);
+        let orchestrator_stamp =
+            ws.session_last_activity(&orchestrator).expect("the orchestrator's row is seeded");
 
-        // Two live workers, the caller second: a stamp taken from any
-        // worker rather than the caller's own seat lands on the other one.
-        let caller = SessionSlot::worker("TestOrg", "myproj", "caller");
+        // Two live threads, the caller second: a stamp taken from any
+        // thread rather than the caller's own seat lands on the other one.
+        let caller = SessionSlot::thread("TestOrg", "myproj", "caller");
         let caller_stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        ws.insert_live_worker(
+        ws.insert_live_thread(
             &pk,
             entry_stamped("other", SystemTime::UNIX_EPOCH + Duration::from_secs(2_000)),
         );
-        ws.insert_live_worker(&pk, entry_stamped("caller", caller_stamp));
+        ws.insert_live_thread(&pk, entry_stamped("caller", caller_stamp));
         // The caller runs under a session of its own, so a stamp read from
         // its transcript's last activity is a different real value.
         ws.seed_test_running_session_id(&caller, "caller-session");
         ws.record_connected_session("/tmp/myproj", "caller-session", None);
 
         let facade = ProdWorkspaceFacade::from_arc(&ws);
-        let worker_status = facade.whoami(&caller).expect("a worker caller resolves");
+        let thread_status = facade.whoami(&caller).expect("a thread caller resolves");
         assert_eq!(
-            worker_status.spawned_at,
+            thread_status.spawned_at,
             Some(caller_stamp),
-            "a worker caller's stamp is its own seat's, the row agents__list shows for it \
-             (the lead's is {lead_stamp:?})",
+            "a thread caller's stamp is its own seat's, the row agents__list shows for it \
+             (the orchestrator's is {orchestrator_stamp:?})",
         );
 
-        let lead_status = facade.whoami(&lead).expect("a lead caller resolves");
+        let orchestrator_status =
+            facade.whoami(&orchestrator).expect("a orchestrator caller resolves");
         assert_eq!(
-            lead_status.spawned_at,
-            Some(lead_stamp),
-            "a lead caller's stamp is its project's own row, unchanged",
+            orchestrator_status.spawned_at,
+            Some(orchestrator_stamp),
+            "a orchestrator caller's stamp is its project's own row, unchanged",
         );
     }
 
-    /// #1716: a caller whose live-worker row is gone (the teardown race) is
-    /// answered with no stamp rather than falling back to the lead's - the
+    /// #1716: a caller whose live-thread row is gone (the teardown race) is
+    /// answered with no stamp rather than falling back to the orchestrator's - the
     /// miss branch, where an `or_else` back to the project's stamp would
     /// resurrect the #1716 shape.
     #[test]
     fn whoami_answers_a_caller_with_no_row_with_no_stamp() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("myproj", "/tmp/myproj");
-        // The lead's own stamp is a real value here, so a fallback to it
+        // The orchestrator's own stamp is a real value here, so a fallback to it
         // reads as a wrong answer rather than as absence.
-        let lead = SessionSlot::lead("TestOrg", "myproj");
-        ws.seed_test_running_session_id(&lead, "lead-session");
-        ws.record_connected_session("/tmp/myproj", "lead-session", None);
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "myproj");
+        ws.seed_test_running_session_id(&orchestrator, "orchestrator-session");
+        ws.record_connected_session("/tmp/myproj", "orchestrator-session", None);
 
-        let gone = SessionSlot::worker("TestOrg", "myproj", "gone");
+        let gone = SessionSlot::thread("TestOrg", "myproj", "gone");
         let facade = ProdWorkspaceFacade::from_arc(&ws);
-        let status = facade.whoami(&gone).expect("a worker caller still resolves to its project");
+        let status = facade.whoami(&gone).expect("a thread caller still resolves to its project");
         assert_eq!(
             status.spawned_at, None,
-            "a caller with no live-worker row is answered with no stamp, not the lead's",
+            "a caller with no live-thread row is answered with no stamp, not the orchestrator's",
         );
     }
 
@@ -675,8 +679,10 @@ mod lead_resolution_tests {
         let (ws, _rx) = Workspace::testing_stub();
         ws.enable_test_dispatch_intercept();
         let facade = ProdWorkspaceFacade::from_arc(&ws);
-        let slot = SessionSlot::worker("Busytools", "forge", "handoff-cut");
-        ws.begin_swap(&slot);
+        let slot = SessionSlot::thread("Busytools", "forge", "handoff-cut");
+        let _handoff = ws
+            .open_replacement(&slot, crate::handoff::WindowKind::Handoff)
+            .expect("the seat is free");
 
         facade.handoff(&slot, "Now: the cut is in.".to_owned()).expect("accepted");
 
@@ -699,7 +705,7 @@ mod lead_resolution_tests {
     fn a_cold_handoff_exit_is_refused() {
         let (ws, _rx) = Workspace::testing_stub();
         let facade = ProdWorkspaceFacade::from_arc(&ws);
-        let slot = SessionSlot::worker("Busytools", "forge", "handoff-cut");
+        let slot = SessionSlot::thread("Busytools", "forge", "handoff-cut");
 
         let error = facade
             .handoff(&slot, "Now: the cut is in.".to_owned())

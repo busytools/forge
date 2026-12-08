@@ -123,7 +123,7 @@ describe('the shell listeners', () => {
       // another tab's frame or offers a control the person does not have.
       const viewed = viewHandler();
       viewed({
-        payload: { id: 7, profile: 'browser-stack-lead', tab: 3, viewer: 3, controller: 4 },
+        payload: { id: 7, profile: 'browser-stack-orchestrator', tab: 3, viewer: 3, controller: 4 },
       });
 
       // **The shell says whose keyboard it is**, and the page relays the
@@ -161,7 +161,7 @@ describe('the shell listeners', () => {
         'the profile id, the tab, this viewer and the role holder',
       ).toEqual([7, 3, 3, 4]);
       expect(surface.attachedProfile, "the server's resolved name is what the bar spells").toBe(
-        'browser-stack-lead',
+        'browser-stack-orchestrator',
       );
 
       // **A failure after the surface closed is nobody's**, and one that

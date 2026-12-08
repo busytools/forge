@@ -69,12 +69,12 @@ impl Roster {
     }
 
     /// The directory `slot`'s agent works in: its project's root, or the
-    /// worktree a git worker was forked into.
+    /// worktree a git thread was forked into.
     ///
-    /// **A session that has not started still resolves.** A lead's directory
+    /// **A session that has not started still resolves.** An orchestrator's directory
     /// comes from the project's own declaration, so a declared-but-unstarted
     /// project answers its root; `None` is a slot naming no loaded project at
-    /// all, which for a worker means no registry row either.
+    /// all, which for a thread means no registry row either.
     pub fn cwd_for(&self, slot: &SessionSlot) -> Option<PathBuf> {
         self.workspace.cwd_for_session(slot).map(PathBuf::from)
     }
@@ -248,8 +248,8 @@ provider = "anthropic"
     #[test]
     fn roster_reads_a_sessions_domain_and_agent_as_the_workspace_does() {
         let workspace = stub_workspace();
-        let connected = SessionSlot::lead("TestOrg", "forge");
-        let idle = SessionSlot::lead("TestOrg", "other");
+        let connected = SessionSlot::orchestrator("TestOrg", "forge");
+        let idle = SessionSlot::orchestrator("TestOrg", "other");
         let _stub = workspace.install_testing_stub(&connected);
 
         let roster = ViewSurface::new(Arc::clone(&workspace)).roster();
@@ -325,9 +325,9 @@ provider = "anthropic"
 
     /// Catches a cwd read that reimplements the resolution rather than
     /// forwarding it, and one that answers the project root for a git
-    /// worker whose tree is a worktree.
+    /// thread whose tree is a worktree.
     #[test]
-    fn cwd_for_resolves_a_workers_worktree_under_its_project() {
+    fn cwd_for_resolves_a_threads_worktree_under_its_project() {
         let workspace = stub_workspace();
         workspace.seed_test_project("forge", "/tmp/forge-roster-cwd");
         let surface = ViewSurface::new(Arc::clone(&workspace));
@@ -337,19 +337,19 @@ provider = "anthropic"
         assert_eq!(
             roster.cwd_for(&SessionSlot::from_str_for_test("forge-nobody")),
             None,
-            "a slot with no session and no worker row has no working tree",
+            "a slot with no session and no thread row has no working tree",
         );
 
-        workspace.insert_live_worker(
+        workspace.insert_live_thread(
             &project,
-            forge_workspace::WorkerEntry {
+            forge_workspace::ThreadEntry {
                 label: "probe-cwd".to_owned(),
                 charter: "charter".to_owned(),
-                slot: SessionSlot::worker("TestOrg", "forge", "probe-cwd"),
+                slot: SessionSlot::thread("TestOrg", "forge", "probe-cwd"),
                 session_id: None,
-                status: forge_primitives::WorkerLiveness::Running,
+                status: forge_primitives::ThreadLiveness::Running,
                 spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::lead("TestOrg", "forge"),
+                spawned_by: SessionSlot::orchestrator("TestOrg", "forge"),
                 needs_tag: false,
                 is_git_repo_at_spawn: true,
                 cwd: None,
@@ -359,9 +359,9 @@ provider = "anthropic"
         );
 
         assert_eq!(
-            roster.cwd_for(&SessionSlot::worker("TestOrg", "forge", "probe-cwd")),
+            roster.cwd_for(&SessionSlot::thread("TestOrg", "forge", "probe-cwd")),
             Some(PathBuf::from("/tmp/forge-roster-cwd/.claude/worktrees/probe-cwd")),
-            "a git worker's tree is its worktree, so the row's branch is its own",
+            "a git thread's tree is its worktree, so the row's branch is its own",
         );
     }
 

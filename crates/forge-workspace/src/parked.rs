@@ -33,7 +33,26 @@ pub(crate) struct ParkedForSlot {
     pub peer: Vec<ParkedPeer>,
     pub cron: Vec<crate::crons::PendingCron>,
     pub gotify: Vec<GotifyNotification>,
-    pub slack: Vec<forge_primitives::slack::SlackMessage>,
+    pub slack: Vec<ParkedSlack>,
+}
+
+/// One parked Slack batch, carrying the exact identity it was committed
+/// under: the subscription's project and team role, and the token those
+/// delivery marks were stamped with.
+///
+/// **The identity is stored, never derived from the parking slot.** A
+/// fall-through delivery for a subscription's team role is parked on the
+/// project's lead slot, so a release that recomputed the key from the slot
+/// released the wrong mark and left the real one delivered (#3225, C). The
+/// drain and the expiry both release with exactly what the commit used, and
+/// the token keeps a late release from taking a mark a later hand-off
+/// recorded for the same message (#3225, M1).
+#[derive(Debug)]
+pub(crate) struct ParkedSlack {
+    pub(crate) project: String,
+    pub(crate) team_role: Option<String>,
+    pub(crate) messages: Vec<forge_primitives::slack::SlackMessage>,
+    pub(crate) token: forge_tools::slack::DeliveryToken,
 }
 
 /// One peer message waiting for its slot to connect, with the seat that
@@ -117,13 +136,31 @@ impl crate::Workspace {
         self.parked_by_slot.lock().entry(slot.clone()).or_default().gotify.push(notification);
     }
 
-    /// Park a Slack batch for `slot`.
-    pub(crate) fn park_slack(
+    /// Park a Slack batch for `slot`, carrying the identity its commit used.
+    pub(crate) fn park_slack(&self, slot: &SessionSlot, batch: ParkedSlack) {
+        self.parked_by_slot.lock().entry(slot.clone()).or_default().slack.push(batch);
+    }
+
+    /// Park a Slack batch in a test, committing the marks the way a spawn
+    /// would and keying them from the slot for convenience. Tests that
+    /// exercise the stored identity build the [`ParkedSlack`] themselves.
+    #[cfg(test)]
+    pub(crate) fn park_slack_for_test(
         &self,
         slot: &SessionSlot,
         messages: Vec<forge_primitives::slack::SlackMessage>,
     ) {
-        self.parked_by_slot.lock().entry(slot.clone()).or_default().slack.extend(messages);
+        let team_role = (!slot.is_orchestrator()).then(|| slot.label());
+        let token = self.slack.slack_delivery_commit(slot.project(), team_role, &messages);
+        self.park_slack(
+            slot,
+            ParkedSlack {
+                project: slot.project().to_owned(),
+                team_role: team_role.map(str::to_owned),
+                messages,
+                token,
+            },
+        );
     }
 
     /// Take (and clear) everything parked for the connecting session's
@@ -160,16 +197,31 @@ impl crate::Workspace {
                 "gotify notification dropped: the spawn it was parked for failed",
             );
         }
-        for message in parked.slack {
-            tracing::warn!(
-                target: "forge_workspace::spawn",
-                org = %slot.org(),
-                project = %slot.project(),
-                label = %slot.label(),
-                conversation = %message.conversation,
-                ts = %message.ts,
-                "slack message dropped: the spawn it was parked for failed",
+        for batch in parked.slack {
+            // **The park's commit is withdrawn with the drop**, under the
+            // identity and token it was committed with - never a key
+            // recomputed from the parking slot, which is the lead's for a
+            // fall-through delivery committed under a team role (#3225, C,
+            // M1). The delivery was marked Delivered when it parked; nothing
+            // will ever take it now, so its marks go back and the next sweep
+            // re-offers the messages instead of passing over them.
+            self.slack.slack_delivery_release(
+                &batch.project,
+                batch.team_role.as_deref(),
+                &batch.messages,
+                Some(batch.token),
             );
+            for message in &batch.messages {
+                tracing::warn!(
+                    target: "forge_workspace::spawn",
+                    org = %slot.org(),
+                    project = %slot.project(),
+                    label = %slot.label(),
+                    conversation = %message.conversation,
+                    ts = %message.ts,
+                    "slack message dropped: the spawn it was parked for failed",
+                );
+            }
         }
     }
 }
@@ -251,23 +303,23 @@ mod tests {
         assert_eq!(taken.cron[0].description.as_deref(), Some("c1 summary"));
     }
 
-    /// The label is half the address. A payload parked for a team worker
-    /// must not land on the project's lead, which is the silent miss this
+    /// The label is half the address. A payload parked for a team thread
+    /// must not land on the project's orchestrator, which is the silent miss this
     /// bucket shape exists to prevent.
     #[test]
-    fn a_workers_parked_payload_is_not_the_leads() {
+    fn a_threads_parked_payload_is_not_the_orchestrators() {
         let (ws, _rx) = crate::Workspace::testing_stub();
         let id = MessageId::mint();
         ws.park_peer_prompt(&slot(Some("planner")), &sender(), wrapped(&id, "planner"));
 
         assert!(
             ws.take_parked_for_slot(&slot(None)).peer.is_empty(),
-            "the lead does not drain a worker's bucket",
+            "the orchestrator does not drain a thread's bucket",
         );
         assert_eq!(
             ws.take_parked_for_slot(&slot(Some("planner"))).peer.len(),
             1,
-            "the worker drains its own",
+            "the thread drains its own",
         );
     }
 
@@ -279,7 +331,7 @@ mod tests {
         let (ws, _rx) = crate::Workspace::testing_stub();
         let id = MessageId::mint();
         ws.park_peer_prompt(
-            &SessionSlot::lead("OtherOrg", "parked-proj"),
+            &SessionSlot::orchestrator("OtherOrg", "parked-proj"),
             &sender(),
             wrapped(&id, "elsewhere"),
         );

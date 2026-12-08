@@ -260,7 +260,7 @@
   .list .node { border-top: 1px solid rgba(34,42,60,.55); }
   .list > .node:first-child { border-top: 0; }
 
-  /* ---------- the row: one line, same for a lead and for a worker ---------- */
+  /* ---------- the row: one line, same for an orchestrator and for a thread ---------- */
 
   .row {
     display: grid; grid-template-columns: var(--cols);
@@ -558,7 +558,7 @@
        seat is working, this says what it is doing. */
     .fleet-why { flex-basis: 100%; font-family: var(--mono); font-size: var(--fs-data);
       color: var(--muted); }
-    /* The row is the way into the lead's chat: this link's box stretches over
+    /* The row is the way into the orchestrator's chat: this link's box stretches over
        the whole row, and the controls with targets of their own (a seat chip,
        the board) ride above it. */
     .fleet-go { color: inherit; text-decoration: none; }
@@ -885,7 +885,7 @@
     </div>
 
     <div class="cat">
-      <h4>an agent <span class="why">one row shape, the same for a lead and a worker</span></h4>
+      <h4>an agent <span class="why">one row shape, the same for an orchestrator and a thread</span></h4>
       <ul class="list">
         <li class="node">
           <div class="row running">
@@ -961,7 +961,7 @@
     </div>
 
     <div class="cat">
-      <h4>a worker under its project <span class="why">hierarchy is the indent, and nothing else moves - the branch is the target; #1271 is what brings a worker's own tree to the code</span></h4>
+      <h4>a thread under its project <span class="why">hierarchy is the indent, and nothing else moves - the branch is the target; #1271 is what brings a thread's own tree to the code</span></h4>
       <ul class="list">
         <li class="node">
           <div class="row idle">

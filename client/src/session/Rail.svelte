@@ -26,7 +26,7 @@
 
   /**
    * The projects rail: every declared project, grouped by the strongest state
-   * among its own rows, with its workers under it.
+   * among its own rows, with its threads under it.
    *
    * The rows are the home's, so a seat reads the same here as it does one
    * click away. What the rail adds is the grouping and the reason line.
@@ -134,14 +134,14 @@
     <!-- One project's block, drawn the same in a folded group and an open
          one: the asleep heading is the only thing a folded group changes. -->
     {#snippet projectBlock(project: RailProject)}
-      {@const leadDot = rowMark(project.row, closingSeat)}
+      {@const orchestratorDot = rowMark(project.row, closingSeat)}
       <!-- A row this client has just closed reads asleep AT ONCE, and its dot
            pulses while the core finishes: the seat leaves the reader's
            working section on the click rather than sitting there for the
            seconds the shutdown takes (#1712). -->
       <div class="pj">
-        <div class="pr" class:on={project.shown === 'lead'}>
-          <span class="dot-slot"><span class="dot {leadDot}"></span></span>
+        <div class="pr" class:on={project.shown === 'orchestrator'}>
+          <span class="dot-slot"><span class="dot {orchestratorDot}"></span></span>
           <span class="nm"
             ><a class="rail-go" href={hrefForSlot(project.row.slot)}>{project.name}</a></span
           >
@@ -165,43 +165,44 @@
         {#if project.why !== null}
           <div class="why" class:bad={project.why.bad}>{project.why.line}</div>
         {/if}
-        {#each project.workers as worker (worker.slot.label)}
-          {@const failed = failedLine(worker)}
-          <div class="wk" class:on={project.shown === worker.slot.label}>
-            <!-- No closing arm here: a closed worker folds into the sleeper
+        {#each project.threads as thread (thread.slot.label)}
+          {@const failed = failedLine(thread)}
+          <div class="wk" class:on={project.shown === thread.slot.label}>
+            <!-- No closing arm here: a closed thread folds into the sleeper
                  fold on the grouping, so this each never draws one. -->
-            <span class="dot {railMark(worker.state)}"></span>
+            <span class="dot {railMark(thread.state)}"></span>
             <span class="nm"
-              ><a class="rail-go" href={hrefForSlot(worker.slot)}>{worker.slot.label}</a></span
+              ><a class="rail-go" href={hrefForSlot(thread.slot)}>{thread.slot.label}</a></span
             >
-            <!-- The worker's own engine, marked on the same rule as its
-                 project's row: a worker launched on the CLI carries the
+            <!-- The thread's own engine, marked on the same rule as its
+                 project's row: a thread launched on the CLI carries the
                  chip, a built-in one and an unstarted seat carry none. -->
-            {#if worker.engine !== null}
-              <span class="eng" title={`the ${engineLabel(worker.engine)} engine`}
-                >{engineLabel(worker.engine)}</span
+            {#if thread.engine !== null}
+              <span class="eng" title={`the ${engineLabel(thread.engine)} engine`}
+                >{engineLabel(thread.engine)}</span
               >
             {/if}
-            <AttentionMark waits={worker.waits} org={project.org} project={project.name} {now} />
-            <CloseChip name={worker.slot.label} onclose={() => close(worker.slot)} />
+            <AttentionMark waits={thread.waits} org={project.org} project={project.name} {now} />
+            <CloseChip name={thread.slot.label} onclose={() => close(thread.slot)} />
           </div>
           <!-- The failure draws under the row that failed, dim the way the
                view this client replaced drew its sub-row: the row's own
                failed dot carries the colour, and on the project's line the
-               diagnostic would read as the lead's. -->
+               diagnostic would read as the orchestrator's. -->
           {#if failed !== null}
             <div class="why">{failed}</div>
           {/if}
-          <!-- The tree a worker runs in, hung under the worker's own name: the
-               path alone, a little under the sub-row's size, and on hover it
-               slides left to show whatever the row was too narrow for. -->
-          {#if worker.tree !== null}
-            <div class="why where" title={worker.tree}><span>{worker.tree}</span></div>
+          <!-- The tree a thread runs in, hung under the thread's own name:
+               the path alone, a little under the sub-row's size, and on
+               hover it slides left to show whatever the row was too narrow
+               for. -->
+          {#if thread.tree !== null}
+            <div class="why where" title={thread.tree}><span>{thread.tree}</span></div>
           {/if}
         {/each}
         <!-- The seats this project has asleep, behind one row that counts
              them: they are rows a reader is not working in, and the count is
-             what keeps the fold from reading as a project with no workers. -->
+             what keeps the fold from reading as a project with no threads. -->
         {#if project.sleeping.length > 0}
           <SleeperFold sleeping={project.sleeping} shown={project.shown} closing={closingSeat} />
         {/if}

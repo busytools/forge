@@ -50,21 +50,15 @@ impl McpHosts {
         Self { servers, external }
     }
 
-    /// True when no servers of either flavour are registered.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.servers.is_empty() && self.external.is_empty()
-    }
-
-    /// Build the `--mcp-config` inline JSON argument. SDK servers emit
-    /// `{"type":"sdk","name":<n>}`; external servers serialise via
-    /// [`McpServerConfig`]'s own serde impl. Returns `"{"mcpServers":{}}"`
-    /// when empty - caller should skip adding the flag in that case.
+    /// Build the `--mcp-config` inline JSON argument for the external
+    /// servers. In-process ("sdk") servers are deliberately absent: they
+    /// are declared in the initialize control_request's `sdkMcpServers`
+    /// instead, and an engine handed one through both registers it twice
+    /// (the duplicate rows shadow each other and the boot dial can land
+    /// on the pending one). Returns `"{"mcpServers":{}}"` when empty -
+    /// callers skip the flag in that case.
     pub(crate) fn config_argv(&self) -> String {
-        let mut servers: serde_json::Map<String, serde_json::Value> = self
-            .servers
-            .keys()
-            .map(|name| (name.clone(), serde_json::json!({"type": "sdk", "name": name})))
-            .collect();
+        let mut servers: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
         for (name, cfg) in &self.external {
             match serde_json::to_value(cfg) {
                 Ok(v) => {

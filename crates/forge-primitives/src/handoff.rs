@@ -136,7 +136,7 @@ mod tests {
 
     fn record() -> HandoffRecord {
         HandoffRecord {
-            slot: SessionSlot::lead("Busytools", "forge"),
+            slot: SessionSlot::orchestrator("Busytools", "forge"),
             from: "9cfe315c-1111-2222-3333-444444444444".to_owned(),
             to: "4b21e0a7-5555-6666-7777-888888888888".to_owned(),
             reason: HandoffReason::Fill,
@@ -175,7 +175,7 @@ mod tests {
     #[test]
     fn a_record_without_the_optional_numbers_reads() {
         let json = serde_json::json!({
-            "slot": {"org": "Busytools", "project": "forge", "label": "lead"},
+            "slot": {"org": "Busytools", "project": "forge", "label": "orchestrator"},
             "from": "a", "to": "b", "reason": "manual",
             "at_percent": 85,
             "brief": {"ground_truth": [], "judgment": []},

@@ -26,7 +26,7 @@ import Rail from './Rail.svelte';
 
 const sheet = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /** The rail's clock, as the production page hands it down: the fixture's
  *  stamps are measured from epoch zero, so this stays there to keep the ages
@@ -84,7 +84,7 @@ const footer = render(Rail, {
     // The fixture's own version stands in a placeholder that renders
     // escaped, so this reads the build the way the wire does.
     home: { ...homeWire, forge_version_short: '1.0.105' },
-    current: LEAD,
+    current: ORCHESTRATOR,
     now: NOW,
     connection: untouched(),
     engine: 'cli',
@@ -126,7 +126,7 @@ describe('the rail footer', () => {
     const unstarted = render(Rail, {
       props: {
         home: { ...homeWire, forge_version_short: '1.0.105' },
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
@@ -202,7 +202,7 @@ describe('the footer when no account resolves', () => {
    */
   it('draws the project account it knows, or the bare word, never nothing', () => {
     const drawn = render(Rail, {
-      props: { home: homeWire, current: LEAD, now: NOW, connection: untouched() },
+      props: { home: homeWire, current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(drawn, 'a project chipping no account lost the footer account line').toContain(
       '<span class="an">Acct</span>',
@@ -221,7 +221,7 @@ describe('the footer when no account resolves', () => {
     );
 
     const bare = render(Rail, {
-      props: { home: undeclared(), current: LEAD, now: NOW, connection: untouched() },
+      props: { home: undeclared(), current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(bare, 'a project declaring no account drew no account line').toContain(
       '<span class="an">account</span>',
@@ -232,7 +232,7 @@ describe('the footer when no account resolves', () => {
 describe('the footer when the snapshot is absent', () => {
   it('keeps the 5h and 7d rows with the placeholder spend already uses', () => {
     const drawn = render(Rail, {
-      props: { home: chipped(null), current: LEAD, now: NOW, connection: untouched() },
+      props: { home: chipped(null), current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(drawn, 'the account line went with the snapshot').toContain(
       '<span class="an">Acct</span>',
@@ -255,7 +255,7 @@ describe('the footer when the snapshot carries windows', () => {
           five_hour: { utilization: 68, reset_description: '1h 48m' },
           seven_day: { utilization: 24, reset_description: '2d 6h' },
         }),
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
@@ -281,7 +281,7 @@ describe('the footer marks a spent window', () => {
           five_hour: { utilization: 100, status: 'rejected', reset_description: '1h 48m' },
           seven_day: { utilization: 42, status: 'allowed', reset_description: '2d 6h' },
         }),
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
@@ -307,7 +307,7 @@ describe('the footer names a rate-limited account', () => {
     const drawn = render(Rail, {
       props: {
         home: chipped({ source: 'Oauth' }, 'rate_limited'),
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
@@ -318,7 +318,7 @@ describe('the footer names a rate-limited account', () => {
     expect(rule('.rfoot .who .st'), 'the state word lost its amber').toContain('var(--warn)');
 
     const ready = render(Rail, {
-      props: { home: chipped(null), current: LEAD, now: NOW, connection: untouched() },
+      props: { home: chipped(null), current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(ready, 'a ready account claimed a state word').not.toContain('class="st"');
   });
@@ -343,24 +343,24 @@ describe('the asleep heading', () => {
 describe('a project row', () => {
   /**
    * The reference the home's rows are held to: a project's row links whether
-   * or not anything is behind it, because its page starts the lead - so a
-   * SLEEPING project keeps its link, and only the close chip gives way to the
-   * age. A worker's sleeping row is the one that is text.
+   * or not anything is behind it, because its page starts the orchestrator -
+   * so a SLEEPING project keeps its link, and only the close chip gives way to
+   * the age. A thread's sleeping row is the one that is text.
    */
-  it('links a sleeping project, whose page starts the lead', () => {
+  it('links a sleeping project, whose page starts the orchestrator', () => {
     const template = homeWire.agents[0];
     if (template === undefined) throw new Error('the fixture holds no agent');
     const drawn = render(Rail, {
       props: {
         home: { ...homeWire, agents: [{ ...template, lifecycle: 'Sleeping' }] },
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
     }).body;
 
     expect(drawn, 'a sleeping project lost its link').toContain(
-      'href="/session/TestOrg/proj/lead"',
+      'href="/session/TestOrg/proj/orchestrator"',
     );
   });
 });
@@ -398,18 +398,23 @@ describe('a closed seat', () => {
   it('draws a seat the core announces a release for as going to sleep', () => {
     const template = homeWire.agents[0];
     if (template === undefined) throw new Error('the fixture holds no agent');
-    const lead: AgentRow = { ...template, lifecycle: 'Running' };
-    const worker: AgentRow = { ...template, slot: { ...template.slot, label: 'w1' }, label: 'w1' };
-    const wire = { ...homeWire, agents: [lead, worker] };
+    const orchestrator: AgentRow = { ...template, lifecycle: 'Running' };
+    const thread: AgentRow = {
+      ...template,
+      slot: { ...template.slot, label: 'w1' },
+      label: 'w1',
+    };
+    const wire = { ...homeWire, agents: [orchestrator, thread] };
     const { open, deliver } = speaking();
     const opened = (): string =>
-      render(Rail, { props: { home: wire, current: LEAD, now: NOW, connection: open } }).body;
+      render(Rail, { props: { home: wire, current: ORCHESTRATOR, now: NOW, connection: open } })
+        .body;
 
     const stop = watchReleases(open, () => {});
     try {
       expect(opened(), 'a row nobody closed was settling').not.toContain('settling');
 
-      deliver({ kind: 'update', update: { releasing: { key: worker.slot } } });
+      deliver({ kind: 'update', update: { releasing: { key: thread.slot } } });
       const drawn = opened();
       expect(drawn, 'the announced release did not fold the seat into asleep').toContain(
         '1 asleep',
@@ -433,14 +438,18 @@ describe('a closed seat', () => {
   it('lands a closed row asleep at once, settling until the roster catches up', () => {
     const template = homeWire.agents[0];
     if (template === undefined) throw new Error('the fixture holds no agent');
-    const lead: AgentRow = { ...template, lifecycle: 'Running' };
-    const worker: AgentRow = { ...template, slot: { ...template.slot, label: 'w1' }, label: 'w1' };
-    const wire = { ...homeWire, agents: [lead, worker] };
+    const orchestrator: AgentRow = { ...template, lifecycle: 'Running' };
+    const thread: AgentRow = {
+      ...template,
+      slot: { ...template.slot, label: 'w1' },
+      label: 'w1',
+    };
+    const wire = { ...homeWire, agents: [orchestrator, thread] };
     const opened = (): string =>
       render(Rail, {
         props: {
           home: wire,
-          current: LEAD,
+          current: ORCHESTRATOR,
           now: NOW,
           connection: closes(),
         },
@@ -449,9 +458,11 @@ describe('a closed seat', () => {
     try {
       expect(opened(), 'a row nobody closed was settling').not.toContain('settling');
 
-      expect(closeSeat(closes(), wire, worker.slot, LEAD), 'the close never went').toBe(true);
+      expect(closeSeat(closes(), wire, thread.slot, ORCHESTRATOR), 'the close never went').toBe(
+        true,
+      );
       const drawn = opened();
-      expect(drawn, "the closed worker's row did not fold asleep").toContain('1 asleep');
+      expect(drawn, "the closed thread's row did not fold asleep").toContain('1 asleep');
       // The ROW's own dot, sliced to it: the fold's summary now wears the same
       // span, so a containment anywhere would pass on the summary alone while
       // the row sat there plain.
@@ -460,7 +471,7 @@ describe('a closed seat', () => {
       expect(row, 'the settling dot is not on the closed row').toContain(
         '<span class="dot off settling"></span>',
       );
-      expect(drawn, 'the settling row did not fold with the closed worker').toContain(
+      expect(drawn, 'the settling row did not fold with the closed thread').toContain(
         '<span class="nm">w1</span>',
       );
       // And the summary carries it too: the fold is display, so the pulse
@@ -471,25 +482,30 @@ describe('a closed seat', () => {
       ).toContain('<span class="dot off settling"></span>');
 
       // The roster catching up is the seat ARRIVING asleep, still named
-      // (a worker's label persists that way), which is when the pulse goes.
-      forgetClosed({ ...wire, agents: [lead, { ...worker, lifecycle: 'Sleeping' }] });
+      // (a thread's label persists that way), which is when the pulse goes.
+      forgetClosed({ ...wire, agents: [orchestrator, { ...thread, lifecycle: 'Sleeping' }] });
       expect(opened(), 'the pulse outlived the roster catching up').not.toContain('settling');
 
-      // The lead's own path: without the mark reaching its row, the project
-      // sits under an "asleep" heading drawn as still live. Anchored on the
-      // lead's own row, because the fold's worker dot would answer for it.
-      expect(closeSeat(closes(), wire, lead.slot, worker.slot), 'the lead close never went').toBe(
-        true,
+      // The orchestrator's own path: without the mark reaching its row, the
+      // project sits under an "asleep" heading drawn as still live. Anchored
+      // on the orchestrator's own row, because the fold's thread dot would
+      // answer for it.
+      expect(
+        closeSeat(closes(), wire, orchestrator.slot, thread.slot),
+        'the orchestrator close never went',
+      ).toBe(true);
+      const withOrchestrator = opened();
+      const orchestratorRow = withOrchestrator.slice(
+        withOrchestrator.indexOf('class="pr'),
+        withOrchestrator.indexOf('class="wk'),
       );
-      const withLead = opened();
-      const leadRow = withLead.slice(withLead.indexOf('class="pr'), withLead.indexOf('class="wk'));
-      expect(leadRow, 'the closed lead kept a live dot').toContain(
+      expect(orchestratorRow, 'the closed orchestrator kept a live dot').toContain(
         '<span class="dot off settling"></span>',
       );
       // The GROUP heading, not the word `asleep`: the sleeper fold's own
       // "1 asleep" would satisfy a looser assertion while the project sat in
       // the working group.
-      expect(withLead, "the closed lead's project stayed out of asleep").toContain(
+      expect(withOrchestrator, "the closed orchestrator's project stayed out of asleep").toContain(
         '<span class="gh">asleep</span>',
       );
       // The heading wears what it hides, between its own heading and its own
@@ -497,12 +513,12 @@ describe('a closed seat', () => {
       // Both anchors are asserted first, because a slice that found neither
       // runs to the end of the body and the rows' own dots would answer for
       // the heading.
-      const headingAt = withLead.indexOf('<span class="gh">asleep</span>');
-      const chevronAt = withLead.indexOf('<svg class="ic arw"', headingAt);
+      const headingAt = withOrchestrator.indexOf('<span class="gh">asleep</span>');
+      const chevronAt = withOrchestrator.indexOf('<svg class="ic arw"', headingAt);
       expect(headingAt, 'the asleep fold heading went').toBeGreaterThan(-1);
       expect(chevronAt, 'the heading drew no chevron to bound it by').toBeGreaterThan(-1);
       expect(
-        withLead.slice(headingAt, chevronAt),
+        withOrchestrator.slice(headingAt, chevronAt),
         'the fold heading lost the mark for the settling seat behind it',
       ).toContain('<span class="dot off settling"></span>');
     } finally {
@@ -556,7 +572,7 @@ describe("a project row's mark", () => {
    */
   it('sits in one fixed, centred slot', () => {
     const drawn = render(Rail, {
-      props: { home: homeWire, current: LEAD, now: NOW, connection: untouched() },
+      props: { home: homeWire, current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
     expect(drawn, 'the project row lost its fixed mark slot').toMatch(
       /<span class="dot-slot"><span class="dot [^"]+"><\/span><\/span>/,
@@ -572,14 +588,14 @@ describe("a project row's mark", () => {
   });
 });
 
-describe("a worker's failure", () => {
+describe("a thread's failure", () => {
   /**
-   * **The diagnostic draws under the worker's own row**, the way the view this
-   * client replaced drew it: a worker's spawn error aggregated onto the
-   * project's line put it under the lead's row, which read as the lead having
-   * failed while the worker's own row said nothing.
+   * **The diagnostic draws under the thread's own row**, the way the view this
+   * client replaced drew it: a thread's spawn error aggregated onto the
+   * project's line put it under the orchestrator's row, which read as the
+   * orchestrator having failed while the thread's own row said nothing.
    */
-  it("draws the reason under the worker's row, not the project's", () => {
+  it("draws the reason under the thread's row, not the project's", () => {
     const template = homeWire.agents[0];
     if (template === undefined) throw new Error('the fixture holds no agent');
     const reason = 'transport closed before initialize';
@@ -599,22 +615,22 @@ describe("a worker's failure", () => {
             },
           ],
         },
-        current: LEAD,
+        current: ORCHESTRATOR,
         now: NOW,
         connection: untouched(),
       },
     }).body;
 
-    // Anchored on the failed worker's OWN row rather than the document's
-    // first worker row: a fixture carrying another project ahead of this one
+    // Anchored on the failed thread's OWN row rather than the document's
+    // first thread row: a fixture carrying another project ahead of this one
     // would satisfy a looser anchor without the row under test being read.
-    const workerAt = drawn.indexOf('href="/session/TestOrg/proj/client-dev"');
-    expect(workerAt, 'the failed worker has no row').toBeGreaterThan(-1);
+    const threadAt = drawn.indexOf('href="/session/TestOrg/proj/client-dev"');
+    expect(threadAt, 'the failed thread has no row').toBeGreaterThan(-1);
     expect(
-      drawn.slice(0, workerAt),
-      "a worker's failure drew under the project's line",
+      drawn.slice(0, threadAt),
+      "a thread's failure drew under the project's line",
     ).not.toContain(reason);
-    expect(drawn.slice(workerAt), "the worker's own row lost its dim reason line").toContain(
+    expect(drawn.slice(threadAt), "the thread's own row lost its dim reason line").toContain(
       `<div class="why">${reason}</div>`,
     );
     expect(drawn.split(reason).length - 1, 'the diagnostic drew more than once').toBe(1);
@@ -626,7 +642,7 @@ describe('a row that is not a way in', () => {
    * The chrome is the other half of the claim: a row that says "information"
    * in its markup still reads as a link if it points, glows under the pointer
    * and carries the chevron. The rail's fold is scoped to div.wk so its
-   * summary - drawn as a worker row, and still the fold's control - keeps its
+   * summary - drawn as a thread row, and still the fold's control - keeps its
    * own.
    */
   it('draws no pointer on the fold row', () => {
@@ -647,7 +663,7 @@ describe('the rail rows are ways in', () => {
   it("stretches each row's link over the whole row", () => {
     const [first] = homeWire.agents;
     if (first === undefined) throw new Error('the fixture holds no agent');
-    const withWorker: HomeWire = {
+    const withThread: HomeWire = {
       ...homeWire,
       agents: [
         ...homeWire.agents,
@@ -655,12 +671,12 @@ describe('the rail rows are ways in', () => {
       ],
     };
     const drawn = render(Rail, {
-      props: { home: withWorker, current: LEAD, now: NOW, connection: untouched() },
+      props: { home: withThread, current: ORCHESTRATOR, now: NOW, connection: untouched() },
     }).body;
-    expect(drawn, 'the project row links its lead').toMatch(
-      /class="rail-go" href="\/session\/TestOrg\/proj\/lead"/,
+    expect(drawn, 'the project row links its orchestrator').toMatch(
+      /class="rail-go" href="\/session\/TestOrg\/proj\/orchestrator"/,
     );
-    expect(drawn, 'a worker row links its own seat').toMatch(
+    expect(drawn, 'a thread row links its own seat').toMatch(
       /class="rail-go" href="\/session\/TestOrg\/proj\/w1"/,
     );
     expect(rule('.rail-go::after'), 'the name stretches over the row').toContain('inset: 0');

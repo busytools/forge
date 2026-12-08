@@ -651,9 +651,15 @@ enum Outbound {
     /// **The share upload's flow control.** The queue is unbounded, so a
     /// driver that only posted frames would hold a whole share in memory on
     /// a phone; waiting on each write paces the upload to the link.
+    ///
+    /// **`started` is the writer saying it has begun this frame**, exactly as
+    /// [`Outbound::Dispatch`]'s is: the caller's write bound runs from here,
+    /// not from the post, so a frame that waited in a busy queue is not
+    /// charged another frame's time.
     BinaryAck {
         bytes: Vec<u8>,
         sent: oneshot::Sender<Result<(), String>>,
+        started: Option<oneshot::Sender<()>>,
     },
     /// Probe the link now, rather than waiting out the quiet: the page's
     /// half of a return from the background, where the socket may have died
@@ -939,12 +945,54 @@ impl Socket {
 
     /// One binary frame the caller waits for, for an upload that paces
     /// itself on the link rather than queueing a whole file.
+    ///
+    /// **The wait is bounded like every other crossing, and timed from the
+    /// write.** The queue wait is unbounded: a chunk queued behind a slow
+    /// frame is not late, and charging the wait to the write's bound would
+    /// refuse a chunk still inside its own bound and poison the link. Once
+    /// the writer begins the frame, a stall holds the upload at the byte it
+    /// last reported - the page sits at 0% with no answer to act on - so a
+    /// write that outlives the writer's own bound answers the refusal instead
+    /// of hanging, and poisons the link the writer is already failing.
     pub async fn send_binary_ack(&self, bytes: Vec<u8>) -> Result<(), String> {
-        let (sent, sent_rx) = oneshot::channel();
+        let (sent, mut sent_rx) = oneshot::channel();
+        let (started, started_rx) = oneshot::channel();
         self.tx
-            .send(Outbound::BinaryAck { bytes, sent })
+            .send(Outbound::BinaryAck { bytes, sent, started: Some(started) })
             .map_err(|_| "the socket is closed".to_owned())?;
-        sent_rx.await.map_err(|_| "the socket dropped before writing".to_owned())?
+        // **A frame the offline queue answers was never started**, and its
+        // refusal is the cause worth keeping: the link is not open and may be
+        // redialling, which is not the same as a connection that is closing.
+        // Await the start and the answer together so that refusal is not
+        // discarded in favour of the link's generic state.
+        let start = tokio::select! {
+            started = started_rx => started,
+            result = &mut sent_rx => {
+                return result.map_err(|_| self.gone())?;
+            }
+        };
+        if start.is_err() {
+            // The entry left the queue without the writer starting it. An
+            // answer it carried is the cause; a queue that died without one
+            // is a link that left.
+            return match sent_rx.await {
+                Ok(result) => result,
+                Err(_) => Err(self.gone()),
+            };
+        }
+        let bound = self.write_bound.saturating_add(self.crossing_slack);
+        match tokio::time::timeout(bound, sent_rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("the socket dropped before writing".to_owned()),
+            Err(_) => {
+                // **The write itself ran out the writer's bound**, so the
+                // writer is failing it in the same instant. Poisoning here is
+                // what guarantees the connection leaves, so a chunk buffered
+                // in the sink cannot land after the refusal.
+                self.poisoned.store(true, Ordering::Relaxed);
+                Err(FRAME_DID_NOT_GO.to_owned())
+            }
+        }
     }
 
     /// Attach this connection to a seat's browser tab as a viewer, and wait
@@ -1131,7 +1179,7 @@ fn variant_of(command: &Value) -> Option<&str> {
 /// the files again.
 fn reply_bound_for(command: &Value, bound: Duration) -> Option<Duration> {
     match variant_of(command) {
-        Some("despawn_worker") => None,
+        Some("despawn_thread") => None,
         Some("file_upload_end") => Some(Duration::from_secs(120)),
         // **The direct vault unlock is network work**: prelogin, login and
         // sync against the user's Vaultwarden, so the shipping bound would
@@ -2179,7 +2227,15 @@ async fn run(
                                 frame_not_sent_line("dictate_frame");
                             }
                         }
-                        Outbound::BinaryAck { bytes, sent } => {
+                        Outbound::BinaryAck { bytes, sent, started } => {
+                            // **The caller's clock starts here, not at the
+                            // post**, for the same reason a dispatch's does:
+                            // this frame's bound is its write's, and a frame
+                            // that waited in the queue owes nothing for the
+                            // wait.
+                            if let Some(started) = started {
+                                let _ = started.send(());
+                            }
                             let ok = writer.send(Message::Binary(bytes.into())).await.is_ok();
                             let _ = sent.send(if ok {
                                 Ok(())
@@ -3244,7 +3300,7 @@ pub(crate) mod tests {
     async fn forwards_a_document_read_with_its_seat_and_flags() {
         let mut stub = stub().await;
         let (socket, _rx) = connected(&stub).await;
-        let seat = json!({ "org": "Busytools", "project": "forge", "label": "lead" });
+        let seat = json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" });
 
         socket.read_document(seat.clone(), "docs/readme.md".to_owned(), true);
 
@@ -3283,9 +3339,8 @@ pub(crate) mod tests {
     /// refusals line up across the two implementations.
     #[test]
     fn a_seat_keys_by_its_slot() {
-        let seat =
-            json!({ "session": { "org": "Busytools", "project": "forge", "label": "lead" } });
-        assert_eq!(subject_key(&seat), "session:Busytools\u{0}forge\u{0}lead");
+        let seat = json!({ "session": { "org": "Busytools", "project": "forge", "label": "orchestrator" } });
+        assert_eq!(subject_key(&seat), "session:Busytools\u{0}forge\u{0}orchestrator");
         assert_eq!(subject_key(&json!("home")), "home");
     }
 
@@ -3299,7 +3354,10 @@ pub(crate) mod tests {
             let socket = socket.clone();
             async move {
                 socket
-                    .browser_view(json!({ "org": "a", "project": "b", "label": "lead" }), None)
+                    .browser_view(
+                        json!({ "org": "a", "project": "b", "label": "orchestrator" }),
+                        None,
+                    )
                     .await
             }
         });
@@ -3340,7 +3398,10 @@ pub(crate) mod tests {
             let socket = socket.clone();
             async move {
                 socket
-                    .browser_view(json!({ "org": "a", "project": "b", "label": "lead" }), Some(2))
+                    .browser_view(
+                        json!({ "org": "a", "project": "b", "label": "orchestrator" }),
+                        Some(2),
+                    )
                     .await
             }
         });
@@ -3372,7 +3433,7 @@ pub(crate) mod tests {
             async move {
                 socket
                     .terminal_view(
-                        json!({ "session": { "org": "a", "project": "b", "label": "lead" } }),
+                        json!({ "session": { "org": "a", "project": "b", "label": "orchestrator" } }),
                         None,
                         Some(80),
                         Some(24),
@@ -3412,7 +3473,7 @@ pub(crate) mod tests {
             async move {
                 socket
                     .terminal_view(
-                        json!({ "session": { "org": "a", "project": "b", "label": "lead" } }),
+                        json!({ "session": { "org": "a", "project": "b", "label": "orchestrator" } }),
                         Some(3),
                         None,
                         None,
@@ -3442,11 +3503,13 @@ pub(crate) mod tests {
         let asking = tokio::spawn({
             let socket = socket.clone();
             async move {
-                socket.browser_tabs(json!({ "org": "a", "project": "b", "label": "lead" })).await
+                socket
+                    .browser_tabs(json!({ "org": "a", "project": "b", "label": "orchestrator" }))
+                    .await
             }
         });
         let sent = stub.heard_until(|v| v["kind"] == "browser_tabs").await;
-        assert_eq!(sent["seat"]["label"], "lead", "the seat crosses with the ask");
+        assert_eq!(sent["seat"]["label"], "orchestrator", "the seat crosses with the ask");
         let id = sent["reply_to"].as_u64().expect("the asker minted a reply id");
         stub.say
             .send(json!({
@@ -3461,7 +3524,9 @@ pub(crate) mod tests {
         let refused = tokio::spawn({
             let socket = socket.clone();
             async move {
-                socket.browser_tabs(json!({ "org": "a", "project": "b", "label": "lead" })).await
+                socket
+                    .browser_tabs(json!({ "org": "a", "project": "b", "label": "orchestrator" }))
+                    .await
             }
         });
         let sent = stub.heard_until(|v| v["kind"] == "browser_tabs").await;
@@ -3557,6 +3622,46 @@ pub(crate) mod tests {
         );
         let why = sent_rx.await.expect("the page's channel is answered").expect_err("refused");
         assert_eq!(why, "the socket is not open", "the page is told why nothing went");
+    }
+
+    /// **An upload frame taken while the socket is away keeps the link's own
+    /// refusal** (#3221 review): the offline queue answers `sent` without ever
+    /// starting a write, and that answer is the cause - a link that is not
+    /// open and may be redialling, not a connection that is closing. This
+    /// goes through the production shape: `send_binary_ack` on one side, the
+    /// queue's own `apply_offline` on the other.
+    #[tokio::test]
+    async fn an_upload_frame_taken_while_the_socket_is_away_names_the_link() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let poisoned = Arc::new(AtomicBool::new(false));
+        let socket = Socket {
+            tx,
+            next_reply: Arc::new(AtomicU64::new(1)),
+            reply_bound: TEST_WRITE_BOUND,
+            write_bound: TEST_WRITE_BOUND,
+            crossing_slack: TEST_SLACK,
+            poisoned: Arc::clone(&poisoned),
+        };
+        let draining = tokio::spawn(async move {
+            let mut held = Vec::new();
+            let mut awaiting = Vec::new();
+            let next = rx.recv().await.expect("the frame is posted");
+            assert!(
+                !apply_offline(next, &mut held, &mut awaiting),
+                "an offline frame ends nothing"
+            );
+        });
+
+        let why = socket
+            .send_binary_ack(vec![0; 16])
+            .await
+            .expect_err("a frame over a down socket is refused");
+        assert_eq!(
+            why, "the socket is not open",
+            "the link's own state is the cause, not a closing connection",
+        );
+        assert!(!poisoned.load(Ordering::Relaxed), "an offline refusal is not a stalled write");
+        draining.await.expect("the offline task");
     }
 
     /// **A frame the writer could not put on the wire is not a success.**
@@ -3689,6 +3794,46 @@ pub(crate) mod tests {
         }
     }
 
+    /// **An uploaded chunk the peer never reads is refused at the bound, not
+    /// held.** A share upload paces itself on this answer, so a write with no
+    /// caller bound left the bar at 0% with nothing to retry (#3193). The
+    /// poisoned writer is what keeps the chunk from landing after the refusal.
+    #[tokio::test]
+    async fn an_upload_chunk_the_peer_never_reads_is_refused_at_the_bound() {
+        let mut stub = stalled_stub().await;
+        let (socket, _rx) = connected_with_bound(&stub, TEST_WRITE_BOUND, TEST_SLACK).await;
+
+        let calling = tokio::spawn({
+            let socket = socket.clone();
+            async move { socket.send_binary_ack(vec![0; UNWRITABLE_FRAME_BYTES]).await }
+        });
+        // The write is open at the peer before the bound can land, so the
+        // refusal below is the BOUND's and not a frame the buffers swallowed.
+        let began =
+            tokio::time::timeout(FRAME_STARTED_WAIT + Duration::from_secs(1), stub.primed.recv())
+                .await
+                .expect("the peer answers within its own bound plus slack")
+                .expect("the stub still feeding");
+        assert_eq!(
+            began,
+            WriteBegan::Yes,
+            "the peer's socket never queued the chunk's first bytes"
+        );
+
+        let why = tokio::time::timeout(Duration::from_secs(5), calling)
+            .await
+            .expect("the refusal lands at the bound")
+            .expect("the call task")
+            .expect_err("a chunk the peer never read is refused");
+        // The writer's own failure and the caller's bound answer the same
+        // instant, and either name is the link's: what the page must not get
+        // is a wait with no answer.
+        assert!(
+            why.contains("did not go") || why.contains("closing"),
+            "the stall is answered, not held: {why}",
+        );
+    }
+
     /// **Both link-failure lines are said at a level the client keeps.**
     ///
     /// The shipped filter keeps Info for this module, so a record the capture
@@ -3763,6 +3908,67 @@ pub(crate) mod tests {
         .await
         .expect("the queued dispatch answers");
         assert!(outcome.is_ok(), "a frame queued is not a frame late: {outcome:?}");
+    }
+
+    /// **An upload chunk queued behind slow writes is not late either.** The
+    /// frames ahead of it outlast its own write bound; timed from the post,
+    /// the caller would refuse it as `did not go` and poison the link while
+    /// it was still inside its own bound. Timed from its own write, it waits
+    /// and goes (#3193 review).
+    #[tokio::test]
+    async fn an_upload_chunk_queued_behind_slow_writes_is_not_refused_for_the_wait() {
+        let stub = paced_stub(Duration::from_millis(400)).await;
+        let (socket, _rx) = connected_with_bound(&stub, Duration::from_secs(1), TEST_SLACK).await;
+
+        for _ in 0..6 {
+            let _ = socket.tx.send(Outbound::Binary(vec![0; UNWRITABLE_FRAME_BYTES]));
+        }
+        let outcome = tokio::time::timeout(Duration::from_secs(20), async {
+            socket.send_binary_ack(vec![0; UNWRITABLE_FRAME_BYTES]).await
+        })
+        .await
+        .expect("the queued chunk answers");
+        assert!(outcome.is_ok(), "a chunk queued is not a chunk late: {outcome:?}");
+    }
+
+    /// **The caller's own clock is the last answer for a begun chunk.** The
+    /// writer starting the frame and then never answering it is the wedge
+    /// nothing else can surface: the caller's bound answers `did not go` and
+    /// poisons the link, rather than holding the upload for ever. Removing
+    /// the caller's timeout hangs this test.
+    #[tokio::test]
+    async fn a_chunk_the_writer_starts_and_never_answers_is_refused_at_its_bound() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let poisoned = Arc::new(AtomicBool::new(false));
+        let socket = Socket {
+            tx,
+            next_reply: Arc::new(AtomicU64::new(1)),
+            reply_bound: TEST_WRITE_BOUND,
+            write_bound: TEST_WRITE_BOUND,
+            crossing_slack: TEST_SLACK,
+            poisoned: Arc::clone(&poisoned),
+        };
+
+        let calling = tokio::spawn({
+            let socket = socket.clone();
+            async move { socket.send_binary_ack(vec![0; 16]).await }
+        });
+        let queued = rx.recv().await.expect("the chunk was posted");
+        let Outbound::BinaryAck { started, .. } = queued else {
+            panic!("a chunk was posted as itself");
+        };
+        started
+            .expect("the caller waits for the write's start")
+            .send(())
+            .expect("the caller is listening");
+
+        let why = tokio::time::timeout(Duration::from_secs(5), calling)
+            .await
+            .expect("the caller's bound is the only answer")
+            .expect("the call task")
+            .expect_err("a chunk the writer never answers is refused");
+        assert!(why.contains("did not go"), "the caller's refusal is the answer: {why}");
+        assert!(poisoned.load(Ordering::Relaxed), "the caller poisons the link it gave up on");
     }
 
     /// A sink that takes anything and forgets it, for the writer's own rules.
@@ -3882,7 +4088,8 @@ pub(crate) mod tests {
     async fn a_seat_frame_carries_the_review_scope() {
         let mut stub = stub().await;
         let (socket, _rx) = connected(&stub).await;
-        let seat = json!({ "session": { "org": "TestOrg", "project": "proj", "label": "lead" } });
+        let seat =
+            json!({ "session": { "org": "TestOrg", "project": "proj", "label": "orchestrator" } });
 
         socket.subscribe(seat.clone(), false, true);
         let opened = stub.heard_until(|v| v["kind"] == "subscribe").await;
@@ -3903,13 +4110,15 @@ pub(crate) mod tests {
         let (socket, _rx) = connected(&stub).await;
         socket.subscribe(json!("home"), true, false);
         socket.subscribe(
-            json!({ "session": { "org": "TestOrg", "project": "proj", "label": "lead" } }),
+            json!({ "session": { "org": "TestOrg", "project": "proj", "label": "orchestrator" } }),
             true,
             false,
         );
         let _ = stub.heard_until(|v| v["kind"] == "subscribe" && v["what"] == json!("home")).await;
         let _ = stub
-            .heard_until(|v| v["kind"] == "subscribe" && v["what"]["session"]["label"] == "lead")
+            .heard_until(|v| {
+                v["kind"] == "subscribe" && v["what"]["session"]["label"] == "orchestrator"
+            })
             .await;
 
         stub.kill.send(()).expect("the stub drops its connections");
@@ -3972,7 +4181,8 @@ pub(crate) mod tests {
     async fn a_relist_on_a_fresh_connection_asks_once() {
         let mut stub = stub().await;
         let (socket, _rx) = connected(&stub).await;
-        let seat = json!({ "session": { "org": "TestOrg", "project": "proj", "label": "lead" } });
+        let seat =
+            json!({ "session": { "org": "TestOrg", "project": "proj", "label": "orchestrator" } });
 
         socket.relist(seat.clone(), true, false);
         let asked = stub.heard_until(|v| v["kind"] == "subscribe").await;
@@ -3991,7 +4201,7 @@ pub(crate) mod tests {
     async fn a_showing_crosses_as_its_own_frame() {
         let mut stub = stub().await;
         let (socket, _rx) = connected(&stub).await;
-        let seat = json!({ "org": "TestOrg", "project": "proj", "label": "lead" });
+        let seat = json!({ "org": "TestOrg", "project": "proj", "label": "orchestrator" });
 
         socket.showing(Some(seat.clone()));
         let shown = stub.heard_until(|v| v["kind"] == "showing").await;
@@ -4076,7 +4286,7 @@ pub(crate) mod tests {
         // The answer really landed before the second ask goes out.
         let _ = event_of(&mut rx, "message").await;
         socket.subscribe(
-            json!({ "session": { "org": "a", "project": "b", "label": "lead" } }),
+            json!({ "session": { "org": "a", "project": "b", "label": "orchestrator" } }),
             true,
             false,
         );
@@ -4087,7 +4297,7 @@ pub(crate) mod tests {
         let refused = event_of(&mut rx, "refused").await;
         let SocketEvent::Refused { key, .. } = refused else { unreachable!("filtered") };
         assert_eq!(
-            key, "session:a\u{0}b\u{0}lead",
+            key, "session:a\u{0}b\u{0}orchestrator",
             "the refusal lands on the ask that is really outstanding, not the answered one"
         );
     }
@@ -4216,7 +4426,7 @@ pub(crate) mod tests {
         // that beats it is what the caller reads.
         let waiting = tokio::spawn({
             let socket = socket.clone();
-            async move { socket.dispatch(json!({ "spawn_worker": {} }), true).await }
+            async move { socket.dispatch(json!({ "spawn_thread": {} }), true).await }
         });
         // **The frame really on the wire** before the close lands on it -
         // awaiting the stub's own read, not a sleep whose margin is a coin
@@ -4287,7 +4497,7 @@ pub(crate) mod tests {
             async move {
                 socket
                     .dispatch(
-                        json!({ "spawn_worker": { "project_key": "proj", "label": "w1" } }),
+                        json!({ "spawn_thread": { "project_key": "proj", "label": "w1" } }),
                         true,
                     )
                     .await
@@ -4340,7 +4550,7 @@ pub(crate) mod tests {
             async move {
                 socket
                     .dispatch(
-                        json!({ "despawn_worker": { "project_key": "proj", "label": "w1" } }),
+                        json!({ "despawn_thread": { "project_key": "proj", "label": "w1" } }),
                         true,
                     )
                     .await
@@ -4772,7 +4982,7 @@ pub(crate) mod tests {
         assert_eq!(reply_bound_for(&end, bound), Some(Duration::from_secs(120)));
         let begin = json!({ "file_upload_begin": { "key": {}, "files": [] } });
         assert_eq!(reply_bound_for(&begin, bound), Some(bound));
-        let despawn = json!({ "despawn_worker": {} });
+        let despawn = json!({ "despawn_thread": {} });
         assert_eq!(reply_bound_for(&despawn, bound), None);
         // The unlock's network work gets the vault's own bound, not the
         // shipping one; a shorter one draws a false failure on a slow unlock.

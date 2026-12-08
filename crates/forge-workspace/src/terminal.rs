@@ -202,7 +202,7 @@ impl Workspace {
     /// **The door follows the seat read.** A declared seat answers a read
     /// before anything starts in it (its directory resolves from the
     /// declaration), so its door opens and the terminal it starts appears in
-    /// the record. A seat with no working tree - a worker never spawned, or a
+    /// the record. A seat with no working tree - a thread never spawned, or a
     /// slot naming no project - has its read refused, and the door refuses
     /// with the same sentence rather than starting a shell nobody can draw.
     pub fn open_terminal(
@@ -614,7 +614,7 @@ mod tests {
     async fn the_terminal_belongs_to_the_slot_across_occupants() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let first = workspace.terminal_for(&slot).expect("a terminal");
         // A `/new` or `/resume` is a new occupant on the same slot; the
         // registry is keyed by the slot, so the next read is the same value.
@@ -633,7 +633,7 @@ mod tests {
     async fn a_parked_hand_off_blinds_the_agent() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         let (_id, _answer) = workspace
             .register_terminal_hand_off(&slot, entry.id, "the sudo password")
@@ -658,7 +658,7 @@ mod tests {
     async fn an_agents_write_takes_the_keyboard_from_the_person() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         entry.take_control(7);
         assert!(workspace.terminal_controlled(&slot), "the person holds the terminal");
@@ -689,7 +689,7 @@ mod tests {
     async fn a_wait_in_flight_stops_when_a_hand_off_parks() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         let facade = crate::mcp::terminal::facade::ProdTerminalFacade::from_workspace(&workspace);
         let waiter = {
@@ -727,7 +727,7 @@ mod tests {
     async fn run_is_refused_while_a_hand_off_is_parked() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         let (_id, _answer) = workspace
             .register_terminal_hand_off(&slot, entry.id, "the sudo password")
@@ -744,7 +744,7 @@ mod tests {
     async fn a_hand_off_answer_settles_the_park() {
         let (workspace, mut rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         let (id, answer) = workspace
             .register_terminal_hand_off(&slot, entry.id, "the sudo password")
@@ -782,7 +782,7 @@ mod tests {
     async fn ending_the_seat_abandons_a_parked_hand_off() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         let (id, answer) = workspace
             .register_terminal_hand_off(&slot, entry.id, "the sudo password")
@@ -802,8 +802,8 @@ mod tests {
     async fn another_seat_cannot_resolve_a_hand_off() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
-        let other = SessionSlot::lead("OtherOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
+        let other = SessionSlot::orchestrator("OtherOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         let (id, _answer) = workspace
             .register_terminal_hand_off(&slot, entry.id, "the sudo password")
@@ -828,7 +828,7 @@ mod tests {
     async fn a_command_start_is_pushed_to_the_views() {
         let (workspace, mut rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while tokio::time::Instant::now() < deadline
@@ -863,7 +863,7 @@ mod tests {
     async fn ending_the_seat_closes_its_terminal() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         workspace.release_session(&slot);
         assert!(
@@ -875,19 +875,19 @@ mod tests {
 
     /// **The door follows the seat read.** A declared seat answers its read
     /// before anything starts in it, so its door opens and the terminal it
-    /// starts appears in the record. A worker never spawned has no working
+    /// starts appears in the record. A thread never spawned has no working
     /// tree, its read is refused, and its door refuses with the same words.
     #[tokio::test]
     async fn opening_a_terminal_follows_the_seat_read() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
 
-        let declared = SessionSlot::lead("TestOrg", "proj");
+        let declared = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.open_terminal(&declared).expect("a declared seat answers its read");
         drop(entry);
         workspace.close_terminal(&declared);
 
-        let unstarted = SessionSlot::worker("TestOrg", "proj", "nobody");
+        let unstarted = SessionSlot::thread("TestOrg", "proj", "nobody");
         assert!(
             workspace.open_terminal(&unstarted).is_err(),
             "a seat with no working tree opened a terminal",
@@ -902,7 +902,7 @@ mod tests {
     async fn a_take_lands_during_a_park_and_the_ending_clears_it() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         let (parked, _rx) = workspace
             .register_terminal_hand_off(&slot, entry.id, "the sudo password")
@@ -935,7 +935,7 @@ mod tests {
     async fn a_take_on_a_replaced_or_missing_terminal_is_refused() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         let stale = entry.id;
         workspace.close_terminal(&slot);
@@ -951,7 +951,7 @@ mod tests {
             "the terminal this client is viewing takes the role",
         );
 
-        let empty = SessionSlot::worker("TestOrg", "proj", "nobody");
+        let empty = SessionSlot::thread("TestOrg", "proj", "nobody");
         assert!(
             workspace.take_terminal_control(&empty, 1, 8).is_err(),
             "a take with no terminal was answered as though it landed",
@@ -966,7 +966,7 @@ mod tests {
     async fn a_park_takes_the_keyboard_from_the_person() {
         let (workspace, _rx) = Workspace::testing_stub();
         workspace.seed_test_project("proj", "/tmp");
-        let slot = SessionSlot::lead("TestOrg", "proj");
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
         entry.take_control(7);
         assert!(

@@ -137,7 +137,7 @@ mod tests {
     use crate::work::{Gate, WorkCache};
 
     fn slot() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "forge")
+        SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     /// Spawn git the way the product does, scrub included. The product's
@@ -175,7 +175,7 @@ mod tests {
 
     /// A directory that is not a repository answers with nothing at all,
     /// never an error and never a stale branch, and says which of the two
-    /// it was: `dotfiles` and a despawned worker's worktree both land here,
+    /// it was: `dotfiles` and a despawned thread's worktree both land here,
     /// and the row renders an empty `where` plus the line that says why.
     #[tokio::test]
     async fn a_directory_outside_a_repository_answers_with_nothing() {
@@ -195,7 +195,7 @@ mod tests {
 
     /// A path that is not there at all is its own case, not "not a
     /// repository": git reports both the same way, and only the path can
-    /// tell them apart. A despawned worker's worktree is the usual one.
+    /// tell them apart. A despawned thread's worktree is the usual one.
     #[tokio::test]
     async fn a_path_that_is_gone_is_not_a_repository_that_is_absent() {
         let dir = tempfile::tempdir().expect("tempdir");

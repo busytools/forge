@@ -34,8 +34,8 @@ describe('an agent row from a server that names no failure', () => {
       projects: [],
       agents: [
         {
-          slot: { org: 'O', project: 'P', label: 'lead' },
-          label: 'lead',
+          slot: { org: 'O', project: 'P', label: 'orchestrator' },
+          label: 'orchestrator',
           lifecycle: 'Idle',
           has_background_work: false,
           pending: null,
@@ -71,7 +71,7 @@ describe('an agent row from a server that names no failure', () => {
 describe('a decision wait from the wire', () => {
   const wait = {
     task: 't1',
-    owner: 'lead',
+    owner: 'orchestrator',
     subject: 'the parser',
     words: 'sign this off',
     at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
@@ -97,7 +97,7 @@ describe('a decision wait from the wire', () => {
       fleet: [
         {
           project: 'proj',
-          live_workers: 0,
+          live_threads: 0,
           slots: 2,
           queue: 0,
           waiting_on_user: 1,
@@ -199,10 +199,10 @@ const FLEET: HomeWire = {
     project('Personal', 'dotfiles'),
   ],
   agents: [
-    agent('Busytools', 'forge', 'lead', 'Running'),
+    agent('Busytools', 'forge', 'orchestrator', 'Running'),
     agent('Busytools', 'forge', 'w1', 'Idle'),
-    agent('Busytools', 'notes', 'lead', 'Sleeping'),
-    agent('Personal', 'dotfiles', 'lead', 'Idle'),
+    agent('Busytools', 'notes', 'orchestrator', 'Sleeping'),
+    agent('Personal', 'dotfiles', 'orchestrator', 'Idle'),
   ],
   // The glance, one row per project: the fleet row names only its PROJECT,
   // and the org it draws comes from the projects list beside it.
@@ -218,7 +218,7 @@ function fleetRow(
 ): FleetRow {
   return {
     project,
-    live_workers: live,
+    live_threads: live,
     slots: 2,
     queue: 0,
     waiting_on_user: attention.length,
@@ -279,7 +279,7 @@ function withSessions(row: ProjectWire, at: WireTime): ProjectWire {
   return { ...row, project: { ...row.project, sessions: [{ last_activity: at }] } };
 }
 
-/** One task, held by a project's lead. */
+/** One task, held by a project's orchestrator. */
 function task(status: TaskStatus, subject: string): Task {
   return {
     id: subject,
@@ -288,7 +288,7 @@ function task(status: TaskStatus, subject: string): Task {
     active_form: null,
     detail: null,
     status,
-    owner: { org: 'TestOrg', project: 'proj', label: 'lead' },
+    owner: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
     parent: null,
     waiting_on: null,
     estimate: null,
@@ -344,7 +344,7 @@ function first<T>(items: T[], what: string): T {
 }
 
 /**
- * A project's own rows, from the wire: the lead, and its workers under it.
+ * A project's own rows, from the wire: the orchestrator, and its threads under it.
  *
  * The home's page draws the FLEET (one row per project), and these are what
  * its board and session pages read a project's seats from - so the fixtures
@@ -355,9 +355,9 @@ function rowsOf(wire: HomeWire, at = 0): ProjectRows {
   return projectRows(wire, first(wire.projects.slice(at), 'project'));
 }
 
-/** The first project's lead row, which every fixture here draws. */
-function leadOf(wire: HomeWire): Row {
-  return rowsOf(wire).lead;
+/** The first project's orchestrator row, which every fixture here draws. */
+function orchestratorOf(wire: HomeWire): Row {
+  return rowsOf(wire).orchestrator;
 }
 
 const PROJECT = first(homeWire.projects, 'project');
@@ -367,7 +367,7 @@ const FLEET_AGENT = first(FLEET.agents, 'agent');
 
 /** One complete row, so a test that varies one field needs no cast to say so. */
 const LEAD_ROW: Row = {
-  slot: { org: 'TestOrg', project: 'proj', label: 'lead' },
+  slot: { org: 'TestOrg', project: 'proj', label: 'orchestrator' },
   state: { kind: 'lifecycle', lifecycle: 'Idle' },
   name: 'proj',
   place: { branch: null, files: null },
@@ -384,13 +384,13 @@ const LEAD_ROW: Row = {
 };
 
 /**
- * The worker row carries the tree it runs in, which is what the rail draws
- * beside the label: a worker a lead pointed at a sibling repo reads as
+ * The thread row carries the tree it runs in, which is what the rail draws
+ * beside the label: a thread an orchestrator pointed at a sibling repo reads as
  * running there rather than as one whose branch and directory disagree with
  * its project's.
  */
 describe("the row's own tree", () => {
-  it("carries a worker's own tree, and none for a project's own rows", () => {
+  it("carries a thread's own tree, and none for a project's own rows", () => {
     const wire = {
       ...homeWire,
       agents: [
@@ -410,14 +410,14 @@ describe("the row's own tree", () => {
       ],
     };
     const rows = rowsOf(wire);
-    const worker = (label: string): Row | undefined =>
-      rows.workers.find((row) => row.slot.label === label);
+    const thread = (label: string): Row | undefined =>
+      rows.threads.find((row) => row.slot.label === label);
 
-    expect(worker('moved')?.tree, "a worker's own tree is carried").toBe('~/Projects/nazar');
-    expect(worker('at-home')?.tree, "a worker in its project's tree carries none").toBeNull();
+    expect(thread('moved')?.tree, "a thread's own tree is carried").toBe('~/Projects/nazar');
+    expect(thread('at-home')?.tree, "a thread in its project's tree carries none").toBeNull();
     expect(
-      rows.lead.tree,
-      'a lead runs in its project, so it carries no tree of its own',
+      rows.orchestrator.tree,
+      'an orchestrator runs in its project, so it carries no tree of its own',
     ).toBeNull();
   });
 });
@@ -425,8 +425,8 @@ describe("the row's own tree", () => {
 describe('the fleet the snapshot describes', () => {
   /**
    * One fixture is one project with one agent, so a second org, a second
-   * project in an org and any worker row are unreachable. Two readings go
-   * wrong on a real fleet and none of them on the fixture: the name a worker
+   * project in an org and any thread row are unreachable. Two readings go
+   * wrong on a real fleet and none of them on the fixture: the name a thread
    * row carries, and the header's two numbers swapped.
    */
   it('reads every project of every org, and each one its own row', () => {
@@ -446,7 +446,7 @@ describe('the fleet the snapshot describes', () => {
   it('counts the decision waits a project holds, on its row and its seat', () => {
     const wait: AttentionRow = {
       task: 't1',
-      owner: 'lead',
+      owner: 'orchestrator',
       subject: 'the parser',
       words: 'sign this off',
       at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
@@ -461,7 +461,7 @@ describe('the fleet the snapshot describes', () => {
 
     const rows = rowsOf({ ...FLEET, fleet: [fleetRow('forge', 1, 0, [wait])] });
     expect(rows.waits, 'the rail is handed the wait itself').toEqual([wait]);
-    expect(rows.lead.waits, 'and its lead row lists it').toEqual([wait]);
+    expect(rows.orchestrator.waits, 'and its orchestrator row lists it').toEqual([wait]);
   });
 
   /// **Two open waits on one seat are two.** A batch collapses into one
@@ -469,19 +469,25 @@ describe('the fleet the snapshot describes', () => {
   it('counts two decision waits on one seat as two', () => {
     const at = (secs: number): WireTime => ({ secs_since_epoch: secs, nanos_since_epoch: 0 });
     const waits: AttentionRow[] = [
-      { task: 't1', owner: 'lead', subject: 'the parser', words: 'sign this off', at: at(5) },
-      { task: 't2', owner: 'lead', subject: 'the schema', words: 'pick one', at: at(9) },
+      {
+        task: 't1',
+        owner: 'orchestrator',
+        subject: 'the parser',
+        words: 'sign this off',
+        at: at(5),
+      },
+      { task: 't2', owner: 'orchestrator', subject: 'the schema', words: 'pick one', at: at(9) },
     ];
     const fleet = fleetRows({ ...FLEET, fleet: [fleetRow('forge', 1, 0, waits)] });
     expect(fleet[0]?.waits.length, 'the project counts both').toBe(2);
     expect(fleet[0]?.seats[0]?.waits, 'with the items behind its count').toEqual(waits);
 
     const rows = rowsOf({ ...FLEET, fleet: [fleetRow('forge', 1, 0, waits)] });
-    expect(rows.lead.waits, 'the rail row lists both').toEqual(waits);
+    expect(rows.orchestrator.waits, 'the rail row lists both').toEqual(waits);
   });
 
   /// **A wait outlives the seat that raised it** (review focus 5): a
-  /// sleeping project draws no worker row, so the project mark is the only
+  /// sleeping project draws no thread row, so the project mark is the only
   /// place its decision wait can be seen. It stays a mark: the wait does not
   /// lift the project out of the group its own state names (the maintainer, 2026-11-03).
   it('keeps a seatless wait marked on its project, without lifting its group', () => {
@@ -494,7 +500,7 @@ describe('the fleet the snapshot describes', () => {
     };
     const wire: HomeWire = {
       ...FLEET,
-      agents: [agent('Busytools', 'forge', 'lead', 'Sleeping')],
+      agents: [agent('Busytools', 'forge', 'orchestrator', 'Sleeping')],
       fleet: [fleetRow('forge', 0, 0, [wait])],
     };
     const fleet = fleetRows(wire);
@@ -516,7 +522,7 @@ describe('the fleet the snapshot describes', () => {
   it('drops a mark when its wait leaves the board, with nobody having opened the seat', () => {
     const wait: AttentionRow = {
       task: 't1',
-      owner: 'lead',
+      owner: 'orchestrator',
       subject: 'the parser',
       words: 'sign this off',
       at: { secs_since_epoch: 5, nanos_since_epoch: 0 },
@@ -539,11 +545,11 @@ describe('the fleet the snapshot describes', () => {
     const wire: HomeWire = {
       ...FLEET,
       agents: [
-        { ...agent('Busytools', 'forge', 'lead', 'Idle'), last_activity: at(1_000) },
+        { ...agent('Busytools', 'forge', 'orchestrator', 'Idle'), last_activity: at(1_000) },
         { ...agent('Busytools', 'forge', 'w1', 'Idle'), last_activity: at(3_000) },
         // Never written: not a zero, an absence.
-        agent('Busytools', 'notes', 'lead', 'Sleeping'),
-        { ...agent('Personal', 'dotfiles', 'lead', 'Idle'), last_activity: at(2_000) },
+        agent('Busytools', 'notes', 'orchestrator', 'Sleeping'),
+        { ...agent('Personal', 'dotfiles', 'orchestrator', 'Idle'), last_activity: at(2_000) },
       ],
       // A project with no seat left holds its age in its own catalog: a seat
       // exists only while a session does, so the seats alone would word
@@ -595,11 +601,11 @@ describe('the fleet the snapshot describes', () => {
           lastActivity: null,
           seats: [
             {
-              label: 'lead',
+              label: 'orchestrator',
               state: { kind: 'lifecycle', lifecycle: 'Idle' },
               pending: null,
               waits: [],
-              href: '/session/TestOrg/proj/lead',
+              href: '/session/TestOrg/proj/orchestrator',
             },
           ],
         },
@@ -653,7 +659,7 @@ describe('the fleet the snapshot describes', () => {
       ...FLEET,
       agents: [
         {
-          ...agent('Busytools', 'notes', 'lead', 'Idle'),
+          ...agent('Busytools', 'notes', 'orchestrator', 'Idle'),
           last_activity: { secs_since_epoch: 2_500, nanos_since_epoch: 0 },
         },
       ],
@@ -670,11 +676,11 @@ describe('the fleet the snapshot describes', () => {
     });
   });
 
-  it('names a worker row for the worker and only the lead for its project', () => {
+  it('names a thread row for the thread and only the orchestrator for its project', () => {
     const forge = rowsOf(FLEET);
-    expect(forge.lead.name).toBe('forge');
-    expect(forge.workers.map((worker) => worker.name)).toEqual(['w1']);
-    expect(forge.workers[0]?.slot.label).toBe('w1');
+    expect(forge.orchestrator.name).toBe('forge');
+    expect(forge.threads.map((thread) => thread.name)).toEqual(['w1']);
+    expect(forge.threads[0]?.slot.label).toBe('w1');
   });
 
   it('counts agents and projects as themselves, not one as the other', () => {
@@ -684,7 +690,7 @@ describe('the fleet the snapshot describes', () => {
   });
 
   /**
-   * A failed seat is not an agent that is up: a crashed lead keeps its
+   * A failed seat is not an agent that is up: a crashed orchestrator keeps its
    * roster row until a reader is shown it, and counting it would name an
    * agent that is not running.
    */
@@ -707,7 +713,7 @@ describe('the fleet the snapshot describes', () => {
    */
   /**
    * The fleet's misses are named, one per shape the wire sends: a stalled
-   * queue, a worker holding no row, and a shape this client is older than -
+   * queue, a thread holding no row, and a shape this client is older than -
    * which reads as `unknown` rather than vanishing, because a miss nobody
    * can see is the failure this board exists to end.
    */
@@ -717,7 +723,7 @@ describe('the fleet the snapshot describes', () => {
       fleet: [
         {
           project: 'proj',
-          live_workers: 1,
+          live_threads: 1,
           slots: 2,
           queue: 3,
           waiting_on_user: 1,
@@ -725,7 +731,7 @@ describe('the fleet the snapshot describes', () => {
           rows: 4,
           misses: [
             { kind: 'stalled', label: 'queue is stalling' },
-            { kind: 'no-row', label: 'w1 holds no row', worker: 'w1' },
+            { kind: 'no-row', label: 'w1 holds no row', thread: 'w1' },
             { kind: 'unknown', label: 'a miss this client does not know' },
           ],
         },
@@ -745,10 +751,10 @@ describe('the fleet the snapshot describes', () => {
     expect(rows[0]?.misses[3]?.label).toContain('no model declared');
     // And the raw wire's own shapes narrow to those names.
     expect(missFrom('stalled_queue')).toEqual({ kind: 'stalled', label: 'queue is stalling' });
-    expect(missFrom({ unaccounted_worker: 'w1' })).toEqual({
+    expect(missFrom({ unaccounted_thread: 'w1' })).toEqual({
       kind: 'no-row',
       label: 'w1 holds no row',
-      worker: 'w1',
+      thread: 'w1',
     });
     expect(missFrom(7).kind).toBe('unknown');
   });
@@ -761,7 +767,7 @@ describe('the fleet the snapshot describes', () => {
       fleet: [
         {
           project: 'proj',
-          live_workers: 0,
+          live_threads: 0,
           slots: 2,
           queue: 0,
           waiting_on_user: 0,
@@ -813,16 +819,16 @@ describe('the fleet the snapshot describes', () => {
   });
 
   /**
-   * A row's `where` is its OWN tree, a worker's included.
+   * A row's `where` is its OWN tree, a thread's included.
    *
-   * `ProjectWire.work` is one read built from the lead's seat, so drawing it
-   * on a worker's row puts the project's branch under the worker's name - and
-   * `main` there reads as the worker's branch rather than as something
+   * `ProjectWire.work` is one read built from the orchestrator's seat, so
+   * drawing it on a thread's row puts the project's branch under the thread's
+   * name - and `main` there reads as the thread's branch rather than as something
    * missing, which is why this page blanked those rows instead. The seat's
    * own read crosses on the row now, so every started row draws its own and
    * the blank is left to the seats that really have no tree.
    */
-  it("draws each row's own tree, a worker's included", () => {
+  it("draws each row's own tree, a thread's included", () => {
     const wire: HomeWire = {
       ...homeWire,
       projects: [
@@ -831,7 +837,7 @@ describe('the fleet the snapshot describes', () => {
         }),
       ],
       agents: [
-        agent('Busytools', 'forge', 'lead', 'Running', {
+        agent('Busytools', 'forge', 'orchestrator', 'Running', {
           branch: 'main',
           changed: 3,
           gate: 'in_repo',
@@ -841,31 +847,34 @@ describe('the fleet the snapshot describes', () => {
           changed: 1,
           gate: 'in_repo',
         }),
-        // A seat forge holds no directory for, which is a despawned worker's
+        // A seat forge holds no directory for, which is a despawned thread's
         // row rather than a missing read.
         agent('Busytools', 'forge', 'w2', 'Idle'),
       ],
     };
 
     const entry = rowsOf(wire);
-    expect(entry.lead.place, "the lead's own tree is the read").toEqual({
+    expect(entry.orchestrator.place, "the orchestrator's own tree is the read").toEqual({
       branch: 'main',
       files: '3 files',
     });
-    expect(first(entry.workers, 'worker').place, "a worker drew its project's tree").toEqual({
+    expect(first(entry.threads, 'thread').place, "a thread drew its project's tree").toEqual({
       branch: 'worktree-em-dash-sweep',
       files: '1 file',
     });
-    expect(entry.workers[1]?.place, 'a seat with no tree borrowed one').toEqual({
+    expect(entry.threads[1]?.place, 'a seat with no tree borrowed one').toEqual({
       branch: null,
       files: null,
     });
-    expect(entry.workers[1]?.gate, 'and says nothing about a tree it does not have').toBeNull();
+    expect(entry.threads[1]?.gate, 'and says nothing about a tree it does not have').toBeNull();
 
     // A project nobody has started has no seat to read, so its row keeps the
     // project's own read: the cell is filled for a project that has never run.
     const dormant = rowsOf({ ...wire, agents: [] });
-    expect(dormant.lead.place, "a dormant project's row lost the project's own read").toEqual({
+    expect(
+      dormant.orchestrator.place,
+      "a dormant project's row lost the project's own read",
+    ).toEqual({
       branch: 'main',
       files: '3 files',
     });
@@ -874,11 +883,11 @@ describe('the fleet the snapshot describes', () => {
 
 describe('the fleet, grouped as the rail groups it', () => {
   /**
-   * A project ranks by its strongest seat, not by its lead: the lead may sit
-   * idle while a worker holds a permission ask, and a page that read the lead
+   * A project ranks by its strongest seat, not by its orchestrator: the
+   * orchestrator may sit idle while a thread holds a permission ask, and a page that read the orchestrator
    * alone would leave that project out of the section that needs a person.
    */
-  it('answers a worker ask before its lead run', () => {
+  it('answers a thread ask before its orchestrator run', () => {
     const asked = {
       ...FLEET,
       agents: FLEET.agents.map((row) =>
@@ -925,22 +934,22 @@ describe('the fleet, grouped as the rail groups it', () => {
 });
 
 describe('a row over the fleet', () => {
-  it('names the lead row for the project', () => {
+  it('names the orchestrator row for the project', () => {
     const view = homeView(homeWire, '127.0.0.1:8790');
     expect(view.fleet).toHaveLength(1);
-    // The lead's label is its identity, not what the row is called here.
-    expect(leadOf(homeWire).name).toBe('proj');
-    expect(leadOf(homeWire).slot.label).toBe('lead');
+    // The orchestrator's label is its identity, not what the row is called here.
+    expect(orchestratorOf(homeWire).name).toBe('proj');
+    expect(orchestratorOf(homeWire).slot.label).toBe('orchestrator');
   });
 
   it('reads the fixture the server pinned, with only the ask promoted', () => {
     const view = homeView(homeWire, 'ws://127.0.0.1:8790/socket');
-    const lead = rowsOf(homeWire).lead;
-    // The fixture's lead holds a permission prompt beside an Idle lifecycle -
+    const orchestrator = rowsOf(homeWire).orchestrator;
+    // The fixture's orchestrator holds a permission prompt beside an Idle lifecycle -
     // a pairing this fixture was hand-made with - and the ask is what the row
     // reads (#1885).
-    expect(lead?.state).toEqual({ kind: 'lifecycle', lifecycle: 'Attention' });
-    expect(lead?.pending).toBe('permission');
+    expect(orchestrator?.state).toEqual({ kind: 'lifecycle', lifecycle: 'Attention' });
+    expect(orchestrator?.pending).toBe('permission');
     expect(view.header).toEqual({
       liveAgents: 1,
       tasks: 0,
@@ -977,31 +986,31 @@ describe('a row over the fleet', () => {
       projects: [{ ...PROJECT, project: { ...PROJECT.project, sessions } }],
     });
 
-    const lead = leadOf(withSessions([]));
-    expect(lead.state).toEqual({ kind: 'never-started' });
-    expect(whenOf(lead)).toBe('never');
+    const orchestrator = orchestratorOf(withSessions([]));
+    expect(orchestrator.state).toEqual({ kind: 'never-started' });
+    expect(whenOf(orchestrator)).toBe('never');
 
     // The same project with a session behind it is asleep instead: a forge
     // restart leaves every project in that case, so reading the lifecycle
     // alone would call the whole fleet new.
     expect(
-      rowsOf(withSessions([{ last_activity: { secs_since_epoch: 0, nanos_since_epoch: 0 } }])).lead
-        .state,
+      rowsOf(withSessions([{ last_activity: { secs_since_epoch: 0, nanos_since_epoch: 0 } }]))
+        .orchestrator.state,
     ).toEqual({ kind: 'lifecycle', lifecycle: 'Sleeping' });
   });
 
   it('promotes a backgrounded task to running, and leaves idle alone without one', () => {
-    // The fixture's lead holds a permission prompt, which outranks this
+    // The fixture's orchestrator holds a permission prompt, which outranks this
     // promotion: this case is about the backgrounded task alone.
     const wire = (has_background_work: boolean): HomeWire => ({
       ...homeWire,
       agents: [{ ...AGENT, pending: null, has_background_work }],
     });
-    expect(rowsOf(wire(true)).lead.state).toEqual({
+    expect(rowsOf(wire(true)).orchestrator.state).toEqual({
       kind: 'lifecycle',
       lifecycle: 'Running',
     });
-    expect(rowsOf(wire(false)).lead.state).toEqual({
+    expect(rowsOf(wire(false)).orchestrator.state).toEqual({
       kind: 'lifecycle',
       lifecycle: 'Idle',
     });
@@ -1042,7 +1051,7 @@ describe('the cells the reshape made drawable', () => {
    */
   it('draws the branch and the count, and nothing for a count of zero', () => {
     const place = (changed: number | null) =>
-      leadOf(withAgentRow({ work: { branch: 'main', changed, gate: 'in_repo' } })).place;
+      orchestratorOf(withAgentRow({ work: { branch: 'main', changed, gate: 'in_repo' } })).place;
     expect(place(3)).toEqual({ branch: 'main', files: '3 files' });
     expect(place(1)).toEqual({ branch: 'main', files: '1 file' });
     expect(place(0)).toEqual({ branch: 'main', files: null });
@@ -1051,7 +1060,7 @@ describe('the cells the reshape made drawable', () => {
 
   /**
    * The task a row shows is the one furthest from done, not the first the
-   * store returned: a label reused by a new worker can hold the last
+   * store returned: a label reused by a new thread can hold the last
    * occupant's finished task, and the row would show it under a state column
    * saying running.
    */
@@ -1068,7 +1077,7 @@ describe('the cells the reshape made drawable', () => {
         },
       ],
     };
-    const held = projectRows(wire, project, board).lead;
+    const held = projectRows(wire, project, board).orchestrator;
     expect(held.task?.subject).toBe('now');
     expect(held.task?.chip).toBe('in progress');
   });
@@ -1079,7 +1088,7 @@ describe('the cells the reshape made drawable', () => {
    * A row reading the lifecycle alone would draw every settled seat as idle.
    */
   it('draws a seat whose turn finished unwatched as unseen', () => {
-    const slot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+    const slot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
     const idle = { ...PROJECT, project: { ...PROJECT.project } };
     // No ask on this seat: the case is the unwatched turn alone, and a
     // pending prompt outranks the diamond (#1885).
@@ -1090,10 +1099,10 @@ describe('the cells the reshape made drawable', () => {
       unseen: [slot],
     };
 
-    expect(leadOf(marked).state).toEqual({ kind: 'unseen' });
+    expect(orchestratorOf(marked).state).toEqual({ kind: 'unseen' });
     // The same seat with nothing unseen is idle, so the mark is the list
     // rather than the lifecycle.
-    expect(leadOf({ ...marked, unseen: [] }).state).toEqual({
+    expect(orchestratorOf({ ...marked, unseen: [] }).state).toEqual({
       kind: 'lifecycle',
       lifecycle: 'Idle',
     });
@@ -1106,7 +1115,7 @@ describe('the cells the reshape made drawable', () => {
    */
   it('marks a seat whose newest turn failed, over every other promotion', () => {
     const at = { secs_since_epoch: 1_800_000_000, nanos_since_epoch: 0 };
-    const failed = leadOf(withAgentRow({ failed_turn: at }));
+    const failed = orchestratorOf(withAgentRow({ failed_turn: at }));
 
     expect(failed.state).toEqual({ kind: 'failed-turn' });
     expect(failed.failedTurn).toEqual(at);
@@ -1114,13 +1123,13 @@ describe('the cells the reshape made drawable', () => {
 
     // Over the spinner a backgrounded task promotes and over the diamond a
     // completion promotes: the failure is the thing to act on.
-    const slot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+    const slot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
     const busy: HomeWire = {
       ...homeWire,
       agents: [{ ...AGENT, failed_turn: at, has_background_work: true }],
       unseen: [slot],
     };
-    expect(leadOf(busy).state).toEqual({ kind: 'failed-turn' });
+    expect(orchestratorOf(busy).state).toEqual({ kind: 'failed-turn' });
   });
 
   /**
@@ -1136,7 +1145,7 @@ describe('the cells the reshape made drawable', () => {
       died: true,
       reason: 'the claude subprocess closed its output stream',
     });
-    const recovered = leadOf(wire);
+    const recovered = orchestratorOf(wire);
 
     expect(wire.agents[0]?.lifecycle, 'the lifecycle is the truth about now').toBe('Running');
     expect(recovered.state, 'the death is the row state until the seat is shown').toEqual({
@@ -1153,7 +1162,9 @@ describe('the cells the reshape made drawable', () => {
    * `where` cell that reads as "no branch".
    */
   it('says why a row has no branch to show', () => {
-    const row = leadOf(withAgentRow({ work: { branch: null, changed: null, gate: 'gone' } }));
+    const row = orchestratorOf(
+      withAgentRow({ work: { branch: null, changed: null, gate: 'gone' } }),
+    );
     expect(gateLine('gone')).toBe('its working directory is not there');
     // The gate line is what the row's `what` cell falls back to, so a row
     // with no pending, no task and no refusal still says something.
@@ -1431,7 +1442,7 @@ describe('what a row says', () => {
   });
 
   /**
-   * A restarting worker is work in flight: the project groups under working
+   * A restarting thread is work in flight: the project groups under working
    * rather than needs-you, and its row says which attempt is coming. Catches
    * a row that drops the seat into needs-you, or one that leaves the reader
    * with no word for what is happening.
@@ -1444,7 +1455,7 @@ describe('what a row says', () => {
     };
     const wire = homeFrom({
       ...FLEET,
-      agents: [agent('Busytools', 'forge', 'lead', 'Idle'), restarting],
+      agents: [agent('Busytools', 'forge', 'orchestrator', 'Idle'), restarting],
     });
     const rows = fleetRows(wire);
     const forge = rows.find((row) => row.name === 'forge');
@@ -1476,7 +1487,7 @@ describe('what a row says', () => {
     };
     const wire = homeFrom({
       ...FLEET,
-      agents: [agent('Busytools', 'forge', 'lead', 'Idle'), restarting],
+      agents: [agent('Busytools', 'forge', 'orchestrator', 'Idle'), restarting],
     });
     const rows = fleetRows(wire);
     const forge = rows.find((row) => row.name === 'forge');
@@ -1499,8 +1510,8 @@ describe('what a row says', () => {
 
   it('narrows a lifecycle it does not know as the snapshot is read', () => {
     const unknown = { ...FLEET, agents: [{ ...FLEET_AGENT, lifecycle: 'Resting' as never }] };
-    const lead = rowsOf(homeFrom(unknown)).lead;
-    expect(lead?.state).toEqual({ kind: 'lifecycle', lifecycle: 'Idle' });
+    const orchestrator = rowsOf(homeFrom(unknown)).orchestrator;
+    expect(orchestrator?.state).toEqual({ kind: 'lifecycle', lifecycle: 'Idle' });
   });
 
   /**
@@ -1650,7 +1661,7 @@ describe('what a row says', () => {
 
   it('narrows a pending kind it does not know', () => {
     const unknown = { ...FLEET, agents: [{ ...FLEET_AGENT, pending: 'elicit' as never }] };
-    expect(rowsOf(homeFrom(unknown)).lead.pending).toBe('permission');
+    expect(rowsOf(homeFrom(unknown)).orchestrator.pending).toBe('permission');
   });
 
   /// **An absent ask identity reads as zero**, not as a crash or as an ask a

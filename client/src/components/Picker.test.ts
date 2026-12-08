@@ -12,9 +12,9 @@ import Picker from './Picker.svelte';
 import type { PickOption } from './picker';
 
 const SEATS: PickOption[] = [
-  { value: 'a', label: 'forge \u{b7} lead', note: 'lead' },
-  { value: 'b', label: 'busymail \u{b7} growth', note: 'worker' },
-  { value: 'c', label: 'companies \u{b7} lead', note: 'lead' },
+  { value: 'a', label: 'forge \u{b7} orchestrator', note: 'orchestrator' },
+  { value: 'b', label: 'busymail \u{b7} growth', note: 'thread' },
+  { value: 'c', label: 'companies \u{b7} orchestrator', note: 'orchestrator' },
 ];
 
 let app: Record<string, unknown> | null = null;

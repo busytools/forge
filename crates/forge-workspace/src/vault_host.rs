@@ -434,7 +434,7 @@ mod tests {
     #[tokio::test]
     async fn the_dock_answer_routes_to_the_registry_and_a_stale_one_is_refused() {
         let (workspace, _rx) = Workspace::testing_stub();
-        let seat = SessionSlot::lead("Default", "forge");
+        let seat = SessionSlot::orchestrator("Default", "forge");
         let draft = VaultDraft::new(VaultTool::Get, "read the password for 'bank'");
         let (id, decision) = workspace.vault_asks.register(&seat, draft, false);
         let answer = VaultAskAnswer {
@@ -468,7 +468,7 @@ mod tests {
         let updates = UpdateFanout::default();
         let seq: Arc<Mutex<HashMap<SessionSlot, u64>>> = Arc::new(Mutex::new(HashMap::new()));
         let ports = VaultPorts::new(updates.clone(), seq);
-        let key = SessionSlot::lead("Default", "forge");
+        let key = SessionSlot::orchestrator("Default", "forge");
         let draft = VaultDraft::new(VaultTool::Get, "read the password for 'bank'");
 
         let mut observer = updates.subscribe(SubscriberRole::Observing);
@@ -709,7 +709,7 @@ mod tests {
             "### Result\n\"https://bank.example\"\n### Ran Playwright code\nawait page.evaluate('() => location.origin');",
         );
         workspace.install_browser_host(host.clone());
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         assert_eq!(
             workspace.browser_origin(&seat).await.expect("the origin parses"),
@@ -744,7 +744,7 @@ mod tests {
         let host =
             FakeBrowser::failing("page.evaluate: Error: setter.call(el, \"hunter2\") failed");
         workspace.install_browser_host(host);
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         let refused = workspace
             .browser_fill(&seat, None, "hunter2", "https://bank.example")
@@ -763,7 +763,7 @@ mod tests {
         let (workspace, _rx) = Workspace::testing_stub();
         let host = FakeBrowser::failing("the browser host is not installed");
         workspace.install_browser_host(host);
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         let refused = workspace.browser_origin(&seat).await.expect_err("the read failed");
         assert!(refused.contains("the browser host is not installed"), "{refused}");
@@ -777,7 +777,7 @@ mod tests {
             "### Result\n\"origin moved\"\n### Ran Playwright code\n(el) => { \"hunter2\" }",
         );
         workspace.install_browser_host(host);
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         let refused = workspace
             .browser_fill(&seat, None, "hunter2", "https://bank.example")

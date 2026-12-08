@@ -1474,12 +1474,12 @@ mod tests {
 
         assert!(
             own_post_by(&db, "acme", "C1", ts, Some(&owner("forge", None))).expect("read"),
-            "an ownerless row refuses the lead",
+            "an ownerless row refuses the orchestrator",
         );
         assert!(
             own_post_by(&db, "acme", "C1", ts, Some(&owner("forge", Some("tester"))))
                 .expect("read"),
-            "and refuses a worker in the same project",
+            "and refuses a thread in the same project",
         );
         assert!(
             own_post_by(&db, "acme", "C1", ts, None).expect("read"),
@@ -1503,12 +1503,12 @@ mod tests {
         );
         assert!(
             !own_post_by(&db, "acme", "C1", ts, Some(&owner("forge", None))).expect("read"),
-            "the lead in the same project does",
+            "the orchestrator in the same project does",
         );
         assert!(
             !own_post_by(&db, "acme", "C1", ts, Some(&owner("forge", Some("other"))))
                 .expect("read"),
-            "and so does another worker",
+            "and so does another thread",
         );
         assert!(
             !own_post_by(&db, "acme", "C1", ts, None).expect("read"),

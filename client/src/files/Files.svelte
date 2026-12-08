@@ -5,8 +5,9 @@
    * dropped set listed beside the reader.
    *
    * It subscribes the seat itself, as the review page does, and answers
-   * nothing. **The tree follows the SEAT** - a worker's own worktree, the
-   * lead's checkout - so the page is keyed to the slot and never to a branch
+   * nothing. **The tree follows the SEAT** - a thread's own worktree, the
+   * orchestrator's checkout - so the page is keyed to the slot and never to a
+   * branch
    * the tree happens to be on.
    *
    * **The writes are the review page's own** (`review/write.ts`): a comment
@@ -126,7 +127,7 @@
   let pendingLine = $state<number | null>(null);
   /** The resolved threads the reader opened back up - held on the PAGE,
    *  because the reader re-mounts a card whenever a write moves its block
-   *  key (the lead's gate, 2026-10-17). */
+   *  key (the orchestrator's gate, 2026-10-17). */
   const openedResolved = new SvelteSet<string>();
 
   /** The seat-tree half of the record: the files page's threads and rounds. */
@@ -139,7 +140,8 @@
       : [],
   );
   const rows = $derived(railRows(treeThreads));
-  /** Threads the worker has answered and nobody read yet - the header count. */
+  /** Review threads the seat has answered and nobody read yet - the header
+   *  count. */
   const repliesToRead = $derived(treeThreads.filter(awaitsReviewer).length);
 
   /**
@@ -418,9 +420,14 @@
    * to the composer.
    */
   $effect(() => {
+    // **Whether this page's own take produced the words**, read before
+    // placing: the placement spends the arm, and the guard below is about a
+    // record re-hand this page has no claim on (#3193 review).
+    const armedHere = landing.armed;
     const words = landing.place(boxKey(slot), composer.notice, composer.take?.generation ?? null);
     if (words === null) return;
     if (
+      !armedHere &&
       composer.take === null &&
       composer.notice?.kind === 'landed' &&
       composer.notice.carried === true
@@ -1036,7 +1043,7 @@
        22): the derivations below hand `[]` to every non-read outcome, which
        is what makes the rail and the conversation draw the clean empty page
        - the review page's own two lines say so and this page owes the same
-       (the lead's gate, 2026-10-17). -->
+       (the orchestrator's gate, 2026-10-17). -->
   {#if record?.tree_reviews.threads.outcome === 'failed'}
     <p class="files-said">The threads could not be read: {record.tree_reviews.threads.value}</p>
   {:else if record?.tree_reviews.threads.outcome === 'unknown'}

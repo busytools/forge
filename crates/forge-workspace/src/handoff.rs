@@ -3,7 +3,7 @@
 //!
 //! The ground truth is the capture facts: what the seat was, where it worked,
 //! the branch and HEAD at the swap, and where the rest of the truth lives.
-//! **It prints no live list.** The board, the workers, the crons and the
+//! **It prints no live list.** The board, the threads, the crons and the
 //! files are all one query away, and a list captured here is a second copy
 //! that goes stale while the successor reads it. The judgment is the old
 //! session's reply to forge's own prompt, captured before the swap while its
@@ -20,6 +20,33 @@ use forge_primitives::{
 
 use crate::SessionSlot;
 use crate::protocol::{Command, NoticeSeverity, SessionUpdate};
+use crate::skills_assets::{
+    FORGE_ACCESSIBILITY, FORGE_ANCHOR, FORGE_API_REVIEW, FORGE_ARCHITECTURE_REVIEW,
+    FORGE_AUTHENTICATION_PATTERNS, FORGE_BANNER, FORGE_BLAST_RADIUS, FORGE_BOARD_SWEEP,
+    FORGE_BRAINSTORMING, FORGE_BRAND, FORGE_BUG_REVIEW, FORGE_BUILD, FORGE_CODE_REFINEMENT,
+    FORGE_CONTENT_SANITIZATION, FORGE_CUT_BRIEF, FORGE_DAMAGE_CONTROL, FORGE_DATAVIZ,
+    FORGE_DECISION_JOURNAL, FORGE_DESIGN_DIRECTION, FORGE_DESIGN_REVIEW, FORGE_DESIGN_SYSTEM,
+    FORGE_DISPATCHING_PARALLEL_AGENTS, FORGE_DOCUMENT_CONVERSION, FORGE_DRAWING_FIRST,
+    FORGE_ERROR_PATTERNS, FORGE_ESCALATION_GOVERNANCE, FORGE_EVALUATION_FRAMEWORK,
+    FORGE_EXECUTING_PLANS, FORGE_FINISHING_A_DEVELOPMENT_BRANCH, FORGE_FRICTION_DETECTOR,
+    FORGE_GIT_PLATFORM, FORGE_HARDEN, FORGE_HOOK_AUTHORING, FORGE_HOOK_SCOPE_GUIDE,
+    FORGE_HOOKS_EVAL, FORGE_INCIDENT_TRIAGE, FORGE_LAND, FORGE_LOOP_OPTIMIZATION,
+    FORGE_MAKEFILE_REVIEW, FORGE_MARKDOWN_FORMATTING, FORGE_MATH_REVIEW,
+    FORGE_METACOGNITIVE_SELF_MOD, FORGE_METHODOLOGY_CURATOR, FORGE_MODULAR_SKILLS,
+    FORGE_MUTATION_TESTING, FORGE_ORCHESTRATE, FORGE_PEER_HANDOFF, FORGE_PERFORMANCE_REVIEW,
+    FORGE_PLAN_AUDIT, FORGE_PLUGIN_REVIEW, FORGE_PROGRESSIVE_LOADING, FORGE_PYTEST_CONFIG,
+    FORGE_QUOTA_MANAGEMENT, FORGE_RECEIVING_CODE_REVIEW, FORGE_REQUESTING_CODE_REVIEW,
+    FORGE_REVIEW, FORGE_RISK_CLASSIFICATION, FORGE_ROUTER, FORGE_RULES_EVAL, FORGE_RUST_REVIEW,
+    FORGE_SAFETY_CRITICAL_PATTERNS, FORGE_SEM_INTEGRATION, FORGE_SERVICE_REGISTRY,
+    FORGE_SESSION_DIAGNOSIS, FORGE_SHELL_REVIEW, FORGE_SKILL_AUTHORING, FORGE_SKILL_GRAPH_AUDIT,
+    FORGE_SKILL_PORTFOLIO_REVIEW, FORGE_SKILLS_EVAL, FORGE_SLIDES, FORGE_SPEC, FORGE_STEWARDSHIP,
+    FORGE_STORAGE_TEMPLATES, FORGE_SUBAGENT_DRIVEN_DEVELOPMENT, FORGE_SUBAGENT_TESTING,
+    FORGE_SUPPLY_CHAIN_ADVISORY, FORGE_SYSTEMATIC_DEBUGGING, FORGE_TEST_DRIVEN_DEVELOPMENT,
+    FORGE_TEST_REVIEW, FORGE_TESTING_QUALITY_STANDARDS, FORGE_THREAD, FORGE_THREAD_LIFECYCLE,
+    FORGE_TIERED_AUDIT, FORGE_TOUCH_AND_MOBILE, FORGE_UI_BUILD, FORGE_UNIFIED_REVIEW,
+    FORGE_USAGE_LOGGING, FORGE_USING_GIT_WORKTREES, FORGE_UTILITY, FORGE_UX_REVIEW,
+    FORGE_VERIFICATION_BEFORE_COMPLETION, FORGE_WRITING_PLANS,
+};
 
 /// The judgment half's ceiling, in the characters it renders with. The
 /// contract and the shipped skill both name it: the cap drops the tail, and
@@ -31,8 +58,8 @@ const JUDGMENT_CAP: usize = 5_000;
 /// without repeating a charter the launch already carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Role {
-    Lead,
-    Worker { charter_opening: Option<String> },
+    Orchestrator,
+    Thread { charter_opening: Option<String> },
 }
 
 /// The seat a brief is written for.
@@ -346,10 +373,10 @@ fn fact(label: &str, line: String) -> HandoffSection {
 
 fn role_section(role: &Role) -> HandoffSection {
     let lines = match role {
-        Role::Lead => vec!["project lead".to_owned()],
-        Role::Worker { charter_opening } => match charter_opening {
-            Some(opening) => vec![format!("worker, charter opens: {opening}")],
-            None => vec!["worker".to_owned()],
+        Role::Orchestrator => vec!["project orchestrator".to_owned()],
+        Role::Thread { charter_opening } => match charter_opening {
+            Some(opening) => vec![format!("thread, charter opens: {opening}")],
+            None => vec!["thread".to_owned()],
         },
     };
     HandoffSection { label: "role".to_owned(), lines }
@@ -394,7 +421,7 @@ fn record_section(seat: &HandoffSeat<'_>) -> HandoffSection {
             seat.transcript_path.display().to_string(),
             format!("session {}", seat.from),
             "anything this brief does not carry is in that transcript, not guessed".to_owned(),
-            "live state is queried, not printed: the board (tasks__list), workers \
+            "live state is queried, not printed: the board (tasks__list), threads \
              (agents__list), crons (cron__list), files (git status)"
                 .to_owned(),
         ],
@@ -809,7 +836,7 @@ fn judgment_opening() -> String {
 
 /// What the turn is told to do: run the skill, then exit through the tool.
 const JUDGMENT_BODY: &str = "\
-Invoke the handoff skill and follow it. It completes this session's learnings \
+Invoke the forge-handoff skill and follow it. It completes this session's learnings \
 into memory, records what is still running and hands it over so the new session \
 can continue it, then calls `agents__handoff` with the note. If this environment \
 has no such skill, do those three steps from this prompt: memory first, then \
@@ -831,7 +858,7 @@ fn judgment_contract() -> String {
          each; what you tried that failed, and what stopped it; and the exact next action, \
          anchored at the repo root or worktree it starts in, with the stable ids that name \
          the work (epic, board row, PR, branch) and the commit hash it is pinned to. It must \
-         also carry the live state this session started: every live worker it started, by label \
+         also carry the live state this session started: every live thread it started, by label \
          and slot; every subagent by task and transcript; every running background command or \
          monitor by command and output path; and every worktree this session created by path \
          and branch, each with the door that continues or restarts it. The live crons and the \
@@ -887,13 +914,408 @@ const REVIEW_LOOP_FILES: &[(&str, &str)] = &[("SKILL.md", REVIEW_LOOP_SKILL)];
 
 /// Every skill forge installs at boot.
 ///
-/// **Handoff stays first and keeps its installed path.** Its directory and
-/// bytes are what an existing config dir already holds and what the handoff
-/// prompt invokes; the wizard is a second directory beside it.
+/// **Handoff stays first.** It is the skill the seat's own handoff prompt
+/// invokes; the wizard is a second directory beside it.
 const SHIPPED_SKILLS: &[ShippedSkill] = &[
-    ShippedSkill { name: "handoff", files: HANDOFF_FILES, retired: &[] },
-    ShippedSkill { name: "wizard", files: WIZARD_FILES, retired: &[] },
-    ShippedSkill { name: "review-loop", files: REVIEW_LOOP_FILES, retired: &[] },
+    ShippedSkill { name: "forge-handoff", files: HANDOFF_FILES, retired: &[] },
+    ShippedSkill { name: "forge-wizard", files: WIZARD_FILES, retired: &[] },
+    ShippedSkill { name: "forge-review-loop", files: REVIEW_LOOP_FILES, retired: &[] },
+    ShippedSkill { name: "forge-router", files: &[("SKILL.md", FORGE_ROUTER)], retired: &[] },
+    ShippedSkill {
+        name: "forge-orchestrate",
+        files: &[("SKILL.md", FORGE_ORCHESTRATE)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-thread", files: &[("SKILL.md", FORGE_THREAD)], retired: &[] },
+    ShippedSkill { name: "forge-build", files: &[("SKILL.md", FORGE_BUILD)], retired: &[] },
+    ShippedSkill { name: "forge-review", files: &[("SKILL.md", FORGE_REVIEW)], retired: &[] },
+    ShippedSkill { name: "forge-cut-brief", files: &[("SKILL.md", FORGE_CUT_BRIEF)], retired: &[] },
+    ShippedSkill {
+        name: "forge-thread-lifecycle",
+        files: &[("SKILL.md", FORGE_THREAD_LIFECYCLE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-board-sweep",
+        files: &[("SKILL.md", FORGE_BOARD_SWEEP)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-peer-handoff",
+        files: &[("SKILL.md", FORGE_PEER_HANDOFF)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-incident-triage",
+        files: &[("SKILL.md", FORGE_INCIDENT_TRIAGE)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-spec", files: &[("SKILL.md", FORGE_SPEC)], retired: &[] },
+    ShippedSkill {
+        name: "forge-plan-audit",
+        files: &[("SKILL.md", FORGE_PLAN_AUDIT)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-anchor", files: &[("SKILL.md", FORGE_ANCHOR)], retired: &[] },
+    ShippedSkill { name: "forge-land", files: &[("SKILL.md", FORGE_LAND)], retired: &[] },
+    ShippedSkill {
+        name: "forge-brainstorming",
+        files: &[("SKILL.md", FORGE_BRAINSTORMING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-writing-plans",
+        files: &[("SKILL.md", FORGE_WRITING_PLANS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-executing-plans",
+        files: &[("SKILL.md", FORGE_EXECUTING_PLANS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-subagent-driven-development",
+        files: &[("SKILL.md", FORGE_SUBAGENT_DRIVEN_DEVELOPMENT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-dispatching-parallel-agents",
+        files: &[("SKILL.md", FORGE_DISPATCHING_PARALLEL_AGENTS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-test-driven-development",
+        files: &[("SKILL.md", FORGE_TEST_DRIVEN_DEVELOPMENT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-systematic-debugging",
+        files: &[("SKILL.md", FORGE_SYSTEMATIC_DEBUGGING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-verification-before-completion",
+        files: &[("SKILL.md", FORGE_VERIFICATION_BEFORE_COMPLETION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-requesting-code-review",
+        files: &[("SKILL.md", FORGE_REQUESTING_CODE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-receiving-code-review",
+        files: &[("SKILL.md", FORGE_RECEIVING_CODE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-using-git-worktrees",
+        files: &[("SKILL.md", FORGE_USING_GIT_WORKTREES)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-finishing-a-development-branch",
+        files: &[("SKILL.md", FORGE_FINISHING_A_DEVELOPMENT_BRANCH)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-session-diagnosis",
+        files: &[("SKILL.md", FORGE_SESSION_DIAGNOSIS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skill-authoring",
+        files: &[("SKILL.md", FORGE_SKILL_AUTHORING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-api-review",
+        files: &[("SKILL.md", FORGE_API_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-architecture-review",
+        files: &[("SKILL.md", FORGE_ARCHITECTURE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-blast-radius",
+        files: &[("SKILL.md", FORGE_BLAST_RADIUS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-bug-review",
+        files: &[("SKILL.md", FORGE_BUG_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-code-refinement",
+        files: &[("SKILL.md", FORGE_CODE_REFINEMENT)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-harden", files: &[("SKILL.md", FORGE_HARDEN)], retired: &[] },
+    ShippedSkill {
+        name: "forge-makefile-review",
+        files: &[("SKILL.md", FORGE_MAKEFILE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-math-review",
+        files: &[("SKILL.md", FORGE_MATH_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-performance-review",
+        files: &[("SKILL.md", FORGE_PERFORMANCE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-rust-review",
+        files: &[("SKILL.md", FORGE_RUST_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-safety-critical-patterns",
+        files: &[("SKILL.md", FORGE_SAFETY_CRITICAL_PATTERNS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-shell-review",
+        files: &[("SKILL.md", FORGE_SHELL_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-test-review",
+        files: &[("SKILL.md", FORGE_TEST_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-tiered-audit",
+        files: &[("SKILL.md", FORGE_TIERED_AUDIT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-unified-review",
+        files: &[("SKILL.md", FORGE_UNIFIED_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-risk-classification",
+        files: &[("SKILL.md", FORGE_RISK_CLASSIFICATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-evaluation-framework",
+        files: &[("SKILL.md", FORGE_EVALUATION_FRAMEWORK)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-supply-chain-advisory",
+        files: &[("SKILL.md", FORGE_SUPPLY_CHAIN_ADVISORY)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-content-sanitization",
+        files: &[("SKILL.md", FORGE_CONTENT_SANITIZATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-damage-control",
+        files: &[("SKILL.md", FORGE_DAMAGE_CONTROL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-decision-journal",
+        files: &[("SKILL.md", FORGE_DECISION_JOURNAL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-markdown-formatting",
+        files: &[("SKILL.md", FORGE_MARKDOWN_FORMATTING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-progressive-loading",
+        files: &[("SKILL.md", FORGE_PROGRESSIVE_LOADING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-error-patterns",
+        files: &[("SKILL.md", FORGE_ERROR_PATTERNS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-testing-quality-standards",
+        files: &[("SKILL.md", FORGE_TESTING_QUALITY_STANDARDS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skills-eval",
+        files: &[("SKILL.md", FORGE_SKILLS_EVAL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-subagent-testing",
+        files: &[("SKILL.md", FORGE_SUBAGENT_TESTING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skill-graph-audit",
+        files: &[("SKILL.md", FORGE_SKILL_GRAPH_AUDIT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-methodology-curator",
+        files: &[("SKILL.md", FORGE_METHODOLOGY_CURATOR)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-modular-skills",
+        files: &[("SKILL.md", FORGE_MODULAR_SKILLS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-design-direction",
+        files: &[("SKILL.md", FORGE_DESIGN_DIRECTION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-design-system",
+        files: &[("SKILL.md", FORGE_DESIGN_SYSTEM)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-ui-build", files: &[("SKILL.md", FORGE_UI_BUILD)], retired: &[] },
+    ShippedSkill { name: "forge-ux-review", files: &[("SKILL.md", FORGE_UX_REVIEW)], retired: &[] },
+    ShippedSkill {
+        name: "forge-accessibility",
+        files: &[("SKILL.md", FORGE_ACCESSIBILITY)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-touch-and-mobile",
+        files: &[("SKILL.md", FORGE_TOUCH_AND_MOBILE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-drawing-first",
+        files: &[("SKILL.md", FORGE_DRAWING_FIRST)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-design-review",
+        files: &[("SKILL.md", FORGE_DESIGN_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-dataviz", files: &[("SKILL.md", FORGE_DATAVIZ)], retired: &[] },
+    ShippedSkill {
+        name: "forge-mutation-testing",
+        files: &[("SKILL.md", FORGE_MUTATION_TESTING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skill-portfolio-review",
+        files: &[("SKILL.md", FORGE_SKILL_PORTFOLIO_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-authentication-patterns",
+        files: &[("SKILL.md", FORGE_AUTHENTICATION_PATTERNS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-document-conversion",
+        files: &[("SKILL.md", FORGE_DOCUMENT_CONVERSION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-git-platform",
+        files: &[("SKILL.md", FORGE_GIT_PLATFORM)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-loop-optimization",
+        files: &[("SKILL.md", FORGE_LOOP_OPTIMIZATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-pytest-config",
+        files: &[("SKILL.md", FORGE_PYTEST_CONFIG)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-quota-management",
+        files: &[("SKILL.md", FORGE_QUOTA_MANAGEMENT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-sem-integration",
+        files: &[("SKILL.md", FORGE_SEM_INTEGRATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-service-registry",
+        files: &[("SKILL.md", FORGE_SERVICE_REGISTRY)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-stewardship",
+        files: &[("SKILL.md", FORGE_STEWARDSHIP)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-storage-templates",
+        files: &[("SKILL.md", FORGE_STORAGE_TEMPLATES)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-usage-logging",
+        files: &[("SKILL.md", FORGE_USAGE_LOGGING)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-utility", files: &[("SKILL.md", FORGE_UTILITY)], retired: &[] },
+    ShippedSkill {
+        name: "forge-escalation-governance",
+        files: &[("SKILL.md", FORGE_ESCALATION_GOVERNANCE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-friction-detector",
+        files: &[("SKILL.md", FORGE_FRICTION_DETECTOR)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-hook-authoring",
+        files: &[("SKILL.md", FORGE_HOOK_AUTHORING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-hook-scope-guide",
+        files: &[("SKILL.md", FORGE_HOOK_SCOPE_GUIDE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-hooks-eval",
+        files: &[("SKILL.md", FORGE_HOOKS_EVAL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-metacognitive-self-mod",
+        files: &[("SKILL.md", FORGE_METACOGNITIVE_SELF_MOD)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-plugin-review",
+        files: &[("SKILL.md", FORGE_PLUGIN_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-rules-eval",
+        files: &[("SKILL.md", FORGE_RULES_EVAL)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-brand", files: &[("SKILL.md", FORGE_BRAND)], retired: &[] },
+    ShippedSkill { name: "forge-slides", files: &[("SKILL.md", FORGE_SLIDES)], retired: &[] },
+    ShippedSkill { name: "forge-banner", files: &[("SKILL.md", FORGE_BANNER)], retired: &[] },
 ];
 
 /// The skills forge installs at boot.
@@ -1137,6 +1559,115 @@ pub(crate) struct HeldPrompt {
     /// never reaches a successor answers that sender, the way the parked
     /// bucket does, rather than only telling the seat.
     pub sender: Option<SessionSlot>,
+    /// The Slack claim this prompt carries, when it is one of a delivery's
+    /// messages: the drain records it on the domain with the queued entry,
+    /// and the prompt's own lifecycle settles it - a started prompt commits
+    /// it, and a window that ends without a successor releases it - so the
+    /// message is neither counted delivered before it ran nor lost (#3190,
+    /// #3225).
+    pub slack_delivery: Option<SlackHeldDelivery>,
+}
+
+/// The Slack delivery a held prompt carries: the batch one hand-off claimed,
+/// and the destination that claim was taken under, so whichever way the
+/// window closes can settle the claim instead of leaving it in flight.
+#[derive(Debug, Clone)]
+pub(crate) struct SlackHeldDelivery {
+    pub project: String,
+    pub team_role: Option<String>,
+    pub messages: Vec<forge_primitives::slack::SlackMessage>,
+    /// The token a parked batch was committed under, when this delivery is
+    /// the drain of that park. A release then removes only marks still
+    /// carrying it, so a mark a later hand-off recorded for the same message
+    /// survives (#3225, M1). `None` for a delivery built from a fresh claim,
+    /// whose marks cannot have been replaced while it held them.
+    pub token: Option<forge_tools::slack::DeliveryToken>,
+}
+
+impl SlackHeldDelivery {
+    /// The prompt landed on a live session: the delivery is carried, so its
+    /// claim becomes delivered and the sweep stops re-offering it.
+    pub(crate) fn commit(&self, workspace: &crate::Workspace) {
+        workspace.slack.slack_delivery_commit(
+            &self.project,
+            self.team_role.as_deref(),
+            &self.messages,
+        );
+    }
+
+    /// The prompt will never run: give the claim back so the next sweep
+    /// re-offers the message rather than counting it delivered.
+    pub(crate) fn release(&self, workspace: &crate::Workspace) {
+        workspace.slack.slack_delivery_release(
+            &self.project,
+            self.team_role.as_deref(),
+            &self.messages,
+            self.token,
+        );
+    }
+}
+
+/// One seat's occupant-replacement window: what opened it, the occupant it is
+/// waiting for, and the prompts it holds.
+#[derive(Debug)]
+pub(crate) struct Window {
+    pub kind: WindowKind,
+    /// The attempt that opened it, minted at open. **The window's identity**:
+    /// a closer naming another attempt finds nothing, so a superseded task's
+    /// death cannot take a later spawn's holds (#3225).
+    pub attempt: Attempt,
+    /// The session the window is waiting for, once it is known: the id a
+    /// `/new`/`/resume` minted, or the one a handoff build recorded. A
+    /// connect under any other id is a different occupant and closes
+    /// nothing; `None` (a handoff still in its judgment turn, or a fresh
+    /// worker spawn that mints its own id) is named by that spawn when it
+    /// adopts the window, or closes on the next connect as it always has.
+    pub successor: Option<String>,
+    /// **True once a running task or an adopting spawn owns this window.**
+    /// The window's lifecycle is a state machine under this one lock:
+    /// Open -> Owned -> Closed, or Open -> Settled(reason). Every opener
+    /// acting for a running task sets it in the same lock acquisition that
+    /// installs the window ([`crate::Workspace::open_replacement_owned`] for
+    /// a respawn that names its successor, and
+    /// [`crate::Workspace::open_replacement_for_task`] for a handoff whose
+    /// successor is not minted yet), and [`crate::Workspace::adopt_window`]
+    /// sets it in the same lock acquisition as the successor match for a
+    /// spawn-opened window. A settler refuses a window that carries it - so
+    /// an adoption and a settle can never both win, and a running task's
+    /// window is never takeable (#3225, W1, A).
+    pub owned: bool,
+    pub held: Vec<HeldPrompt>,
+}
+
+/// One replacement attempt's identity, minted when its window opens. Only the
+/// handoff module mints one; the session state carries them so a task knows
+/// which window it is the closer of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attempt(u64);
+
+/// A second replacement command arrived while one is in flight on the seat.
+/// The named refusal a caller answers with, never an unknown-session error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReplacementInFlight;
+
+/// What a closed window left: which kind it was, so a failure can word its
+/// holds for the replacement that actually happened, and everything held.
+#[derive(Debug)]
+pub(crate) struct ClosedWindow {
+    pub kind: WindowKind,
+    pub held: Vec<HeldPrompt>,
+}
+
+/// Which kind of window a seat is under. The kind decides what its close
+/// means - a handoff's build may still spawn under its token, a respawn owns
+/// no handoff gate - and how a failure words the prompts it held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowKind {
+    /// A handoff owns the seat; its attempt keeps a build that lost it from
+    /// spawning.
+    Handoff,
+    /// A plain `/new` or `/resume` is replacing the occupant.
+    Respawn,
 }
 
 /// The handoff a session arrived by, while its first turns are measured.
@@ -1200,9 +1731,9 @@ pub(crate) struct SwapRequest {
     pub judgment: Vec<HandoffSection>,
     pub cwd: String,
     pub launch_settings: SessionLaunchSettings,
-    /// The token the gate was opened under; the build abandons if it is no
+    /// The attempt the gate was opened under; the build abandons if it is no
     /// longer the current one.
-    pub token: Option<u64>,
+    pub token: Option<Attempt>,
 }
 
 impl crate::Workspace {
@@ -1221,18 +1752,344 @@ impl crate::Workspace {
         self.pending_handoffs.lock().remove(slot);
     }
 
-    /// Mark the seat as swapping its occupant: from the moment the brief is
-    /// built until the successor connects, a prompt aimed at it is held
-    /// rather than run by the session on its way out.
-    pub(crate) fn begin_swap(&self, slot: &SessionSlot) -> u64 {
-        let token = self.swap_epochs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        self.swapping.lock().insert(slot.clone(), token);
-        token
+    /// Open one replacement attempt on the seat: a handoff's swap or a plain
+    /// `/new`/`/resume` respawn. From the moment it opens until the successor
+    /// connects, a prompt aimed at the seat is held rather than run by the
+    /// session on its way out.
+    ///
+    /// **One replacement at a time.** A window already open means another
+    /// replacement owns the seat; the second open is refused with a named
+    /// answer its caller can deliver, never silently taken over. Superseding
+    /// the first successor is what stranded a window on a task-less resume
+    /// (#3225, C1).
+    pub(crate) fn open_replacement(
+        &self,
+        slot: &SessionSlot,
+        kind: WindowKind,
+    ) -> Result<Attempt, ReplacementInFlight> {
+        self.open_replacement_inner(slot, kind, None, false)
     }
 
-    /// Whether a swap is in flight on this seat.
+    /// Open a replacement on behalf of the running task that will close it,
+    /// marking the window owned in the same lock acquisition that names its
+    /// successor.
+    ///
+    /// **Owned from the moment it exists.** A live task's respawn is the
+    /// spawn's, not a settler's: if the window reached any visible state
+    /// unowned, a heal or a losing spawn could take it and settle the held
+    /// deliveries out from under the successor on its way (#3225, A).
+    pub(crate) fn open_replacement_owned(
+        &self,
+        slot: &SessionSlot,
+        kind: WindowKind,
+        successor: &str,
+    ) -> Result<Attempt, ReplacementInFlight> {
+        self.open_replacement_inner(slot, kind, Some(successor), true)
+    }
+
+    /// Open the window a handoff build runs under, owned at open even though
+    /// its successor is not minted yet.
+    ///
+    /// **Any opener acting for a running task owns its window.** The handoff
+    /// build opens this window before its judgment turn and names the
+    /// successor only once the CLI's new id exists; in that gap a concurrent
+    /// spawn naming the same successor could otherwise settle a live
+    /// handoff's window and strand its deliveries, because the settler keys
+    /// on the window's own marker rather than the domain's (#3225, delta 1).
+    pub(crate) fn open_replacement_for_task(
+        &self,
+        slot: &SessionSlot,
+        kind: WindowKind,
+    ) -> Result<Attempt, ReplacementInFlight> {
+        self.open_replacement_inner(slot, kind, None, true)
+    }
+
+    fn open_replacement_inner(
+        &self,
+        slot: &SessionSlot,
+        kind: WindowKind,
+        successor: Option<&str>,
+        owned: bool,
+    ) -> Result<Attempt, ReplacementInFlight> {
+        let mut windows = self.windows.lock();
+        if windows.contains_key(slot) {
+            return Err(ReplacementInFlight);
+        }
+        let attempt =
+            Attempt(self.swap_epochs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+        windows.insert(
+            slot.clone(),
+            Window {
+                kind,
+                attempt,
+                successor: successor.map(str::to_owned),
+                // An opener acting for a running task owns from the first
+                // instant the window is visible, so no settler can win it.
+                owned,
+                held: Vec::new(),
+            },
+        );
+        tracing::info!(
+            target: "forge_workspace::handoff",
+            event_name = "replacement_window_opened",
+            slot = %slot.display(),
+            kind = ?kind,
+            attempt = attempt.0,
+            "a replacement window opened",
+        );
+        Ok(attempt)
+    }
+
+    /// Open a respawn for a plain `/new` or `/resume` on a running task and
+    /// name the occupant it waits for, in one step.
+    ///
+    /// **The window is owned at open** (see
+    /// [`Self::open_replacement_owned`]): a task-less start opens through
+    /// [`Self::open_replacement`] instead and a spawn adopts its window.
+    pub(crate) fn begin_respawn(
+        &self,
+        slot: &SessionSlot,
+        successor: &str,
+    ) -> Result<Attempt, ReplacementInFlight> {
+        self.open_replacement_owned(slot, WindowKind::Respawn, successor)
+    }
+
+    /// Name the successor a window is waiting for, once it is known: the
+    /// window then closes only on that occupant's connect, so a login or
+    /// logout landing mid-build cannot take its holds.
+    ///
+    /// **Set once.** A second name on the same attempt is refused rather than
+    /// overwriting the first: an overwritten successor is the id the first
+    /// connect cannot match, which stranded the window (#3225, C1). Answers
+    /// whether the name was taken.
+    pub(crate) fn set_successor(
+        &self,
+        slot: &SessionSlot,
+        attempt: Attempt,
+        successor: &str,
+    ) -> bool {
+        let mut windows = self.windows.lock();
+        let Some(window) = windows.get_mut(slot) else { return false };
+        if window.attempt != attempt || window.successor.is_some() {
+            return false;
+        }
+        window.successor = Some(successor.to_owned());
+        tracing::info!(
+            target: "forge_workspace::handoff",
+            event_name = "replacement_window_successor",
+            slot = %slot.display(),
+            attempt = attempt.0,
+            successor = %successor,
+            "a replacement window named the successor it waits for",
+        );
+        true
+    }
+
+    /// Whether a handoff's swap is in flight on this seat. A respawn's window
+    /// is a different kind and owns none of the handoff gates; see
+    /// [`Self::window_in_progress`] for the generic test.
     pub(crate) fn swap_in_progress(&self, slot: &SessionSlot) -> bool {
-        self.swapping.lock().contains_key(slot)
+        matches!(self.windows.lock().get(slot).map(|window| window.kind), Some(WindowKind::Handoff))
+    }
+
+    /// Whether any window - a handoff's swap or a plain respawn - is in
+    /// flight on this seat: the occupant is being replaced, so nothing new
+    /// may begin on it.
+    pub(crate) fn window_in_progress(&self, slot: &SessionSlot) -> bool {
+        self.windows.lock().contains_key(slot)
+    }
+
+    /// The attempt a spawned task becomes the closer of: the seat's open
+    /// window when it belongs to this spawn.
+    ///
+    /// **The missing closer for a window the workspace opened.** A task-less
+    /// `/resume` or a `/new` opens its window before the spawn; the task that
+    /// spawn builds adopts it, so a task that dies before its first connect
+    /// closes the window and settles what it held (#3225).
+    ///
+    /// **Only the spawn the window names may adopt it** (rule B). The
+    /// window's successor is the opener's intended session id, and a spawn
+    /// whose own intended id differs is a different replacement: adopting
+    /// here would run the window's holds under the wrong occupant. The
+    /// comparison is the intended id, never the one the CLI finally connects
+    /// under - a spawn whose resume and same-id create are both refused still
+    /// belongs to the window it was started under. A window that names none
+    /// belongs to the spawn that mints inside it (a fresh worker `/new`), so
+    /// that spawn records its intended id as the name here, once.
+    pub(crate) fn adopt_window(&self, slot: &SessionSlot, intended: &str) -> Option<Attempt> {
+        let mut windows = self.windows.lock();
+        let window = windows.get_mut(slot)?;
+        match window.successor.as_deref() {
+            Some(expected) if expected == intended => {
+                // **Open -> Owned, in this one lock.** A settler's take
+                // checks the same marker under the same lock, so the two
+                // transitions cannot both win (#3225, W1).
+                window.owned = true;
+                Some(window.attempt)
+            }
+            Some(_) => None,
+            None => {
+                window.successor = Some(intended.to_owned());
+                window.owned = true;
+                let attempt = window.attempt;
+                tracing::info!(
+                    target: "forge_workspace::handoff",
+                    event_name = "replacement_window_successor",
+                    slot = %slot.display(),
+                    attempt = attempt.0,
+                    successor = %intended,
+                    "a replacement window named the successor it waits for",
+                );
+                Some(attempt)
+            }
+        }
+    }
+
+    /// **One held prompt's ending, at the seam.** Take any queue copy under
+    /// `uuid` out of the domain - the caller's ending is the one this prompt
+    /// gets, and no later queue settle may announce or end it again - and
+    /// give its claim back: the domain's by-uuid record first (a routed
+    /// delivery's, which the re-hold does not carry), the hold's own copy
+    /// second. Every window/held-prompt ending path calls this once
+    /// (#3225, rule B's settlement corollary, P2).
+    pub(crate) fn settle_held_prompt(
+        &self,
+        slot: &SessionSlot,
+        uuid: &str,
+        hold_claim: Option<&SlackHeldDelivery>,
+    ) {
+        let domain = self.domain_session_for(slot);
+        let mut domain_claim = None;
+        if let Some(domain) = &domain {
+            let mut guard = domain.lock();
+            guard.drop_queued_prompt(uuid);
+            domain_claim = guard.take_slack_claim(uuid);
+        }
+        if let Some(claim) = domain_claim {
+            claim.release(self);
+        } else if let Some(claim) = hold_claim {
+            claim.release(self);
+        }
+    }
+
+    /// Close `attempt`'s window, if it is still the seat's. **Owner-scoped**:
+    /// an earlier attempt's closer finds the later window and closes
+    /// nothing, so a superseded task's death cannot take its successor's
+    /// holds.
+    pub(crate) fn close_window(
+        &self,
+        slot: &SessionSlot,
+        attempt: Attempt,
+        via: &'static str,
+    ) -> Option<ClosedWindow> {
+        let mut windows = self.windows.lock();
+        // **A settler closes only an Open window.** An owned window belongs
+        // to the task or spawn inside it and is closed by that owner's own
+        // closer (#3225, W1).
+        if windows.get(slot).is_none_or(|window| window.attempt != attempt || window.owned) {
+            return None;
+        }
+        let window = windows.remove(slot)?;
+        tracing::info!(
+            target: "forge_workspace::handoff",
+            event_name = "replacement_window_closed",
+            slot = %slot.display(),
+            attempt = attempt.0,
+            kind = ?window.kind,
+            held = window.held.len(),
+            via,
+            "a replacement window closed",
+        );
+        Some(ClosedWindow { kind: window.kind, held: window.held })
+    }
+
+    /// The adopting spawn's own close: `attempt`'s window, adopted or not.
+    /// Only the task that adopted an attempt knows the attempt it adopted,
+    /// so this is the closer its connect and death use.
+    pub(crate) fn close_owned_window(
+        &self,
+        slot: &SessionSlot,
+        attempt: Attempt,
+        via: &'static str,
+    ) -> Option<ClosedWindow> {
+        let mut windows = self.windows.lock();
+        if windows.get(slot).is_none_or(|window| window.attempt != attempt) {
+            return None;
+        }
+        let window = windows.remove(slot)?;
+        tracing::info!(
+            target: "forge_workspace::handoff",
+            event_name = "replacement_window_closed",
+            slot = %slot.display(),
+            attempt = attempt.0,
+            kind = ?window.kind,
+            held = window.held.len(),
+            via,
+            "a replacement window closed",
+        );
+        Some(ClosedWindow { kind: window.kind, held: window.held })
+    }
+
+    /// A loser's settle: take the window this spawn named, **only while it is
+    /// still Open**, in one lock acquisition. A spawn that adopted it between
+    /// the loser's fast-path check and here keeps its window; one that never
+    /// did cannot (rule B's corollary, #3225 W1).
+    pub(crate) fn take_unadopted_window_named(
+        &self,
+        slot: &SessionSlot,
+        intended: &str,
+    ) -> Option<ClosedWindow> {
+        let mut windows = self.windows.lock();
+        let window = windows.get(slot)?;
+        if window.successor.as_deref() != Some(intended) || window.owned {
+            return None;
+        }
+        let window = windows.remove(slot)?;
+        tracing::info!(
+            target: "forge_workspace::handoff",
+            event_name = "replacement_window_closed",
+            slot = %slot.display(),
+            attempt = window.attempt.0,
+            kind = ?window.kind,
+            held = window.held.len(),
+            via = "lost_the_race",
+            "a replacement window closed",
+        );
+        Some(ClosedWindow { kind: window.kind, held: window.held })
+    }
+
+    /// The successor's own close: `attempt`'s window, and only while
+    /// `session_id` is the occupant it named (a window that names none
+    /// closes on the next connect, as it always has). A login or logout
+    /// connect leaves the window open for the session the replacement
+    /// actually started.
+    pub(crate) fn close_successor(
+        &self,
+        slot: &SessionSlot,
+        attempt: Attempt,
+        session_id: &str,
+    ) -> Option<ClosedWindow> {
+        let mut windows = self.windows.lock();
+        let window = windows.get(slot)?;
+        if window.attempt != attempt {
+            return None;
+        }
+        if window.successor.as_deref().is_some_and(|expected| expected != session_id) {
+            return None;
+        }
+        let window = windows.remove(slot)?;
+        tracing::info!(
+            target: "forge_workspace::handoff",
+            event_name = "replacement_window_closed",
+            slot = %slot.display(),
+            attempt = attempt.0,
+            kind = ?window.kind,
+            held = window.held.len(),
+            via = "successor_connect",
+            successor = %session_id,
+            "a replacement window closed",
+        );
+        Some(ClosedWindow { kind: window.kind, held: window.held })
     }
 
     /// Whether a handoff owns this seat's composer right now: its judgment
@@ -1257,14 +2114,38 @@ impl crate::Workspace {
             self.update_tx.send(SessionUpdate::MachineTurn { key: slot.clone(), machine: None });
     }
 
-    /// Whether `token` still owns the seat's swap.
+    /// Whether `attempt` is still the seat's window.
     ///
     /// **A build that lost the seat must not spawn.** A replacement during
     /// `ground_truth` closes the gate, and a later handoff may open a new
-    /// one; only the token says whether the NewSession this build is about
+    /// one; only the attempt says whether the NewSession this build is about
     /// to dispatch is still its own.
-    pub(crate) fn swap_is_current(&self, slot: &SessionSlot, token: u64) -> bool {
-        self.swapping.lock().get(slot) == Some(&token)
+    pub(crate) fn attempt_is_current(&self, slot: &SessionSlot, attempt: Attempt) -> bool {
+        self.windows.lock().get(slot).is_some_and(|window| window.attempt == attempt)
+    }
+
+    /// Whether the seat's open window is owned, for a test that pins the
+    /// state an opener creates without reading the window itself.
+    #[cfg(test)]
+    pub(crate) fn window_owned_for_test(&self, slot: &SessionSlot) -> Option<bool> {
+        self.windows.lock().get(slot).map(|window| window.owned)
+    }
+
+    /// Whether `attempt`'s window is open and waits for `successor`.
+    ///
+    /// **The handoff build dispatches its successor through the same
+    /// `NewSession` a `/new` sends**, with the window already open and named.
+    /// The session task must not read that as a second replacement and refuse
+    /// its own build's spawn.
+    pub(crate) fn successor_is(
+        &self,
+        slot: &SessionSlot,
+        attempt: Attempt,
+        successor: &str,
+    ) -> bool {
+        self.windows.lock().get(slot).is_some_and(|window| {
+            window.attempt == attempt && window.successor.as_deref() == Some(successor)
+        })
     }
 
     /// Dispatch a peer message's prompt, holding it for the successor when a
@@ -1283,6 +2164,7 @@ impl crate::Workspace {
             source: crate::protocol::PromptSource::Peer,
             uuid: uuid.clone(),
             sender: Some(caller.clone()),
+            slack_delivery: None,
         };
         if self.hold_prompt(key, held) {
             return Ok(());
@@ -1302,19 +2184,19 @@ impl crate::Workspace {
         result
     }
 
-    /// Hold a prompt for the successor. `true` when a swap took it.
+    /// Hold a prompt for the successor. `true` when a handoff swap or a
+    /// respawn took it - both end at the successor's connect, which drains
+    /// what they held.
+    ///
+    /// **The check and the hold are one lock**: a window closing between
+    /// them would leave a prompt held for a successor nothing is bringing.
     pub(crate) fn hold_prompt(&self, slot: &SessionSlot, prompt: HeldPrompt) -> bool {
-        if !self.swap_in_progress(slot) {
+        let mut windows = self.windows.lock();
+        let Some(window) = windows.get_mut(slot) else {
             return false;
-        }
-        self.held_prompts.lock().entry(slot.clone()).or_default().push(prompt);
+        };
+        window.held.push(prompt);
         true
-    }
-
-    /// End the swap and take everything held for it, in arrival order.
-    pub(crate) fn end_swap(&self, slot: &SessionSlot) -> Vec<HeldPrompt> {
-        self.swapping.lock().remove(slot);
-        self.held_prompts.lock().remove(slot).unwrap_or_default()
     }
 
     /// Write one handoff to the store, which is what `at_percent` is tuned
@@ -1435,7 +2317,7 @@ impl crate::Workspace {
             self.end_machine_turn(&request.slot);
             return;
         };
-        if !self.swap_is_current(&request.slot, token) {
+        if !self.attempt_is_current(&request.slot, token) {
             tracing::debug!(
                 target: "forge_workspace::handoff",
                 event_name = "handoff_build_lost_the_seat",
@@ -1476,7 +2358,7 @@ impl crate::Workspace {
         // the git probe take seconds, and a replacement in that stretch
         // means this successor is no longer the seat's: no row, no brief and
         // no spawn.
-        if !self.swap_is_current(&request.slot, token) {
+        if !self.attempt_is_current(&request.slot, token) {
             tracing::debug!(
                 target: "forge_workspace::handoff",
                 event_name = "handoff_build_lost_the_seat",
@@ -1503,9 +2385,17 @@ impl crate::Workspace {
             cwd: request.cwd,
             launch_settings: request.launch_settings,
             session_id: Some(request.to),
+            handoff_build: true,
         }) {
             self.clear_pending_brief(&request.slot);
-            let held = self.end_swap(&request.slot);
+            // Only the window this build opened is its to close: a seat taken
+            // again while it dispatched has another handoff's holds.
+            let held = match request.token {
+                Some(token) => self
+                    .close_owned_window(&request.slot, token, "handoff_build_failed")
+                    .map_or_else(Vec::new, |closed| closed.held),
+                None => Vec::new(),
+            };
             if !held.is_empty() {
                 tracing::warn!(
                     target: "forge_workspace::handoff",
@@ -1516,6 +2406,14 @@ impl crate::Workspace {
                 );
             }
             for prompt in &held {
+                // Nothing held here will run: take the queue copy out and
+                // give the claim back, wherever it is held - the ending
+                // below is this prompt's only one.
+                self.settle_held_prompt(
+                    &request.slot,
+                    &prompt.uuid,
+                    prompt.slack_delivery.as_ref(),
+                );
                 // The press never ran, so its composer mark settles here with
                 // its reason on the item itself.
                 let (state, source) = crate::session_task::forge_not_sent(
@@ -1667,11 +2565,11 @@ mod tests {
 
     fn seat() -> HandoffSeat<'static> {
         HandoffSeat {
-            slot: Box::leak(Box::new(SessionSlot::worker("Busytools", "forge", "handoff-cut"))),
+            slot: Box::leak(Box::new(SessionSlot::thread("Busytools", "forge", "handoff-cut"))),
             from: "9cfe315c-aaaa-bbbb-cccc-dddddddddddd",
             cwd: Path::new("/tmp/forge"),
             transcript_path: Path::new("/tmp/projects/forge/9cfe315c.jsonl"),
-            role: Role::Worker { charter_opening: Some("You build the cut.".to_owned()) },
+            role: Role::Thread { charter_opening: Some("You build the cut.".to_owned()) },
         }
     }
 
@@ -1758,7 +2656,7 @@ mod tests {
         let role = ground.sections.iter().find(|section| section.label == "role").expect("role");
         assert_eq!(
             role.lines,
-            vec!["worker, charter opens: You build the cut.".to_owned()],
+            vec!["thread, charter opens: You build the cut.".to_owned()],
             "the role line says which charter this brief belongs to",
         );
     }
@@ -2006,7 +2904,7 @@ mod tests {
 
     /// **PART 1 is the capture facts and nothing else, in order.** A live
     /// list added back - the seat's board block, the open rows, the files,
-    /// the workers, the crons, a child list or the process tree - changes
+    /// the threads, the crons, a child list or the process tree - changes
     /// this list and fails. That equality is the mutation check for every
     /// removal, and the production path is pinned again in
     /// `a_handoff_swaps_under_the_id_its_row_names`.
@@ -2045,7 +2943,7 @@ mod tests {
             "background",
             "monitors",
             "processes",
-            "live workers",
+            "live threads",
             "live crons",
             "open board rows",
         ] {
@@ -2069,15 +2967,15 @@ mod tests {
         }
     }
 
-    /// **PART 1 carries no project live state.** The workers, the crons and
+    /// **PART 1 carries no project live state.** The threads, the crons and
     /// the open rows are queries, and the record section names each tool.
     /// A captured copy goes stale while the successor reads it.
     #[test]
-    fn the_brief_prints_no_workers_crons_or_open_rows() {
+    fn the_brief_prints_no_threads_crons_or_open_rows() {
         let ground = assemble(&seat(), &[], &HandoffGitState::default(), &[]);
         let text = render_ground(&ground);
         for gone in [
-            "live workers:",
+            "live threads:",
             "live crons:",
             "open board rows:",
             "none live",
@@ -2090,7 +2988,7 @@ mod tests {
             );
         }
         assert!(
-            text.contains("workers (agents__list)") && text.contains("crons (cron__list)"),
+            text.contains("threads (agents__list)") && text.contains("crons (cron__list)"),
             "the query it is reached by is named instead: {text}",
         );
     }
@@ -2122,7 +3020,7 @@ mod tests {
         for gone in [
             "board",
             "files",
-            "live workers",
+            "live threads",
             "live crons",
             "open board rows",
             "agents",
@@ -2450,7 +3348,7 @@ fix the parser, then the client row.";
         let brief = HandoffBrief {
             ground_truth: vec![HandoffSection {
                 label: "seat".to_owned(),
-                lines: vec!["Busytools/forge/lead".to_owned()],
+                lines: vec!["Busytools/forge/orchestrator".to_owned()],
             }],
             judgment: vec![HandoffSection {
                 label: "Next".to_owned(),
@@ -2468,7 +3366,7 @@ fix the parser, then the client row.";
             "the successor is told which half to trust before it reads either: {text}",
         );
         assert!(ground < judgment, "ground truth first: {text}");
-        assert!(text.contains("seat: Busytools/forge/lead"), "the facts are rendered");
+        assert!(text.contains("seat: Busytools/forge/orchestrator"), "the facts are rendered");
         assert!(text.contains("Next: the client row"), "and so is the judgment");
         assert!(
             text.contains("PART 2: JUDGMENT (written by the session that is handing over)"),
@@ -2516,7 +3414,7 @@ fix the parser, then the client row.";
 
         let (workspace, mut rx) = crate::Workspace::testing_stub();
         workspace.enable_test_dispatch_intercept();
-        let slot = SessionSlot::lead("Busytools", "forge");
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
 
         workspace
             .dispatch_handoff_brief(&slot, "HANDOFF - a -> b".to_owned(), "brief-1".to_owned())
@@ -2561,7 +3459,7 @@ fix the parser, then the client row.";
     #[test]
     fn a_handoff_is_in_flight_from_its_begin_until_the_swap_closes() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.register_domain_session(slot.clone(), None);
 
         assert!(!workspace.handoff_in_flight(&slot), "an idle seat takes input");
@@ -2570,9 +3468,10 @@ fix the parser, then the client row.";
         assert!(workspace.handoff_in_flight(&slot), "the judgment turn owns it");
         workspace.domain_session_for(&slot).expect("the domain").lock().handoff.awaiting = false;
 
-        workspace.begin_swap(&slot);
+        let attempt =
+            workspace.open_replacement(&slot, WindowKind::Handoff).expect("the seat is free");
         assert!(workspace.handoff_in_flight(&slot), "the swap's build and spawn own it");
-        workspace.end_swap(&slot);
+        let _ = workspace.close_window(&slot, attempt, "test");
         assert!(!workspace.handoff_in_flight(&slot), "the successor hands the seat back");
     }
 
@@ -2584,26 +3483,194 @@ fix the parser, then the client row.";
         use crate::protocol::PromptSource;
 
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::lead("Busytools", "forge");
-        workspace.begin_swap(&slot);
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
+        let attempt =
+            workspace.open_replacement(&slot, WindowKind::Handoff).expect("the seat is free");
 
         workspace
             .dispatch_workspace_prompt_under(
                 &slot,
                 "the cron fired".to_owned(),
                 PromptSource::Cron,
-                "cron-1".to_owned(),
+                "cron-1",
             )
             .expect("a held prompt is an accepted prompt");
 
-        let held = workspace.end_swap(&slot);
+        let held = workspace.close_window(&slot, attempt, "test").expect("the window").held;
         assert_eq!(held.len(), 1, "the delivery is held, not run: {held:?}");
         assert_eq!(held[0].text, "the cron fired");
         assert_eq!(held[0].source, PromptSource::Cron, "and it keeps who sent it");
         assert!(!workspace.swap_in_progress(&slot), "the gate closes with the take");
     }
 
-    fn swap_request(slot: &SessionSlot, token: Option<u64>) -> SwapRequest {
+    /// **A plain `/new` or `/resume` respawn holds deliveries without owning
+    /// the seat.** The window is the swap's smallest half - a prompt aimed at
+    /// the seat waits for its successor - and nothing handoff-shaped may read
+    /// it: the composer stays live and a handoff exit is still refused,
+    /// because no handoff is running (#3190).
+    #[test]
+    fn a_respawn_holds_prompts_without_reading_as_a_handoff() {
+        use crate::protocol::PromptSource;
+
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
+        let attempt = workspace.begin_respawn(&slot, "slack-successor").expect("the seat is free");
+
+        assert!(!workspace.swap_in_progress(&slot), "no handoff opened a swap");
+        assert!(!workspace.handoff_in_flight(&slot), "and the composer stays live");
+        workspace
+            .dispatch_workspace_prompt_under(
+                &slot,
+                "a slack delivery".to_owned(),
+                PromptSource::Slack,
+                "slack-1",
+            )
+            .expect("a held prompt is an accepted prompt");
+        let held = workspace.close_owned_window(&slot, attempt, "test").expect("the window").held;
+        assert_eq!(held.len(), 1, "the delivery waits for the successor: {held:?}");
+        assert_eq!(held[0].uuid, "slack-1", "under the id it was accepted with");
+        assert!(!workspace.window_in_progress(&slot), "and the window closes with the take");
+
+        // **A handoff's swap is the authority while it runs.** A respawn
+        // begun on it is refused, so the build's attempt still names the seat.
+        let attempt =
+            workspace.open_replacement(&slot, WindowKind::Handoff).expect("the seat is free");
+        assert!(
+            workspace.begin_respawn(&slot, "respawn-successor").is_err(),
+            "a respawn must leave a running handoff's swap alone",
+        );
+        assert!(workspace.attempt_is_current(&slot, attempt), "the opener still owns the gate");
+        let _ = workspace.close_window(&slot, attempt, "test");
+    }
+
+    /// **Only the spawn a window names may adopt it.** A second spawn that
+    /// reaches the seat carries its own intended id; adopting the window
+    /// would run its holds under the wrong occupant (rule B).
+    #[test]
+    fn a_spawn_with_a_different_intended_id_does_not_adopt_the_window() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
+        let attempt =
+            workspace.begin_respawn(&slot, "the-intended-occupant").expect("the seat is free");
+        assert_eq!(
+            workspace.adopt_window(&slot, "another-spawns-id"),
+            None,
+            "a different intended id is a different replacement",
+        );
+        assert!(workspace.window_in_progress(&slot), "and the window stays its owner's");
+        assert_eq!(
+            workspace.adopt_window(&slot, "the-intended-occupant"),
+            Some(attempt),
+            "the spawn the window names adopts it",
+        );
+        // An adopted window is the spawn's to close; a settler's close
+        // refuses it (rule B's state machine).
+        assert!(
+            workspace.close_window(&slot, attempt, "test").is_none(),
+            "a settler cannot close an adopted window",
+        );
+        let _ = workspace.close_owned_window(&slot, attempt, "test");
+    }
+
+    /// **A window that names none belongs to the spawn that mints inside
+    /// it.** A fresh worker `/new` mints its id inside the spawn, so the
+    /// spawn records its intended id as the window's name as it adopts it,
+    /// and no later spawn can take it (rule B).
+    #[test]
+    fn a_window_that_names_none_takes_the_adopting_spawns_intended_id() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::thread("Busytools", "forge", "fresh");
+        let attempt =
+            workspace.open_replacement(&slot, WindowKind::Respawn).expect("the seat is free");
+        assert_eq!(workspace.adopt_window(&slot, "minted-inside"), Some(attempt));
+        assert!(
+            workspace.successor_is(&slot, attempt, "minted-inside"),
+            "the window carries the spawn's intended id",
+        );
+        assert_eq!(
+            workspace.adopt_window(&slot, "a-later-spawn"),
+            None,
+            "and a later spawn with another id does not take it",
+        );
+        let _ = workspace.close_owned_window(&slot, attempt, "test");
+    }
+
+    fn slack_message_at(ts: &str) -> forge_primitives::slack::SlackMessage {
+        forge_primitives::slack::SlackMessage {
+            workspace: "acme".to_owned(),
+            conversation: "D1".to_owned(),
+            conversation_label: "U9".to_owned(),
+            ts: ts.to_owned(),
+            thread_ts: None,
+            user: Some("U9".to_owned()),
+            author: None,
+            text: "hello".to_owned(),
+            parent_user_id: None,
+            latest_reply: None,
+            edited: None,
+            files: Vec::new(),
+            deleted: false,
+            reaction: None,
+        }
+    }
+
+    /// **A window failure gives back a routed-then-reheld prompt's claim.**
+    /// The domain's by-uuid record is the routed delivery's, which the re-hold
+    /// does not carry; releasing only the hold's copy left the sweep holding
+    /// its cursor over a message nothing would run (rule A, every settlement
+    /// once, #3225 R5).
+    #[test]
+    fn a_window_failure_releases_the_domains_claim_by_uuid_first() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::thread("TestOrg", "forge", "r5-domain");
+        let message = slack_message_at("100.000001");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("r5-domain"), vec![message.clone()]);
+        workspace
+            .domain_session_for(&slot)
+            .unwrap_or_else(|| workspace.register_domain_session(slot.clone(), None))
+            .lock()
+            .record_slack_claim(
+                "slack-1",
+                SlackHeldDelivery {
+                    project: "forge".to_owned(),
+                    team_role: Some("r5-domain".to_owned()),
+                    messages: claimed,
+                    token: None,
+                },
+            );
+        workspace.settle_held_prompt(&slot, "slack-1", None);
+
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("r5-domain"), vec![message]);
+        assert_eq!(pending.len(), 1, "the domain's claim goes back to its sweep");
+        assert!(held.is_empty(), "and is not left in flight");
+    }
+
+    /// **The hold's own copy is the fallback.** A claim that never reached
+    /// the domain is still the hold's to give back (#3225, R5).
+    #[test]
+    fn a_window_failure_releases_the_holds_own_claim_when_the_domain_has_none() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::thread("TestOrg", "forge", "r5-hold");
+        let message = slack_message_at("100.000001");
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("r5-hold"), vec![message.clone()]);
+        let hold_claim = SlackHeldDelivery {
+            project: "forge".to_owned(),
+            team_role: Some("r5-hold".to_owned()),
+            messages: claimed,
+            token: None,
+        };
+        workspace.settle_held_prompt(&slot, "slack-1", Some(&hold_claim));
+
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("r5-hold"), vec![message]);
+        assert_eq!(pending.len(), 1, "the hold's claim goes back to its sweep");
+        assert!(held.is_empty(), "and is not left in flight");
+    }
+
+    fn swap_request(slot: &SessionSlot, token: Option<Attempt>) -> SwapRequest {
         SwapRequest {
             slot: slot.clone(),
             from: "old-session-id".to_owned(),
@@ -2612,7 +3679,7 @@ fix the parser, then the client row.";
             reason: forge_primitives::HandoffReason::Manual,
             fill: None,
             at_percent: 85,
-            role: Role::Lead,
+            role: Role::Orchestrator,
             judgment: Vec::new(),
             cwd: "/tmp/handoff-build".to_owned(),
             launch_settings: crate::SessionLaunchSettings::default(),
@@ -2629,10 +3696,11 @@ fix the parser, then the client row.";
         let (calls, mut heard) = tokio::sync::mpsc::unbounded_channel();
         workspace
             .install_browser_host(std::sync::Arc::new(crate::browser::testing::StubHost { calls }));
-        let slot = SessionSlot::lead("Busytools", "forge");
-        let token = workspace.begin_swap(&slot);
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
+        let attempt =
+            workspace.open_replacement(&slot, WindowKind::Handoff).expect("the seat is free");
 
-        Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))).await;
+        Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(attempt))).await;
 
         let (what, args) = tokio::time::timeout(std::time::Duration::from_secs(2), heard.recv())
             .await
@@ -2649,21 +3717,83 @@ fix the parser, then the client row.";
         );
     }
 
-    /// A new swap on the seat invalidates the token that opened the last one,
-    /// and a closed gate owns nothing.
+    /// **One window per seat.** A second begin is refused while one is open,
+    /// so a handoff can never take a seat a swap or a respawn already owns;
+    /// closing the window leaves an attempt naming nothing.
     #[test]
-    fn a_new_swap_invalidates_the_previous_token() {
+    fn a_second_begin_is_refused_while_a_window_is_open() {
         let (workspace, _rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::lead("Busytools", "forge");
-        let first = workspace.begin_swap(&slot);
-        assert!(workspace.swap_is_current(&slot, first), "the opener owns the gate");
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
+        let first =
+            workspace.open_replacement(&slot, WindowKind::Handoff).expect("the seat is free");
+        assert!(workspace.attempt_is_current(&slot, first), "the opener owns the gate");
 
-        let second = workspace.begin_swap(&slot);
-        assert!(!workspace.swap_is_current(&slot, first), "the replacement owns the seat now");
-        assert!(workspace.swap_is_current(&slot, second));
+        assert!(
+            workspace.open_replacement(&slot, WindowKind::Handoff).is_err(),
+            "a second begin is refused",
+        );
+        assert!(workspace.attempt_is_current(&slot, first), "and the opener still owns it");
 
-        workspace.end_swap(&slot);
-        assert!(!workspace.swap_is_current(&slot, second), "a closed gate owns nothing");
+        let closed = workspace.close_window(&slot, first, "test").expect("the window");
+        assert_eq!(closed.kind, WindowKind::Handoff, "the close says what it ended");
+        assert!(closed.held.is_empty(), "nothing was held: {:?}", closed.held);
+        assert!(!workspace.attempt_is_current(&slot, first), "a closed gate owns nothing");
+    }
+
+    /// **One replacement at a time.** A second replacement command while a
+    /// respawn window is open is refused, so the first successor's connect
+    /// still closes the window it was opened for. Superseding the successor is
+    /// what stranded a task-less resume: the first connect matched no id, the
+    /// window stayed open and every delivery was held for ever (#3225, C1).
+    #[test]
+    fn a_second_replacement_between_open_and_connect_is_refused() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
+        let first = workspace.begin_respawn(&slot, "first-id").expect("the seat is free");
+        // What the first window held stays with it.
+        workspace
+            .dispatch_workspace_prompt_under(
+                &slot,
+                "held for the successor".to_owned(),
+                crate::protocol::PromptSource::You,
+                "held-1",
+            )
+            .expect("the window holds it");
+
+        assert!(
+            workspace.begin_respawn(&slot, "second-id").is_err(),
+            "a second replacement is refused, not taken over",
+        );
+        assert!(workspace.attempt_is_current(&slot, first), "the first window survives");
+
+        // The first successor's connect closes it, with its holds.
+        let closed =
+            workspace.close_successor(&slot, first, "first-id").expect("the first connect");
+        assert_eq!(closed.kind, WindowKind::Respawn);
+        assert_eq!(closed.held.len(), 1, "and takes the prompt it kept");
+        assert!(!workspace.window_in_progress(&slot), "no window is stranded");
+    }
+
+    /// **The window names the id a task-less resume started, and closes only
+    /// on that occupant's connect.** A login or logout connect leaves it
+    /// open for the successor it waits for (#3225).
+    #[test]
+    fn a_task_less_resume_window_closes_only_on_its_successor() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
+        let attempt = workspace.begin_respawn(&slot, "resumed-id").expect("the seat is free");
+
+        assert!(
+            workspace.close_successor(&slot, attempt, "another-id").is_none(),
+            "a different connect closes nothing",
+        );
+        assert!(workspace.attempt_is_current(&slot, attempt), "the window waits for its successor");
+
+        let closed = workspace
+            .close_successor(&slot, attempt, "resumed-id")
+            .expect("the successor's connect");
+        assert_eq!(closed.kind, WindowKind::Respawn);
+        assert!(!workspace.window_in_progress(&slot));
     }
 
     /// **A build that loses the seat mid-read writes nothing.** The token is
@@ -2679,10 +3809,11 @@ fix the parser, then the client row.";
         let (calls, mut heard) = tokio::sync::mpsc::unbounded_channel();
         workspace
             .install_browser_host(std::sync::Arc::new(crate::browser::testing::StubHost { calls }));
-        let slot = SessionSlot::lead("Busytools", "forge");
-        let token = workspace.begin_swap(&slot);
+        let slot = SessionSlot::orchestrator("Busytools", "forge");
+        let attempt =
+            workspace.open_replacement(&slot, WindowKind::Handoff).expect("the seat is free");
         let mut build =
-            Box::pin(Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))));
+            Box::pin(Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(attempt))));
 
         // Drive the build to its first await: the transcript read.
         let waker = Waker::noop();
@@ -2691,8 +3822,10 @@ fix the parser, then the client row.";
             matches!(build.as_mut().poll(&mut cx), Poll::Pending),
             "precondition: the build suspended on its read",
         );
-        // A second swap takes the seat while the first is still reading.
-        workspace.begin_swap(&slot);
+        // The seat's window closes and another takes it while the first
+        // build is still reading, so the attempt it holds names nothing.
+        let _ = workspace.close_window(&slot, attempt, "test");
+        let _ = workspace.open_replacement(&slot, WindowKind::Handoff);
         build.await;
 
         assert!(
@@ -2750,18 +3883,20 @@ fix the parser, then the client row.";
     /// so a seat left holding the blocker would be one nobody can type into.
     #[tokio::test]
     async fn a_build_that_never_starts_hands_the_machine_turn_back() {
-        let slot = SessionSlot::lead("TestOrg", "forge");
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
 
         // No token: the gate was never this build's.
         let (workspace, mut rx) = crate::Workspace::testing_stub();
         Arc::clone(&workspace).run_handoff(swap_request(&slot, None)).await;
         assert_eq!(machine_turns(&mut rx), vec![None], "no token, no machine turn");
 
-        // The seat taken again before the build looks at it.
+        // The seat closed and taken again before the build looks at it.
         let (workspace, mut rx) = crate::Workspace::testing_stub();
-        let token = workspace.begin_swap(&slot);
-        workspace.begin_swap(&slot);
-        Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))).await;
+        let attempt =
+            workspace.open_replacement(&slot, WindowKind::Handoff).expect("the seat is free");
+        let _ = workspace.close_window(&slot, attempt, "test");
+        let _ = workspace.open_replacement(&slot, WindowKind::Handoff);
+        Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(attempt))).await;
         assert_eq!(machine_turns(&mut rx), vec![None], "a seat lost before the build");
     }
 
@@ -2771,10 +3906,11 @@ fix the parser, then the client row.";
     #[tokio::test]
     async fn a_build_whose_successor_cannot_start_hands_the_machine_turn_back() {
         let (workspace, mut rx) = crate::Workspace::testing_stub();
-        let slot = SessionSlot::lead("TestOrg", "forge");
-        let token = workspace.begin_swap(&slot);
+        let slot = SessionSlot::orchestrator("TestOrg", "forge");
+        let attempt =
+            workspace.open_replacement(&slot, WindowKind::Handoff).expect("the seat is free");
 
-        Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(token))).await;
+        Arc::clone(&workspace).run_handoff(swap_request(&slot, Some(attempt))).await;
 
         assert_eq!(machine_turns(&mut rx), vec![None], "the successor never started");
     }
@@ -2826,11 +3962,11 @@ fix the parser, then the client row.";
         let dir = tempfile::tempdir().expect("tempdir");
         let transcript_path = dir.path().join("not-there.jsonl");
         let seat = HandoffSeat {
-            slot: &SessionSlot::worker("Busytools", "forge", "handoff-cut"),
+            slot: &SessionSlot::thread("Busytools", "forge", "handoff-cut"),
             from: "missing-session",
             cwd: dir.path(),
             transcript_path: &transcript_path,
-            role: Role::Worker { charter_opening: None },
+            role: Role::Thread { charter_opening: None },
         };
         let ground = ground_truth(dir.path(), &seat).await;
         assert_eq!(ground.sections[0].label, "note", "the failure leads the brief");
@@ -2904,7 +4040,7 @@ fix the parser, then the client row.";
             "the order is stated: memory, hand over, exit",
         );
         assert!(
-            prompt.find("Invoke the handoff skill").expect("the skill is named")
+            prompt.find("Invoke the forge-handoff skill").expect("the skill is named")
                 < prompt.find("Write the continuation").expect("the contract follows"),
             "the skill runs before the note's contract",
         );
@@ -2937,7 +4073,7 @@ fix the parser, then the client row.";
             "the stable ids that name the work",
             "the commit hash it is pinned to",
             "It must also carry the live state this session started",
-            "every live worker it started, by label and slot",
+            "every live thread it started, by label and slot",
             "every subagent by task and transcript",
             "every running background command or monitor by command and output path",
             "every worktree this session created by path and branch",
@@ -2980,7 +4116,7 @@ fix the parser, then the client row.";
     /// **The shipped skill is the maintainer's handoff skill, plus the forge additions.**
     /// Their memory step, their handoff document and their index line are their text
     /// and stay verbatim. The forge additions are the closing section, the
-    /// seat split that sends a worker to its own file, and - since the
+    /// seat split that sends a thread to its own file, and - since the
     /// handoff-shape cut - the note's shape clauses: the bounded decisions
     /// slot, the anchored next action, no restated branch or PID, and the
     /// word target beside the trim.
@@ -2990,9 +4126,12 @@ fix the parser, then the client row.";
         let flat = SKILL.split_whitespace().collect::<Vec<_>>().join(" ");
         for (clause, why) in [
             ("## Step 1 - Memory first (REQUIRED, before any handoff text)", "their memory step"),
-            ("## Where the handoff goes: lead or worker", "the seat decides the destination"),
-            ("workers/<label>.md` in the same memory directory", "a worker writes its own file"),
-            ("A worker writes no index line", "a worker writes no index line"),
+            (
+                "## Where the handoff goes: orchestrator or thread",
+                "the seat decides the destination",
+            ),
+            ("threads/<label>.md` in the same directory", "a thread writes its own file"),
+            ("A thread writes no index line", "a thread writes no index line"),
             ("update it in place and delete superseded narration", "in-place updates"),
             (
                 "Cross-project patterns or workarounds -> TIL files (`til/`), no need to ask.",
@@ -3036,14 +4175,14 @@ fix the parser, then the client row.";
                 "account for what this session started and what it is handing over",
                 "the note accounts for what the session started",
             ),
-            ("every other live worker, from `agents__list`, by label and slot", "workers"),
-            ("a live worker takes `agents__send_message`", "a worker's resume"),
+            ("every other live thread, from `agents__list`, by label and slot", "threads"),
+            ("a live thread takes `agents__send_message`", "a thread's resume"),
             (
-                "a failed one is the lead's to spawn again with `agents__spawn` and \
+                "a failed one is the orchestrator's to spawn again with `agents__spawn` and \
                  `resume_session: true`, reusing the charter `agents__list` reports",
-                "a failed worker's resume",
+                "a failed thread's resume",
             ),
-            ("a restarting one is already being healed", "a restarting worker's heal"),
+            ("a restarting one is already being healed", "a restarting thread's heal"),
             (
                 "every subagent this session dispatched, by its task and where its transcript lives",
                 "subagents",
@@ -3081,7 +4220,7 @@ fix the parser, then the client row.";
                 "the split between durable state and the session's children",
             ),
             ("Verify before you wait", "the successor checks liveness"),
-            ("before the successor waits on any worker the note names", "the liveness check"),
+            ("before the successor waits on any thread the note names", "the liveness check"),
             ("Leave nothing unfinished unrecorded", "unfinished work is named, not dropped"),
             ("the guard against forge's trim is 400 words", "the word target stays as the guard"),
             (
@@ -3098,13 +4237,13 @@ fix the parser, then the client row.";
         for heading in ["Where it stood", "Pointers", "Done means"] {
             assert!(!flat.contains(heading), "the shipped skill prescribes '{heading}' again");
         }
-        // **The workers are carried in the note; only crons and rows are
-        // queries.** A workers bullet deferred to the query contradicts the
+        // **The threads are carried in the note; only crons and rows are
+        // queries.** A threads bullet deferred to the query contradicts the
         // contract and the study's live-children line.
         assert!(
             !flat.contains("`agents__list` rather than printing them")
                 && !flat.contains("successor queries the rest"),
-            "the workers bullet defers to a query the note is meant to carry",
+            "the threads bullet defers to a query the note is meant to carry",
         );
         // **The skill's cap and the code's cap are one number.** The asset is
         // prose and cannot interpolate the constant, so the two are pinned
@@ -3164,7 +4303,7 @@ fix the parser, then the client row.";
     fn the_judgment_prompt_names_no_path() {
         let prompt = judgment_prompt();
         assert!(
-            prompt.contains("Invoke the handoff skill"),
+            prompt.contains("Invoke the forge-handoff skill"),
             "the compiled-in prompt is the real one, not an empty string",
         );
         for (token, why) in [
@@ -3189,8 +4328,105 @@ fix the parser, then the client row.";
         let names: Vec<&str> = shipped_skills().iter().map(|skill| skill.name).collect();
         assert_eq!(
             names,
-            ["handoff", "wizard", "review-loop"],
-            "the shipped set is handoff, wizard and the review loop"
+            [
+                "forge-handoff",
+                "forge-wizard",
+                "forge-review-loop",
+                "forge-router",
+                "forge-orchestrate",
+                "forge-thread",
+                "forge-build",
+                "forge-review",
+                "forge-cut-brief",
+                "forge-thread-lifecycle",
+                "forge-board-sweep",
+                "forge-peer-handoff",
+                "forge-incident-triage",
+                "forge-spec",
+                "forge-plan-audit",
+                "forge-anchor",
+                "forge-land",
+                "forge-brainstorming",
+                "forge-writing-plans",
+                "forge-executing-plans",
+                "forge-subagent-driven-development",
+                "forge-dispatching-parallel-agents",
+                "forge-test-driven-development",
+                "forge-systematic-debugging",
+                "forge-verification-before-completion",
+                "forge-requesting-code-review",
+                "forge-receiving-code-review",
+                "forge-using-git-worktrees",
+                "forge-finishing-a-development-branch",
+                "forge-session-diagnosis",
+                "forge-skill-authoring",
+                "forge-api-review",
+                "forge-architecture-review",
+                "forge-blast-radius",
+                "forge-bug-review",
+                "forge-code-refinement",
+                "forge-harden",
+                "forge-makefile-review",
+                "forge-math-review",
+                "forge-performance-review",
+                "forge-rust-review",
+                "forge-safety-critical-patterns",
+                "forge-shell-review",
+                "forge-test-review",
+                "forge-tiered-audit",
+                "forge-unified-review",
+                "forge-risk-classification",
+                "forge-evaluation-framework",
+                "forge-supply-chain-advisory",
+                "forge-content-sanitization",
+                "forge-damage-control",
+                "forge-decision-journal",
+                "forge-markdown-formatting",
+                "forge-progressive-loading",
+                "forge-error-patterns",
+                "forge-testing-quality-standards",
+                "forge-skills-eval",
+                "forge-subagent-testing",
+                "forge-skill-graph-audit",
+                "forge-methodology-curator",
+                "forge-modular-skills",
+                "forge-design-direction",
+                "forge-design-system",
+                "forge-ui-build",
+                "forge-ux-review",
+                "forge-accessibility",
+                "forge-touch-and-mobile",
+                "forge-drawing-first",
+                "forge-design-review",
+                "forge-dataviz",
+                "forge-mutation-testing",
+                "forge-skill-portfolio-review",
+                "forge-authentication-patterns",
+                "forge-document-conversion",
+                "forge-git-platform",
+                "forge-loop-optimization",
+                "forge-pytest-config",
+                "forge-quota-management",
+                "forge-sem-integration",
+                "forge-service-registry",
+                "forge-stewardship",
+                "forge-storage-templates",
+                "forge-usage-logging",
+                "forge-utility",
+                "forge-escalation-governance",
+                "forge-friction-detector",
+                "forge-hook-authoring",
+                "forge-hook-scope-guide",
+                "forge-hooks-eval",
+                "forge-metacognitive-self-mod",
+                "forge-plugin-review",
+                "forge-rules-eval",
+                "forge-brand",
+                "forge-slides",
+                "forge-banner",
+            ],
+            "the shipped set is the three pre-existing skills, the fourteen core assets, \
+             the fifty-five planned portfolio assets and the twenty-three expansion assets"
         );
 
         for skill in shipped_skills() {
@@ -3212,7 +4448,7 @@ fix the parser, then the client row.";
             }
         }
         assert_eq!(
-            std::fs::read(skill_path(dir.path(), "handoff")).expect("read"),
+            std::fs::read(skill_path(dir.path(), "forge-handoff")).expect("read"),
             SKILL.as_bytes(),
             "handoff's installed bytes are still its own asset",
         );
@@ -3226,7 +4462,7 @@ fix the parser, then the client row.";
         for skill in shipped_skills() {
             install_skill(dir.path(), skill).expect("install");
         }
-        let handoff = skill_path(dir.path(), "handoff");
+        let handoff = skill_path(dir.path(), "forge-handoff");
         let before = std::fs::metadata(&handoff).expect("stat").modified().expect("mtime");
         for skill in shipped_skills() {
             assert_eq!(
@@ -3246,12 +4482,12 @@ fix the parser, then the client row.";
         bytes[last] ^= 0x01;
         std::fs::write(&handoff, &bytes).expect("one byte off");
         assert_eq!(
-            install_skill(dir.path(), skill_named("wizard")).expect("install"),
+            install_skill(dir.path(), skill_named("forge-wizard")).expect("install"),
             InstallOutcome::Unchanged,
             "the other skill is untouched",
         );
         assert_eq!(
-            install_skill(dir.path(), skill_named("handoff")).expect("install"),
+            install_skill(dir.path(), skill_named("forge-handoff")).expect("install"),
             InstallOutcome::Replaced,
         );
         assert_eq!(
@@ -3270,9 +4506,9 @@ fix the parser, then the client row.";
     fn the_sweep_takes_only_its_own_temps_and_retired_names() {
         let dir = tempfile::tempdir().expect("tempdir");
         let retired =
-            ShippedSkill { name: "wizard", files: WIZARD_FILES, retired: &["old-stage.sh"] };
+            ShippedSkill { name: "forge-wizard", files: WIZARD_FILES, retired: &["old-stage.sh"] };
         install_skill(dir.path(), &retired).expect("install");
-        let root = skill_dir(dir.path(), "wizard");
+        let root = skill_dir(dir.path(), "forge-wizard");
         std::fs::write(root.join("SKILL.md.tmp"), "half a write").expect("temp");
         std::fs::write(root.join("old-stage.sh"), "#!/bin/sh\n").expect("retired");
         std::fs::write(root.join("note.md"), "mine").expect("user file");
@@ -3298,7 +4534,7 @@ fix the parser, then the client row.";
     fn a_name_the_asset_still_ships_is_never_swept() {
         let dir = tempfile::tempdir().expect("tempdir");
         let retired =
-            ShippedSkill { name: "wizard", files: WIZARD_FILES, retired: &["template.sh"] };
+            ShippedSkill { name: "forge-wizard", files: WIZARD_FILES, retired: &["template.sh"] };
         install_skill(dir.path(), &retired).expect("install");
         assert_eq!(
             install_skill(dir.path(), &retired).expect("install"),
@@ -3306,7 +4542,7 @@ fix the parser, then the client row.";
             "a shipped file listed as retired is still not swept",
         );
         assert!(
-            skill_dir(dir.path(), "wizard").join("template.sh").exists(),
+            skill_dir(dir.path(), "forge-wizard").join("template.sh").exists(),
             "the shipped file is there",
         );
     }
@@ -3316,9 +4552,9 @@ fix the parser, then the client row.";
     #[test]
     fn a_shipped_skill_sweeps_nothing_it_did_not_retire() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("wizard");
+        let wizard = skill_named("forge-wizard");
         install_skill(dir.path(), wizard).expect("install");
-        let user_file = skill_dir(dir.path(), "wizard").join("old-stage.sh");
+        let user_file = skill_dir(dir.path(), "forge-wizard").join("old-stage.sh");
         std::fs::write(&user_file, "#!/bin/sh\n").expect("user file");
         assert_eq!(
             install_skill(dir.path(), wizard).expect("install"),
@@ -3333,9 +4569,9 @@ fix the parser, then the client row.";
     #[test]
     fn a_deleted_file_comes_back_on_the_next_install() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("wizard");
+        let wizard = skill_named("forge-wizard");
         install_skill(dir.path(), wizard).expect("install");
-        let template = skill_dir(dir.path(), "wizard").join("template.sh");
+        let template = skill_dir(dir.path(), "forge-wizard").join("template.sh");
         std::fs::remove_file(&template).expect("delete");
         assert_eq!(install_skill(dir.path(), wizard).expect("install"), InstallOutcome::Replaced);
         assert_eq!(std::fs::read(&template).expect("read"), WIZARD_TEMPLATE.as_bytes());
@@ -3347,9 +4583,9 @@ fix the parser, then the client row.";
     #[test]
     fn a_second_install_rewrites_only_the_file_that_differs() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("wizard");
+        let wizard = skill_named("forge-wizard");
         install_skill(dir.path(), wizard).expect("install");
-        let root = skill_dir(dir.path(), "wizard");
+        let root = skill_dir(dir.path(), "forge-wizard");
         let template = root.join("template.sh");
         let before = std::fs::metadata(&template).expect("stat").modified().expect("mtime");
         let skill_md = root.join("SKILL.md");
@@ -3369,11 +4605,11 @@ fix the parser, then the client row.";
     fn an_unreadable_skill_file_is_an_error_and_leaves_the_bytes_alone() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
-        let skill_md = skill_path(dir.path(), "handoff");
+        let skill_md = skill_path(dir.path(), "forge-handoff");
         std::fs::create_dir_all(skill_md.parent().expect("parent")).expect("dir");
         std::fs::write(&skill_md, b"mine").expect("write");
         std::fs::set_permissions(&skill_md, std::fs::Permissions::from_mode(0o000)).expect("mode");
-        let result = install_skill(dir.path(), skill_named("handoff"));
+        let result = install_skill(dir.path(), skill_named("forge-handoff"));
         // Restore before asserting, so the tempdir can clean up either way.
         std::fs::set_permissions(&skill_md, std::fs::Permissions::from_mode(0o644)).expect("mode");
 
@@ -3392,9 +4628,9 @@ fix the parser, then the client row.";
     fn a_failed_sweep_does_not_fail_the_install() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("wizard");
+        let wizard = skill_named("forge-wizard");
         install_skill(dir.path(), wizard).expect("install");
-        let root = skill_dir(dir.path(), "wizard");
+        let root = skill_dir(dir.path(), "forge-wizard");
         let leftover = root.join("SKILL.md.tmp");
         std::fs::write(&leftover, "half a write").expect("temp");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).expect("mode");
@@ -3415,9 +4651,9 @@ fix the parser, then the client row.";
     #[test]
     fn a_staged_write_that_fails_leaves_every_file_as_it_was() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("wizard");
+        let wizard = skill_named("forge-wizard");
         install_skill(dir.path(), wizard).expect("install");
-        let root = skill_dir(dir.path(), "wizard");
+        let root = skill_dir(dir.path(), "forge-wizard");
         let skill_md = root.join("SKILL.md");
         let template = root.join("template.sh");
         let edited = b"edited by the person".to_vec();
@@ -3440,9 +4676,9 @@ fix the parser, then the client row.";
         let outside = tempfile::tempdir().expect("outside");
         std::fs::write(outside.path().join("SKILL.md.tmp"), "half a write").expect("leftover");
         std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
-        symlink(outside.path(), skill_dir(dir.path(), "wizard")).expect("symlink");
+        symlink(outside.path(), skill_dir(dir.path(), "forge-wizard")).expect("symlink");
 
-        let error = install_skill(dir.path(), skill_named("wizard")).expect_err("refused");
+        let error = install_skill(dir.path(), skill_named("forge-wizard")).expect_err("refused");
         assert_eq!(
             error.kind(),
             std::io::ErrorKind::InvalidInput,
@@ -3485,10 +4721,10 @@ fix the parser, then the client row.";
             .find_map(|line| line.strip_prefix("name:"))
             .map(str::trim)
             .expect("the skill declares its name");
-        assert_eq!(name, "wizard");
+        assert_eq!(name, "forge-wizard");
         assert_eq!(
             skill_path(Path::new("/tmp/cfg"), name),
-            Path::new("/tmp/cfg").join("skills").join("wizard").join("SKILL.md"),
+            Path::new("/tmp/cfg").join("skills").join("forge-wizard").join("SKILL.md"),
             "the install directory is the frontmatter's name",
         );
         // **Pinned on the words, not the wrap**: the file is prose, and a
@@ -3507,7 +4743,10 @@ fix the parser, then the client row.";
                 "the \
               vault is conditional on the family",
             ),
-            ("If the family was withheld from this session, ask your lead", "the withheld family"),
+            (
+                "If the family was withheld from this session, ask your orchestrator",
+                "the withheld family",
+            ),
             ("If forge has no `[vault]` configured", "the unconfigured vault"),
             ("`ask_secret` in the terminal", "then hidden entry"),
             ("Never ask for a secret in chat", "no secret in chat"),
@@ -3517,10 +4756,10 @@ fix the parser, then the client row.";
             ("`vault__fill`", "the in-place typing path"),
             ("`gh variable`", "the CI destination set"),
             ("`wizards/<slug>.md`", "the stage file a handoff resumes"),
-            ("a worker in its own `workers/<label>.md`", "the seat rule in the opening"),
-            ("a worker keeps it in its own `workers/<label>.md`", "the seat rule"),
+            ("a thread in its own `threads/<label>.md`", "the seat rule in the opening"),
+            ("a thread keeps it in its own `threads/<label>.md`", "the seat rule"),
             ("if confirm \"Delete the old webhook?\"", "the confirm idiom"),
-            ("the `handoff` skill's", "the handoff pointer, not a copy of it"),
+            ("the `forge-handoff` skill's", "the handoff pointer, not a copy of it"),
             ("never invent UI steps", "the no-invented-UI boundary"),
         ] {
             let clause = clause.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -3541,12 +4780,13 @@ fix the parser, then the client row.";
     /// a path in one machine's home resolves to nothing there.
     #[test]
     fn the_shipped_skills_assume_no_local_environment() {
-        for (skill, text) in [
-            ("handoff", SKILL),
-            ("wizard", WIZARD_SKILL),
-            ("wizard template", WIZARD_TEMPLATE),
-            ("review-loop", REVIEW_LOOP_SKILL),
-        ] {
+        let mut surfaces: Vec<(&str, &str)> = vec![("forge-wizard template", WIZARD_TEMPLATE)];
+        for skill in shipped_skills() {
+            for (_, contents) in skill.files {
+                surfaces.push((skill.name, *contents));
+            }
+        }
+        for (skill, text) in surfaces {
             for (token, why) in [
                 ("~/.claude", "a path in one machine's home"),
                 ("superpowers", "a plugin, absent on a fresh install"),
@@ -3563,13 +4803,211 @@ fix the parser, then the client row.";
 
     /// The `forge-*` compounds the eval runner's guidance check allows
     /// (`GUIDANCE_COMPOUNDS` in `evals/agents/run.py`), because they name the
-    /// project rather than an agent type. The two shipped-surface guards must
-    /// agree, or a surface passes one and fails the other.
-    const GUIDANCE_COMPOUNDS: [&str; 4] =
-        ["forge-driven", "forge-reserved", "forge-sdk", "forge-specific"];
+    /// project rather than an agent type. **Every skill asset that ships in
+    /// the tree is a `forge-*` name too** - the three pre-existing bodies and
+    /// the ninety-two assets the portfolio registers - and a shipped skill
+    /// may name its neighbours; a skill token is not an agent type, so the
+    /// surface guard allows the set.
+    const GUIDANCE_COMPOUNDS: [&str; 99] = [
+        "forge-driven",
+        "forge-reserved",
+        "forge-sdk",
+        "forge-specific",
+        "forge-handoff",
+        "forge-wizard",
+        "forge-review-loop",
+        "forge-router",
+        "forge-orchestrate",
+        "forge-thread",
+        "forge-build",
+        "forge-review",
+        "forge-cut-brief",
+        "forge-thread-lifecycle",
+        "forge-board-sweep",
+        "forge-peer-handoff",
+        "forge-incident-triage",
+        "forge-spec",
+        "forge-plan-audit",
+        "forge-anchor",
+        "forge-land",
+        "forge-accessibility",
+        "forge-api-review",
+        "forge-architecture-review",
+        "forge-authentication-patterns",
+        "forge-banner",
+        "forge-blast-radius",
+        "forge-brainstorming",
+        "forge-brand",
+        "forge-bug-review",
+        "forge-code-refinement",
+        "forge-content-sanitization",
+        "forge-damage-control",
+        "forge-dataviz",
+        "forge-decision-journal",
+        "forge-design-direction",
+        "forge-design-review",
+        "forge-design-system",
+        "forge-dispatching-parallel-agents",
+        "forge-document-conversion",
+        "forge-drawing-first",
+        "forge-error-patterns",
+        "forge-escalation-governance",
+        "forge-evaluation-framework",
+        "forge-executing-plans",
+        "forge-finishing-a-development-branch",
+        "forge-friction-detector",
+        "forge-git-platform",
+        "forge-harden",
+        "forge-hook-authoring",
+        "forge-hook-scope-guide",
+        "forge-hooks-eval",
+        "forge-loop-optimization",
+        "forge-makefile-review",
+        "forge-markdown-formatting",
+        "forge-math-review",
+        "forge-metacognitive-self-mod",
+        "forge-methodology-curator",
+        "forge-modular-skills",
+        "forge-mutation-testing",
+        "forge-performance-review",
+        "forge-plugin-review",
+        "forge-progressive-loading",
+        "forge-pytest-config",
+        "forge-quota-management",
+        "forge-receiving-code-review",
+        "forge-requesting-code-review",
+        "forge-risk-classification",
+        "forge-rules-eval",
+        "forge-rust-review",
+        "forge-safety-critical-patterns",
+        "forge-sem-integration",
+        "forge-service-registry",
+        "forge-session-diagnosis",
+        "forge-shell-review",
+        "forge-skill-authoring",
+        "forge-skill-graph-audit",
+        "forge-skill-portfolio-review",
+        "forge-skills-eval",
+        "forge-slides",
+        "forge-stewardship",
+        "forge-storage-templates",
+        "forge-subagent-driven-development",
+        "forge-subagent-testing",
+        "forge-supply-chain-advisory",
+        "forge-systematic-debugging",
+        "forge-test-driven-development",
+        "forge-test-review",
+        "forge-testing-quality-standards",
+        "forge-tiered-audit",
+        "forge-touch-and-mobile",
+        "forge-ui-build",
+        "forge-unified-review",
+        "forge-usage-logging",
+        "forge-using-git-worktrees",
+        "forge-utility",
+        "forge-ux-review",
+        "forge-verification-before-completion",
+        "forge-writing-plans",
+    ];
 
     /// The commands forge ships, so a slash reference to one is not foreign.
-    const SHIPPED_COMMANDS: [&str; 3] = ["handoff", "wizard", "review-loop"];
+    const SHIPPED_COMMANDS: [&str; 95] = [
+        "forge-handoff",
+        "forge-wizard",
+        "forge-review-loop",
+        "forge-router",
+        "forge-orchestrate",
+        "forge-thread",
+        "forge-build",
+        "forge-review",
+        "forge-cut-brief",
+        "forge-thread-lifecycle",
+        "forge-board-sweep",
+        "forge-peer-handoff",
+        "forge-incident-triage",
+        "forge-spec",
+        "forge-plan-audit",
+        "forge-anchor",
+        "forge-land",
+        "forge-brainstorming",
+        "forge-writing-plans",
+        "forge-executing-plans",
+        "forge-subagent-driven-development",
+        "forge-dispatching-parallel-agents",
+        "forge-test-driven-development",
+        "forge-systematic-debugging",
+        "forge-verification-before-completion",
+        "forge-requesting-code-review",
+        "forge-receiving-code-review",
+        "forge-using-git-worktrees",
+        "forge-finishing-a-development-branch",
+        "forge-session-diagnosis",
+        "forge-skill-authoring",
+        "forge-api-review",
+        "forge-architecture-review",
+        "forge-blast-radius",
+        "forge-bug-review",
+        "forge-code-refinement",
+        "forge-harden",
+        "forge-makefile-review",
+        "forge-math-review",
+        "forge-performance-review",
+        "forge-rust-review",
+        "forge-safety-critical-patterns",
+        "forge-shell-review",
+        "forge-test-review",
+        "forge-tiered-audit",
+        "forge-unified-review",
+        "forge-risk-classification",
+        "forge-evaluation-framework",
+        "forge-supply-chain-advisory",
+        "forge-content-sanitization",
+        "forge-damage-control",
+        "forge-decision-journal",
+        "forge-markdown-formatting",
+        "forge-progressive-loading",
+        "forge-error-patterns",
+        "forge-testing-quality-standards",
+        "forge-skills-eval",
+        "forge-subagent-testing",
+        "forge-skill-graph-audit",
+        "forge-methodology-curator",
+        "forge-modular-skills",
+        "forge-design-direction",
+        "forge-design-system",
+        "forge-ui-build",
+        "forge-ux-review",
+        "forge-accessibility",
+        "forge-touch-and-mobile",
+        "forge-drawing-first",
+        "forge-design-review",
+        "forge-dataviz",
+        "forge-mutation-testing",
+        "forge-skill-portfolio-review",
+        "forge-authentication-patterns",
+        "forge-document-conversion",
+        "forge-git-platform",
+        "forge-loop-optimization",
+        "forge-pytest-config",
+        "forge-quota-management",
+        "forge-sem-integration",
+        "forge-service-registry",
+        "forge-stewardship",
+        "forge-storage-templates",
+        "forge-usage-logging",
+        "forge-utility",
+        "forge-escalation-governance",
+        "forge-friction-detector",
+        "forge-hook-authoring",
+        "forge-hook-scope-guide",
+        "forge-hooks-eval",
+        "forge-metacognitive-self-mod",
+        "forge-plugin-review",
+        "forge-rules-eval",
+        "forge-brand",
+        "forge-slides",
+        "forge-banner",
+    ];
 
     /// The first path segments a shipped skill may name. Without these a
     /// `/tmp` in prose reads as a slash command.
@@ -3588,23 +5026,29 @@ fix the parser, then the client row.";
     /// token or by a foreign `/command` token), or a personal detail from one
     /// machine. The token shapes are checked generically so a name this list
     /// has never heard of still fails.
+    /// A token keeps the characters a name, a plugin id or a path is spelled
+    /// with, so `pensive:code-reviewer` arrives whole.
+    fn surface_tokens(text: &str) -> Vec<&str> {
+        text.split(|c: char| {
+            !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '/' | '~'))
+        })
+        .filter(|token| !token.is_empty())
+        .collect()
+    }
+
     fn shipped_surface_violations(text: &str) -> Vec<String> {
         let mut violations = Vec::new();
         let shipped: Vec<&str> =
             crate::agents::shipped_agents().iter().map(|agent| agent.name).collect();
-        // A token keeps the characters a name, a plugin id or a path is
-        // spelled with, so `pensive:code-reviewer` arrives whole.
-        let tokens: Vec<&str> = text
-            .split(|c: char| {
-                !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '/' | '~'))
-            })
-            .filter(|token| !token.is_empty())
-            .collect();
+        let tokens = surface_tokens(text);
         for token in &tokens {
+            // A trailing colon introduces a clause (`forge-land: merge on
+            // your press`); the name before it is still the name.
+            let token = token.trim_end_matches(':');
             if token.starts_with("forge-")
                 && token.len() > "forge-".len()
-                && !shipped.contains(token)
-                && !GUIDANCE_COMPOUNDS.contains(token)
+                && !shipped.contains(&token)
+                && !GUIDANCE_COMPOUNDS.contains(&token)
             {
                 violations.push(format!("names '{token}', which is not a shipped agent"));
             }
@@ -3677,8 +5121,8 @@ fix the parser, then the client row.";
     #[test]
     fn the_review_loop_skill_names_only_shipped_agents_and_no_local_environment() {
         assert!(
-            REVIEW_LOOP_SKILL.starts_with("---\nname: review-loop\n"),
-            "the compiled-in asset is the review-loop skill, not an empty string",
+            REVIEW_LOOP_SKILL.starts_with("---\nname: forge-review-loop\n"),
+            "the compiled-in asset is the forge-review-loop skill, not an empty string",
         );
         let violations = shipped_surface_violations(REVIEW_LOOP_SKILL);
         assert!(
@@ -3730,6 +5174,300 @@ fix the parser, then the client row.";
         }
     }
 
+    /// The three skills whose bodies predate the asset contract, and the
+    /// tests that own each: `forge-handoff` is pinned by the judgment-prompt
+    /// tests, `forge-wizard` whole by `the_wizard_asset_is_whole`, and
+    /// `forge-review-loop` clause by clause by the review-loop tests. The
+    /// contract below covers the ninety-two registered assets.
+    const PRE_EXISTING_SKILLS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
+
+    /// The user-scope skill names a shipped asset may not carry, bare or
+    /// namespaced. A `forge-` compound is the portfolio's own translated
+    /// name, not a reference to one of these.
+    const BANNED_USER_SCOPE_NAMES: [&str; 17] = [
+        "brainstorming",
+        "grilling",
+        "writing-plans",
+        "test-driven-development",
+        "systematic-debugging",
+        "using-git-worktrees",
+        "subagent-driven-development",
+        "dispatching-parallel-agents",
+        "verification-before-completion",
+        "requesting-code-review",
+        "receiving-code-review",
+        "mutation-testing",
+        "auto-memory",
+        "codebase-design",
+        "diagnosing-bugs",
+        "unslop",
+        "writing-for-agents",
+    ];
+
+    /// The user-scope skill references in `text` as `(the name, the token)`
+    /// pairs. A `forge-` compound is the portfolio's own translated name,
+    /// not a reference to one of these, so it is skipped before matching.
+    fn banned_user_scope_references(text: &str) -> Vec<(&'static str, String)> {
+        let mut references = Vec::new();
+        for token in surface_tokens(text) {
+            if token.starts_with("forge-") {
+                continue;
+            }
+            let bare = token.trim_start_matches('/');
+            for banned in BANNED_USER_SCOPE_NAMES {
+                let bare_name = bare == banned
+                    || bare
+                        .strip_suffix(banned)
+                        .is_some_and(|prefix| prefix.ends_with(':') || prefix.ends_with('/'));
+                if bare_name {
+                    references.push((banned, token.to_owned()));
+                }
+            }
+        }
+        references
+    }
+
+    /// **A new asset is a skill the model has to choose by its frontmatter
+    /// and its neighbours.** The `name:` equals the directory, the
+    /// description is non-empty and carries its own `Not for` clause, the
+    /// body states a `Not for ` line and a `Board:` line, and it names no
+    /// user-scope skill, plugin or URL.
+    #[test]
+    fn every_new_shipped_skill_has_a_description_and_neighbours() {
+        let mut checked = 0;
+        for skill in shipped_skills() {
+            if PRE_EXISTING_SKILLS.contains(&skill.name) {
+                continue;
+            }
+            checked += 1;
+            let body = skill
+                .files
+                .iter()
+                .find_map(|(file, contents)| (*file == "SKILL.md").then_some(*contents))
+                .expect("every shipped skill carries SKILL.md");
+            let frontmatter = body
+                .strip_prefix("---\n")
+                .and_then(|rest| rest.find("\n---").map(|end| &rest[..end]))
+                .expect("a closed frontmatter block");
+            let name = frontmatter
+                .lines()
+                .find_map(|line| line.strip_prefix("name: "))
+                .expect("a frontmatter name");
+            assert_eq!(name.trim(), skill.name, "{} names itself in the frontmatter", skill.name);
+            let description = frontmatter
+                .lines()
+                .find_map(|line| line.strip_prefix("description: "))
+                .expect("a frontmatter description");
+            let description = description.trim().trim_matches('"').trim();
+            assert!(!description.is_empty(), "{} carries a description", skill.name);
+            assert!(
+                description.contains("Not for "),
+                "{}'s description carries its Not-for clause",
+                skill.name,
+            );
+            assert!(
+                body.lines().any(|line| line.starts_with("Not for ")),
+                "{}'s body carries a plain 'Not for ' line",
+                skill.name,
+            );
+            assert!(
+                body.lines().any(|line| line.starts_with("Board:")),
+                "{}'s body carries a Board: line",
+                skill.name,
+            );
+            assert!(
+                surface_tokens(body)
+                    .iter()
+                    .any(|token| token.starts_with("forge-") && token.len() > "forge-".len()),
+                "{} names at least one forge neighbour",
+                skill.name,
+            );
+            assert!(
+                !body.contains("http://") && !body.contains("https://"),
+                "{} carries no URL",
+                skill.name,
+            );
+            let references = banned_user_scope_references(body);
+            assert!(
+                references.is_empty(),
+                "{} names a user-scope skill: {references:?}",
+                skill.name,
+            );
+        }
+        assert_eq!(checked, 92, "the ninety-two registered assets are all checked");
+    }
+
+    /// The skill assets that ship in the source tree: the fourteen core
+    /// assets this cut registers and the authored portfolio the next batch
+    /// installs. A neighbour may name either.
+    fn skill_asset_names() -> Vec<String> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/skills");
+        std::fs::read_dir(&dir)
+            .expect("the skill asset directory")
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                if !entry.file_type().ok()?.is_dir() {
+                    return None;
+                }
+                entry.file_name().into_string().ok()
+            })
+            .collect()
+    }
+
+    /// The `forge-*` tokens in `text` that resolve to neither a skill nor an
+    /// agent.
+    fn unresolved_forge_tokens(text: &str, skills: &[String], agents: &[&str]) -> Vec<String> {
+        surface_tokens(text)
+            .into_iter()
+            // A trailing colon introduces a clause; the name before it is
+            // still the name.
+            .map(|token| token.trim_end_matches(':'))
+            .filter(|token| token.starts_with("forge-") && token.len() > "forge-".len())
+            .filter(|token| {
+                !skills.iter().any(|skill| skill.as_str() == *token) && !agents.contains(token)
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// **A neighbour a shipped skill names must exist.** Across all
+    /// ninety-five shipped assets, every `forge-*` token resolves to a
+    /// shipped skill, a skill asset in the tree, or a shipped agent; a
+    /// typo'd neighbour is otherwise invisible until a session reaches for
+    /// it. The control proves the rule can fire.
+    #[test]
+    fn every_skill_neighbour_resolves() {
+        let mut skills: Vec<String> =
+            shipped_skills().iter().map(|skill| skill.name.to_owned()).collect();
+        skills.extend(skill_asset_names());
+        let agents: Vec<&str> =
+            crate::agents::shipped_agents().iter().map(|agent| agent.name).collect();
+        let mut dangling = Vec::new();
+        for skill in shipped_skills() {
+            for (file, contents) in skill.files {
+                for token in unresolved_forge_tokens(contents, &skills, &agents) {
+                    dangling.push(format!("{}/{} names '{token}'", skill.name, file));
+                }
+            }
+        }
+        assert!(
+            dangling.is_empty(),
+            "a shipped skill names a neighbour that does not resolve: {dangling:?}",
+        );
+
+        let control = format!("{SKILL}\nSee forge-not-a-skill.\n");
+        assert_eq!(
+            unresolved_forge_tokens(&control, &skills, &agents),
+            vec!["forge-not-a-skill".to_owned()],
+            "an unresolved neighbour is caught",
+        );
+    }
+
+    /// **The workflow composition is checked statically, with no live
+    /// dispatch and no CLI.** Every `forge-*` token the five composition
+    /// assets name resolves to a shipped skill or agent; a directed graph
+    /// from those five over every skill body reaches all ninety-five
+    /// shipped skills; and no shipped asset names a user-scope skill. Both
+    /// controls trip before the clean answer is believed: a name no asset
+    /// defines fails resolution, and removing every mention of one leaf
+    /// from the composed bodies leaves that leaf unreachable.
+    #[test]
+    fn every_workflow_named_skill_exists_and_every_shipped_skill_is_reachable() {
+        use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+        /// The skills reachable from the five composition assets: the
+        /// composition assets point to every skill they name, and each
+        /// reached skill points to every skill its own body names. Agents
+        /// are leaves and end a walk.
+        fn reachable_from_composition<S: AsRef<str>>(
+            bodies: &BTreeMap<&str, S>,
+            skills: &[String],
+            roots: &[&str],
+        ) -> BTreeSet<String> {
+            let mut reached: BTreeSet<String> =
+                roots.iter().map(|root| (*root).to_owned()).collect();
+            let mut queue: VecDeque<String> = roots.iter().map(|root| (*root).to_owned()).collect();
+            while let Some(name) = queue.pop_front() {
+                let Some(body) = bodies.get(name.as_str()) else {
+                    continue;
+                };
+                for token in surface_tokens(body.as_ref()) {
+                    let token = token.trim_end_matches(':');
+                    if skills.iter().any(|skill| skill.as_str() == token)
+                        && reached.insert(token.to_owned())
+                    {
+                        queue.push_back(token.to_owned());
+                    }
+                }
+            }
+            reached
+        }
+
+        const COMPOSITION: [&str; 5] =
+            ["forge-router", "forge-orchestrate", "forge-thread", "forge-build", "forge-review"];
+        let skills: Vec<String> =
+            shipped_skills().iter().map(|skill| skill.name.to_owned()).collect();
+        let agents: Vec<&str> =
+            crate::agents::shipped_agents().iter().map(|agent| agent.name).collect();
+        let bodies: BTreeMap<&str, &str> = shipped_skills()
+            .iter()
+            .map(|skill| {
+                let body = skill
+                    .files
+                    .iter()
+                    .find_map(|(file, contents)| (*file == "SKILL.md").then_some(*contents))
+                    .expect("every shipped skill carries SKILL.md");
+                (skill.name, body)
+            })
+            .collect();
+
+        for composition in COMPOSITION {
+            let body = bodies.get(composition).copied().expect("a composition asset");
+            let dangling = unresolved_forge_tokens(body, &skills, &agents);
+            assert!(
+                dangling.is_empty(),
+                "{composition} names tokens that resolve to no skill or agent: {dangling:?}",
+            );
+        }
+
+        let reached = reachable_from_composition(&bodies, &skills, &COMPOSITION);
+        let unreached: Vec<&str> =
+            skills.iter().map(String::as_str).filter(|skill| !reached.contains(*skill)).collect();
+        assert!(
+            unreached.is_empty(),
+            "the workflow composition never reaches these shipped skills: {unreached:?}",
+        );
+
+        for skill in shipped_skills() {
+            for (file, contents) in skill.files {
+                let references = banned_user_scope_references(contents);
+                assert!(
+                    references.is_empty(),
+                    "{}/{} names a user-scope skill: {references:?}",
+                    skill.name,
+                    file,
+                );
+            }
+        }
+
+        // Control one: a name no asset defines fails the resolver.
+        let mut fake = bodies["forge-router"].to_owned();
+        fake.push_str("\nSee forge-not-a-skill.\n");
+        assert_eq!(
+            unresolved_forge_tokens(&fake, &skills, &agents),
+            vec!["forge-not-a-skill".to_owned()],
+            "a token that resolves to no skill or agent is caught",
+        );
+
+        // Control two: removing every mention of one leaf from the composed
+        // bodies leaves that leaf unreachable.
+        let leaf = "forge-brand";
+        let without: BTreeMap<&str, String> =
+            bodies.iter().map(|(name, body)| (*name, body.replace(leaf, "the asset"))).collect();
+        let reached = reachable_from_composition(&without, &skills, &COMPOSITION);
+        assert!(!reached.contains(leaf), "removing every mention of {leaf} leaves it unreachable");
+    }
+
     /// The review loop runs before the push: the reviewed head is a local
     /// commit, reviewers read it from the shared object database, and the
     /// push comes after convergence - exactly the reviewed SHA, under the
@@ -3739,9 +5477,9 @@ fix the parser, then the client row.";
     fn the_review_loop_skill_reviews_before_the_push() {
         for (clause, why) in [
             (
-                "A lead runs the loop on every worker's local head before the reviewed head is \
-                 pushed by the lead",
-                "the loop's moment is the local head, the push the lead's",
+                "A thread runs this loop on its own cut before hand-over. The orchestrator runs \
+                 only the anchor track",
+                "the loop's moment is the thread's own cut before hand-over",
             ),
             (
                 "Reviewers read the local head from the shared object database (`git show \
@@ -3756,26 +5494,27 @@ fix the parser, then the client row.";
             ),
             (
                 "its base is `git merge-base <head> origin/HEAD`, else `git merge-base <head> \
-                 @{upstream}`, else HEAD~1 - the lead records in the verdict which rung fired, \
-                 since HEAD~1 turns a multi-commit cut into a one-commit diff and the size gate \
-                 reads that diff - and the reviewed diff is `git diff <base>...<head>`. \
-                 `origin/HEAD` is the project's integration branch as the project states it; \
-                 where it declares another, the lead uses that branch, and a PR in hand names \
-                 its `baseRefOid`. The commands run in the worker's worktree for a \
-                 worker-authored cut, the lead's own checkout for a lead-authored one, and any \
-                 checkout of the repo the PR lives in for a PR in hand",
-                "the lead names the rung that fired; the commands' checkout is scoped",
+                 @{upstream}`, else HEAD~1 - the thread records the verdict's rung, since \
+                 HEAD~1 turns a multi-commit cut into a one-commit diff and the size gate reads \
+                 that diff - and the reviewed diff is `git diff <base>...<head>`. `origin/HEAD` \
+                 is the project's integration branch as the project states it; where it \
+                 declares another, the orchestrator uses that branch, and a PR in hand names \
+                 its `baseRefOid`. The commands run in the thread's worktree for a \
+                 thread-authored cut, the orchestrator's own checkout for an orchestrator-authored \
+                 one, and any checkout of the repo the PR lives in for a PR in hand",
+                "the thread names the rung that fired; the commands' checkout is scoped",
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
                 "where it carries a push-and-merge override - an explicit override the user \
-                 recorded in the project's CLAUDE.md or its project memory that lets the lead \
-                 push and merge without a per-action ask - the reviewed SHA is pushed exactly",
+                 recorded in the project's CLAUDE.md or its project memory that lets the \
+                 orchestrator push and merge without a per-action ask - the reviewed SHA is \
+                 pushed exactly",
                 "the push-and-merge class is named, defined and carries the reviewed SHA",
             ),
             (
-                "where it carries none, the cut stays local: the lead puts the reviewed head \
-                 and its evidence to the user - the cut's board row, or the look door where \
+                "where it carries none, the cut stays local: the orchestrator puts the reviewed \
+                 head and its evidence to the user - the cut's board row, or the look door where \
                  the cut has one - and the push waits on that answer",
                 "the no-override class puts the reviewed head to the user",
             ),
@@ -3790,50 +5529,53 @@ fix the parser, then the client row.";
             ),
             (
                 "For a PR already in hand, the PR exists and the reviewed SHA is its head, \
-                 either way; with an override the clean step updates its body, never opens \
-                 one, and without one the user's word gates the merge, not a push; a refusal \
-                 closes the cut",
-                "the PR and its head hold either way, the override scopes only the clean step",
+                 either way; with an override the forge-anchor leaf pushes the reviewed head \
+                 and the clean step updates its body, never opens one, and without one the \
+                 user's word gates the merge, not a push; a refusal closes the cut",
+                "the PR and its head hold either way, the forge-anchor leaf pushes under an \
+                 override",
             ),
             (
                 "CI at the reviewed head is the verify step, under the project's push policy",
                 "the Verify section is written under the policy",
             ),
             (
-                "then the reviewed SHA is pushed exactly and the PR opened with its body from \
-                 a file recording that SHA, and the checks are read at that SHA",
+                "then the forge-anchor leaf pushes exactly the reviewed SHA and opens the PR \
+                 with its body from a file recording that SHA, and the checks are read at that \
+                 SHA",
                 "the override class pushes the reviewed SHA and reads CI at it",
             ),
             (
                 "For a PR already in hand: the PR exists and the reviewed SHA is its head; \
-                 with an override the reviewed head - including fix commits - is pushed to the \
-                 PR's head branch (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), \
-                 the clean step updates its body, never opens one, and the checks are read at \
-                 that SHA; without one the user's word gates the merge, not a push; a refusal \
-                 closes the cut",
+                 with an override the forge-anchor leaf pushes the reviewed head - including \
+                 fix commits - to the PR's head branch (`git -C <repo> push origin \
+                 <sha>:refs/heads/<headRefName>`), the clean step updates its body, never opens \
+                 one, and the checks are read at that SHA; without one the user's word gates \
+                 the merge, not a push; a refusal closes the cut",
                 "the Verify section carries the PR-in-hand split and its refusal",
             ),
             (
-                "to the branch the worker reported for a cut not yet pushed, opening its PR \
-                 (`gh -R` names the repo, or the cwd where the checkout is), and to the PR's \
-                 head branch for a PR already in hand, updating its body, never opening one",
-                "the fix's push targets the reported branch or the PR's head, never a new PR",
+                "The orchestrator pushes exactly the reviewed SHA under the project's push \
+                 policy, reads CI at that SHA, anchors the result, puts the deferred findings \
+                 to the user and prepares the merge the user presses",
+                "the fix owner hands over and the orchestrator pushes under the policy",
             ),
             (
-                "For a cut not yet pushed, under the project's push policy, the lead pushes \
-                 exactly that SHA (`git -C <repo> push origin <sha>:refs/heads/<branch>`) and \
-                 opens the PR (`gh -R` names the repo, or the cwd where the checkout is); for \
-                 a PR already in hand, the lead pushes the reviewed head - including fix \
-                 commits - to its `headRefName` (`git -C <repo> push origin \
-                 <sha>:refs/heads/<headRefName>`), updates the body, never opens one; a \
-                 working-tree diff is never pushed, so its WIP commit stays local",
+                "For a cut not yet pushed, under the project's push policy, the forge-anchor \
+                 leaf pushes exactly that SHA (`git -C <repo> push origin \
+                 <sha>:refs/heads/<branch>`) and opens the PR (`gh -R` names the repo, or the \
+                 cwd where the checkout is); for a PR already in hand, the forge-anchor leaf \
+                 pushes the reviewed head - including fix commits - to its `headRefName` \
+                 (`git -C <repo> push origin <sha>:refs/heads/<headRefName>`), updates the body, \
+                 never opens one; a working-tree diff is never pushed, so its WIP commit stays \
+                 local",
                 "the Rounds close carries the three cut classes",
             ),
             (
                 "where it carries none, the loop ends clean at the local head and the push, the \
-                 PR and CI wait for the user's review or word - the lead puts the reviewed head \
-                 and its evidence to the user, the cut's board row or the look door where the \
-                 cut has one, and for a feature cut that answer is the one its \
+                 PR and CI wait for the user's review or word - the orchestrator puts the \
+                 reviewed head and its evidence to the user, the cut's board row or the look door \
+                 where the cut has one, and for a feature cut that answer is the one its \
                  `verify: user` look takes - the look is a gate, and one user answer clears \
                  it and the push together",
                 "the Verify section states the no-override class and its user round",
@@ -3886,28 +5628,26 @@ fix the parser, then the client row.";
                 "a change after the push re-runs the loop",
             ),
             (
-                "The worker lives until the PR that carries the reviewed head merges, or the \
-                 cut closes. For a cut not yet pushed in a project with no override, the push \
-                 itself waits on the user's word, and a refusal closes the cut; for a PR \
-                 already in hand under no override, the user's word gates the merge; a refusal \
-                 closes the cut",
-                "one endpoint and its refusal: the carrying PR's merge or the cut's close",
+                "The thread lives until the PR that carries the reviewed head merges, or the \
+                 cut closes",
+                "one endpoint: the carrying PR's merge or the cut's close",
             ),
             (
-                "The lead hands each finding over naming the file and line, the defect, the \
-                 failure scenario and the fix direction",
-                "the lead hands the findings to the worker that built the cut",
+                "The thread reproduces every finding its reviewers file, naming the file and \
+                 line, the defect, the failure scenario and the fix direction, at every severity \
+                 and nit",
+                "the thread reproduces its reviewers' findings",
             ),
             (
-                "For a worker-authored cut with no PR yet, the branch is the one the worker \
-                 reported - by default its `worktree-<label>`, confirmed in the report; a \
-                 lead-authored branch is the lead's own; for a PR already in hand, the branch \
-                 is its `headRefName`",
+                "For a thread-authored cut with no PR yet, the branch is the one the thread \
+                 reported - by default its `worktree-<label>`, confirmed in the report; an \
+                 orchestrator-authored branch is the orchestrator's own; for a PR already in \
+                 hand, the branch is its `headRefName`",
                 "the branch default is scoped by authorship and by a PR in hand",
             ),
             (
-                "The ledger lives on the cut's task row - the board row the lead mints for the \
-                 cut",
+                "The ledger lives on the cut's task row - the board row the orchestrator mints \
+                 for the cut",
                 "the ledger's row is named, not defined by itself",
             ),
             (
@@ -3929,14 +5669,15 @@ fix the parser, then the client row.";
                 "the PR opens from the repo and cwd it names",
             ),
             (
-                "the fix owner implements it, and the lead reviews the fix",
-                "the worker implements and the lead reviews",
+                "contested with the anchor quoted; the judge rules it, and if the judge cannot \
+                 rule, the orchestrator decides",
+                "the thread fixes; the judge rules a dispute, the orchestrator an unrulable one",
             ),
         ] {
             assert!(
                 REVIEW_LOOP_SKILL.contains(clause),
-                "the review-loop skill does not state the review-before-push order ({why}): \
-                 {clause}",
+                "the forge-review-loop skill does not state the review-before-push order \
+                 ({why}): {clause}",
             );
         }
         for retired in [
@@ -3963,7 +5704,7 @@ fix the parser, then the client row.";
     }
 
     /// The 2026-12-05 sweep promoted the dispatch provenance rules: a
-    /// subagent inherits the lead's cwd and its shell cwd resets between
+    /// subagent inherits the thread's cwd and its shell cwd resets between
     /// Bash calls, so every command must carry the repo itself; a report
     /// without its repo and head is not a review, and an empty return is
     /// UNRUN rather than clean.
@@ -3976,7 +5717,7 @@ fix the parser, then the client row.";
                 "the durable repo pin",
             ),
             (
-                "a subagent inherits the lead's working directory and its shell cwd resets \
+                "a subagent inherits the thread's working directory and its shell cwd resets \
                  between Bash calls, so an opening `cd <absolute repo path>` is a convenience \
                  that pins only the first call",
                 "why a one-time cd is not enough",
@@ -4002,6 +5743,67 @@ fix the parser, then the client row.";
                 REVIEW_LOOP_SKILL.contains(clause),
                 "the review-loop skill drops '{clause}' ({why})",
             );
+        }
+    }
+
+    /// **The anchor track is a bounded look, not a round.** It reads the
+    /// reviewed SHA once, checks the ledger closed and the deferred list
+    /// accounted for, and rules the merge ready - the orchestrator's half of
+    /// the loop, which the thread never runs.
+    #[test]
+    fn the_review_skill_carries_the_anchor_track() {
+        assert!(
+            REVIEW_LOOP_SKILL.contains("## Anchor track"),
+            "the anchor track has its own section",
+        );
+        for (clause, why) in [
+            ("Read the diff once", "the look is one read of the reviewed SHA"),
+            ("the deferred list", "the deferred list is part of the anchor"),
+            (
+                "The orchestrator runs only the anchor track, on the reviewed head the thread \
+                 hands over",
+                "the anchor track is the orchestrator's half",
+            ),
+        ] {
+            assert!(
+                REVIEW_LOOP_SKILL.contains(clause),
+                "the forge-review-loop skill drops '{clause}' ({why})",
+            );
+        }
+    }
+
+    /// **A new head after a look does not start another round.** It gets the
+    /// orchestrator's fresh bounded read in both surfaces, so an anchor that
+    /// finds a fix does not quietly re-open the adversarial loop.
+    #[test]
+    fn the_anchor_finding_does_not_start_a_round() {
+        assert!(
+            REVIEW_LOOP_SKILL
+                .contains("the new head gets the fresh bounded read, never another round"),
+            "the review skill's anchor finding starts no round",
+        );
+        assert!(
+            crate::spawn::DEFAULT_ORCHESTRATOR_CHARTER
+                .contains("gets the orchestrator's fresh bounded read, not a new round"),
+            "the charter's anchor finding starts no round",
+        );
+    }
+
+    /// **A shipped skill body stays a procedure a session can hold.** The
+    /// bound applies to every asset forge installs, so a skill that grows
+    /// past it is split rather than shipped.
+    #[test]
+    fn every_shipped_skill_body_is_under_500_lines() {
+        for skill in shipped_skills() {
+            for (file, contents) in skill.files {
+                assert!(
+                    contents.lines().count() < 500,
+                    "{}/{} is {} lines, past the 500-line bound",
+                    skill.name,
+                    file,
+                    contents.lines().count(),
+                );
+            }
         }
     }
 
@@ -4092,11 +5894,11 @@ fix the parser, then the client row.";
         std::fs::write(&transcript, body).expect("write transcript");
 
         let seat = HandoffSeat {
-            slot: &SessionSlot::worker("Busytools", "forge", "handoff-cut"),
+            slot: &SessionSlot::thread("Busytools", "forge", "handoff-cut"),
             from: session,
             cwd: &cwd,
             transcript_path: &transcript,
-            role: Role::Worker { charter_opening: None },
+            role: Role::Thread { charter_opening: None },
         };
         let ground = ground_truth(config, &seat).await;
         assert_eq!(

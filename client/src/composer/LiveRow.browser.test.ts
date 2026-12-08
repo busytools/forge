@@ -23,7 +23,7 @@ const LIST = vi.hoisted(() => ({
       number: 1,
       title: 'the deploy page',
       url: 'https://example.org/',
-      owner: { org: 'Busytools', project: 'forge', label: 'lead' },
+      owner: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
       state: 'in_use',
       dialog: null,
     },
@@ -43,7 +43,7 @@ vi.mock('../browser/link', async (importOriginal) => {
   };
 });
 
-const SLOT = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 let app: Record<string, unknown> | null = null;
 

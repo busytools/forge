@@ -100,7 +100,7 @@ forge-test-harness ─→ primitives + sdk + workspace + server
   and the `cron__*` tools - lives here behind `CronStore` (the rows and the
   fired-prompt pairing), `CronEmit` (the schedule announcement and the
   service notices), `CronHost` (delivery into a session and the shutdown
-  flag) and `CronFacadeHost` (the caller's project and worker label); the
+  flag) and `CronFacadeHost` (the caller's project and thread label); the
   workspace keeps the project catalogue, the session pool, the Command bus,
   the store and the supervisor's tick. The vault family owns its tool
   descriptions, its ask registry and the policy behind answering one: the
@@ -178,7 +178,7 @@ written by forge only through the settings MCP tools' held write - a
 validated temp file renamed over the path. A running forge watches this one file
 and re-reads it on a change, applying what can take effect without a
 restart and naming the keys that need one. All runtime state (durable crons, Gotify subs, Slack
-subs and sweep watermarks, dynamic workers, session ids, usage cache)
+subs and sweep watermarks, dynamic threads, session ids, usage cache)
 lives in one machine-local redb DB per config dir, under `<app-support>/stores/`
 beside the per-config-dir lock, so a second config dir owns its own state.
 None of it belongs in a synced config dir: the DB churns roughly once a
@@ -289,7 +289,7 @@ Work top-down; first match wins.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
-`accounts`, `plugins`, `extensions`, `reviews`, `workers`, `connectors`,
+`accounts`, `plugins`, `extensions`, `reviews`, `threads`, `connectors`,
 `dictate`, `biometric_enrolments`, `vault_state`,
 `dictate_models`, `voices`, `cli_version`, `conversation`, `slash_commands`,
 `forge_commands`, `subagents`, `subagent_cards`,
@@ -303,7 +303,7 @@ than an accessor so a view is handed the commands it needs and not the whole
 core. All of them exist in `forge-server`, and the client reads its
 project roster and agent rows, the
 task board's fleet and per-project rows through `board`, the
-account pool, the worker registry, connector subscriptions and dictation
+account pool, the thread registry, connector subscriptions and dictation
 state, the claude version through `cli_version`, its
 composer's data through `slash_commands`, `forge_commands`, `subagents`,
 `file_index`, `respect_gitignore` and `resumable_sessions`, the plugin inventory, its PATH
@@ -471,7 +471,7 @@ share.
   library's job, not the caller's.
 - **The `claude` CLI's behaviour is still source of truth.** forge
   spawns an engine binary - the certified port by default, the CLI when
-  something names it (an org or project `engine` key, a worker's recorded
+  something names it (an org or project `engine` key, a thread's recorded
   engine, or a spawn argument) - and speaks stream-json to it; it never
   re-implements the agentic loop or hits the Anthropic API directly.
 
@@ -516,7 +516,8 @@ inspected.
    an item to `#[cfg(test)]` then meets `dead_code`, which is the gate
    being accurate rather than asking for a marker.
 8. **`cargo nextest run`, not `cargo test`.** `just check` runs fmt,
-   the unicode-punctuation gate, the book's word count, clippy, nextest
+   the unicode-punctuation gate, the orchestrator/thread rename sweep,
+   the book's word count, clippy, nextest
    and docs in one shot,
    ending on a verdict line that names the first failing step. Its four
    independent groups run concurrently, capped by `FORGE_CHECK_JOBS`
@@ -538,7 +539,7 @@ inspected.
    and `install config: check and installed binary` compiles the
    configuration `install.sh` builds (`just check` runs with
    `--all-features`, so it never exercises which configuration enables
-   what). A worker never runs `just check`, `just check-serial`,
+   what). A thread never runs `just check`, `just check-serial`,
    `just check-delta` or `just check-feature-configs`; it commits
    locally and reports the local head for the review loop, and only the
    reviewed SHA is pushed, with CI watched at it. The recipes take no
@@ -669,11 +670,11 @@ inspected.
     correct state.** The despawn trigger is the worked example. The
     two-case structure now lives in `agents__spawn`, the
     `agents__despawn` description and the charter's despawn step, while
-    `LEAD_DELEGATION_PREAMBLE` stops at "truly done"; the charter
+    `ORCHESTRATOR_DELEGATION_PREAMBLE` stops at "truly done"; the charter
     separately says "once they have delivered". The preamble's softness
     is #717's: it removed "once its work is merged" because that
-    exempted every worker whose output was not a PR, and cited
-    `LEAD_DELEGATION_PREAMBLE`'s softer wording without adopting it,
+    exempted every thread whose output was not a PR, and cited
+    `ORCHESTRATOR_DELEGATION_PREAMBLE`'s softer wording without adopting it,
     leaving the preamble untouched, while `agents__spawn`'s old clause
     was text #717 never decided - #750 settled it, and #820 carried the
     same structure into `agents__despawn`. An odd phrasing is not
@@ -686,14 +687,14 @@ inspected.
     duplicate. Always-on
     blocks (`crates/forge-agent/src/forge_sdk_worker.rs`) carry what
     every session needs; the charter
-    (`crates/forge-workspace/src/spawn/lead_charter.md`) and
-    `LEAD_DELEGATION_PREAMBLE` in
-    `crates/forge-workspace/src/workspace.rs` both append to a lead's
+    (`crates/forge-workspace/src/spawn/orchestrator_charter.md`) and
+    `ORCHESTRATOR_DELEGATION_PREAMBLE` in
+    `crates/forge-workspace/src/workspace.rs` both append to an orchestrator's
     prompt; a tool description carries what a caller needs at the
     moment it reaches for that tool, while its result and error prose
     is read after it has already acted, which is where correction
     belongs; and forge delivers some text as a turn, like
-    `DYNAMIC_WORKER_RESTART_NOTE`, so the search is not confined to the
+    `DYNAMIC_THREAD_RESTART_NOTE`, so the search is not confined to the
     crates named here. The
     cross-project rule shows the cost: it lived only in peer tool
     descriptions, read once a peer tool was already in hand, until #733
@@ -709,7 +710,7 @@ inspected.
     conventions, release workflow. Shipped text also never names a
     user-scope skill, command or plugin, since a fresh install has none;
     the charter is guarded token by token by
-    `bundled_lead_charter_assumes_no_local_environment`
+    `bundled_orchestrator_charter_assumes_no_local_environment`
     (`crates/forge-workspace/src/spawn.rs`) and other surfaces are
     guarded unevenly, so grep for an assertion rather than assuming
     either way.
@@ -939,7 +940,7 @@ inspected.
     installed**, because they are user-level plugins rather than
     something this repo carries: a contributor without them applies the
     checks above from this rule alone. The page reviewer's brief and the
-    fan-out charters carry the order, so a worker meets it before it is
+    fan-out charters carry the order, so a thread meets it before it is
     writing. The structural comparison against the mock and measured
     geometry at 1600 and 430 go in the PR body, and a page's final word
     is the maintainer looking at it. **And the shipped app carries no
@@ -1028,7 +1029,7 @@ inspected.
     pieces that land one after another; no intermediate step is shown
     or merged on the way. The look is the one that cut is owed: a
     feature waits for the user's own look before merge; a fix merges
-    after the review loop, whose rules the shipped `review-loop` skill
+    after the review loop, whose rules the shipped `forge-review-loop` skill
     carries. A plan that sequences the cut as
     "land A, then B, then C", and a first PR that lands part of it
     while the rest waits behind, are both this rule's subject. A cut
@@ -1063,7 +1064,7 @@ inspected.
 28. **A skill forge ships is part of the binary: change the ASSET, and leave the
     installed copy byte-identical.** The handoff skill is
     `crates/forge-workspace/src/handoff/SKILL.md`, embedded with `include_str!` and
-    written to `<config_dir>/skills/handoff/SKILL.md`; `install_skill` compares the
+    written to `<config_dir>/skills/forge-handoff/SKILL.md`; `install_skill` compares the
     two byte for byte and REWRITES the installed copy whenever they differ. So
     editing the installed file alone is not a fix - the next server start, or any
     install, replaces it with the embedded copy and the change vanishes. Every
@@ -1154,9 +1155,9 @@ them:
   `<repo>/.claude/worktrees/<name>/`, not a sibling dir. forge matches.
   `<repo>` is the main working tree, the first entry of
   `git worktree list --porcelain`, so a project that is itself a linked
-  worktree gets its workers' worktrees under the MAIN checkout, not under
+  worktree gets its threads' worktrees under the MAIN checkout, not under
   the project path (measured on 2.1.280, #2460). A repo kept in a separate
-  git dir is NOT a supported worker layout: git names its admin dir as the
+  git dir is NOT a supported thread layout: git names its admin dir as the
   main worktree, and forge follows git's answer rather than guessing a
   checkout it cannot derive.
 - `EnterWorktree` / `ExitWorktree` are built-in tools the model can
@@ -1278,7 +1279,7 @@ release that ran the eval.
   the current assets and the eval manifest, runs the parity test for any
   changed agent, and records every decision in
   `docs/superpowers/reports/agent-portfolio-ledger.md` (git-excluded). The
-  lead owns the monthly cron created with `cron__create` and recreates it
+  orchestrator owns the monthly cron created with `cron__create` and recreates it
   when the skill's own check finds it missing or stale.
 - `.claude/skills/claude-cli-upgrade/` - CLI version bumps, baseline
   regeneration, and the wire-conformance cheatsheet.
@@ -1303,7 +1304,7 @@ release that ran the eval.
 
 forge drives the `claude-headless-rs` port as its certified built-in
 engine; the `claude` CLI remains the reference the port replicates. This
-project's lead owns the port since the handover of 2026-11-29.
+project's orchestrator owns the port since the handover of 2026-11-29.
 
 **The `claude` CLI is the standard.** Every divergence found in the port is
 fixed by replicating the reference's observed behaviour - its source, its wire
@@ -1323,7 +1324,7 @@ carries its rows whole. The loop's batches are separate landings by the
 maintainer's design, not one cut sliced.
 
 - **Convergence runs continuously and never waits on a verification run.**
-  A standing convergence worker widens the instrument net (the differential
+  A standing convergence thread widens the instrument net (the differential
   probe set), finds divergences at the installed artifact and on a trunk
   build, and files each as a board row
   under the port epic; its probe branch composes with the batch like a fixer
@@ -1339,10 +1340,10 @@ maintainer's design, not one cut sliced.
   every known divergence has a green fix. "Known" means the open rows under
   the port epic plus `FINDINGS.md`'s ledger (the live record; the `.gate`
   `QUEUE.md` is the transfer-time list, and its header still says "Live
-  list", which predates the board). The lead declares
+  list", which predates the board). The orchestrator declares
   the cut. From that moment the batch carries every known port change - never
   a subset, and never a second batch for something already known.
-- **A dedicated convert worker composes the batch** (the role the maintainer
+- **A dedicated convert thread composes the batch** (the role the maintainer
   named): it merges the fixer branches into `port-batch-N` in a fresh gate
   worktree (a detached worktree of the port repo used only for the
   composition), runs the port repository's full gate once on the composed
@@ -1351,24 +1352,24 @@ maintainer's design, not one cut sliced.
   stdin differential, `just parity` and the request gate), builds the release
   candidate with a fresh compile-time nonce, and checks the candidate against
   a scratch prefix. That one gate run
-  is the port's exception to rule 8's "a worker never runs `just check`": the
-  convert worker is the lead's delegate for it, and fixers still never run
+  is the port's exception to rule 8's "a thread never runs `just check`": the
+  convert thread is the orchestrator's delegate for it, and fixers still never run
   it. The recipe is the port README's "Installing a candidate": `just
   install-candidate <nonce> <prefix> <target_dir> <record>`, positional; the
   prefix is the executable FILE, not a directory; the real prefix needs
   `CLAUDE_HEADLESS_INSTALL_CONFIRM=1`; the build id must equal the source
-  digest over the tree. It hands the lead and the verifier the candidate
+  digest over the tree. It hands the orchestrator and the verifier the candidate
   path, its sha256, the nonce, the composed head SHA, the gate log and the
-  fixer branch list. The convert worker is not the verifier.
+  fixer branch list. The convert thread is not the verifier.
 - **A different, independent verifier** - one that wrote none of the batch's
-  fixes and is not the convergence worker - runs the full net at the
+  fixes and is not the convergence thread - runs the full net at the
   candidate binary. The full net is the differential sweep over every probe
   that runs both binaries (`PORT=<candidate path> node
   tools/probes/sweep.mjs`; its `--list` is the definition; the sweep's
   default is a debug build, so the path is always bound), at
   `TMPDIR=$(getconf DARWIN_USER_TEMP_DIR)`, with every red rerun in isolation
   and explained. That candidate-SHA verdict is the install
-  gate: clean lets the lead push the batch to the port's trunk and install
+  gate: clean lets the orchestrator push the batch to the port's trunk and install
   it; a red blocks the install, and the batch is re-composed with the fix and
   re-verified (a cut lands whole; a broken cut is not deferred). After the
   install the verifier runs the same net at the installed artifact; a red
@@ -1377,15 +1378,15 @@ maintainer's design, not one cut sliced.
   verifier never fixes, merges, pushes the port's trunk, or installs. The
   batch process lands no pull request - the batch is pushed to the port's
   trunk - so this full-net verdict is the port's review gate, by the
-  maintainer's process; the shipped `review-loop` skill's loop governs
-  worker PRs and does not apply to a port trunk push.
+  maintainer's process; the shipped `forge-review-loop` skill's loop governs
+  thread PRs and does not apply to a port trunk push.
 - **Once the batch has landed, everything found from then on waits for the
   next batch**: the issues its verification surfaced and any divergence
   convergence files afterwards. A finding that arrives before it lands (a
   candidate red) re-composes the batch instead. The next batch carries
   exactly those findings and nothing older (anything already known at the
   previous cut rode the previous batch). Then run again.
-- **The lead does not merge branches or build candidates itself**: it
+- **The orchestrator does not merge branches or build candidates itself**: it
   dispatches, checks the evidence, and pushes and installs on the verifier's
   clean verdict. The maintainer's standing authorization covers exactly that
   push to the port trunk and that install - nothing else.

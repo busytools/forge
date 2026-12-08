@@ -59,6 +59,7 @@ from urllib.parse import urlsplit
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ASSETS = ROOT / "crates" / "forge-workspace" / "src" / "agents"
+SKILL_ASSETS = ROOT / "crates" / "forge-workspace" / "src" / "skills"
 TABLE = ROOT / "crates" / "forge-workspace" / "src" / "agents.rs"
 MANIFEST = HERE / "manifest.json"
 STATIC_SELFTEST = HERE / "static_selftest.json"
@@ -238,15 +239,35 @@ def forbidden_name_in(text):
     return match.group(0) if match else None
 
 
+def shipped_skill_names():
+    """The skills forge ships: the assets under `src/skills/` plus the
+    pre-existing skills whose registry entries live in `handoff.rs` (and in
+    `skills_assets.rs` once the expanded registry lands)."""
+    names = {path.parent.name for path in SKILL_ASSETS.glob("forge-*/SKILL.md")}
+    registry = ROOT / "crates" / "forge-workspace" / "src" / "handoff.rs"
+    expanded = ROOT / "crates" / "forge-workspace" / "src" / "skills_assets.rs"
+    for source in (registry, expanded):
+        if source.exists():
+            names |= set(re.findall(r'ShippedSkill \{ name: "([a-z0-9-]+)"', source.read_text()))
+    return names
+
+
 def guidance_checks(manifest):
     """Shipped surfaces must not name a user-scope plugin or skill, and every
-    `forge-*` token they spell must be a shipped agent or a known compound."""
+    `forge-*` token they spell must be a shipped agent, a shipped skill or a
+    known compound."""
     ok = True
     known = {case["agent"] for case in manifest["cases"]}
+    # The charter and the always-on prompts route to shipped skills as well as
+    # shipped agents, so the shipped skill names are known names too.
+    known |= shipped_skill_names()
     worker = ROOT / "crates/forge-agent/src/forge_sdk_worker.rs"
     surfaces = [(path.name, path.read_text()) for path in sorted(ASSETS.glob("forge-*.md"))]
     surfaces.append(
-        ("lead_charter.md", (ROOT / "crates/forge-workspace/src/spawn/lead_charter.md").read_text())
+        (
+            "orchestrator_charter.md",
+            (ROOT / "crates/forge-workspace/src/spawn/orchestrator_charter.md").read_text(),
+        )
     )
     surfaces.extend(
         (f"forge_sdk_worker.rs constant {index}", text)
@@ -258,9 +279,12 @@ def guidance_checks(manifest):
             ok = fail(f"{name}: names a user-scope plugin or skill ({hit})")
         for token in set(re.findall(r"forge-[a-z0-9]+(?:-[a-z0-9]+)*", text)):
             if token not in known and token not in GUIDANCE_COMPOUNDS:
-                ok = fail(f"{name}: spells {token}, which is not a shipped agent")
+                ok = fail(f"{name}: spells {token}, which is not a shipped agent or skill")
     if ok:
-        print(f"PASS: {len(surfaces)} shipped surfaces name no user-scope plugin and only shipped agents")
+        print(
+            f"PASS: {len(surfaces)} shipped surfaces name no user-scope plugin "
+            "and only shipped agents and skills"
+        )
     return ok
 
 
@@ -272,6 +296,10 @@ def static_checks(manifest):
     ok = True
     files = sorted(asset.name for asset in ASSETS.glob("forge-*.md"))
     cases = manifest["cases"]
+    # The manifest may carry several cases per agent (a smoke case plus the
+    # level 2 known-defect, clean-control and out-of-scope cases), so the
+    # asset comparison is over the set of case agents; expected_files
+    # dedupes them to the one asset each agent owns.
     expected = expected_files(cases)
     if files != expected:
         missing = sorted(set(expected) - set(files))
@@ -703,6 +731,10 @@ def smoke(manifest, agents, timeout, keep, level2=False):
                 print(f"      {problem}")
             if not passed:
                 failures += 1
+            # **The case, not the agent, names the scorecard.** An agent may
+            # carry a smoke case plus its known-defect, clean-control and
+            # out-of-scope cases; an agent-only name would overwrite the
+            # earlier scorecards with the last one.
             key = f"{case['agent']}__{case_id(case)}"
             (scorecard_dir / f"{key}.json").write_text(json.dumps(summary[-1], indent=2) + "\n")
             (scorecard_dir / f"{key}.stream.jsonl").write_text(raw)
@@ -4126,13 +4158,20 @@ def loop_selftest():
         raise ValueError("a snapshot under another subject produced home state")
     checks.append("home_state reads only the home snapshot")
 
-    # The live smoke's --level2 filter never selects the smoke set.
+    # The live smoke's --level2 filter selects the harvested kinds and never
+    # the smoke set; the manifest now carries both, so the selection must
+    # match its non-smoke cases exactly.
     manifest_cases = load_manifest()["cases"]
     default_cases = select_cases(manifest_cases, False)
     if not default_cases or any(case.get("kind") != "smoke" for case in default_cases):
         raise ValueError("the default live smoke no longer selects only smoke cases")
-    if select_cases(manifest_cases, True):
-        raise ValueError("--level2 selected cases from a smoke-only manifest")
+    harvested_ids = {case_id(case) for case in manifest_cases if case.get("kind") != "smoke"}
+    selected_ids = {case_id(case) for case in select_cases(manifest_cases, True)}
+    if not harvested_ids or selected_ids != harvested_ids:
+        raise ValueError(
+            "--level2 selection does not match the manifest's harvested kinds: "
+            f"selected={sorted(selected_ids)} harvested={sorted(harvested_ids)}"
+        )
     harvested = [{"agent": "x", "kind": "known-defect"}]
     if select_cases(harvested, True) != harvested:
         raise ValueError("--level2 did not select a harvested case")

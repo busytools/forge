@@ -146,7 +146,7 @@ describe('what the app opens on', () => {
     const server = await stubServer();
     servers.push(server);
     rememberAddress(server.address);
-    const slot = { org: 'Busytools', project: 'forge', label: 'lead' };
+    const slot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
     const launched = await boot({ name: 'session', slot }, rememberedAddress());
 

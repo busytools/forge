@@ -319,6 +319,13 @@ impl CardTracker {
         self.owning_dispatch(linked)
     }
 
+    /// The call a task was opened by, when the roster linked one. A task's
+    /// lifecycle frame that names only the task resolves through this to the
+    /// call, and from there to the card that owns it.
+    pub(crate) fn call_of_task(&self, task_id: &str) -> Option<&str> {
+        self.task_ids.get(task_id).map(String::as_str).filter(|id| !id.trim().is_empty())
+    }
+
     /// The card dispatch that owns `call`: the call itself when it opened a
     /// card, else the instance whose child line it is, else the call it was
     /// made under. Only the outermost dispatch is a card, so a depth-3 call

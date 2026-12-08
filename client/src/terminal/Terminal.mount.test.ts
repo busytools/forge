@@ -30,7 +30,7 @@ import Terminal from './Terminal.svelte';
 import { handOff, surface } from './surface.svelte';
 import { terminalRecord } from './record.svelte';
 
-const seat = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const seat = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 let shown: ReturnType<typeof mount> | null = null;
 

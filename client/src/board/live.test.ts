@@ -12,14 +12,14 @@ import type { SessionSlot } from '../wire/types';
 import { watchBoard } from './live';
 
 const BOARD: Subject = 'board';
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /** The same project's set with a task in it, which is news to the dedupe. */
 const NEWS: ServerMessage = {
   kind: 'update',
   update: {
     tasks_changed: {
-      key: LEAD,
+      key: ORCHESTRATOR,
       tasks: [
         { id: 't1', project_name: 'proj', subject: 'a row', status: 'pending' } as unknown as Task,
       ],
@@ -30,7 +30,7 @@ const NEWS: ServerMessage = {
 /** An update the board does not cover, and must do nothing for. */
 const OTHER: ServerMessage = {
   kind: 'update',
-  update: { chat_appended: { key: LEAD, msg: { type: 'assistant' } } },
+  update: { chat_appended: { key: ORCHESTRATOR, msg: { type: 'assistant' } } },
 };
 
 /**
@@ -240,7 +240,7 @@ describe('the board over a connection', () => {
       kind: 'update',
       update: {
         cron_schedules_changed: {
-          key: LEAD,
+          key: ORCHESTRATOR,
           crons: [{ id: 'c1', schedule: '0 9 * * *', prompt: 'morning' }],
         },
       },
@@ -259,7 +259,7 @@ describe('the board over a connection', () => {
     forge.arrive({
       kind: 'update',
       update: {
-        connector_subscriptions_changed: { key: LEAD, gotify: [], slack: [] },
+        connector_subscriptions_changed: { key: ORCHESTRATOR, gotify: [], slack: [] },
       },
     });
     expect(forge.refreshed).toEqual([]);
@@ -281,7 +281,7 @@ describe('the board over a connection', () => {
       kind: 'update',
       update: {
         task_detail: {
-          key: LEAD,
+          key: ORCHESTRATOR,
           project: 'proj',
           row: {
             task: {
@@ -310,7 +310,7 @@ describe('the board over a connection', () => {
     const forge = fakeConnection();
     const stop = watchBoard(forge.connection).subscribe(() => {});
     forge.stores.get(BOARD)?.set(boardWire(), 1);
-    forge.arrive({ kind: 'update', update: { releasing: { key: LEAD } } });
+    forge.arrive({ kind: 'update', update: { releasing: { key: ORCHESTRATOR } } });
     expect(forge.refreshed, 'a seat event bought a whole board read').toEqual([]);
     stop();
   });
@@ -480,7 +480,7 @@ describe('the board over a connection', () => {
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     // The socket attributes a refusal to its own store; another subject's
     // error reaching this page's listener changes nothing here.
-    forge.arrive({ kind: 'error', what: 'subscribe', why: 'no', seat: LEAD });
+    forge.arrive({ kind: 'error', what: 'subscribe', why: 'no', seat: ORCHESTRATOR });
     expect(forge.refreshed).toEqual([]);
     stop();
   });

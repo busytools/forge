@@ -56,8 +56,8 @@ import Router from './Router.svelte';
 
 installResizeObserver();
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-const KEY = boxKey(LEAD);
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+const KEY = boxKey(ORCHESTRATOR);
 
 let app: Record<string, unknown> | null = null;
 
@@ -196,7 +196,7 @@ describe('the microphone hold at the router', () => {
     rememberDevice(KEY, 'coreaudio:one');
     shell.holds.length = 0;
 
-    draw({ name: 'session', slot: LEAD });
+    draw({ name: 'session', slot: ORCHESTRATOR });
 
     expect(
       shell.holds,
@@ -208,7 +208,7 @@ describe('the microphone hold at the router', () => {
     rememberDevice(KEY, 'coreaudio:two');
     shell.holds.length = 0;
 
-    draw({ name: 'session', slot: LEAD });
+    draw({ name: 'session', slot: ORCHESTRATOR });
     expect(shell.holds, 'the hold is taken as the page draws').toEqual(['coreaudio:two']);
 
     const wake = shell.hearing.find((entry) => entry.event === 'client://mic-awake');
@@ -225,7 +225,7 @@ describe('the microphone hold at the router', () => {
     shell.holds.length = 0;
     shell.hidden.length = 0;
 
-    draw({ name: 'session', slot: LEAD });
+    draw({ name: 'session', slot: ORCHESTRATOR });
     expect(shell.holds, 'the hold is taken as the page draws').toEqual(['coreaudio:one']);
 
     const setHidden = (hidden: boolean): void => {
@@ -266,7 +266,7 @@ describe('the microphone hold at the router', () => {
       },
     } as typeof homeWire;
 
-    draw({ name: 'session', slot: LEAD }, pending);
+    draw({ name: 'session', slot: ORCHESTRATOR }, pending);
 
     expect(
       shell.holds,
@@ -277,6 +277,25 @@ describe('the microphone hold at the router', () => {
   it('holds nothing on a page that takes no typing', () => {
     draw({ name: 'home' });
     expect(shell.holds, 'the home draws no mic, so there is nothing to keep warm').toEqual([]);
+  });
+
+  /**
+   * **The share sheet's seat is picked inside the page**, so the router holds
+   * no device for it - but the sheet usually mounts after another app's share
+   * put forge in the background, and the page's own press must not meet a
+   * stale hide the router never cleared (#3193).
+   */
+  it('clears a stale hide on the share sheet without holding a device', () => {
+    shell.holds.length = 0;
+    shell.hidden.length = 0;
+
+    draw({ name: 'share' });
+
+    expect(shell.holds, 'the sheet picks its own seat, so no device is held here').toEqual([]);
+    expect(
+      shell.hidden,
+      'the visible reading is stated, which is what clears a stale hide',
+    ).toEqual([false]);
   });
 
   it('draws the voice switch on [tts] alone, with dictation not offered', () => {
@@ -299,7 +318,7 @@ describe('the microphone hold at the router', () => {
       },
     } as typeof homeWire;
 
-    draw({ name: 'session', slot: LEAD }, noDictation);
+    draw({ name: 'session', slot: ORCHESTRATOR }, noDictation);
 
     expect(
       document.querySelector('.voice'),
@@ -308,11 +327,11 @@ describe('the microphone hold at the router', () => {
   });
 
   it('follows the seat the page is on', () => {
-    const worker: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'worker' };
-    rememberDevice(boxKey(worker), 'coreaudio:two');
+    const thread: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'thread' };
+    rememberDevice(boxKey(thread), 'coreaudio:two');
     shell.holds.length = 0;
 
-    draw({ name: 'review', slot: worker });
+    draw({ name: 'review', slot: thread });
 
     expect(shell.holds, "the review page takes typing too, on its own seat's pick").toEqual([
       'coreaudio:two',
@@ -323,7 +342,7 @@ describe('the microphone hold at the router', () => {
     rememberDevice(KEY, null);
     shell.holds.length = 0;
 
-    draw({ name: 'session', slot: LEAD });
+    draw({ name: 'session', slot: ORCHESTRATOR });
 
     expect(shell.holds).toEqual([deviceFor(KEY)]);
   });

@@ -3,11 +3,13 @@
    * The share sheet: the files another app shared with forge, a seat to send
    * them to, and the words that go with them.
    *
-   * **The upload comes first and the prompt second.** The agent is messaged
-   * only after the server has answered the paths it wrote, so a failed
-   * upload sends nothing; a retry continues from the server's offsets while
-   * it still holds the upload and starts over when it does not, and the
-   * sheet says which.
+   * **Words alone are a share, and they send as an ordinary prompt**: the
+   * sheet carries the text the intent shared in its box, and sends it with no
+   * upload. With files, the upload comes first and the prompt second - the
+   * agent is messaged only after the server has answered the paths it wrote,
+   * so a failed upload sends nothing; a retry continues from the server's
+   * offsets while it still holds the upload and starts over when it does not,
+   * and the sheet says which.
    *
    * The box carries the composer's own dictation: one take, one landing, the
    * same `DictateControl` every box in this client wears.
@@ -18,6 +20,7 @@
   import type { PickOption } from '../components/picker';
   import {
     Dictation,
+    abandonOnDestroy,
     openCapture,
     takeCounts,
     takePhase,
@@ -31,6 +34,8 @@
   import TakeCard from '../composer/TakeCard.svelte';
   import { joined, noticeLine } from '../composer/view';
   import { composerFrom } from '../composer/wire';
+  import { slotOf } from '../protocol';
+  import { variantOf } from '../session/apply';
   import { watchSession, type SessionRead } from '../session/live';
   import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
   import type { Connection } from '../socket';
@@ -41,7 +46,7 @@
     composePrompt,
     sizeLabel,
     uploadShare,
-    type SharedFile,
+    type Shared,
     type UploadFn,
   } from './upload';
 
@@ -58,8 +63,8 @@
     connection: Connection;
     /** Every seat the roster carries, in the order the picker draws them. */
     seats: SessionSlot[];
-    /** The files the share handed this app, why there are none, or that it carried none. */
-    shared: { files: SharedFile[]; error: string | null; empty: boolean };
+    /** The files and words the share handed this app, why there are none, or that it carried none. */
+    shared: Shared;
     /** Whether this install offers dictation at all. */
     dictate?: boolean;
     /** The seat the reader was last on, offered as the picker's first value. */
@@ -74,20 +79,28 @@
     return [slot.org, slot.project, slot.label].join('\u0000');
   }
 
-  /** How a seat is named: its project, then a worker's own label. */
+  /** How a seat is named: its project, then a thread's own label. */
   function seatLabel(slot: SessionSlot | null): string {
     if (slot === null) return 'no seat';
-    return slot.label === 'lead' ? slot.project : `${slot.project} \u{b7} ${slot.label}`;
+    return slot.label === 'orchestrator' ? slot.project : `${slot.project} \u{b7} ${slot.label}`;
   }
 
   // **The last seat is the picker's first value**, which is the sheet's own
   // preselection; a roster with no last seat opens on the first one, so the
   // sheet is usable without a pick and the person can change it. Read once,
   // at mount, on purpose: after that the picker is the reader's.
+  //
+  // **A preselect that is GONE is not replaced by a stranger**: the sheet
+  // was opened to carry this share to that session, and silently adopting
+  // the roster's first seat would let a take - and a carried landing - bind
+  // to a seat the person never picked (#3221 review). Nothing is picked
+  // until they choose.
   let pickedKey = $state<string | null>(
     untrack(() => {
-      if (preselect !== null && seats.some((slot) => seatKey(slot) === seatKey(preselect))) {
-        return seatKey(preselect);
+      if (preselect !== null) {
+        return seats.some((slot) => seatKey(slot) === seatKey(preselect))
+          ? seatKey(preselect)
+          : null;
       }
       const firstSeat = seats.length === 0 ? undefined : seats[0];
       return firstSeat === undefined ? null : seatKey(firstSeat);
@@ -101,11 +114,15 @@
     seats.map((slot) => ({
       value: seatKey(slot),
       label: seatLabel(slot),
-      note: slot.label === 'lead' ? 'lead' : 'worker',
+      note: slot.label === 'orchestrator' ? 'orchestrator' : 'thread',
     })),
   );
 
-  let text = $state('');
+  // **The words the share carried open in the box.** A words-only share is
+  // the prompt itself; words beside files are the message that goes with them.
+  // Read once, at mount, on purpose: the sheet is keyed on the share, so a
+  // new share is a fresh sheet rather than a box rewritten under the reader.
+  let text = $state(untrack(() => shared.text ?? ''));
   let phase = $state<'idle' | 'uploading' | 'failed' | 'done'>('idle');
   let failure = $state<string | null>(null);
   /** The upload the last attempt began, so a retry can resume it. */
@@ -114,8 +131,16 @@
   let attempted = $state(false);
   /** Whether the attempt continued a held upload or began a new one. */
   let resumed = $state<boolean | null>(null);
-  /** The offsets the server already held when the attempt began. */
-  let received = $state<number[]>([]);
+  /**
+   * The bytes each file has crossed this attempt, seeded by the begin's held
+   * offsets and moved by that file's own reports.
+   *
+   * **Per file, because the reports are** (`Progress.sent` counts within its
+   * file): a share's percentage is the sum over these, so a second file
+   * starts where the first finished instead of dropping to its own few bytes
+   * over the whole share (#3193 design review).
+   */
+  let sentFiles = $state<number[]>([]);
   let progress = $state<{ file: number; sent: number; total: number } | null>(null);
   /** The paths the server wrote; a failure after this point retries only the prompt. */
   let paths = $state<string[]>([]);
@@ -127,9 +152,9 @@
 
   /** How much of the share has crossed, as the bar draws it. */
   const percent = $derived.by(() => {
-    if (progress === null || total === 0) return 0;
-    const before = received.slice(0, progress.file).reduce((sum, at) => sum + at, 0);
-    return Math.min(100, Math.round(((before + progress.sent) / total) * 100));
+    if (total === 0) return 0;
+    const crossed = sentFiles.reduce((sum, at) => sum + at, 0);
+    return Math.min(100, Math.round((crossed / total) * 100));
   });
 
   // The picked seat's record, for the take's own notice: a landing arrives as
@@ -178,6 +203,11 @@
       dictateLine = null;
       if (picked !== null) landing.arm(seatId, composer.notice);
     },
+    // **The take's own start frame feeds the arm its generation**, even on a
+    // seat whose record has not drawn the take yet.
+    onStarted: (seat, generation) => landing.noteTake(seatKey(seat), generation),
+    // **A take the socket killed lands nothing**, so its arm goes with it.
+    onDropped: () => landing.drop(),
     onLine: (line) => {
       dictateLine = line;
       landing.drop();
@@ -186,6 +216,10 @@
       dictateLine = line;
     },
   });
+  // **Closing the sheet abandons a take it began**: Android Back or close
+  // unmounts the page, and a take left recording would stream until the
+  // server's cap and strand its words (#3221 review).
+  abandonOnDestroy(() => dictate);
 
   const rowPhase = $derived(picked === null ? null : takePhase(dictate, composer.take, picked));
   const rowWire = $derived(picked === null ? null : takeCounts(dictate, picked));
@@ -197,7 +231,7 @@
   const canSend = $derived(
     phase === 'idle' &&
       picked !== null &&
-      shared.files.length > 0 &&
+      (shared.files.length > 0 || text.trim() !== '') &&
       !over &&
       dictate.take === null &&
       !dictate.opening,
@@ -211,18 +245,23 @@
   $effect(() => {
     const seat = picked;
     if (seat === null) return;
+    // **Whether this sheet is the one that began the take**, read before
+    // placing: the placement spends the arm, and the guard below is about a
+    // record re-hand this sheet has no claim on. An arm on ANOTHER seat needs
+    // no separate term here: `place` refuses a carried notice under any
+    // standing arm (its in-flight rule), so the words never reach this guard
+    // (#3221 review).
+    const armedHere = landing.armed;
     const words = landing.place(seatId, composer.notice, composer.take?.generation ?? null);
     if (words === null) return;
     // **A carried notice is the record re-handing words to a box this sheet
     // no longer holds**: the share that began the take is gone, and the next
-    // share is a fresh sheet for other files, so the words are dropped
-    // rather than guessed into its box - the same rule every page that
-    // dictates follows.
-    if (
-      composer.take === null &&
-      composer.notice?.kind === 'landed' &&
-      composer.notice.carried === true
-    ) {
+    // share is a fresh sheet for other files, so a re-hand the sheet did not
+    // dictate is dropped rather than guessed into its box - the same rule
+    // every page that dictates follows. A landing this sheet's own take
+    // produced is placed whether the record re-hands it carried or not
+    // (#3193): its composer patch took the take away and arrives here.
+    if (!armedHere && composer.notice?.kind === 'landed' && composer.notice.carried === true) {
       return;
     }
     text = joined(text, words);
@@ -230,31 +269,81 @@
     field?.focus();
   });
 
+  // **The core's cancelled end is the take's own signal**, and the arm goes
+  // with it: nothing landed for that take, so an arm left standing would ride
+  // whatever carried notice arrives next. Read from the take's own frame
+  // rather than inferred from the record: a whole-composer patch drops the
+  // take mid-flight for reasons that are not an end (a handoff, a compaction,
+  // another client sending the seat's words), and the record cannot tell the
+  // two apart (#3193 review).
+  $effect(() => {
+    const seat = picked;
+    if (seat === null) return;
+    const key = seatId;
+    return connection.onMessage((message) => {
+      if (message.kind !== 'update') return;
+      const [name, payload] = variantOf(message.update);
+      if (name !== 'dictate_ended') return;
+      // The same slot narrowing take.ts uses: a key that is not a slot names
+      // no seat of ours, so no comparison is guessed from it.
+      const at = slotOf(message.update);
+      if (at === null || seatKey(at) !== key) return;
+      const surface = payload['surface'];
+      if (surface !== undefined && surface !== 'share') return;
+      const outcome = payload['outcome'];
+      const cancelled =
+        outcome === 'cancelled' ||
+        (typeof outcome === 'object' && outcome !== null && 'cancelled' in outcome);
+      if (!cancelled) return;
+      // **A stale cancelling frame cannot disarm a newer take**: the arm
+      // compares the frame's generation with the one it kept.
+      const generation = payload['generation'];
+      landing.cancelled(key, typeof generation === 'number' ? generation : null);
+    });
+  });
+
+  /** Abandon this sheet's take: the arm goes with it, as it does everywhere. */
+  function dropTake(): void {
+    landing.drop();
+    dictate.act('cancel');
+  }
+
   /**
    * Upload, then send the prompt.
    *
-   * **A retry after the upload landed re-sends only the prompt.** The paths
-   * are the upload's answer, so they are kept as soon as they arrive; a
-   * second upload would write the files again under new names.
+   * **Words alone skip the upload**: there are no paths to write, so the
+   * prompt is the words themselves. With files, **a retry after the upload
+   * landed re-sends only the prompt** - the paths are the upload's answer, so
+   * they are kept as soon as they arrive; a second upload would write the
+   * files again under new names.
    */
   async function send(): Promise<void> {
     if (picked === null) return;
-    if (phase === 'uploading' || shared.files.length === 0 || over) return;
+    if (phase === 'uploading' || over) return;
+    if (shared.files.length === 0 && text.trim() === '') return;
     const seat = picked;
     phase = 'uploading';
     failure = null;
-    if (paths.length === 0) {
+    if (paths.length === 0 && shared.files.length > 0) {
       resumed = null;
       progress = null;
+      sentFiles = [];
       try {
         const answer = await upload(seat, shared.files, uploadId, (message) => {
           if (message.kind === 'begin') {
             uploadId = message.upload_id;
             attempted = message.attempted;
             resumed = message.resumed;
-            received = message.received;
+            // **The begin's own offsets are progress too**: the bar starts
+            // where the server already stands, and a 0% reading is the bar's
+            // floor rather than no bar at all.
+            sentFiles = message.received.slice();
             return;
           }
+          const next = sentFiles.slice();
+          while (next.length <= message.file) next.push(0);
+          next[message.file] = message.sent;
+          sentFiles = next;
           progress = { file: message.file, sent: message.sent, total: message.total };
         });
         paths = answer.paths;
@@ -278,9 +367,14 @@
         seat,
       );
     } catch (why) {
-      failure = `the files are uploaded; the message did not send: ${
-        why instanceof Error ? why.message : String(why)
-      }`;
+      // **Only a share with files has an upload to claim.** A words-only send
+      // that fails never uploaded anything, and saying it did describes a
+      // step that never ran.
+      const reason = why instanceof Error ? why.message : String(why);
+      failure =
+        shared.files.length > 0
+          ? `the files are uploaded; the message did not send: ${reason}`
+          : `the message did not send: ${reason}`;
       phase = 'failed';
       return;
     }
@@ -316,25 +410,31 @@
 
   {#if shared.error !== null}
     <p class="line bad">The share could not be read: {shared.error}</p>
-  {:else if shared.empty || shared.files.length === 0}
+  {:else if shared.empty || (shared.files.length === 0 && (shared.text ?? '').trim() === '')}
+    <!-- **The branch reads the SHARE's facts, never the live draft**: a
+         words-only share stays a share when the reader clears the box, and
+         emptying it must not unmount the form they are editing. The draft's
+         only reader is `canSend`. -->
     <p class="line">This share carried no files.</p>
   {:else if seats.length === 0}
     <p class="line">No seat is running to send to.</p>
   {:else}
-    <section class="files" aria-label="the shared files">
-      {#each shared.files as file, index (file.path)}
-        <div class="file" class:current={phase === 'uploading' && progress?.file === index}>
-          <span class="name">{file.name}</span>
-          <span class="size">{sizeLabel(file.size)}</span>
-        </div>
-      {/each}
-      <p class="total" class:over>
-        {sizeLabel(total)} of {sizeLabel(MAX_SHARE_BYTES)}
-        {#if over}<span class="over">
-            - one share carries at most {sizeLabel(MAX_SHARE_BYTES)}</span
-          >{/if}
-      </p>
-    </section>
+    {#if shared.files.length > 0}
+      <section class="files" aria-label="the shared files">
+        {#each shared.files as file, index (file.path)}
+          <div class="file" class:current={phase === 'uploading' && progress?.file === index}>
+            <span class="name">{file.name}</span>
+            <span class="size">{sizeLabel(file.size)}</span>
+          </div>
+        {/each}
+        <p class="total" class:over>
+          {sizeLabel(total)} of {sizeLabel(MAX_SHARE_BYTES)}
+          {#if over}<span class="over">
+              - one share carries at most {sizeLabel(MAX_SHARE_BYTES)}</span
+            >{/if}
+        </p>
+      </section>
+    {/if}
 
     <div class="seatpick">
       <Picker
@@ -355,7 +455,7 @@
           take={composer.take}
           wire={rowWire}
           phase={rowPhase ?? 'ready'}
-          oncancel={() => dictate.act('cancel')}
+          oncancel={dropTake}
           spread
         />
         <!-- **The card is not the whole row.** The mic that started the take
@@ -367,7 +467,7 @@
         <Field
           editor="share"
           bind:value={text}
-          placeholder="say something about the files"
+          placeholder={shared.files.length > 0 ? 'say something about the files' : 'say something'}
           rows={3}
           aria={{ label: 'message' }}
           field={(el: HTMLElement | null) => {
@@ -397,33 +497,34 @@
       {/if}
     </div>
 
-    {#if phase === 'uploading' && paths.length > 0}
-      <!-- **The upload already landed**: a retry after it is the message
-           alone, so the last attempt's line and bar must not be drawn as if
-           the files were going again. -->
+    {#if phase === 'uploading' && (paths.length > 0 || shared.files.length === 0)}
+      <!-- **The upload already landed, or there was none**: a retry after it
+           is the message alone - and a words-only share is the message alone
+           from the start - so the last attempt's line and bar must not be
+           drawn as if the files were going again. -->
       <p class="line">Sending the message...</p>
     {:else if phase === 'uploading'}
+      <!-- **The line and bar draw from the begin onwards**: the percent is
+           the true share of bytes crossed (0% included), so the first chunk's
+           event moves the bar rather than it appearing then. -->
       <p class="line" id="share-uploading">
-        {#if progress === null}
-          Uploading {shared.files.length === 1 ? 'the file' : 'the files'}...
-        {:else}
-          Uploading {shared.files[progress.file]?.name ?? 'the files'} - {percent}%
-        {/if}
+        Uploading {shared.files[progress?.file ?? 0]?.name ?? 'the files'} - {percent}%
       </p>
-      {#if progress !== null}
-        <!-- The bar's name is the line above it: a progressbar with no
-             accessible name is a serious axe failure. -->
-        <div
-          class="bar"
-          role="progressbar"
-          aria-labelledby="share-uploading"
-          aria-valuenow={percent}
-          aria-valuemin={0}
-          aria-valuemax={100}
-        >
-          <div class="fill" style:width={`${percent}%`}></div>
-        </div>
-      {/if}
+      <!-- The bar's name is the line above it: a progressbar with no
+           accessible name is a serious axe failure. **The classes are the
+           sheet's own**: the global `.bar` is a padded flex row for the
+           footer's meters, and borrowing its name collapsed this bar's
+           content box to nothing (#3193 design review). -->
+      <div
+        class="upload-bar"
+        role="progressbar"
+        aria-labelledby="share-uploading"
+        aria-valuenow={percent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div class="upload-fill" style:width={`${percent}%`}></div>
+      </div>
       {#if attempted}
         <p class="line dim">
           {resumed ? "resuming from the server's offsets" : 'starting over from the first byte'}
@@ -519,6 +620,19 @@
     padding: 10px;
   }
 
+  /* **The field's focus is said by the box, as the composer's is by its own**
+     (#3193 design review, WCAG 2.4.7): the textarea drops its outline so the
+     ring is drawn once, on the surface that holds the caret. **The ring is
+     the house's 2px accent**, not the 1px border alone: a slate->accent
+     border change is a 2.06:1 same-pixel shift, under WCAG 2.2 AA 2.4.11's
+     3:1 for the focus mark. The composer's shared 1px `.surf` mark is
+     unchanged here; its upgrade is filed separately (rule 16). */
+  .box:focus-within {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   .acts {
     display: flex;
     align-items: center;
@@ -527,7 +641,10 @@
     margin-top: 8px;
   }
 
-  .bar {
+  /* **The sheet's own names, and no padding**: the global `.bar` is a padded
+     flex row, and sharing its name collapsed this bar's box so its fill drew
+     nothing (#3193 design review). */
+  .upload-bar {
     height: 4px;
     margin-top: 8px;
     border-radius: 2px;
@@ -535,7 +652,7 @@
     overflow: hidden;
   }
 
-  .bar .fill {
+  .upload-bar .upload-fill {
     height: 100%;
     background: var(--accent);
     transition: width 120ms linear;

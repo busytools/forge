@@ -280,7 +280,7 @@ export function blocked(
   seat: SeatRead,
   composer: ComposerState,
   command: string | null,
-  lead: boolean,
+  orchestrator: boolean,
   askPending: boolean,
   reading: boolean,
 ): Blocker | null {
@@ -296,16 +296,16 @@ export function blocked(
   }
   // A seat with no lifecycle is one nothing has started, which is the same
   // state `waking` names - so the two cannot draw different reasons for it.
-  // A LEAD in that state is being woken: opening its page dispatches the
-  // spawn, so the one line it owns is the wake - where a worker's seat has
-  // no spawn coming, and its line keeps saying so (#1712's follow-up).
+  // AN ORCHESTRATOR in that state is being woken: opening its page dispatches
+  // the spawn, so the one line it owns is the wake - where a thread's seat
+  // has no spawn coming, and its line keeps saying so (#1712's follow-up).
   if (
     seat.waking ||
     seat.lifecycle === null ||
     seat.lifecycle === 'Sleeping' ||
     seat.lifecycle === 'LoggedOut'
   ) {
-    if (lead) {
+    if (orchestrator) {
       return { line: 'Waking up agent...', sub: null, bad: false, shimmer: true };
     }
     return {

@@ -78,7 +78,7 @@ export const HANDLERS: Record<string, Apply> = {
    * Its queue died with the process, the core clears its own pile on the
    * same event, and no per-row frame will ever say so - so the rows go here,
    * with the ending the design gives anything that leaves without being
-   * taken: one dim line where the cards were. Without this a dead worker's
+   * taken: one dim line where the cards were. Without this a dead thread's
    * cards stand until something else reads the seat, which is the next
    * spawn.
    */
@@ -521,7 +521,7 @@ export const IGNORED: readonly string[] = [
   'voice_mode_state',
   'cron_schedules_changed',
   'connector_subscriptions_changed',
-  'worker_status_changed',
+  'thread_status_changed',
   // The device enrolment set is the home read's; this record has no field
   // for it.
   'biometric_enrolments_changed',

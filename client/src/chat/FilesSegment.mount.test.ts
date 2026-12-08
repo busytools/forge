@@ -5,7 +5,7 @@
  * BARE DOOR: a press opens the files page, the label names the tree it
  * opens, and there is no count and no panel (the second and third rulings).
  *
- * The lead's gate, 2026-10-17: every sibling segment has a test and this
+ * The orchestrator's gate, 2026-10-17: every sibling segment has a test and this
  * one had none.
  */
 import { flushSync, mount, unmount } from 'svelte';
@@ -48,13 +48,13 @@ describe('the files slip', () => {
 
   it('names the worktree it opens, and the door carries the href', () => {
     files.sync('/proj/.claude/worktrees/walk', 'walk');
-    draw('/session/Busytools/forge/lead/files');
+    draw('/session/Busytools/forge/orchestrator/files');
 
     const door = document.body.querySelector<HTMLAnchorElement>('a.sg-tog');
     expect(door?.textContent?.trim(), "the worktree's name, so the destination is no guess").toBe(
       'walk · files',
     );
-    expect(door?.getAttribute('href')).toBe('/session/Busytools/forge/lead/files');
+    expect(door?.getAttribute('href')).toBe('/session/Busytools/forge/orchestrator/files');
     expect(door?.getAttribute('aria-label')).toBe("the seat's files, in walk");
   });
 });

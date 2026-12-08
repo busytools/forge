@@ -195,7 +195,7 @@ mod tests {
         let (calls, mut heard) = mpsc::unbounded_channel();
         workspace.install_browser_host(Arc::new(StubHost { calls }));
         let facade = ProdBrowserFacade::from_workspace(&workspace);
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         let answer =
             facade.call(&seat, "browser_click", serde_json::json!({ "target": "e5" })).await;
@@ -218,7 +218,7 @@ mod tests {
         let (calls, _heard) = mpsc::unbounded_channel();
         workspace.install_browser_host(Arc::new(StubHost { calls }));
         let facade = ProdBrowserFacade::from_workspace(&workspace);
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let task = tokio::spawn({
             let facade = Arc::clone(&facade);
             let seat = seat.clone();
@@ -263,7 +263,11 @@ mod tests {
         let (workspace, _rx) = Workspace::testing_stub();
         let facade = ProdBrowserFacade::from_workspace(&workspace);
         let refused = facade
-            .call(&SessionSlot::lead("TestOrg", "proj"), "browser_close", serde_json::json!({}))
+            .call(
+                &SessionSlot::orchestrator("TestOrg", "proj"),
+                "browser_close",
+                serde_json::json!({}),
+            )
             .await;
         assert_eq!(refused, Err(crate::browser::NO_BROWSER_HOST.to_owned()));
     }
@@ -277,7 +281,7 @@ mod tests {
         let (calls, _heard) = mpsc::unbounded_channel();
         workspace.install_browser_host(Arc::new(StubHost { calls }));
         let facade = ProdBrowserFacade::from_workspace(&workspace);
-        let seat = SessionSlot::lead("TestOrg", "proj");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
         let refused = facade.hand_off(&seat, "look at this", "gone").await;
 

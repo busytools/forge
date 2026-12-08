@@ -130,7 +130,7 @@ async fn a_profile_drives_a_page_serves_frames_and_has_one_controller() {
     );
     let scratch = tempfile::tempdir().expect("a scratch root");
     let service = BrowserService::at(scratch.path().to_path_buf(), stack);
-    let seat = SessionSlot::lead("TestOrg", "proj");
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
     // **A fresh profile has no session tab until a page call adopts one.**
     // The call starts the host, the driver and the tab; attach resolves to
@@ -211,7 +211,7 @@ async fn a_requested_tab_is_created_and_named_by_the_real_host() {
     );
     let scratch = tempfile::tempdir().expect("a scratch root");
     let service = BrowserService::at(scratch.path().to_path_buf(), stack);
-    let seat = SessionSlot::lead("TestOrg", "proj");
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
     service.call(&seat, "browser_snapshot", json!({})).await.expect("the first tab opens");
     let before = service.tabs(&seat).await.expect("rows").rows;
@@ -284,7 +284,7 @@ async fn a_hand_off_keystroke_reaches_the_pages_document() {
     );
     let scratch = tempfile::tempdir().expect("a scratch root");
     let service = BrowserService::at(scratch.path().to_path_buf(), stack);
-    let seat = SessionSlot::lead("TestOrg", "proj");
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
     let port = serve_page(PAGE);
     service
         .call(&seat, "browser_navigate", json!({ "url": format!("http://127.0.0.1:{port}/") }))
@@ -468,7 +468,7 @@ async fn a_killed_host_publishes_no_tabs_and_its_successor_starts_empty() {
     );
     let scratch = tempfile::tempdir().expect("a scratch root");
     let service = BrowserService::at(scratch.path().to_path_buf(), stack);
-    let seat = SessionSlot::lead("TestOrg", "proj");
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
     service.call(&seat, "browser_snapshot", json!({})).await.expect("the first tab opens");
     let page = listed_page_id(&service, &seat).await;
     service.hand_off_started(&seat, &page).await.expect("the tab is parked");
@@ -534,7 +534,7 @@ async fn a_closed_tab_leaves_no_page_behind() {
     );
     let scratch = tempfile::tempdir().expect("a scratch root");
     let service = BrowserService::at(scratch.path().to_path_buf(), stack);
-    let seat = SessionSlot::lead("TestOrg", "proj");
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
     // One navigate, one evaluate: the leak needs no polling page and no
     // second call.
@@ -689,7 +689,7 @@ async fn a_challenge_state_separates_a_live_widget_from_an_expired_one() {
     );
     let scratch = tempfile::tempdir().expect("a scratch root");
     let service = BrowserService::at(scratch.path().to_path_buf(), stack);
-    let seat = SessionSlot::lead("TestOrg", "proj");
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
 
     // The expired frame carries the vendor in its SRC, the way the measured
     // one did, and Turnstile's carries the challenge host with no "turnstile"
@@ -913,8 +913,8 @@ async fn a_driver_rebuild_keeps_a_sessions_page() {
     );
     let scratch = tempfile::tempdir().expect("a scratch root");
     let service = BrowserService::at(scratch.path().to_path_buf(), stack);
-    let one = SessionSlot::worker("TestOrg", "proj", "one");
-    let two = SessionSlot::worker("TestOrg", "proj", "two");
+    let one = SessionSlot::thread("TestOrg", "proj", "one");
+    let two = SessionSlot::thread("TestOrg", "proj", "two");
     let page = "data:text/html,<title>kept</title><h1 id=kept>kept</h1>";
 
     service
@@ -1077,7 +1077,7 @@ async fn an_agent_resize_is_the_window_until_the_next_resize() {
     );
     let scratch = tempfile::tempdir().expect("a scratch root");
     let service = BrowserService::at(scratch.path().to_path_buf(), stack);
-    let seat = SessionSlot::lead("TestOrg", "proj");
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
     service
         .call(
             &seat,
@@ -1184,7 +1184,7 @@ async fn a_pages_popup_joins_the_profile_and_hands_the_session_back() {
     // itself; asking for it in the test would let a service that never starts
     // one pass.
     let service = BrowserService::at(scratch.path().to_path_buf(), stack);
-    let seat = SessionSlot::lead("TestOrg", "proj");
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
     let url = format!("http://127.0.0.1:{}/", serve_page(Box::leak(page.into_boxed_str())));
 
     service

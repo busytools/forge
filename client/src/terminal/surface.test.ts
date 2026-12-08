@@ -101,7 +101,7 @@ import {
 import type { Connection } from '../socket';
 import type { TerminalSummary } from '../wire/terminal';
 
-const seat = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const seat = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /** One terminal summary, as the record carries it. */
 function terminalSummary(over: Partial<TerminalSummary> = {}): TerminalSummary {

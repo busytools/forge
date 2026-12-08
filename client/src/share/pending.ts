@@ -43,12 +43,18 @@ export function shareOf(value: unknown): Shared | null {
   });
   const error = typeof held['error'] === 'string' ? held['error'] : null;
   const empty = held['empty'] === true;
+  const text = typeof held['text'] === 'string' && held['text'].trim() !== '' ? held['text'] : null;
   // **A payload whose rows all failed the narrowing is a refusal too**: the
   // sheet says so rather than opening on a share with nothing in it.
   if (rows.length === 0 && files.length > 0 && error === null) {
-    return { files: [], error: 'this share named files this client cannot read', empty: false };
+    return {
+      files: [],
+      error: 'this share named files this client cannot read',
+      empty: false,
+      text,
+    };
   }
-  return { files: rows, error, empty };
+  return { files: rows, error, empty, text };
 }
 
 /**
@@ -61,8 +67,9 @@ export function shareOf(value: unknown): Shared | null {
 export function worthOpening(shared: Shared): boolean {
   // **A share of nothing is still a share**: the sheet opens to say it
   // carried no file, rather than the launch passing for one that shared
-  // nothing at all.
-  return shared.files.length > 0 || shared.error !== null || shared.empty;
+  // nothing at all. **Words alone are a share**: they open the sheet to be
+  // sent as the prompt they are.
+  return shared.files.length > 0 || shared.error !== null || shared.empty || shared.text !== null;
 }
 
 /**

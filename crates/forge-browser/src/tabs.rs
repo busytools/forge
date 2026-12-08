@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn the_hosts_number_is_the_tabs_name() {
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut registry = TabRegistry::default();
         let one = registry.adopt(1, seat.clone(), "t1", "one", "http://a/").expect("the first tab");
         let two =
@@ -437,17 +437,21 @@ mod tests {
 
     #[test]
     fn only_an_owner_selects_or_closes_its_tab() {
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
-        let mine = registry.adopt(1, lead.clone(), "t1", "one", "u").expect("the tab");
-        assert_eq!(registry.current(&lead), Some(mine), "a new tab is its owner's current");
-        assert!(registry.select(&worker, mine).is_err(), "a foreign tab is refused");
-        assert!(registry.close_owned(&worker, mine).is_err(), "and not closed");
-        registry.select(&lead, mine).expect("its owner selects it");
-        assert_eq!(registry.current(&lead), Some(mine));
+        let mine = registry.adopt(1, orchestrator.clone(), "t1", "one", "u").expect("the tab");
+        assert_eq!(registry.current(&orchestrator), Some(mine), "a new tab is its owner's current");
+        assert!(registry.select(&thread, mine).is_err(), "a foreign tab is refused");
+        assert!(registry.close_owned(&thread, mine).is_err(), "and not closed");
+        registry.select(&orchestrator, mine).expect("its owner selects it");
+        assert_eq!(registry.current(&orchestrator), Some(mine));
         registry.close(mine);
-        assert_eq!(registry.current(&lead), None, "closing the current tab clears the pointer");
+        assert_eq!(
+            registry.current(&orchestrator),
+            None,
+            "closing the current tab clears the pointer"
+        );
     }
 
     /// **The holder's clock starts at its oldest tab.** One entry per foreign
@@ -456,35 +460,35 @@ mod tests {
     /// holder would refuse every end.
     #[test]
     fn other_owners_names_each_foreign_seat_once_with_its_oldest_tab() {
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
-        let other = SessionSlot::worker("O", "p", "x");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
+        let other = SessionSlot::thread("O", "p", "x");
         let mut registry = TabRegistry::default();
-        registry.adopt(1, lead.clone(), "T1", "", "").expect("the caller's tab");
-        registry.adopt(2, worker.clone(), "T2", "", "").expect("the worker's first");
-        registry.adopt(3, worker.clone(), "T3", "", "").expect("the worker's second");
+        registry.adopt(1, orchestrator.clone(), "T1", "", "").expect("the caller's tab");
+        registry.adopt(2, thread.clone(), "T2", "", "").expect("the thread's first");
+        registry.adopt(3, thread.clone(), "T3", "", "").expect("the thread's second");
         registry.adopt(4, other.clone(), "T4", "", "").expect("another seat's tab");
         // **The clock is the test's own**, so no instant older than the
         // machine's boot is ever needed.
         let base = Instant::now();
         let now = base + Duration::from_secs(5 * 60);
-        registry.tabs.get_mut(&2).expect("the worker's first").since = base;
-        registry.tabs.get_mut(&3).expect("the worker's second").since =
+        registry.tabs.get_mut(&2).expect("the thread's first").since = base;
+        registry.tabs.get_mut(&3).expect("the thread's second").since =
             base + Duration::from_secs(4 * 60);
         registry.tabs.get_mut(&4).expect("another seat's tab").since =
             base + Duration::from_secs(4 * 60);
 
-        let holders = registry.other_owners_at(&lead, now);
+        let holders = registry.other_owners_at(&orchestrator, now);
         assert_eq!(
             holders.len(),
             2,
             "one entry per foreign seat, the caller left out: {holders:?}"
         );
-        assert_eq!(holders[0].0, worker);
+        assert_eq!(holders[0].0, thread);
         assert_eq!(
             holders[0].1,
             Duration::from_secs(5 * 60),
-            "the oldest tab is the worker's clock, not its newest: {:?}",
+            "the oldest tab is the thread's clock, not its newest: {:?}",
             holders[0].1,
         );
         assert_eq!(holders[1].0, other);
@@ -495,7 +499,7 @@ mod tests {
             holders[1].1,
         );
         assert!(
-            registry.other_owners_at(&worker, now).iter().all(|(seat, _)| seat != &worker),
+            registry.other_owners_at(&thread, now).iter().all(|(seat, _)| seat != &thread),
             "a seat is never its own holder",
         );
     }
@@ -505,7 +509,7 @@ mod tests {
     /// out and end the host under it. An ordinary tab is no popup at all.
     #[test]
     fn the_youngest_popup_sets_the_age() {
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut registry = TabRegistry::default();
         registry.adopt(1, seat.clone(), "opener", "", "").expect("the opener's row");
         registry.create_under(1, 2, "old", "", "").expect("the old popup's row");
@@ -531,15 +535,17 @@ mod tests {
     /// this exists for: a successor host's first tab is number 1 again.
     #[test]
     fn a_page_target_resolves_to_its_tab_and_a_gone_one_names_the_listing() {
-        let lead = SessionSlot::lead("O", "p");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
         let mut registry = TabRegistry::default();
-        registry.adopt(1, lead.clone(), "t1", "one", "http://a/").expect("the tab");
+        registry.adopt(1, orchestrator.clone(), "t1", "one", "http://a/").expect("the tab");
         // **The page, not just the only tab**: a second page proves the
         // lookup resolves the target rather than answering the first row.
-        registry.adopt(2, lead.clone(), "t2", "two", "http://b/").expect("the second tab");
+        registry.adopt(2, orchestrator.clone(), "t2", "two", "http://b/").expect("the second tab");
         // **A row whose page a listing could not name carries an empty
         // target**, and it must not answer a caller that named nothing.
-        registry.adopt(3, lead, "", "three", "http://c/").expect("a row with no page named");
+        registry
+            .adopt(3, orchestrator, "", "three", "http://c/")
+            .expect("a row with no page named");
         assert_eq!(registry.number_of("t1"), Some(1));
         assert_eq!(registry.number_of("t2"), Some(2));
         assert_eq!(registry.number_of("t9"), None);
@@ -549,12 +555,14 @@ mod tests {
 
     #[test]
     fn rows_say_who_owns_each_tab_and_what_state_it_is_in() {
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
-        let held = registry.adopt(1, lead.clone(), "t1", "one", "http://a/").expect("the held tab");
+        let held = registry
+            .adopt(1, orchestrator.clone(), "t1", "one", "http://a/")
+            .expect("the held tab");
         let busy =
-            registry.adopt(2, worker.clone(), "t2", "two", "http://b/").expect("the busy tab");
+            registry.adopt(2, thread.clone(), "t2", "two", "http://b/").expect("the busy tab");
         registry.mark_busy(busy, true);
         let dialogs = HashMap::from([(
             held,
@@ -563,15 +571,15 @@ mod tests {
         let rows = registry.rows(&HashSet::from([held]), &HashSet::new(), &dialogs);
         assert_eq!(rows[0].state, BrowserTabState::Held);
         assert_eq!(rows[1].state, BrowserTabState::InUse);
-        assert_eq!(rows[0].owner, lead);
-        assert_eq!(rows[1].owner, worker);
+        assert_eq!(rows[0].owner, orchestrator);
+        assert_eq!(rows[1].owner, thread);
         assert_eq!(rows[0].dialog.as_ref().map(|dialog| dialog.kind.as_str()), Some("confirm"));
         assert_eq!(rows[1].dialog, None, "a tab with no dialog carries none");
 
         // **A person's control is a use too.** A tab nobody's call is driving
         // reads in use while a viewer holds its role.
         let driven =
-            registry.adopt(3, worker.clone(), "t3", "three", "http://c/").expect("the driven tab");
+            registry.adopt(3, thread.clone(), "t3", "three", "http://c/").expect("the driven tab");
         let rows = registry.rows(&HashSet::from([held]), &HashSet::from([driven]), &dialogs);
         assert_eq!(rows[2].state, BrowserTabState::InUse, "the controlled tab is in use");
 
@@ -589,7 +597,7 @@ mod tests {
     /// driver could not read is left alone rather than closed blind.
     #[test]
     fn only_a_driver_made_page_is_an_orphan() {
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut registry = TabRegistry::default();
         registry.adopt(1, seat, "T1", "one", "http://a/").expect("the host tab");
         let listing = [
@@ -611,7 +619,7 @@ mod tests {
     /// not hold the prune on a retired number.
     #[test]
     fn an_unresolved_flag_goes_with_its_row() {
-        let seat = SessionSlot::lead("O", "p");
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut registry = TabRegistry::default();
         let one = registry.adopt(1, seat, "T1", "one", "u").expect("the tab");
         registry.mark_unresolved(one);
@@ -641,39 +649,44 @@ mod tests {
     /// to whatever holds that number today.
     #[test]
     fn a_tab_is_addressed_by_its_page_id() {
-        let lead = SessionSlot::lead("O", "p");
-        let worker = SessionSlot::worker("O", "p", "w");
+        let orchestrator = SessionSlot::orchestrator("O", "p");
+        let thread = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
-        let mine = registry.adopt(1, lead.clone(), "T1", "one", "http://a/").expect("the tab");
-        registry.adopt(2, worker.clone(), "T2", "two", "http://b/").expect("the worker's tab");
+        let mine =
+            registry.adopt(1, orchestrator.clone(), "T1", "one", "http://a/").expect("the tab");
+        registry.adopt(2, thread.clone(), "T2", "two", "http://b/").expect("the thread's tab");
 
-        assert_eq!(registry.owned_target(&lead, "T1"), Ok(mine), "the id finds its own tab");
         assert_eq!(
-            registry.owned_target(&lead, "T2"),
-            Err(format!("the tab with page id 'T2' belongs to {}", worker.display())),
+            registry.owned_target(&orchestrator, "T1"),
+            Ok(mine),
+            "the id finds its own tab"
+        );
+        assert_eq!(
+            registry.owned_target(&orchestrator, "T2"),
+            Err(format!("the tab with page id 'T2' belongs to {}", thread.display())),
             "another session's id is refused by name",
         );
         assert_eq!(
-            registry.owned_target(&lead, "gone"),
+            registry.owned_target(&orchestrator, "gone"),
             Err("no tab has the page id 'gone'".to_owned()),
             "an id no row carries is a refusal, never the tab that holds that number now",
         );
         assert!(
-            registry.owned_target(&lead, "").is_err(),
+            registry.owned_target(&orchestrator, "").is_err(),
             "an empty id addresses nothing: a row whose page is unnamed is not a wildcard",
         );
     }
 
     #[test]
     fn a_popup_belongs_to_its_openers_owner() {
-        let worker = SessionSlot::worker("O", "p", "w");
+        let thread = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
-        let opener = registry.adopt(1, worker.clone(), "t1", "one", "u").expect("the opener");
+        let opener = registry.adopt(1, thread.clone(), "t1", "one", "u").expect("the opener");
         let popup =
             registry.create_under(opener, 2, "t2", "two", "http://b/").expect("the opener exists");
         assert_eq!(
             registry.owner(popup),
-            Some(&worker),
+            Some(&thread),
             "the popup is the opener's, not the caller's"
         );
         assert!(
@@ -688,19 +701,19 @@ mod tests {
     /// the page the sign-in started from rather than a fresh blank tab.
     #[test]
     fn a_popup_closing_returns_the_session_to_its_opener() {
-        let worker = SessionSlot::worker("O", "p", "w");
+        let thread = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
-        let opener = registry.adopt(1, worker.clone(), "t1", "one", "u").expect("the opener");
+        let opener = registry.adopt(1, thread.clone(), "t1", "one", "u").expect("the opener");
         let popup = registry.create_under(opener, 2, "t2", "two", "http://b/").expect("the popup");
-        assert_eq!(registry.current(&worker), Some(popup), "the popup is where the session is");
+        assert_eq!(registry.current(&thread), Some(popup), "the popup is where the session is");
         registry.close(popup);
-        assert_eq!(registry.current(&worker), Some(opener), "the session is back on the opener");
+        assert_eq!(registry.current(&thread), Some(opener), "the session is back on the opener");
 
         let popup =
             registry.create_under(opener, 3, "t3", "three", "http://c/").expect("a second popup");
         registry.close(opener);
-        assert_eq!(registry.current(&worker), Some(popup), "the popup keeps its place");
-        assert_eq!(registry.owner(popup), Some(&worker), "and its owner");
+        assert_eq!(registry.current(&thread), Some(popup), "the popup keeps its place");
+        assert_eq!(registry.owner(popup), Some(&thread), "and its owner");
         assert!(
             registry.popup_age(Instant::now()).is_some(),
             "**the popup is still a popup after its opener goes**, or the attach-timeout hold \
@@ -710,15 +723,15 @@ mod tests {
         // **A chain survives its middle.** A popup opened by a popup hands the
         // session back past the one that has gone, not to a number nobody
         // holds.
-        let root = registry.adopt(4, worker.clone(), "t4", "four", "u").expect("a root");
+        let root = registry.adopt(4, thread.clone(), "t4", "four", "u").expect("a root");
         let middle = registry.create_under(root, 5, "t5", "five", "http://e/").expect("the middle");
         let leaf = registry.create_under(middle, 6, "t6", "six", "http://f/").expect("the leaf");
-        assert_eq!(registry.current(&worker), Some(leaf), "the leaf is where the session is");
+        assert_eq!(registry.current(&thread), Some(leaf), "the leaf is where the session is");
         registry.close(middle);
-        assert_eq!(registry.current(&worker), Some(leaf), "the middle closing leaves the leaf");
+        assert_eq!(registry.current(&thread), Some(leaf), "the middle closing leaves the leaf");
         registry.close(leaf);
         assert_eq!(
-            registry.current(&worker),
+            registry.current(&thread),
             Some(root),
             "the leaf hands the session back past the middle",
         );

@@ -27,6 +27,7 @@
   import Session from '../session/Session.svelte';
   import Share from '../share/Share.svelte';
   import { pendingShare } from '../share/pending';
+  import type { Shared } from '../share/upload';
   import { report, type Connection } from '../socket';
   import type { ClientSettings } from '../wire/types';
 
@@ -141,6 +142,13 @@
     void connection?.dispatch(command);
   }
 
+  /**
+   * The share the sheet draws with none waiting: a route visit with no share
+   * behind it. Typed as the page's own `Shared`, so a new field is widened in
+   * one place rather than re-declared here.
+   */
+  const noShare: Shared = { files: [], error: null, empty: false, text: null };
+
   /** Close the share sheet: back the way the reader came, or home from a deep link. */
   function closeShare(): void {
     if (history.length > 1) history.back();
@@ -148,7 +156,7 @@
   }
 
   // The tab's name follows what is on screen: forge at the home, the seat's
-  // project on a session, and its label too when it is a worker's.
+  // project on a session, and its label too when it is a thread's.
   //
   // **And the frame probe learns where the page is** (perf.ts): every
   // record it writes names the surface and the seat it was measured on, so
@@ -177,9 +185,9 @@
     if (!dictate) return;
     // Every page whose boxes carry a mic: the session's composer, the review
     // page's two halves, the document viewer, and the files page - whose
-    // comment, reply, edit and summary boxes all wear one (the lead's gate,
-    // 2026-10-17: the files route was missing and its first press opened a
-    // device under the box).
+    // comment, reply, edit and summary boxes all wear one (the orchestrator's
+    // gate, 2026-10-17: the files route was missing and its first press
+    // opened a device under the box).
     let seat: string | null = null;
     if (
       route.name === 'session' ||
@@ -189,11 +197,19 @@
     ) {
       seat = boxKey(route.slot);
     }
+    // **The share sheet dictates without a seat of its own at this level**:
+    // its seat is picked inside the page, so no device is held for it and a
+    // press opens cold. Its hide reading is still this effect's to state, and
+    // the sheet commonly mounts after another app's share put forge in the
+    // background - without clearing that stale reading the shell answers every
+    // press with "the microphone is away" (#3193).
+    const clearsHidden = route.name === 'share';
     // **The hide releases and the show re-holds**, and the hold itself says
     // the page is visible, so the two readings can never cross.
     const sync = (): void => {
       if (document.hidden) void setShellMicHidden(true);
       else if (seat !== null) holdDeviceFor(seat);
+      else if (clearsHidden) void setShellMicHidden(false);
     };
     sync();
     document.addEventListener('visibilitychange', sync);
@@ -370,8 +386,8 @@
 {:else if route.name === 'files'}
   {#if connection !== null}
     <!-- The page subscribes the seat itself, as the review page does: its
-         tree follows the seat - a worker's worktree, the lead's checkout -
-         and its states belong to it. -->
+         tree follows the seat - a thread's worktree, the orchestrator's
+         checkout - and its states belong to it. -->
     <Files {connection} slot={route.slot} dictation={dictate} />
   {:else}
     <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />
@@ -387,7 +403,7 @@
       <Share
         {connection}
         seats={home.wire.agents.map((agent) => agent.slot)}
-        shared={$pendingShare ?? { files: [], error: null, empty: false }}
+        shared={$pendingShare ?? noShare}
         {dictate}
         preselect={$lastSeat}
         onclose={closeShare}

@@ -14,17 +14,16 @@ Everything a subsystem reads per use takes the new value, and the table
 below says what waits for a restart.
 
 Two directories in the config directory belong to forge: the skills and
-the agent definitions it ships. The handoff skill lands at
-`<config_dir>/skills/handoff/SKILL.md`, the wizard at
-`<config_dir>/skills/wizard/SKILL.md`, with the bash library its stages
-ride beside it at `template.sh`, and the review loop at
-`<config_dir>/skills/review-loop/SKILL.md`. The 26 agent definitions land
-as `<config_dir>/agents/forge-*.md`. Forge installs all of it at boot,
-compares every file byte for byte, and rewrites only what differs, so an
-unchanged copy is left untouched. Only a temporary file the installer
-itself left behind, or a name the skill or agent retires, is ever
-removed; anything else you put in those directories is left alone. They
-are forge's own; `forge.toml` stays yours.
+the agent definitions it ships. Ninety-five skills land at
+`<config_dir>/skills/<name>/SKILL.md`; every shipped skill is named
+`forge-*`, and `forge-wizard` carries the bash library its stages ride
+beside it at `template.sh`. The 30 agent definitions land as
+`<config_dir>/agents/forge-*.md`. Forge installs
+all of it at boot, compares every file byte for byte, and rewrites only
+what differs, so an unchanged copy is left untouched. Only a temporary
+file the installer itself left behind, or a name the skill or agent
+retires, is ever removed; anything else you put in those directories is
+left alone. They are forge's own; `forge.toml` stays yours.
 
 ## Where it lives
 
@@ -65,7 +64,7 @@ An array of tables. At least one is required, or the load fails with
 | `accounts`          | array of strings | yes      | Each entry must match an `[[accounts]]` `display_name`.             |
 | `fallback_accounts` | array of strings | no       | Accounts the walk reaches after the pinned ones. Absent means none. |
 | `browser_profile`   | string           | no       | The browser profile the org's projects drive unless they override it. Absent is `default`. |
-| `engine`            | string           | no       | The engine every project in the org launches on unless a project overrides it, a worker's own record names one, or the spawn states one: `"forge"` (the certified `claude-headless` port, the built-in) or `"cli"` (the `claude` CLI). See [The engine](#the-engine). Absent is `forge`. |
+| `engine`            | string           | no       | The engine every project in the org launches on unless a project overrides it, a thread's own record names one, or the spawn states one: `"forge"` (the certified `claude-headless` port, the built-in) or `"cli"` (the `claude` CLI). See [The engine](#the-engine). Absent is `forge`. |
 | `slack`             | table            | no       | Written as `[orgs.slack]` with `workspace = "<label>"`: the `[[slack]]` every project in the org acts in. A project's own binding overrides it. Absent means no project in the org has one unless it binds its own. |
 | `projects`          | array of tables  | yes      | Written as `[[orgs.projects]]`. An org with none fails the load.    |
 
@@ -141,9 +140,9 @@ or the project level. Two values:
   where the artifact comes from.
 - `"cli"` - the `claude` CLI on `PATH`.
 
-The key resolves at spawn: a worker's own `engine` argument (see the
-`agents__spawn` tool; a lead states it to run the `claude` CLI on one
-worker), or the engine recorded on the worker's row when a resume or boot
+The key resolves at spawn: a thread's own `engine` argument (see the
+`agents__spawn` tool; an orchestrator states it to run the `claude` CLI on one
+thread), or the engine recorded on the thread's row when a resume or boot
 re-spawn adopts it, beats the project's own `engine`, which beats its org's,
 which beats the built-in `forge`. Both levels accept both values, so a
 project sets `"cli"` under an org left at the port to run the `claude` CLI.
@@ -156,12 +155,12 @@ rather than being read as either engine - write `cli`.
 The setting is portable across a synced `forge.toml`; the binary it names is
 a per-machine artifact, installed on `PATH` like the `claude` CLI (see
 [Install and build](./install.md)). Wherever the resolved engine is
-`forge` - an explicit key, a worker's record, a spawn argument, or the
+`forge` - an explicit key, a thread's record, a spawn argument, or the
 built-in default - and the machine's `PATH` has no `claude-headless`, that
 spawn **fails rather than falling back to `claude`**, and the failure names
 the binary and what chose it: an org or project key with its setting path,
 the built-in engine, or the `agents__spawn` argument that set a stored
-worker row's engine.
+thread row's engine.
 
 ```
 engine 'forge' needs the 'claude-headless' binary on PATH, and this machine has none; it was chosen by project 'forge' of org 'Busytools' (orgs.Busytools.projects.forge.engine). Install the certified port or set that key back to 'cli'.
@@ -169,13 +168,13 @@ engine 'forge' needs the 'claude-headless' binary on PATH, and this machine has 
 
 The engine applies to the next session: a running session keeps the binary
 it started on, and its next `/new`, `/resume` or handoff starts on the
-engine the config names then. A worker spawned with an `engine` argument is
-the exception: its choice is recorded on the worker's row, so its restart,
+engine the config names then. A thread spawned with an `engine` argument is
+the exception: its choice is recorded on the thread's row, so its restart,
 heal, `/new`, `/resume` and a `resume_session` while that row still exists
 come back on that engine even if the project's key changes meanwhile. A
 despawn deletes the row, so spawning the label again after one states the
 engine anew or takes the project's key. Rollback to the CLI is setting the
-key to `cli`, or despawning the worker and spawning it again with
+key to `cli`, or despawning the thread and spawning it again with
 `engine = "cli"` - a live label cannot be spawned twice. A binary older
 than this vocabulary does not know `cli`: a config that still sets it at
 any level fails that binary's load. Before it runs, put each `engine` key
@@ -183,12 +182,12 @@ back to `forge` - the project or org then launches the port, so that
 machine needs `claude-headless` - or remove the key, which leaves the
 enclosing level's key when that level names an engine, and otherwise that
 binary's own default, the `claude` CLI.
-Any stored worker row recording `cli` - from a spawn argument under this
+Any stored thread row recording `cli` - from a spawn argument under this
 vocabulary, or rewritten at boot from the old `default` spelling - is
 equally unreadable to it: the older binary skips that row with a warning
-and does not re-spawn the worker until a binary that reads `cli` runs
-again. The transcript is untouched, so re-upgrading brings the worker
-back; despawn a worker whose label must run under the older binary now,
+and does not re-spawn the thread until a binary that reads `cli` runs
+again. The transcript is untouched, so re-upgrading brings the thread
+back; despawn a thread whose label must run under the older binary now,
 and a downgrade that can wait needs no despawn.
 
 ## `[[accounts]]`
@@ -314,7 +313,7 @@ session stops before its first compaction rather than after it.
 
 | Key                 | Type    | Default | Notes                                                                                     |
 | ------------------- | ------- | ------- | ----------------------------------------------------------------------------------------- |
-| `enabled`           | boolean | `true`  | `false` turns the automatic trigger off. `/handoff` still works by hand.                  |
+| `enabled`           | boolean | `true`  | `false` turns the automatic trigger off. `/forge-handoff` still works by hand.                  |
 | `at_percent`        | integer | `85`    | The share of the CLI's effective context window at which the handoff fires, from 1 to 100. |
 | `after_compactions` | integer | `1`     | The compaction count the backstop fires at, when a single turn crossed the window first.   |
 
@@ -367,13 +366,13 @@ quietly applying nothing.
 | `connector`       | string  | none    | The project's outward connector: `"github"` lets the board check a row's pull-request links through `gh` from the project's own repository, caching each state and CI verdict with its timestamp. A completion resting on a stale or failed check is refused. Absent keeps the board self-contained - no PR is asked for and nothing is fetched - and an unknown value fails the load naming the key. |
 | `env`             | table   | `{}`    | Written as `[orgs.projects.env]` directly under the entry, or inline as `env = { ... }`. The block form attaches to the MOST RECENT `[[orgs.projects]]` header - place it directly under its own entry, before the next header, or it lands on a different project.                                                                                                                                                                                                                                                                                                            |
 | `env_file`        | string  | none    | Path to a `KEY=value` file whose entries join this project's env.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `max_workers`     | integer | `2`     | Cap on this project's concurrently live dynamic workers. The count is per project: workers live in other projects neither consume this project's budget nor raise its cap. A worker between heal attempts still holds its slot until its heal gives up. A spawn over the cap errors instead of queuing; despawning a worker frees its slot. Workers restored by the boot or lead-reconnect respawn of persisted rows are exempt, but still count toward the cap once live. `0` disables dynamic spawns for the project.                                                                                       |
+| `max_threads`     | integer | `2`     | Cap on this project's concurrently live dynamic threads. The count is per project: threads live in other projects neither consume this project's budget nor raise its cap. A thread between heal attempts still holds its slot until its heal gives up. A spawn over the cap errors instead of queuing; despawning a thread frees its slot. Threads restored by the boot or orchestrator-reconnect respawn of persisted rows are exempt, but still count toward the cap once live. `0` disables dynamic spawns for the project. |
 | `permission_mode` | string  | `auto`  | Stamps the CLI's permission mode onto every session this project spawns, overriding the session default. Absent means `auto`, not the session default, so a project's sessions run one mode however its org's accounts rotate.                                                                                                                                                                                                                                                                                                                                                 |
 | `model`           | string  |         | The project's model. Fills the CLI's model slots at spawn (`ANTHROPIC_DEFAULT_HAIKU_MODEL`, `_OPUS_MODEL`, `_SONNET_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` all carry it) and is the session default a `/model` change overrides. Must be declared by at least one account in the org, or the load fails - a model no account serves would otherwise stamp every slot and 503 each session's first request. Required: the walk that picks a session's account matches on the model an account serves, so a project without one is refused at spawn. |
 | `document_roots`  | array   | `[]`    | Extra roots the document read accepts beyond the session's own tree, so a project's documents can live outside its repo (a vault, a shared spec directory). Each entry is an absolute path, `~` or a `~/` path; a relative one fails the load. |
 | `handoff`         | table   | none    | Written as `[orgs.projects.handoff]` under its own entry. Sets this project's handoff trigger; every key is optional and falls back to the top-level `[handoff]` section above. |
 | `browser_profile` | string  | the org's | The browser profile's name inside this project's org: a project setting `work` under `Busytools` drives `Busytools/work`. Absent keeps the org's, and a bad name fails the load naming the key and the value. |
-| `engine`          | string  | the org's | The engine this project's sessions launch on unless a worker's own record names one or the spawn states one: `"forge"` (the certified `claude-headless` port, the built-in) or `"cli"` (the `claude` CLI). Absent keeps the org's, and with neither set `forge` runs. An unknown value fails the load naming the key and the accepted values. See [The engine](#the-engine). |
+| `engine`          | string  | the org's | The engine this project's sessions launch on unless a thread's own record names one or the spawn states one: `"forge"` (the certified `claude-headless` port, the built-in) or `"cli"` (the `claude` CLI). Absent keeps the org's, and with neither set `forge` runs. An unknown value fails the load naming the key and the accepted values. See [The engine](#the-engine). |
 | `slack`           | table   | the org's | Written as `[orgs.projects.slack]` with `workspace = "<label>"`: the `[[slack]]` this project's sessions act in. Absent keeps the org's binding. |
 
 `permission_mode` stamps a permission mode onto every session the
@@ -763,22 +762,26 @@ recent chunks and the current file are kept.
 ## `[[slack]]`
 
 Optional, and repeatable: one entry per Slack workspace. Absent or empty
-means the Slack connector stays dormant.
+means the Slack connector stays dormant. Creating the Slack app and minting
+the user token it needs is covered in [Slack setup](./slack-setup.md).
 
 | Key                | Type    | Default | Notes                                                                                                                                                                                                                       |
 | ------------------ | ------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workspace`        | string  | none    | Label for this workspace, distinct per entry. An org or project binds to it with `workspace = "<label>"`; the Slack tools then act in it with no argument from the caller.                                                    |
 | `token`            | string  | none    | User token, `xoxp-...`.                                                                                                                                                                                                     |
+| `app_token`        | string  | none    | App-level token, `xapp-...`, that opens this workspace's Socket Mode connection. With it, events arrive as they happen; without it the workspace is polling-only. It acts for the Slack app rather than the user, so it can read nothing: every read still uses `token`. Changing it takes effect after a forge restart. |
 | `poll_seconds`     | integer | `5`     | Sweep interval for this workspace's conversations, in seconds. Values below 5 are raised to 5 - the floor is a conservative margin, not an exact boundary: each pass's slice is the share scaled to the interval, rounded down and clamped to at least one call, and that arithmetic is what holds the rate inside the tier - and 0 is refused at load. Followed-thread replies ride the replies share on their own cycle - about twenty minutes at the measured 725-thread set, about thirty when a busy batch leaves the walk its floor - so a faster clock does not shorten that cycle. |
 | `dm_poll_seconds`  | integer | `150`   | Sweep interval for the DM class, in seconds. It covers every DM in the workspace rather than a list and runs on its own slower clock; each pass reads only within its share of the call allowance and resumes where it stopped, so a large inbox cycles across passes rather than costing one history call per DM per pass. Values below 10 are raised to 10, and 0 is refused at load: "slack workspace '<label>' sets dm_poll_seconds = 0; the fastest DM sweep is 10 s". |
 | `thread_idle_days` | integer | `14`    | Drop a followed thread with nothing new for this many days. A thread the user is in gets four times this window - a longer bound, not an exemption - and a thread that quiet is resolved in practice, whatever its parent's age. |
 | `stale_after_hours` | integer | `24`    | Mark a delivered block's header with its newest message's age once that message is at or past this age. Zero turns the mark off; nothing is dropped.                                                                        |
 
-`workspace` and `token` are mandatory once an entry is present. Three
+`workspace` and `token` are mandatory once an entry is present. Four
 mistakes fail the load rather than booting a connector that cannot work:
-an empty `workspace`, an empty `token`, and two entries sharing a
-`workspace` label. An unknown key inside an entry is rejected, so a
-near-miss fails loudly.
+an empty `workspace`, an empty `token`, an `app_token` set to an empty
+string - "slack workspace '<label>' has an empty app_token; remove the
+key for a polling-only workspace" - and two entries sharing a `workspace`
+label. An unknown key inside an entry is rejected, so a near-miss fails
+loudly.
 
 A workspace becomes a project's workspace only when a scope binds it:
 
@@ -882,7 +885,7 @@ always. What it asks, and on what clock, is a constant in the code:
 
 - **The no-movement window is 4 hours.** A row with no update for that
   long draws the `no movement` mark; a ready row with no owner, and a
-  dependency or resource wait, ask the lead every 30 minutes once they
+  dependency or resource wait, ask the orchestrator every 30 minutes once they
   pass it. The estimate is what arms the chase for a row that has one;
   this is the fallback for rows that have none. **A wait parked by design
   carries neither mark and draws no stall ask**; un-parking restores both
@@ -890,20 +893,20 @@ always. What it asks, and on what clock, is a constant in the code:
   ends on a wait on the user asks nobody, however many links deep**: the
   blocker is a question only the person can answer, so neither the
   dependency ask nor the stopped-project summary names it, parked or not.
-- **A lead wait asks the lead directly.** A row waiting on the project
-  lead's own answer carries the question. A stopped lead hears it from the
+- **An orchestrator wait asks the orchestrator directly.** A row waiting on the project
+  orchestrator's own answer carries the question. A stopped orchestrator hears it from the
   drive with no age window on the wait itself - the drive caps how often a
   changed claim speaks, not how old a wait must be - and once the wait is
-  past the window the chase tells the lead every 30 minutes to answer it
-  or say why it has to stay open. A dependency chain that ends on a lead
-  wait asks the worker nothing, for the same reason a chain that ends on
-  the user asks nobody: only the lead can end it.
-- **The drive names a live worker whose turn ended with a Pending or
+  past the window the chase tells the orchestrator every 30 minutes to answer it
+  or say why it has to stay open. A dependency chain that ends on an orchestrator
+  wait asks the thread nothing, for the same reason a chain that ends on
+  the user asks nobody: only the orchestrator can end it.
+- **The drive names a live thread whose turn ended with a Pending or
   InProgress row it owns not moving.** Ten minutes untouched, and a
-  stopped project's lead is told which worker is idle on which row, once
-  per claim. A worker mid-turn, and one whose rows all moved inside the
+  stopped project's orchestrator is told which thread is idle on which row, once
+  per claim. A thread mid-turn, and one whose rows all moved inside the
   window, are not named; a parked row is the wait facts' to carry, not a
-  stall. That clock is the drive's, which runs while the lead is stopped;
+  stall. That clock is the drive's, which runs while the orchestrator is stopped;
   the chase above is the 30-minute cadence.
 - **An in-progress row past its estimate asks its owner once** and is
   parked waiting on the owner; a restated estimate (a different duration)
@@ -912,23 +915,23 @@ always. What it asks, and on what clock, is a constant in the code:
   not being worked, so its worked time past an estimate draws no overrun
   nudge.
 - **A row still past its estimate 30 minutes after its re-plan ask tells
-  the lead once per estimate**, whether it is still in progress or still
+  the orchestrator once per estimate**, whether it is still in progress or still
   waiting in the park the chase wrote. A row waiting on the user, on a
   dependency, or parked by its owner is never escalated. The escalation is
   authority: rescope, reassign, take over, or restate the expectation.
 - **A failed row, one whose owner is gone, an epic still owing its retro,
-  and one ready to close each tell the lead every 30 minutes** while the
+  and one ready to close each tell the orchestrator every 30 minutes** while the
   state holds.
-- **A worker holding no row is named when it drifts, again every 30
+- **A thread holding no row is named when it drifts, again every 30
   minutes while it stays drifted**, and at once after it accounts and
   drifts again.
 - **Each row waiting on the user, untouched for 30 minutes, gets one
   nudge of its own per wait episode** - one message per row, naming the
-  row's ask, and never a repeat while that wait holds. A row the lead
+  row's ask, and never a repeat while that wait holds. A row the orchestrator
   acts on (attested, withdrawn or parked by design) leaves the set, and a
   row that leaves waiting and comes back is a new episode with a new
   nudge. A tick that finds every seat asleep spends nothing: the nudge
-  waits for a live lead.
+  waits for a live orchestrator.
 
 ## `[server]`
 
@@ -942,7 +945,7 @@ startup gate the boot runs before any listener binds.
 | `enabled` | boolean    | `true`      | Whether the server starts with forge. `false` is the opt-out, and the boot is identical either way - the socket simply does not bind.                                                                                                                                                                                                                                                                                                                                        |
 | `port`    | integer    | `8790`      | The port the server binds on `bind`, and a client is pointed at it by hand. `0` fails the load outright (`ServerPortInvalid`), and so does the gateway's own port (`ServerPortTakenByGateway`) - two listeners cannot share one. Neither check runs while the socket is disabled: a stale port on a section that never binds cannot stop the boot.                                                                                        |
 | `bind`    | IP address | `127.0.0.1` | The interface the server listens on. Loopback by default: reaching it from another machine means naming that machine's interface here, usually the WireGuard address. **forge is reached over loopback or a private network and is never exposed publicly.** That is the whole reason the socket carries no authentication - the private network is what the access control stands on, not a proxy to be added in front of a public bind. |
-| `startup_gate` | string (path) | unset | An executable forge runs as a child at startup and waits on, before any listener binds. The value is an absolute path to a script, not a shell command line: forge executes it directly, so it takes no arguments, gets no shell expansion (no `~`), and needs a shebang and the executable bit. The operator supplies that script; forge only runs it. A value that is empty or not absolute fails the load (`ServerStartupGateNotAbsolute`), whatever `enabled` says, because the gate runs whether or not the socket binds. A non-zero exit fails the boot and forge exits non-zero, which is what a supervisor's KeepAlive retries. **A configured path is never skipped**: one that is missing, not executable, or otherwise unspawnable fails the boot the same way, and only an absent key means no gate. There is no timeout, because the gate may wait minutes on the machine's own infrastructure; the boot waits as long as it takes. Its stdout and stderr are inherited from the server, so they land wherever the server's own output goes and appear as the gate writes them, and its stdin is `/dev/null`, so a gate that reads stdin sees EOF rather than waiting on a terminal. It runs once, on the boot path, and never again once serving has started; a reload of this key is named in the log as needing a restart. **Why it exists:** macOS attributes a file access to the process launchd spawned, so a daemon launched through `bash` makes every worker's Bash tool attribute to bash and a Full Disk Access grant on the forge binary never applies. Running forge directly as the daemon's program fixes that, and this key is what lets the machine's own infra gate still run first. |
+| `startup_gate` | string (path) | unset | An executable forge runs as a child at startup and waits on, before any listener binds. The value is an absolute path to a script, not a shell command line: forge executes it directly, so it takes no arguments, gets no shell expansion (no `~`), and needs a shebang and the executable bit. The operator supplies that script; forge only runs it. A value that is empty or not absolute fails the load (`ServerStartupGateNotAbsolute`), whatever `enabled` says, because the gate runs whether or not the socket binds. A non-zero exit fails the boot and forge exits non-zero, which is what a supervisor's KeepAlive retries. **A configured path is never skipped**: one that is missing, not executable, or otherwise unspawnable fails the boot the same way, and only an absent key means no gate. There is no timeout, because the gate may wait minutes on the machine's own infrastructure; the boot waits as long as it takes. Its stdout and stderr are inherited from the server, so they land wherever the server's own output goes and appear as the gate writes them, and its stdin is `/dev/null`, so a gate that reads stdin sees EOF rather than waiting on a terminal. It runs once, on the boot path, and never again once serving has started; a reload of this key is named in the log as needing a restart. **Why it exists:** macOS attributes a file access to the process launchd spawned, so a daemon launched through `bash` makes every thread's Bash tool attribute to bash and a Full Disk Access grant on the forge binary never applies. Running forge directly as the daemon's program fixes that, and this key is what lets the machine's own infra gate still run first. |
 | `allowed_origins` | array of strings | `[]` | Browser origins allowed to open the socket, beside the shell's own, the server's own address (`http://<bind>:<port>`, with the loopback aliases), and any page served on the user's own machine - the `localhost` name or any loopback IP address, on either web scheme and any port, in every build (a dev client is the case). A web client served from another address has its page origin listed here; any other origin is refused at the upgrade before the greeting, and a request that sends no `Origin` at all is a native client and is allowed. The authority is read as a host and an optional numeric port, so a lookalike such as `localhost.evil.com` or `[::1].evil.com` stays refused. Live: the next upgrade reads the new list. |
 | `first_frame_cap_kb` | integer | `512` | How many kilobytes of conversation a session's first snapshot carries. The newest turns are kept while they fit and the rest is paged through `more`, so a switch paints the page it is handed at once and the rest is available through `more` as the reader or the column asks; no turn is dropped and the order does not move. **A turn that alone is over the budget is served in pages of its own**: the page carries the turn's newest rows that fit and the cursor names the row above them, so the reader's fold is bounded and the history above stays reachable through `more`. The bytes counted are the bytes served - a turn's repeated progress frames are pruned to their latest copy (thinking-token counters, summed into one frame per dispatch; a call's `tool_progress` heartbeats; a hook run's progress; a sub-agent task's progress), and one handshake, status line, background-task list, command list and VCS state is carried per page rather than one per turn. Every lifecycle frame and a workflow's `task_progress` tick are served every time, because the live path draws a row for each. Every turn and every row the pages serve is reachable and a page is never empty. The page also stops at twenty turns (or pieces) whatever the budget. `0` turns off the byte cut - no turn is split - not the pruning, so the twenty turns arrive whole with their repeated progress frames still served once; a value that is not a whole number fails the load, naming the line and the key with the value redacted. Over loopback the socket write and the client's fold measure about 1 ms and 2 ms per megabyte, so this key is about the network: measured through a rate-limited socket, a 5.5 MB first page reaches the client in about 0.66 s on 100 Mbit/s and 2.7 s on 20, against 0.16 s and 0.6 s once the 512 KB budget has cut it to 1.16 MB. |
 | `more_page_cap_kb` | integer | `512` | How many kilobytes of conversation one `more` page carries. The first snapshot has had a byte budget since `first_frame_cap_kb`; a `more` answer was cut by its turn count alone, so one large turn crossed whole and a single page could be tens of megabytes. The newest turns are kept while they fit, **a turn that alone is over the budget is served in pages of its own** - its newest rows that fit, then the rest of it on the page above - and the page's cursor names the row above it as it always did: no turn is dropped, and the walk reaches every turn and every row the pages serve. The bytes counted are the bytes served, after the per-turn and per-page pruning `first_frame_cap_kb` describes. A page the budget cuts is logged at DEBUG as `page_cut_by_budget`, naming the seat, the key the budget came from (`more_page_cap_kb` or `first_frame_cap_kb`), the budget, the pieces kept and the turns available. `0` serves the turns the client asked for, whole and unsplit, with the pruning still applied. |
@@ -1031,7 +1034,7 @@ the default.
 
 ## `[sessions]`
 
-What happens when a durable seat - a project's own agent, or a worker with
+What happens when a durable seat - a project's own agent, or a thread with
 a stored row - loses its subprocess while it is supposed to be up. Absent
 means the defaults, which bring the seat back by itself.
 
@@ -1042,18 +1045,18 @@ means the defaults, which bring the seat back by itself.
 | `heal_backoff`  | list of durations | `["5s", "30s", "2m"]`   | How long forge waits before each restart, in order. A list shorter than `heal_attempts` repeats its last interval; an empty list fails the load. A duration is digits and one unit - `ms`, `s`, `m` or `h` - and a bare number fails the load naming the key.                                                                                                                  |
 | `heal_stable`   | duration          | `10m`                   | How long a restarted seat must stay up before its death count resets, so a seat that dies every few minutes still runs out of its restarts.                                                                                                                                                                                                                                    |
 
-A durable seat is a project's own agent or a worker with a stored row. An
+A durable seat is a project's own agent or a thread with a stored row. An
 ad-hoc session has no row of its own, so opening its seat is what wakes it.
 A despawn, a close and a forge shutdown never heal: the stop owns the seat,
 and the boot re-spawn owns the return after a restart. `/exit` typed into a
 durable seat does heal - a durable seat is up until it is despawned.
 
-A worker death that heal answers is delivered to its project's agent as
+A thread death that heal answers is delivered to its project's agent as
 one peer message, whatever the attempt then does: the time in IST with UTC
 in parentheses, the diagnostic, the attempt and its outcome. A death the
 stop paths own - a despawn, a close, a shutdown, an ad-hoc seat - sends
 nothing. A delivery to a sleeping agent parks and lands when it wakes, like
-any peer message. A lead has no agent above it, so its project's row draws
+any peer message. An orchestrator has no agent above it, so its project's row draws
 `restarting (N of M)` while it is between attempts, then the seat's own
 live state once it is back, or the failure with its diagnostic at the cap.
 
@@ -1080,7 +1083,9 @@ naming itself as the load fails: `resume_lead`, `[web]`, `[workers]`,
 `[projects.<name>]`, `[selection]` and `[ui]`. `[web]`'s listener keys
 (`enabled`, `port`, `bind`) are `[server]`'s and its drawing keys
 (`mark`, `theme`, `font`) are `[client]`'s; forge carries no alias for
-the old name.
+the old name. The old `max_workers` spelling fails the same way with a
+rename message naming both keys: `max_workers is now max_threads; rename
+the key`.
 
 ## A complete example
 
@@ -1114,7 +1119,7 @@ accounts = ["Work"]
   [[orgs.projects]]
   name = "service"
   path = "~/Projects/service"
-  max_workers = 4
+  max_threads = 4
   env_file = "~/.config/service/secrets.env"
 
   [orgs.projects.env]
@@ -1167,6 +1172,7 @@ client_token = "CxxxxxxxxxxxxxxxA"
 [[slack]]
 workspace = "acme"
 token = "xoxp-xxxxxxxxxxxx"
+app_token = "xapp-xxxxxxxxxxxx"
 poll_seconds = 5
 dm_poll_seconds = 150
 thread_idle_days = 14
@@ -1217,9 +1223,9 @@ accepts has no class.
 | Table or key | Takes effect |
 | --- | --- |
 | `[[orgs]]` - `name`, `accounts`, `fallback_accounts`, `browser_profile`; `[orgs.slack] workspace`, `[orgs.projects.slack] workspace` | Live. The roster, pins and the next tool call read the new values. A Slack binding to a label already in `[[slack]]` applies to the next tool call. |
-| `[[orgs]]` - `engine` | Next session. The next spawn of any project in the org reads it unless a project's own `engine` overrides it, a worker's row records one, or the spawn states one. |
+| `[[orgs]]` - `engine` | Next session. The next spawn of any project in the org reads it unless a project's own `engine` overrides it, a thread's row records one, or the spawn states one. |
 | `[[orgs.projects]]` - `name`, `path` | Live. The roster re-reads them; a removed project leaves it, and sessions already running keep running. |
-| `[[orgs.projects]]` - `model`, `permission_mode`, `max_workers`, `env`, `env_file`, `browser_profile`, `engine` | Next session. The next spawn reads them; a running session keeps what it spawned with. For `engine`, a worker's own recorded engine or a spawn's `engine` argument outranks the key. A project added by an edit starts when you open it; an edit does not start anything by itself. |
+| `[[orgs.projects]]` - `model`, `permission_mode`, `max_threads`, `env`, `env_file`, `browser_profile`, `engine` | Next session. The next spawn reads them; a running session keeps what it spawned with. For `engine`, a thread's own recorded engine or a spawn's `engine` argument outranks the key. A project added by an edit starts when you open it; an edit does not start anything by itself. |
 | `[[orgs.projects]]` - `document_roots` | Live. The next document read or hand-off consults the reloaded list. |
 | `[[orgs.projects]]` - `connector` | Live. The next sweep refreshes the project's links through it, or stops asking for any when it is removed. |
 | `[[accounts]]` - `display_name`, `provider`, `base_url`, `token`, `models`, `model_slugs`, `model_aliases` | Live. The pool gains or changes accounts, and retires a removed one: sessions bound to it keep working, new selections never see it, and usage probes follow the new set. A re-minted token reaches a bound session on its next request. |
@@ -1290,20 +1296,20 @@ clickable. Fix that account's auth, or remove its `[[accounts]]` block; the
 edit applies to new work, and an auth repair reaches a running session on its
 next request. The screen names both.
 
-On a launch with no project named, every project whose lead was left
-open still spawns its lead session in the background, resuming the
+On a launch with no project named, every project whose orchestrator was left
+open still spawns its orchestrator session in the background, resuming the
 session forge stored for it unless the launch passed `--new`, but none of
 them is focused: you pick one from the picker to enter chat. A project
-closed from the pane stays shut, and a project whose lead never spawned
+closed from the pane stays shut, and a project whose orchestrator never spawned
 has nothing to reopen.
 
 The first launch on a build that stores this state seeds every existing
-lead row as open, because rows written before it carry no state. That one
-launch therefore reopens every project whose lead had ever spawned,
+orchestrator row as open, because rows written before it carry no state. That one
+launch therefore reopens every project whose orchestrator had ever spawned,
 including a project that had been closed by an earlier build; from then
-on the state is explicit. A lead whose last turn was cut off is handed
+on the state is explicit. An orchestrator whose last turn was cut off is handed
 one restart note as its first turn, telling it to read the project
-handoff and the task board and to continue where it left off; a lead that
+handoff and the task board and to continue where it left off; an orchestrator that
 was parked is resumed with nothing, and a `--new` launch sends no note at
 all.
 
@@ -1330,8 +1336,8 @@ schedules their fired prompts came from (the pairing a reloaded chat row
 titles itself by), Gotify subscriptions, Slack
 subscriptions, the sweep watermarks and the own-post ledger beside them,
 the session
-identity per project and label - the lead's and every worker's, which is
-what brings a worker back after a restart - review
+identity per project and label - the orchestrator's and every thread's, which is
+what brings a thread back after a restart - review
 threads, the
 per-account usage cache, cached model pricing, and the usage scan's
 per-file token summaries.

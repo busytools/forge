@@ -11,6 +11,7 @@
   import { boxKey } from '../composer/box.svelte';
   import {
     Dictation,
+    abandonOnDestroy,
     openCapture,
     takeCounts,
     takePhase,
@@ -82,19 +83,19 @@
   } = $props();
 
   /**
-   * **The board's take belongs to the project's lead**, the seat whose board
-   * this is: dictation is per seat and per page, and the board has no seat of
-   * its own. The lead's record is watched only for the take's notice, which
-   * is what a landing is read from.
+   * **The board's take belongs to the project's orchestrator**, the seat
+   * whose board this is: dictation is per seat and per page, and the board
+   * has no seat of its own. The orchestrator's record is watched only for the
+   * take's notice, which is what a landing is read from.
    */
-  const lead = $derived<SessionSlot>({ org, project, label: 'lead' });
+  const orchestrator = $derived<SessionSlot>({ org, project, label: 'orchestrator' });
   let seatRead = $state<SessionRead>({ wire: null, refused: null, review: false });
   $effect(() => {
-    // Only a page that can dictate needs the lead's record: its one job here
-    // is reading the take's notice for a landing.
+    // Only a page that can dictate needs the orchestrator's record: its one
+    // job here is reading the take's notice for a landing.
     const open = connection;
     if (open === null || !dictation) return;
-    const stop = watchSession(open, lead, false).subscribe(($next) => {
+    const stop = watchSession(open, orchestrator, false).subscribe(($next) => {
       seatRead = $next;
     });
     return () => stop();
@@ -115,11 +116,11 @@
       ? null
       : new Dictation({
           connection: () => connection,
-          seat: () => lead,
+          seat: () => orchestrator,
           surface: 'board',
           shown: () => seatComposer.take !== null,
-          options: () => axesFor(boxKey(lead), dictateDefaults),
-          device: () => deviceFor(boxKey(lead)),
+          options: () => axesFor(boxKey(orchestrator), dictateDefaults),
+          device: () => deviceFor(boxKey(orchestrator)),
           capture: openCapture,
           onStart: () => {
             // **The box is frozen at the take's start.** A press on another
@@ -127,9 +128,13 @@
             // line - belong; that box was captured at the press that began
             // the take.
             takeBox = pressedBox;
-            if (takeBox !== null) boardLanding.arm(boxKey(lead), seatComposer.notice);
+            if (takeBox !== null) boardLanding.arm(boxKey(orchestrator), seatComposer.notice);
             takeLine = null;
           },
+          // **The take's own start frame names its generation before the
+          // record may ever draw the take** (a busy seat's first whole read
+          // has not landed): the arm keeps it here, as every surface does.
+          onStarted: (seat, generation) => boardLanding.noteTake(boxKey(seat), generation),
           onLine: (line) => {
             // A failed take leaves its line in the box that pressed, and no
             // landing is coming to consume the arm.
@@ -142,6 +147,9 @@
             takeLine = line;
           },
         });
+  // **The board closing under a live take abandons it**: the microphone is
+  // the client's, and nothing else would end a take no surface draws.
+  abandonOnDestroy(() => dictate);
 
   /** The page's memory of the seat's takes, under the board's own surface. */
   const boardLanding = new Landing('board');
@@ -165,7 +173,7 @@
   $effect(() => {
     if (dictate === null) return;
     const words = boardLanding.place(
-      boxKey(lead),
+      boxKey(orchestrator),
       seatComposer.notice,
       seatComposer.take?.generation ?? null,
     );
@@ -191,13 +199,13 @@
             return seatComposer.take;
           },
           get phase(): RowPhase | null {
-            return takePhase(dictate, seatComposer.take, lead);
+            return takePhase(dictate, seatComposer.take, orchestrator);
           },
           get wire() {
-            return takeCounts(dictate, lead);
+            return takeCounts(dictate, orchestrator);
           },
           get silent() {
-            return takeSilenceLine(dictate, lead)?.text ?? null;
+            return takeSilenceLine(dictate, orchestrator)?.text ?? null;
           },
           get line() {
             return takeLine?.text ?? null;
@@ -278,7 +286,7 @@
   /** How many rows each grown group draws before it folds. */
   const FOLD_LIMITS: Partial<Record<TaskStatus, number>> = {
     // The Backlog is the one lane that grows without bound: the queue's
-    // order is the lead's dispatch order, and the top of it is what stays
+    // order is the orchestrator's dispatch order, and the top of it is what stays
     // in view. Finished work is not on this face at all - the archived
     // toggle reads it.
     pending: 10,
@@ -289,7 +297,7 @@
 
   /**
    * The lanes as drawn: the Backlog holds its tail back - it draws the
-   * queue's own head, and the lead dispatches from that order - plus any
+   * queue's own head, and the orchestrator dispatches from that order - plus any
    * card the reader is placing right now, because a drop into the folded
    * group lands at once like every other move.
    */
@@ -372,7 +380,7 @@
     act({ task_answer: command });
   }
 
-  /** The worker's own words on a row it sent back, before it is dispatched. */
+  /** The thread's own words on a row it sent back, before it is dispatched. */
   const sendBackWords: Record<string, string> = $state({});
   const answers: Record<string, string> = $state({});
   let subject = $state('');
@@ -403,7 +411,7 @@
   /**
    * What the page says above the lanes: the local loss, or the core's own
    * words for a board edit it refused. **Only that edit's** - the service
-   * line carries every producer's report, and one about a worker's spawn is
+   * line carries every producer's report, and one about a thread's spawn is
    * not news about this board.
    */
   const line = $derived(lost ?? (notice !== null && isBoardRefusal(notice) ? notice : null));
@@ -948,7 +956,7 @@
                 >
                 <span class="w-why">{row.status}</span>
                 {#if row.attested !== null && row.attested !== undefined}
-                  <span class="w-why">lead attested</span>
+                  <span class="w-why">orchestrator attested</span>
                 {/if}
                 {#if row.archived_at !== null}
                   <span class="w-why">archived {clockOf(row.archived_at.secs_since_epoch)}</span>
@@ -1155,7 +1163,7 @@
     {:else}
       {#if view.empty}
         <p class="b-empty">
-          nothing owned, nothing waiting - cut a row below, or tell the lead what is next
+          nothing owned, nothing waiting - cut a row below, or tell the orchestrator what is next
         </p>
       {/if}
 

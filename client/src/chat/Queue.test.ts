@@ -24,7 +24,7 @@ import Composed from './testing/Composed.svelte';
  * cancel tests assert the DISPATCH rather than an empty pile.
  */
 
-const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'lead' };
+const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 
 /** The component's own style block: the test environment does not inject it
  * beside the mount, so the cascade is read against the source. */
@@ -416,15 +416,15 @@ describe('the queue pile', () => {
   it('draws a queued envelope as its body alone, with the sender on the meta', () => {
     // The maintainer, live 2026-10-04: the card showed the whole `[Message id=...]` head
     // and a "from X" lead; the sender belongs on the meta, where it explains
-    // what the message is - project alone for a lead, project/label for a
-    // worker.
+    // what the message is - project alone for an orchestrator, project/label
+    // for a thread.
     const { connection } = recording();
     draw(
       [
         {
           uuid: 'u0',
           source: 'forge',
-          text: "[Message id=m-c154a659 from agent 'forge/client-dev' (org 'Busytools')]\n\nTest peer message from the lead - just a test, nothing needed.",
+          text: "[Message id=m-c154a659 from agent 'forge/client-dev' (org 'Busytools')]\n\nTest peer message from the orchestrator - just a test, nothing needed.",
         },
       ],
       connection,
@@ -432,7 +432,7 @@ describe('the queue pile', () => {
 
     const card = host.querySelector('.qcard .w');
     expect(card?.textContent, 'the body alone draws').toBe(
-      'Test peer message from the lead - just a test, nothing needed.',
+      'Test peer message from the orchestrator - just a test, nothing needed.',
     );
     expect(card?.textContent, 'with no envelope head').not.toContain('Message id=');
     const src = host.querySelector('.qcard .m .src');

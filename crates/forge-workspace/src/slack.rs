@@ -539,7 +539,7 @@ impl forge_tools::slack::facade::SlackFacadeHost for Workspace {
         let cx = crate::mcp::caller_context::caller_context(self, caller)?;
         Some(forge_tools::slack::facade::SlackCaller {
             project_name: cx.project_name,
-            worker_label: cx.worker_label,
+            worker_label: cx.thread_label,
         })
     }
 
@@ -615,10 +615,10 @@ impl Workspace {
         self.slack.slack_subscription_load_failed()
     }
 
-    /// Remove every Slack subscription the worker `label` owns in the project
+    /// Remove every Slack subscription the thread `label` owns in the project
     /// `project_key` names. The project key is the workspace's catalogue; the
     /// subscription set is the subsystem's.
-    pub(crate) fn remove_slack_subscriptions_for_worker(
+    pub(crate) fn remove_slack_subscriptions_for_thread(
         &self,
         project_key: &ProjectKey,
         label: &str,
@@ -633,7 +633,7 @@ impl Workspace {
                 target: "forge_workspace::slack",
                 project = %project_key.as_str(),
                 label,
-                "could not resolve a project name at worker teardown; its Slack subscriptions may be stranded",
+                "could not resolve a project name at thread teardown; its Slack subscriptions may be stranded",
             );
             return;
         };
@@ -656,6 +656,7 @@ mod tests {
         SlackConfig {
             workspace: workspace.to_owned(),
             token: token.to_owned(),
+            app_token: None,
             poll_seconds: 30,
             dm_poll_seconds: 150,
             thread_idle_days: 14,
@@ -735,6 +736,8 @@ mod tests {
             latest_reply: None,
             edited: None,
             files: Vec::new(),
+            deleted: false,
+            reaction: None,
         }
     }
 
@@ -743,7 +746,7 @@ mod tests {
     #[tokio::test]
     async fn the_dock_answer_reaches_the_registry_through_dispatch() {
         let (ws, _dir, _rx) = workspace_with_one_slack_workspace("acme");
-        let caller = SessionSlot::worker("TestOrg", "forge", "caller");
+        let caller = SessionSlot::thread("TestOrg", "forge", "caller");
         let (id, decision) = ws.slack.register_slack_draft(&caller, draft("acme", "C1"));
 
         ws.dispatch(crate::protocol::Command::RespondSlackPost {
@@ -766,7 +769,7 @@ mod tests {
     #[tokio::test]
     async fn a_stale_dock_answer_is_refused_with_the_reason() {
         let (ws, _dir, _rx) = workspace_with_one_slack_workspace("acme");
-        let caller = SessionSlot::worker("TestOrg", "forge", "caller");
+        let caller = SessionSlot::thread("TestOrg", "forge", "caller");
         let (id, _decision) = ws.slack.register_slack_draft(&caller, draft("acme", "C1"));
         assert!(ws.slack.resolve_slack_draft(id, &caller, answered(true)), "the draft was waiting");
 
@@ -788,8 +791,8 @@ mod tests {
     #[tokio::test]
     async fn another_session_answering_through_dispatch_is_refused() {
         let (ws, _dir, _rx) = workspace_with_one_slack_workspace("acme");
-        let asker = SessionSlot::worker("TestOrg", "forge", "worker");
-        let other = SessionSlot::lead("TestOrg", "forge");
+        let asker = SessionSlot::thread("TestOrg", "forge", "thread");
+        let other = SessionSlot::orchestrator("TestOrg", "forge");
         let (id, _decision) = ws.slack.register_slack_draft(&asker, draft("acme", "C1"));
 
         let refused = ws.dispatch(crate::protocol::Command::RespondSlackPost {
@@ -814,7 +817,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_send_back_note_never_resolves_the_draft() {
         let (ws, _dir, _rx) = workspace_with_one_slack_workspace("acme");
-        let caller = SessionSlot::worker("TestOrg", "forge", "caller");
+        let caller = SessionSlot::thread("TestOrg", "forge", "caller");
         let (id, _decision) = ws.slack.register_slack_draft(&caller, draft("acme", "C1"));
 
         let refused = ws.dispatch(crate::protocol::Command::RespondSlackPost {
@@ -844,7 +847,7 @@ mod tests {
         let updates = UpdateFanout::default();
         let seq: Arc<Mutex<HashMap<SessionSlot, u64>>> = Arc::new(Mutex::new(HashMap::new()));
         let ports = SlackPorts::new(Arc::new(Mutex::new(None)), updates.clone(), seq);
-        let key = SessionSlot::lead("TestOrg", "forge");
+        let key = SessionSlot::orchestrator("TestOrg", "forge");
         let draft = draft("acme", "C1");
 
         let mut observer = updates.subscribe(SubscriberRole::Observing);
@@ -909,7 +912,9 @@ mod tests {
         );
 
         let id = ws.slack.slack_subscriptions_for_project("acme")[0].id;
-        ws.slack.remove_slack_subscription_owned_by("acme", id, None).expect("the lead's own row");
+        ws.slack
+            .remove_slack_subscription_owned_by("acme", id, None)
+            .expect("the orchestrator's own row");
         ws.stop_slack_subsystem_if_idle();
         assert!(ws.slack.pump_labels().is_empty(), "the pump stops with its last subscription");
     }
@@ -1238,8 +1243,8 @@ mod tests {
     }
 
     /// A slack subscribe, a watch that moves a mode, an unsubscribe and a
-    /// worker teardown each announce the project's connector sets on its
-    /// lead seat - both connectors, because the section a client patches is
+    /// thread teardown each announce the project's connector sets on its
+    /// orchestrator seat - both connectors, because the section a client patches is
     /// one - and a watch that moves nothing announces nothing.
     ///
     /// Mutants: drop any one emission; announce a set taken before the
@@ -1249,11 +1254,11 @@ mod tests {
     fn every_slack_write_announces_the_projects_subscriptions() {
         let (ws, _dir, mut rx) = workspace_with_one_slack_workspace("acme");
         ws.seed_test_project("forge", "/tmp/tp-slack");
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
 
         ws.slack.add_slack_subscription(sub_for("forge", None), true);
         let (key, gotify, slack) = next_connectors_changed(&mut rx);
-        assert_eq!(key, lead, "a subscribe routes on the project's lead seat");
+        assert_eq!(key, orchestrator, "a subscribe routes on the project's orchestrator seat");
         assert_eq!(slack.len(), 1, "and carries the set the core now holds");
         assert!(gotify.is_empty(), "beside the sibling connector's own set");
 
@@ -1312,7 +1317,7 @@ mod tests {
 
         assert!(
             ws.slack.remove_slack_subscription_owned_by("forge", id, None).is_some(),
-            "precondition: the lead removes its own subscription",
+            "precondition: the orchestrator removes its own subscription",
         );
         let (_, _, slack) = next_connectors_changed(&mut rx);
         assert!(
@@ -1338,7 +1343,7 @@ mod tests {
     fn a_name_heal_announces_the_projects_subscriptions() {
         let (ws, _dir, mut rx) = workspace_with_one_slack_workspace("acme");
         ws.seed_test_project("forge", "/tmp/tp-slack-heal");
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
 
         let id = ws
             .slack
@@ -1352,7 +1357,7 @@ mod tests {
 
         ws.slack.name_slack_conversation("acme", "C1", "general");
         let (announced_key, _, slack) = next_connectors_changed(&mut rx);
-        assert_eq!(announced_key, lead, "a heal routes on the project's lead seat");
+        assert_eq!(announced_key, orchestrator, "a heal routes on the project's orchestrator seat");
         assert!(
             slack.iter().any(|sub| {
                 sub.id == id
@@ -1376,7 +1381,7 @@ mod tests {
         );
     }
 
-    /// A worker teardown announces the subscriptions it left, which is the
+    /// A thread teardown announces the subscriptions it left, which is the
     /// other door the section moves through - and one that matched nothing
     /// announces nothing.
     #[test]
@@ -1384,18 +1389,21 @@ mod tests {
         let (ws, _dir, mut rx) = workspace_with_one_slack_workspace("acme");
         ws.seed_test_project("forge", "/tmp/tp-slack-teardown");
         let view_key = ws.project_key_for_name("forge").expect("seeded project");
-        let lead = SessionSlot::lead("TestOrg", "forge");
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
 
         ws.slack.add_slack_subscription(sub_for("forge", None), true);
         ws.slack.add_slack_subscription(sub_for("forge", Some("reviewer")), true);
         let (_, _, slack) = next_connectors_changed(&mut rx);
-        assert_eq!(slack.len(), 1, "precondition: the lead's subscribe announced it");
+        assert_eq!(slack.len(), 1, "precondition: the orchestrator's subscribe announced it");
         let (_, _, slack) = next_connectors_changed(&mut rx);
-        assert_eq!(slack.len(), 2, "precondition: and the worker's announced the whole set");
+        assert_eq!(slack.len(), 2, "precondition: and the thread's announced the whole set");
 
-        ws.remove_slack_subscriptions_for_worker(&view_key, "reviewer");
+        ws.remove_slack_subscriptions_for_thread(&view_key, "reviewer");
         let (announced_key, _, slack) = next_connectors_changed(&mut rx);
-        assert_eq!(announced_key, lead, "a teardown routes on the project's lead seat");
+        assert_eq!(
+            announced_key, orchestrator,
+            "a teardown routes on the project's orchestrator seat"
+        );
         assert!(
             slack.iter().all(|sub| sub.team_role.is_none()),
             "and announces what the teardown left: {slack:?}",
@@ -1403,7 +1411,7 @@ mod tests {
 
         // A teardown matching no subscription of that label is not a write,
         // so it announces nothing.
-        ws.remove_slack_subscriptions_for_worker(&view_key, "nobody");
+        ws.remove_slack_subscriptions_for_thread(&view_key, "nobody");
         let announced = rx.try_recv();
         assert!(
             announced.is_err(),
@@ -1555,17 +1563,17 @@ stale_after_hours = {hours}
     }
 
     /// The delivery seam carries the caller's project, owner and messages
-    /// into the session in order - offline, against a running lead, where
+    /// into the session in order - offline, against a running orchestrator, where
     /// the echoed block is observable without a live Slack workspace.
     #[test]
     fn the_delivery_seam_hands_the_batch_to_the_session_in_order() {
         let (ws, _dir, mut rx) = workspace_with_one_slack_workspace("acme");
-        ws.seed_test_project("glead", "/tmp/slack-delivery-seam");
-        ws.record_connected_session("/tmp/slack-delivery-seam", "lead-uuid", None);
-        let lead_key = SessionSlot::lead("TestOrg", "glead");
+        ws.seed_test_project("orcproj", "/tmp/slack-delivery-seam");
+        ws.record_connected_session("/tmp/slack-delivery-seam", "orchestrator-uuid", None);
+        let orchestrator_key = SessionSlot::orchestrator("TestOrg", "orcproj");
         let (handle, _agent_rx) = Workspace::testing_stub_handle();
         ws.pool.lock().insert(
-            lead_key.clone(),
+            orchestrator_key.clone(),
             crate::workspace::PooledAgent {
                 handle: Arc::new(handle),
                 account: forge_gateway::AccountKey("test".to_owned()),
@@ -1574,7 +1582,7 @@ stale_after_hours = {hours}
                 session_id: "pooled-session".to_owned(),
             },
         );
-        ws.mark_session_connected_for_test(&lead_key, "lead-uuid");
+        ws.mark_session_connected_for_test(&orchestrator_key, "orchestrator-uuid");
         ws.enable_test_dispatch_intercept();
 
         let messages = vec![
@@ -1582,24 +1590,31 @@ stale_after_hours = {hours}
             message_saying("C1", "101.0", "second"),
             message_saying("C1", "102.0", "third"),
         ];
-        assert!(
-            matches!(
-                ws.slack_ports.deliver("glead", None, &messages),
-                forge_tools::slack::SlackDelivery::Committed { .. }
-            ),
-            "a running lead takes the batch",
-        );
+        match ws.slack_ports.deliver("orcproj", None, &messages) {
+            forge_tools::slack::SlackDelivery::Held { dispatched, held } => {
+                assert!(dispatched.is_empty(), "accepted at the route is not done");
+                assert_eq!(
+                    held,
+                    vec!["100.0".to_owned(), "101.0".to_owned(), "102.0".to_owned()],
+                    "the cursor waits for every prompt in the batch to start",
+                );
+            }
+            forge_tools::slack::SlackDelivery::Committed { .. } => {
+                panic!("a routed delivery answers Held until it starts")
+            }
+            forge_tools::slack::SlackDelivery::Failed => panic!("the orchestrator is running"),
+        }
 
         let mut prose = None;
         while let Ok(frame) = rx.try_recv() {
             if let crate::protocol::SessionUpdate::SlackMessageAppended { key, prose: text, .. } =
                 std::sync::Arc::unwrap_or_clone(frame.update)
-                && key == lead_key
+                && key == orchestrator_key
             {
                 prose = Some(text);
             }
         }
-        let prose = prose.expect("the delivery echoes the block it handed the lead");
+        let prose = prose.expect("the delivery echoes the block it handed the orchestrator");
         let first = prose.find("first").expect("the first message is in the block");
         let second = prose.find("second").expect("the second message is in the block");
         let third = prose.find("third").expect("the third message is in the block");
@@ -1607,7 +1622,7 @@ stale_after_hours = {hours}
     }
 
     /// The workspace label the live test configures, and the project whose
-    /// running lead receives the block.
+    /// running orchestrator receives the block.
     const LIVE_WORKSPACE: &str = "live-test";
     const LIVE_PROJECT_PATH: &str = "/tmp/forge-slack-live";
 
@@ -1694,6 +1709,7 @@ stale_after_hours = {hours}
         config.slack = vec![SlackConfig {
             workspace: LIVE_WORKSPACE.to_owned(),
             token: user_token,
+            app_token: None,
             poll_seconds: 1,
             dm_poll_seconds: 1,
             thread_idle_days: 14,
@@ -1726,22 +1742,22 @@ stale_after_hours = {hours}
             "the subscription has to be in the workspace the pump sweeps",
         );
 
-        // A running lead is where the block lands. The dispatch is
+        // A running orchestrator is where the block lands. The dispatch is
         // intercepted so the test never spawns a child.
-        ws.record_connected_session(LIVE_PROJECT_PATH, "live-lead", None);
-        let lead_key = SessionSlot::lead("TestOrg", "live");
+        ws.record_connected_session(LIVE_PROJECT_PATH, "live-orchestrator", None);
+        let orchestrator_key = SessionSlot::orchestrator("TestOrg", "live");
         let (handle, _agent_rx) = Workspace::testing_stub_handle();
         ws.pool.lock().insert(
-            lead_key.clone(),
+            orchestrator_key.clone(),
             crate::workspace::PooledAgent {
                 handle: Arc::new(handle),
                 account: forge_gateway::AccountKey("test".to_owned()),
                 permission_mode: None,
                 registration: None,
-                session_id: "live-lead".to_owned(),
+                session_id: "live-orchestrator".to_owned(),
             },
         );
-        ws.mark_session_connected_for_test(&lead_key, "live-lead");
+        ws.mark_session_connected_for_test(&orchestrator_key, "live-orchestrator");
         ws.enable_test_dispatch_intercept();
 
         let host: Arc<dyn forge_tools::slack::SlackHost> =
@@ -1752,6 +1768,7 @@ stale_after_hours = {hours}
             LIVE_WORKSPACE.to_owned(),
             1,
             1,
+            0,
             shutdown_rx,
         ));
 
@@ -1790,5 +1807,301 @@ stale_after_hours = {hours}
                 "and keeps its own ts, so the agent can answer it alone: {prose}",
             );
         }
+    }
+
+    /// A log sink the live socket test can read back, so the proof carries
+    /// the pump's own records and their timestamps.
+    #[derive(Clone, Default)]
+    struct CapturedLogs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLogs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
+        type Writer = CapturedLogs;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl CapturedLogs {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().expect("log lock")).into_owned()
+        }
+    }
+
+    /// Prints the pump's own records when it drops, so a live test that
+    /// panics still leaves the log on screen: the transcript is where a
+    /// live failure says why.
+    struct DumpLogsOnDrop(CapturedLogs);
+
+    impl Drop for DumpLogsOnDrop {
+        fn drop(&mut self) {
+            let all = self.0.text();
+            let lines: Vec<&str> = all
+                .lines()
+                .filter(|line| {
+                    line.contains("slack_socket")
+                        || line.contains("slack event delivered")
+                        || line.contains("slack DM sweep")
+                        || line.contains("slack sweep")
+                        || line.contains("slack_watermark")
+                })
+                .collect();
+            eprintln!("socket log:\n{}", lines.join("\n"));
+        }
+    }
+
+    async fn wait_until(what: &str, within: Duration, mut check: impl FnMut() -> bool) {
+        let started = std::time::Instant::now();
+        while !check() {
+            assert!(started.elapsed() < within, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Wait for the intercepted delivery of a block carrying `needle`, and
+    /// answer how long it took from the call.
+    async fn wait_for_slack_echo(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::SeatUpdate>,
+        needle: &str,
+        within: Duration,
+    ) -> Option<Duration> {
+        let started = std::time::Instant::now();
+        while started.elapsed() < within {
+            while let Ok(frame) = rx.try_recv() {
+                if let crate::protocol::SessionUpdate::SlackMessageAppended { prose, .. } =
+                    std::sync::Arc::unwrap_or_clone(frame.update)
+                    && prose.contains(needle)
+                {
+                    return Some(started.elapsed());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        None
+    }
+
+    /// Layer-below live test: a real self-DM reaches the session over the
+    /// Socket Mode connection with no sweep running, an edit and a delete
+    /// reach it as their own notices, a DM posted while the socket is
+    /// stopped is backfilled by the sweep, and a fresh socket resumes
+    /// immediate delivery.
+    ///
+    /// Opt-in, because it needs a real workspace's user token and the app's
+    /// app-level token. Absent either it skips, so the suite stays green
+    /// without them:
+    ///
+    /// ```text
+    /// SLACK_TEST_USER_TOKEN=xoxp-... SLACK_TEST_APP_TOKEN=xapp-... \
+    ///     cargo nextest run -p forge-workspace slack_live_socket --no-capture
+    /// ```
+    #[tokio::test]
+    async fn slack_live_socket_delivers_a_dm_immediately_and_the_sweep_backfills_a_gap() {
+        let (Ok(user_token), Ok(app_token)) =
+            (std::env::var("SLACK_TEST_USER_TOKEN"), std::env::var("SLACK_TEST_APP_TOKEN"))
+        else {
+            eprintln!(
+                "skipping slack_live_socket: set SLACK_TEST_USER_TOKEN and SLACK_TEST_APP_TOKEN \
+                 to run it against a real workspace"
+            );
+            return;
+        };
+        // The server's boot installs the process-wide crypto provider; a
+        // test that builds TLS clients without booting it must do the same,
+        // or the first handshake panics.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let logs = CapturedLogs::default();
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(logs.clone())
+            .try_init();
+        // A panic anywhere below must still leave the pump's own records on
+        // screen: the transcript is where a live failure says why.
+        let _dump = DumpLogsOnDrop(logs.clone());
+
+        let http = reqwest::Client::builder().build().expect("an http client");
+        let user = forge_tools::slack::SlackClient::new(http, user_token.clone());
+        let own = user.auth_test().await.expect("the user token proves");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .expect("the clock is past the epoch")
+            .as_secs();
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = crate::config::LoadedConfig::empty_for_test();
+        config.slack = vec![SlackConfig {
+            workspace: LIVE_WORKSPACE.to_owned(),
+            token: user_token,
+            app_token: Some(app_token.clone()),
+            // The sweep must not be able to explain phase 1's delivery.
+            poll_seconds: 3_600,
+            dm_poll_seconds: 3_600,
+            thread_idle_days: 14,
+            stale_after_hours: 24,
+        }];
+        let (ws, mut update_rx) =
+            Workspace::testing_stub_with_config(dir.path().to_path_buf(), config)
+                .expect("the stub config's [[slack]] entries are well-formed");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        ws.slack.seed_user_id(LIVE_WORKSPACE, &own.user_id);
+        ws.seed_test_project("live", LIVE_PROJECT_PATH);
+        let mut sub = sub_for_conversation("live", None, "unused");
+        sub.target = SlackSubscriptionTarget::DirectMessages;
+        sub.workspace = LIVE_WORKSPACE.to_owned();
+        ws.slack.add_slack_subscription(sub, true);
+
+        ws.record_connected_session(LIVE_PROJECT_PATH, "live-lead", None);
+        let orchestrator_key = SessionSlot::orchestrator("TestOrg", "live");
+        let (handle, _agent_rx) = Workspace::testing_stub_handle();
+        ws.pool.lock().insert(
+            orchestrator_key.clone(),
+            crate::workspace::PooledAgent {
+                handle: Arc::new(handle),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "live-lead".to_owned(),
+            },
+        );
+        ws.mark_session_connected_for_test(&orchestrator_key, "live-lead");
+        ws.enable_test_dispatch_intercept();
+
+        let host: Arc<dyn forge_tools::slack::SlackHost> =
+            Arc::new(forge_tools::slack::SlackSubsystemHost::new(&ws.slack));
+        let client = host
+            .client(LIVE_WORKSPACE, forge_tools::slack::REQUEST_TIMEOUT)
+            .expect("the configured workspace has a client");
+
+        // Phase 1: the socket alone. The pumps are not running, so a
+        // delivery here is the socket's.
+        let socket = host
+            .socket_api(LIVE_WORKSPACE, forge_tools::slack::REQUEST_TIMEOUT)
+            .expect("the socket api builds")
+            .expect("the entry names an app token");
+        let (socket_tx, socket_rx) = tokio::sync::oneshot::channel();
+        let socket_pump = tokio::spawn(forge_tools::slack::run_socket_pump(
+            Arc::clone(&host),
+            Arc::clone(&client),
+            socket,
+            LIVE_WORKSPACE.to_owned(),
+            forge_tools::slack::RateLimitWindow::new(),
+            socket_rx,
+        ));
+        wait_until("the socket hello", Duration::from_secs(20), || {
+            logs.text().contains("slack_socket_hello")
+        })
+        .await;
+        let first = format!("live socket {stamp} one");
+        let posted =
+            user.post_message(&own.user_id, &first, None).await.expect("the self-DM posts");
+        let dm_channel = posted.channel.clone().unwrap_or_else(|| own.user_id.clone());
+        let latency = wait_for_slack_echo(&mut update_rx, &first, Duration::from_secs(10))
+            .await
+            .expect("the DM reaches the session over the socket");
+        println!(
+            "socket delivery: {latency:?} from post return to session echo, channel {dm_channel}"
+        );
+        let _ = socket_tx.send(());
+        let _ = socket_pump.await;
+
+        // Phase 2: the socket is stopped and the sweep is the only path. The
+        // conversation is watched by name for this phase with its cursor
+        // seeded at phase 1's post, so the sweep reads exactly what arrived
+        // after it; the DM class walks every DM in a real workspace and a
+        // self-DM can sit far back in that queue. The entry's app_token is
+        // cleared first so the pump starts no socket of its own.
+        ws.slack.config_handle().write()[0].app_token = None;
+        ws.slack.set_slack_watermark(LIVE_WORKSPACE, &dm_channel, &posted.ts);
+        let mut named = sub_for_conversation("live", None, &dm_channel);
+        named.workspace = LIVE_WORKSPACE.to_owned();
+        ws.slack.add_slack_subscription(named, true);
+        let (sweep_tx, sweep_rx) = tokio::sync::oneshot::channel();
+        let sweep_pump = tokio::spawn(forge_tools::slack::run_workspace_pump(
+            Arc::clone(&host),
+            LIVE_WORKSPACE.to_owned(),
+            1,
+            3_600,
+            0,
+            sweep_rx,
+        ));
+        let second = format!("live socket {stamp} two");
+        user.post_message(&own.user_id, &second, None).await.expect("the self-DM posts");
+        let backfill = wait_for_slack_echo(&mut update_rx, &second, Duration::from_secs(30))
+            .await
+            .expect("the sweep backfills the DM posted while the socket was down");
+        println!("sweep backfill: {backfill:?} with the socket stopped");
+        assert_eq!(
+            logs.text().matches("slack_socket_hello").count(),
+            1,
+            "no second socket connected while the sweep backfilled",
+        );
+        let _ = sweep_tx.send(());
+        let _ = sweep_pump.await;
+
+        // Phase 3: a fresh socket resumes immediate delivery.
+        ws.slack.config_handle().write()[0].app_token = Some(app_token);
+        let socket = host
+            .socket_api(LIVE_WORKSPACE, forge_tools::slack::REQUEST_TIMEOUT)
+            .expect("the socket api builds")
+            .expect("the app token is restored");
+        let (socket_tx, socket_rx) = tokio::sync::oneshot::channel();
+        let socket_pump = tokio::spawn(forge_tools::slack::run_socket_pump(
+            Arc::clone(&host),
+            Arc::clone(&client),
+            socket,
+            LIVE_WORKSPACE.to_owned(),
+            forge_tools::slack::RateLimitWindow::new(),
+            socket_rx,
+        ));
+        wait_until("the second socket hello", Duration::from_secs(20), || {
+            logs.text().matches("slack_socket_hello").count() >= 2
+        })
+        .await;
+        let third = format!("live socket {stamp} three");
+        let third_ts =
+            user.post_message(&own.user_id, &third, None).await.expect("the self-DM posts").ts;
+        let resumed = wait_for_slack_echo(&mut update_rx, &third, Duration::from_secs(10))
+            .await
+            .expect("the fresh socket resumes immediate delivery");
+        println!("reconnect delivery: {resumed:?} from post return to session echo");
+
+        // Phase 4: the events polling cannot see. The user edits and then
+        // deletes their own message; each must reach the session as its own
+        // notice on the same socket. A reaction by the user is skipped by
+        // policy (the user's own actions are not news), so its live proof
+        // belongs to another person's reaction, not this test's.
+        let edited = format!("live socket {stamp} three (edited)");
+        user.update_message(&dm_channel, &third_ts, &edited).await.expect("the self-DM edits");
+        let edit_echo = wait_for_slack_echo(
+            &mut update_rx,
+            &format!("[ts {third_ts} edited"),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("the edit reaches the session over the socket");
+        println!("edit delivery: {edit_echo:?} from chat.update to session echo");
+        user.delete_message(&dm_channel, &third_ts).await.expect("the self-DM deletes");
+        let delete_echo = wait_for_slack_echo(
+            &mut update_rx,
+            &format!("[ts {third_ts} deleted]"),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("the delete reaches the session over the socket");
+        println!("delete delivery: {delete_echo:?} from chat.delete to session echo");
+        let _ = socket_tx.send(());
+        let _ = socket_pump.await;
     }
 }

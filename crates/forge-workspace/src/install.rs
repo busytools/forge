@@ -2206,7 +2206,7 @@ mod tests_install {
         record_installed_model(&fixture.ws, "candidate");
         let (stop, _stop_rx) = tokio::sync::mpsc::channel(1);
         fixture.ws.dictate.runtime.lock().recordings.insert(
-            crate::SessionSlot::new("Busytools", "forge", "worker"),
+            crate::SessionSlot::new("Busytools", "forge", "thread"),
             crate::dictate::LiveRecording { stop, sink: None, initiator: None },
         );
 
@@ -2219,7 +2219,7 @@ mod tests_install {
             .expect_err("a live take refuses the swap");
 
         assert!(
-            matches!(&err, DispatchError::TakeLive { holder } if holder == "Busytools/forge/worker"),
+            matches!(&err, DispatchError::TakeLive { holder } if holder == "Busytools/forge/thread"),
             "the refusal names the seat whose take is live, got: {err:?}"
         );
         assert_eq!(fixture.ws.dictate_activate(), ActivateState::Idle, "and nothing started");

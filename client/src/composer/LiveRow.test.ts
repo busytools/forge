@@ -118,7 +118,7 @@ function boardTask(): void {
       status: 'in_progress',
       display: 'Rolling the chip',
       subject: 'Roll the chip',
-      owner: 'lead',
+      owner: 'orchestrator',
       meta: '1 of 3',
     },
   ]);
@@ -149,7 +149,7 @@ function processFailed(): void {
 
 let app: Record<string, unknown> | null = null;
 
-const SLOT = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const SLOT = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 function draw(info: TurnInfo | null): void {
   app = mount(LiveRow, { target: document.body, props: { info, slot: SLOT } });

@@ -163,7 +163,7 @@ mod tests {
     fn a_summary_carries_its_seat_and_shell() {
         let summary = TerminalSummary {
             id: 1,
-            seat: SessionSlot::worker("O", "p", "w"),
+            seat: SessionSlot::thread("O", "p", "w"),
             shell: "/bin/zsh".to_owned(),
             cwd: "/tmp".to_owned(),
             cols: 80,

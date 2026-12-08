@@ -151,7 +151,7 @@ describe('a round and its members', () => {
   it('names the round a reopen is about: the thread latest filed turn', () => {
     // The view this client replaced read it the same way - the most recent
     // review the thread has a turn in, because that is the exchange the
-    // reviewer is unhappy with. The origin round would point the worker at
+    // reviewer is unhappy with. The origin round would point the thread at
     // an exchange nobody reopened.
     const spanning = thread('s', 'resolved', [
       { author: 'you', review_id: 'r1' },
@@ -178,7 +178,7 @@ describe('a round and its members', () => {
   it('tells a round with work in it from one that is only housekeeping', () => {
     // The view this client replaced sealed by this predicate: a round whose
     // authored threads are all resolved or outdated has nothing for the
-    // worker to act on, so the finish files it and nudges nobody.
+    // thread to act on, so the finish files it and nudges nobody.
     const open = thread('o', 'open', [{ author: 'you', review_id: null }]);
     const answered = thread('a', 'addressed', [{ author: 'you', review_id: null }]);
     const done = thread('d', 'resolved', [{ author: 'you', review_id: null }]);

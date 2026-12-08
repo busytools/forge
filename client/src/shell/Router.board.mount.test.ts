@@ -28,7 +28,7 @@ afterEach(async () => {
   document.body.innerHTML = '';
 });
 
-const LEAD = { org: 'TestOrg', project: 'proj', label: 'lead' };
+const ORCHESTRATOR = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /**
  * A connection whose `dispatch` records, whose board read is already
@@ -107,7 +107,7 @@ function boardWithWaiting(): BoardWire {
     evidence: {
       commit: 'da08a947e',
       path: null,
-      lead_verified: null,
+      orchestrator_verified: null,
       excerpt: 'the window draws needs, exceptions, live, next',
       verified_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       problem: null,
@@ -191,7 +191,7 @@ describe('a board edit through the router', () => {
     // under "needs you", with the ask itself as its title.
     expect(document.body.textContent).toContain('needs you');
     expect(document.body.textContent).toContain('a look');
-    expect(document.body.textContent).toContain(LEAD.label);
+    expect(document.body.textContent).toContain(ORCHESTRATOR.label);
   });
 
   it('stamps the last look for a deep link whose board read lands after mount', async () => {

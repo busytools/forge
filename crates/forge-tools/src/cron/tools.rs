@@ -49,7 +49,7 @@ pub struct CronTools {
 }
 
 impl CronTools {
-    /// Called for BOTH lead and worker sessions (crons are any-caller), so
+    /// Called for BOTH orchestrator and thread sessions (crons are any-caller), so
     /// the host registers this provider whenever the family is selected.
     pub fn new(facade: Arc<dyn CronFacade>, slot: SessionSlot) -> Self {
         Self {
@@ -173,7 +173,7 @@ impl Tool for Create {
          text delivered as a user turn when it fires). Optionally pass `description` - a short \
          human summary of what the job does and why - which the UI shows as the schedule's \
          headline. If that session isn't open at fire time, forge spawns it first, unless it can \
-         no longer be started (a worker whose directory is gone); pass `wake: false` for a \
+         no longer be started (a thread whose directory is gone); pass `wake: false` for a \
          job that must not wake a sleeping owner, where a tick that finds the \
          session asleep is skipped and the entry stays due for the next session start. \
          Returns the cron's id (use it \
@@ -189,13 +189,13 @@ impl Tool for Create {
          job with no description is headlined in the UI by its prompt's first line, and the \
          whole prompt is returned, so any distinctive text in it finds the job. The cron is registered \
          to you, and cron__list and cron__delete act \
-         on the crons you registered. Any session in the project may create crons, but a worker \
-         does not create a project cron - one that should still fire if the worker were \
-         despawned tomorrow. A worker's own cron is invisible to the lead, and for a \
-         worktree-isolated worker it fires into a worktree that will be removed. A worker hands \
-         the lead the schedule, description and prompt, and the lead creates it and confirms it \
-         in the lead's own cron__list; the one cron a worker creates is the cron whose purpose \
-         is to wake that worker itself."
+         on the crons you registered. Any session in the project may create crons, but a thread \
+         does not create a project cron - one that should still fire if the thread were \
+         despawned tomorrow. A thread's own cron is invisible to the orchestrator, and for a \
+         worktree-isolated thread it fires into a worktree that will be removed. A thread hands \
+         the orchestrator the schedule, description and prompt, and the orchestrator creates it and confirms it \
+         in the orchestrator's own cron__list; the one cron a thread creates is the cron whose purpose \
+         is to wake that thread itself."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -420,7 +420,7 @@ mod tests {
     }
 
     fn caller_slot() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "forge")
+        SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     /// Every name the family advertises is one its dispatcher answers, and a
@@ -744,7 +744,7 @@ mod tests {
         const DISCLOSING: &[&str] = &[
             "another session",
             "other session",
-            "other worker",
+            "other thread",
             "other owner",
             "each session",
             "sibling",
@@ -887,32 +887,35 @@ mod tests {
         assert!(plain.get("wake").is_none(), "wake appears only when false: {plain}");
     }
 
-    /// A worker's cron is scoped to its own session and pointed at a
+    /// A thread's cron is scoped to its own session and pointed at a
     /// worktree the despawn removes, so the caller is told to hand the
-    /// lead a project cron's spec; and a recreated cron's id is a
+    /// orchestrator a project cron's spec; and a recreated cron's id is a
     /// version, so jobs are recorded by description.
     #[test]
-    fn cron_create_description_scopes_a_project_cron_to_the_lead() {
+    fn cron_create_description_scopes_a_project_cron_to_the_orchestrator() {
         let create = Create { facade: MockCronFacade::new().into_arc(), slot: caller_slot() };
         let desc = create.description();
         for (clause, why) in [
             (
-                "a worker does not create a project cron - one that should still fire if the \
-                 worker were despawned tomorrow",
+                "a thread does not create a project cron - one that should still fire if the \
+                 thread were despawned tomorrow",
                 "the rule's handle and its decision test",
             ),
             (
-                "A worker's own cron is invisible to the lead, and for a worktree-isolated \
-                 worker it fires into a worktree that will be removed",
-                "why the worker cannot own it",
-            ),
-            ("A worker hands the lead the schedule, description and prompt", "the hand-off"),
-            (
-                "the lead creates it and confirms it in the lead's own cron__list",
-                "the lead's confirmation step",
+                "A thread's own cron is invisible to the orchestrator, and for a worktree-isolated \
+                 thread it fires into a worktree that will be removed",
+                "why the thread cannot own it",
             ),
             (
-                "the one cron a worker creates is the cron whose purpose is to wake that worker \
+                "A thread hands the orchestrator the schedule, description and prompt",
+                "the hand-off",
+            ),
+            (
+                "the orchestrator creates it and confirms it in the orchestrator's own cron__list",
+                "the orchestrator's confirmation step",
+            ),
+            (
+                "the one cron a thread creates is the cron whose purpose is to wake that thread \
                  itself",
                 "the self-wake carve-out",
             ),
@@ -933,7 +936,7 @@ mod tests {
         }
     }
 
-    /// A worker's directory can be gone with its row kept, and then
+    /// A thread's directory can be gone with its row kept, and then
     /// nothing starts the owner and the fire does not land - so the
     /// spawn promise cannot be unconditional.
     #[test]
@@ -946,7 +949,7 @@ mod tests {
         );
     }
 
-    /// The `wake: false` example is what a fresh lead meets when it reaches
+    /// The `wake: false` example is what a fresh orchestrator meets when it reaches
     /// for the tool, so it names the flag's own meaning rather than the
     /// standing sweep the charter forbids. Both places that describe the
     /// parameter are pinned together.
@@ -1036,7 +1039,7 @@ mod tests {
     }
 
     /// Any-caller is an affordance a caller-scoped description cannot
-    /// carry, and a worker cannot infer it: it is who may CALL, not what
+    /// carry, and a thread cannot infer it: it is who may CALL, not what
     /// another session's crons hold.
     #[test]
     fn tool_descriptions_keep_the_any_caller_sentence() {
@@ -1058,8 +1061,8 @@ mod tests {
     }
 
     /// The fired prompt lands in the session that registered the cron,
-    /// which for a worker is its own - so a description naming the
-    /// project's session points that worker at a session it is not
+    /// which for a thread is its own - so a description naming the
+    /// project's session points that thread at a session it is not
     /// talking to.
     #[test]
     fn cron_create_description_names_the_registering_session_as_the_fire_target() {

@@ -135,7 +135,7 @@ describe('the forge card body', () => {
               context: ["mcp__forge__agents__send_message: { body: 'message' },"],
               turns: [
                 { author: 'you', text: 'Reading this fresh - is it thread-only?', you: true },
-                { author: 'worker', text: 'Right - that is the shipped shape.', you: false },
+                { author: 'thread', text: 'Right - that is the shipped shape.', you: false },
               ],
             },
           ],
@@ -149,7 +149,7 @@ describe('the forge card body', () => {
     expect(drawn, 'the state as a chip').toContain('fam-chip bad');
     expect(drawn, 'with its own word').toContain('open');
     expect(drawn, 'the code it was filed against').toContain('send_message');
-    expect(drawn, 'the reviewer apart from the worker').toContain('fam-turn you');
+    expect(drawn, 'the reviewer apart from the thread').toContain('fam-turn you');
     expect(drawn, 'and both turns in words').toContain('is it thread-only?');
     expect(drawn, 'the reply too').toContain('that is the shipped shape');
   });

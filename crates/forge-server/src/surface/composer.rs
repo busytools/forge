@@ -74,7 +74,7 @@ impl ViewSurface {
     /// The sessions `slot` can jump back to with `/resume`, newest first,
     /// which is what the seat's own `claude --resume` can find from the
     /// directory it runs in. See [`forge_workspace::Workspace::resumable_sessions`]
-    /// for the set a lead and a worker each get.
+    /// for the set an orchestrator and a thread each get.
     pub async fn resumable_sessions(
         &self,
         slot: &SessionSlot,
@@ -117,7 +117,7 @@ impl ViewSurface {
     }
 
     /// One working tree's files, walked on demand. `root` is the session's
-    /// own scan cwd, which a git worker's worktree overrides.
+    /// own scan cwd, which a git thread's worktree overrides.
     ///
     /// **A page's own walk.** A page that holds no seat - nothing subscribes
     /// on its behalf, so no seat's loop runs for it - has no store to read,
@@ -142,7 +142,7 @@ mod tests {
     use crate::surface::ViewSurface;
 
     fn slot() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "forge")
+        SessionSlot::orchestrator("TestOrg", "forge")
     }
 
     /// A seat whose CLI has advertised nothing reads as empty: a view
@@ -169,7 +169,7 @@ mod tests {
         );
         assert_eq!(commands[0].description, "Open help", "the rest of the entry comes through");
         assert!(
-            surface.slash_commands(&SessionSlot::lead("TestOrg", "nothing")).is_empty(),
+            surface.slash_commands(&SessionSlot::orchestrator("TestOrg", "nothing")).is_empty(),
             "and a seat with no declaration reads as empty rather than sharing one",
         );
     }
@@ -222,7 +222,7 @@ mod tests {
 
         let held = surface.file_index(&seat).expect("the walk the seat holds comes back");
         assert!(held.entries.contains_key("src/main.rs"), "with the files the walk found");
-        let other = SessionSlot::worker("TestOrg", "forge", "worker");
+        let other = SessionSlot::thread("TestOrg", "forge", "thread");
         assert!(surface.file_index(&other).is_none(), "and it is the seat's own, not another's");
     }
 }

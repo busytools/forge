@@ -439,7 +439,7 @@ describe('one turn folded into the units a view draws', () => {
       project: 'forge',
       subject: 'Sweep the stale worktrees',
       status: 'in_progress',
-      owner: 'lead',
+      owner: 'orchestrator',
       estimate: null,
       detail: null,
       artifact: null,
@@ -1654,7 +1654,7 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('marks the counterparty by class, and tags the org only when it is not the reader own', () => {
-    // The reader is `forge/chat-kinds`: `forge/steward` is a worker in this
+    // The reader is `forge/chat-kinds`: `forge/steward` is a thread in this
     // project, a bare name is another project's own agent, and the org tag is
     // the case the project name cannot settle - the same name under another
     // org. All three are the producer's own spellings.
@@ -1879,7 +1879,7 @@ describe('one turn folded into the units a view draws', () => {
     const delivery = heard([
       text("[Message to agent 'companies' (org 'Busytools') failed to deliver: channel closed]"),
     ]);
-    const spawn = heard([text("[Worker 'planner' spawn failed id=w-1: ENOENT]")]);
+    const spawn = heard([text("[Thread 'planner' spawn failed id=w-1: ENOENT]")]);
 
     const units = fold([delivery, spawn]);
     expect(kinds(units), 'the failure joins the list; the spawn is a notice').toEqual([
@@ -1895,20 +1895,30 @@ describe('one turn folded into the units a view draws', () => {
     expect(units[1]?.kind === 'notice' ? units[1].notice.text : '').toContain('ENOENT');
   });
 
+  it('still draws the pre-rename Worker prefix stored transcripts carry', () => {
+    // Old transcripts are read as they were written, so the notice must not
+    // vanish when the stored prefix is the one the server used before the
+    // seat rename.
+    const stored = fold([heard([text("[Worker 'planner' spawn failed id=w-1: ENOENT]")])]);
+    expect(stored[0]?.kind, 'the stored spawn failure still draws as a notice').toBe('notice');
+    expect(stored[0]?.kind === 'notice' ? stored[0].notice.text : '').toContain('ENOENT');
+  });
+
   it('names only the seat being read as this session, and every other row by what it is', () => {
     // **The fold is where this is decided, and the label is half the address.**
-    // A worker reading `agents__list` sees its own project's lead, its own row
-    // and its siblings - and comparing on org and project alone would call all
-    // of them `this session`. Only the seat the page draws names itself; its
-    // project's own agent says whose agent it is, another project says that,
-    // and a worker carries the phrase of its charter with its own activity.
+    // A thread reading `agents__list` sees its own project's orchestrator, its
+    // own row and its siblings - and comparing on org and project alone would
+    // call all of them `this session`. Only the seat the page draws names
+    // itself; its project's own agent says whose agent it is, another project
+    // says that, and a thread carries the phrase of its charter with its own
+    // activity.
     const listed = [
       {
-        label: 'lead',
+        label: 'orchestrator',
         project: 'forge',
         path: '/tmp/forge',
         status: 'running',
-        slot: { org: 'Busytools', project: 'forge', label: 'lead' },
+        slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
       },
       {
         label: 'reviewer',
@@ -1928,11 +1938,11 @@ describe('one turn folded into the units a view draws', () => {
         slot: { org: 'Busytools', project: 'forge', label: 'client-dev' },
       },
       {
-        label: 'lead',
+        label: 'orchestrator',
         project: 'companies',
         path: '/tmp/companies',
         status: 'sleeping',
-        slot: { org: 'Busytools', project: 'companies', label: 'lead' },
+        slot: { org: 'Busytools', project: 'companies', label: 'orchestrator' },
       },
     ];
     const call = said([
@@ -1957,7 +1967,7 @@ describe('one turn folded into the units a view draws', () => {
     expect(
       seats.map((seat) => seat.label),
       'every row drew',
-    ).toEqual(['lead', 'reviewer', 'client-dev', 'lead']);
+    ).toEqual(['orchestrator', 'reviewer', 'client-dev', 'orchestrator']);
     expect(
       seats.map((seat) => seat.what),
       "the reader's own seat alone names itself",
@@ -1969,28 +1979,28 @@ describe('one turn folded into the units a view draws', () => {
     ]);
     expect(
       seats.map((seat) => seat.liveness),
-      'a worker carries its activity, lowercased; an agent carries none',
+      'a thread carries its activity, lowercased; an agent carries none',
     ).toEqual(['', 'idle', 'running', '']);
 
-    // **The same four rows read by a LEAD**, which is what pins both halves of
-    // the comparison. The reader's label is `lead` here, so a comparison on the
-    // label alone would call `companies`' agent the seat being read; and its
-    // project's workers share the org and project, so a comparison on those
-    // alone would call all three of them that.
-    const [asLead] = fold([call, answer], {
+    // **The same four rows read by an ORCHESTRATOR**, which is what pins both
+    // halves of the comparison. The reader's label is `orchestrator` here, so
+    // a comparison on the label alone would call `companies`' agent the seat
+    // being read; and its project's threads share the org and project, so a
+    // comparison on those alone would call all three of them that.
+    const [asOrchestrator] = fold([call, answer], {
       org: 'Busytools',
       project: 'forge',
-      label: 'lead',
+      label: 'orchestrator',
     });
-    const leadSeats = cardsOf(asLead)[0]?.seats ?? [];
+    const orchestratorSeats = cardsOf(asOrchestrator)[0]?.seats ?? [];
 
     expect(
-      leadSeats[3]?.what,
+      orchestratorSeats[3]?.what,
       "a row sharing the reader's label but not its project is another project, so the label alone is not the seat",
     ).toBe('another project');
     expect(
-      leadSeats.slice(1, 3).map((seat) => seat.what),
-      "and the reader's project's workers are not the seat either, so org and project alone are not it",
+      orchestratorSeats.slice(1, 3).map((seat) => seat.what),
+      "and the reader's project's threads are not the seat either, so org and project alone are not it",
     ).toEqual([
       'review the diff',
       'Hold the client loop for this stretch of work, from the fold\u{2026}',
@@ -3052,7 +3062,8 @@ describe('one turn folded into the units a view draws', () => {
     const queued = heard([
       {
         type: 'queued_command',
-        prompt: 'The lead charter.md, does it get included as part of the Rust binary itself?',
+        prompt:
+          'The orchestrator charter.md, does it get included as part of the Rust binary itself?',
         commandMode: 'prompt',
       },
     ]);
@@ -3060,7 +3071,7 @@ describe('one turn folded into the units a view draws', () => {
     const units = fold([queued]);
     expect(kinds(units)).toEqual(['user']);
     expect(units[0]?.kind === 'user' ? units[0].text : '').toBe(
-      'The lead charter.md, does it get included as part of the Rust binary itself?',
+      'The orchestrator charter.md, does it get included as part of the Rust binary itself?',
     );
 
     // A prompt that carried attachments beside its words draws its words, and
@@ -3121,14 +3132,14 @@ describe('one turn folded into the units a view draws', () => {
         type: 'queued_command',
         commandMode: 'prompt',
         prompt:
-          "[Message id=t-a399a7fb from agent 'lead' (org 'Personal')]\n\nProceed with the shape as described.",
+          "[Message id=t-a399a7fb from agent 'orchestrator' (org 'Personal')]\n\nProceed with the shape as described.",
       },
     ]);
 
     const units = fold([queued]);
     expect(kinds(units), 'not a turn of the reader').toEqual(['leaves']);
     const first = units[0];
-    expect(cardsOf(first)[0]?.peer).toBe('lead');
+    expect(cardsOf(first)[0]?.peer).toBe('orchestrator');
   });
 
   it('draws the completion notice the harness sends, in the queued carrier too', () => {
@@ -3928,7 +3939,7 @@ describe('one turn folded into the units a view draws', () => {
     // live dispatch carries it as the frame's `uuid`, and the page's copy
     // carries it as the queued block's `source_uuid` - one prompt, so one row
     // by the same recognizer either way.
-    const words = 'task board: worker w-1 holds no row - feed it or despawn it.';
+    const words = 'task board: thread w-1 holds no row - feed it or despawn it.';
     const id = 'forge_nudge_7_1a2b3c4d';
 
     const live = fold([heard([text(words)], { uuid: id })]);
@@ -3949,7 +3960,7 @@ describe('one turn folded into the units a view draws', () => {
     // arm runs the same one: a producer that starts stamping a sequence onto
     // the machinery's words must not split the two carriers into two
     // drawings.
-    const escaped = '\u{1b}[2Ktask board: worker w-1 holds no row - feed it or despawn it.';
+    const escaped = '\u{1b}[2Ktask board: thread w-1 holds no row - feed it or despawn it.';
     const escapedLive = fold([heard([text(escaped)], { uuid: id })]);
     const escapedRead = fold([
       heard([{ type: 'queued_command', commandMode: 'prompt', prompt: escaped, source_uuid: id }], {
@@ -3978,7 +3989,7 @@ describe('one turn folded into the units a view draws', () => {
    * carrying the whole text the handing-over session was given.
    */
   it('draws the handoff procedure as its own row, live and reloaded alike', () => {
-    const ordinary = 'task board: worker w-1 holds no row - feed it or despawn it.';
+    const ordinary = 'task board: thread w-1 holds no row - feed it or despawn it.';
     const procedure = 'A handoff is starting for this session: run the skill, then exit.';
     const id = 'forge_nudge_handoff_4_1a2b3c4d';
 
@@ -4014,7 +4025,7 @@ describe('one turn folded into the units a view draws', () => {
     // handoff**; it opens on arrival rather than asking the reader to unfold
     // the one row the new chat exists to show. The judgment prompt in the
     // session handing over stays folded like any other procedure.
-    const brief = 'HANDOFF - a -> b\n\nPART 1: GROUND TRUTH\nseat: TestOrg/send-row/lead';
+    const brief = 'HANDOFF - a -> b\n\nPART 1: GROUND TRUTH\nseat: TestOrg/send-row/orchestrator';
     const live = fold([heard([text(brief)], { uuid: 'forge_nudge_5_1a2b3c4d' })]);
     expect(
       proceduresOf(live[0]).map((row) => row.open),

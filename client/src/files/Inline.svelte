@@ -84,7 +84,7 @@
    * **The open state is the PAGE's, not this card's**: a write moves the
    * block key and CodeMirror tears the card down and builds it again, so a
    * locally-held `opened` folded the thread back before its own edit box
-   * could draw (the lead's gate, 2026-10-17).
+   * could draw (the orchestrator's gate, 2026-10-17).
    */
   const collapsed = $derived(status === 'resolved' && !opened.has(row.thread.id));
 </script>

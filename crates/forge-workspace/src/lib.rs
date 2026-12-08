@@ -93,6 +93,7 @@ pub mod settings;
 mod settings_ask;
 mod settings_write;
 mod single_instance;
+mod skills_assets;
 mod slack;
 mod spawn;
 pub mod store;
@@ -143,11 +144,12 @@ pub use views::{
 #[cfg(any(test, feature = "testing"))]
 pub use workspace::testing::set_seat_ring_cap;
 pub use workspace::{
-    BootWaveTarget, LEAD_RESTART_NOTE, PendingInteractionKind, PricingFetch, PricingFetcher,
-    SessionChipInfo, SessionChipState, SettingsSaveError, Workspace,
+    BootWaveTarget, ORCHESTRATOR_RESTART_NOTE, PendingInteractionKind, PricingFetch,
+    PricingFetcher, PromptDisposition, SessionChipInfo, SessionChipState, SettingsSaveError,
+    Workspace,
 };
 
-// MCP (agents / peers / workers) public surface. The `mcp` module
+// MCP (agents / peers / threads) public surface. The `mcp` module
 // itself is crate-private now; these flat re-exports expose only the
 // types production consumers (views) need to read off
 // `SessionUpdate` payloads. The `testing`-feature block below adds the
@@ -156,7 +158,7 @@ pub use workspace::{
 pub use forge_tools::cron::schedule::next_fire_after;
 pub use mcp::gotify::types::GotifyNotification;
 pub use mcp::peers::types::{MessageId, WrappedKind, WrappedPrompt};
-pub use mcp::workers::types::{LiveWorkerState, WorkerEntry};
+pub use mcp::threads::types::{LiveThreadState, ThreadEntry};
 
 // Re-export forge-agent types that public surface returns, so
 // callers can write `use forge_workspace::AgentHandle` if they
@@ -225,7 +227,7 @@ pub use forge_primitives::permission::PermissionMode;
 pub use forge_primitives::runtime::RuntimeSessionState;
 
 // MCP test-harness re-exports. `forge-test-harness` integration tests
-// drive the workers MCP server directly against a mock facade; that
+// drive the threads MCP server directly against a mock facade; that
 // requires the server-builder and the facade trait / mock to be
 // visible cross-crate. Gating on `testing` keeps them out of
 // production builds.
@@ -235,6 +237,6 @@ pub use mcp::agents::build_server as build_agents_server;
 pub use mcp::peers::facade::MockWorkspaceFacade;
 #[cfg(feature = "testing")]
 pub use mcp::peers::types::{PeerLiveness, PeerStatus};
-pub use mcp::workers::facade::LEAD_LABEL;
+pub use mcp::threads::facade::ORCHESTRATOR_LABEL;
 #[cfg(feature = "testing")]
-pub use mcp::workers::facade::{CallerProject, MockWorkerFacade, WorkerFacade};
+pub use mcp::threads::facade::{CallerProject, MockThreadFacade, ThreadFacade};

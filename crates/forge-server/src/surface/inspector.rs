@@ -33,8 +33,8 @@ pub struct SessionHeader {
     /// Carried here rather than read off the conversation's frames, because a
     /// client attaching to a running seat hears no `Connected` - a
     /// subscription carries no backlog - and a frame's id is the turn's fact
-    /// rather than the seat's. The worker registry carries the id for a live
-    /// dynamic worker, and nothing carries it for any other seat.
+    /// rather than the seat's. The thread registry carries the id for a live
+    /// dynamic thread, and nothing carries it for any other seat.
     pub session_id: Option<SessionId>,
     /// The model the CLI resolved for this session, from its connect and
     /// from every later frame that names a different one.
@@ -395,7 +395,7 @@ mod tests {
     use crate::surface::ViewSurface;
 
     fn seat(label: &str) -> SessionSlot {
-        SessionSlot::lead("TestOrg", label)
+        SessionSlot::orchestrator("TestOrg", label)
     }
 
     /// **A run that answered nothing is not a measurement.** The row must not
@@ -486,8 +486,8 @@ mod tests {
     fn the_header_reports_the_facts_the_core_holds() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let lead = seat("forge");
-        let domain = workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = seat("forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
         {
             let mut held = domain.lock();
             held.observed_permission_mode = Some(PermissionMode::Plan);
@@ -497,7 +497,7 @@ mod tests {
                 Some(ContextUsage { percent: Some(62), max_tokens: Some(1_000_000) });
         }
 
-        let header = surface.header(&lead);
+        let header = surface.header(&orchestrator);
 
         assert_eq!(
             header.permission_mode,
@@ -526,8 +526,8 @@ mod tests {
     fn the_header_carries_the_catalogue_and_the_turn() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let lead = seat("forge");
-        let domain = workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = seat("forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
         {
             let mut held = domain.lock();
             held.available_models = vec![
@@ -537,7 +537,7 @@ mod tests {
             held.turn_pending = true;
         }
 
-        let header = surface.header(&lead);
+        let header = surface.header(&orchestrator);
 
         assert_eq!(
             header.available_models.len(),
@@ -554,8 +554,8 @@ mod tests {
     fn a_wire_lagged_running_state_alone_still_reads_as_in_flight() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let lead = seat("forge");
-        let domain = workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = seat("forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
         {
             let mut held = domain.lock();
             held.runtime_state = Some(RuntimeSessionState::Running);
@@ -563,7 +563,7 @@ mod tests {
         }
 
         assert!(
-            surface.header(&lead).turn_in_flight,
+            surface.header(&orchestrator).turn_in_flight,
             "the wire-lagged state alone still says a turn is in flight",
         );
     }
@@ -575,11 +575,11 @@ mod tests {
     fn the_effort_the_header_reports_falls_back_to_the_launch_level() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let lead = seat("forge");
-        let domain = workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = seat("forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
         domain.lock().configured_effort = EffortLevel::High;
 
-        let header = surface.header(&lead);
+        let header = surface.header(&orchestrator);
 
         assert_eq!(
             header.effort,
@@ -596,11 +596,11 @@ mod tests {
     fn the_mode_the_header_reports_falls_back_to_the_launch_mode() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let lead = seat("forge");
-        let domain = workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = seat("forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
         domain.lock().configured_permission_mode = Some(PermissionMode::Plan);
 
-        let header = surface.header(&lead);
+        let header = surface.header(&orchestrator);
 
         assert_eq!(
             header.permission_mode,
@@ -615,15 +615,15 @@ mod tests {
     fn an_observed_mode_stands_over_the_launch_mode() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let lead = seat("forge");
-        let domain = workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = seat("forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
         {
             let mut held = domain.lock();
             held.configured_permission_mode = Some(PermissionMode::Plan);
             held.observed_permission_mode = Some(PermissionMode::BypassPermissions);
         }
 
-        let header = surface.header(&lead);
+        let header = surface.header(&orchestrator);
 
         assert_eq!(
             header.permission_mode,
@@ -640,12 +640,12 @@ mod tests {
     fn the_header_carries_the_occupants_session_id() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let lead = seat("forge");
-        let domain = workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = seat("forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
         domain.lock().session_id = Some(forge_primitives::SessionId::new("d4f70669-1f2a"));
 
         assert_eq!(
-            surface.header(&lead).session_id,
+            surface.header(&orchestrator).session_id,
             Some(forge_primitives::SessionId::new("d4f70669-1f2a")),
             "the id the core holds for the occupant is the id the header states",
         );
@@ -673,17 +673,17 @@ mod tests {
     fn the_mcp_read_answers_with_the_snapshot_the_core_holds() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let lead = seat("forge");
-        let domain = workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = seat("forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
 
         assert!(
-            surface.mcp_servers(&lead).is_none(),
+            surface.mcp_servers(&orchestrator).is_none(),
             "nothing read yet is not the same as nothing configured",
         );
 
         domain.lock().mcp_servers =
             Some(McpServers { servers: Vec::new(), error: Some("the CLI refused".to_owned()) });
-        let held = surface.mcp_servers(&lead).expect("the held snapshot comes back");
+        let held = surface.mcp_servers(&orchestrator).expect("the held snapshot comes back");
         assert_eq!(held.error.as_deref(), Some("the CLI refused"), "and carries why it is empty");
         assert!(held.servers.is_empty(), "with no server standing beside the failure");
     }
@@ -695,14 +695,14 @@ mod tests {
     fn the_process_read_answers_with_the_walk_the_core_holds() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let lead = seat("forge");
-        workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = seat("forge");
+        workspace.register_domain_session(orchestrator.clone(), None);
 
-        assert!(surface.processes(&lead).is_none(), "a slot nothing walked reads as none");
+        assert!(surface.processes(&orchestrator).is_none(), "a slot nothing walked reads as none");
 
         let walked_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(60);
         workspace.store_process_snapshot(
-            &lead,
+            &orchestrator,
             Some(forge_workspace::env::processes::ProcessSnapshot {
                 processes: Vec::new(),
                 scanned_at: walked_at,
@@ -710,7 +710,7 @@ mod tests {
         );
 
         assert_eq!(
-            surface.processes(&lead).map(|snapshot| snapshot.scanned_at),
+            surface.processes(&orchestrator).map(|snapshot| snapshot.scanned_at),
             Some(walked_at),
             "the walk the core holds is the walk the read answers with",
         );
@@ -722,8 +722,8 @@ mod tests {
     fn the_monitor_read_answers_with_the_set_the_core_holds() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let lead = seat("forge");
-        let domain = workspace.register_domain_session(lead.clone(), None);
+        let orchestrator = seat("forge");
+        let domain = workspace.register_domain_session(orchestrator.clone(), None);
         domain.lock().monitors = vec![
             MonitorRecord {
                 tool_use_id: "tu-live".to_owned(),
@@ -749,7 +749,7 @@ mod tests {
             },
         ];
 
-        let held = surface.monitors(&lead);
+        let held = surface.monitors(&orchestrator);
 
         assert_eq!(held.len(), 2, "the whole set comes back, settled entries included");
         assert_eq!(held[0].status, MonitorStatus::Running, "a live monitor reads as running");

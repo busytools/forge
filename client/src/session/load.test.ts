@@ -52,9 +52,9 @@ vi.mock('./wire', async (importOriginal) => {
 const { default: Session } = await import('./Session.svelte');
 const counts = await import('./testing/counts');
 
-const LEAD: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'lead' };
-const OTHER: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'worker' };
-const SUBJECT: Subject = { session: LEAD };
+const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+const OTHER: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'thread' };
+const SUBJECT: Subject = { session: ORCHESTRATOR };
 
 /** The seat's record: the dev fixture's frame, the load capture's content, and
  * whatever a case wants the record itself to say. */
@@ -151,10 +151,10 @@ function seat(turns: unknown[] = load.turns, fields: Record<string, unknown> = {
      * so a case that measures what a frame costs has to send one that does.
      */
     update: (msg: unknown = block()) =>
-      emit({ kind: 'update', update: { chat_appended: { key: LEAD, msg } } }),
+      emit({ kind: 'update', update: { chat_appended: { key: ORCHESTRATOR, msg } } }),
     /** One pushed process walk for this seat, the frame a held seat's own loop sends. */
     walk: (snapshot: unknown) =>
-      emit({ kind: 'update', update: { processes_changed: { key: LEAD, snapshot } } }),
+      emit({ kind: 'update', update: { processes_changed: { key: ORCHESTRATOR, snapshot } } }),
     /** One frame for a seat this page is not looking at. */
     other: () => emit({ kind: 'update', update: { chat_appended: { key: OTHER, msg: block() } } }),
     /** One frame that names no seat at all. */
@@ -185,7 +185,7 @@ function open(
   const server = seat(turns, fields);
   app = mount(Session, {
     target: document.body,
-    props: { slot: LEAD, connection: server.connection, wire, board },
+    props: { slot: ORCHESTRATOR, connection: server.connection, wire, board },
   });
   flushSync();
   return server;
@@ -294,7 +294,7 @@ describe('what one arriving frame costs the page', () => {
     const theirs: CronEntry = {
       ...mine,
       id: 'c-w1',
-      description: 'the worker sweep',
+      description: 'the thread sweep',
       team_role: 'w1',
     };
     open(

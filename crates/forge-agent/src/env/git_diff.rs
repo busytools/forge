@@ -11,7 +11,7 @@
 //! and the per-turn refresh hooks that fed it.
 //!
 //! The snapshot exposes two independent diff layers so callers can
-//! render both simultaneously when both apply (worker on a topic
+//! render both simultaneously when both apply (thread on a topic
 //! branch with uncommitted edits, for instance). Each layer is a
 //! [`LayerState`] with three variants:
 //! - `worktree`: uncommitted edits vs HEAD (the dirty tree).
@@ -4645,7 +4645,7 @@ mod tests {
         assert_eq!(held.starts(), 1, "and the next read paid no second fetch");
     }
 
-    /// A worker branch is cut from origin/main while local `main` lags
+    /// A thread branch is cut from origin/main while local `main` lags
     /// origin/main (the usual state when the user only pulls merged
     /// PRs). The branch-ahead diff must compare against the remote-
     /// tracking origin/main - showing only the branch's OWN commit -
@@ -4671,7 +4671,7 @@ mod tests {
         // Local main rewinds to X - it now lags origin/main by Y.
         run(&["checkout", "-q", "main"]);
         run(&["branch", "-D", "upstream"]);
-        // Worker worktree cut from origin/main (Y), plus its own commit Z.
+        // Thread worktree cut from origin/main (Y), plus its own commit Z.
         std::fs::create_dir_all(dir.path().join(".claude/worktrees")).expect("mkdir");
         let wt = dir.path().join(".claude/worktrees/w");
         run(&["worktree", "add", "-q", wt.to_str().expect("utf8"), "-b", "feat/w", "origin/main"]);
@@ -4690,7 +4690,7 @@ mod tests {
             "compares against the remote-tracking ref, not stripped local main",
         );
         let LayerState::Populated(ahead) = &snap.branch_ahead else {
-            panic!("branch-ahead populated for the worker branch");
+            panic!("branch-ahead populated for the thread branch");
         };
         assert_eq!(
             ahead.commit_count, 1,

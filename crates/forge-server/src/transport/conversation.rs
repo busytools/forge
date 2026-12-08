@@ -796,6 +796,12 @@ pub struct Conversations {
     /// inside the seed's window is driven rather than raced.
     #[cfg(any(test, feature = "testing"))]
     seed_hold: Mutex<Option<Arc<SeedHold>>>,
+    /// A test's hold on the next page read of one seat, so the window between
+    /// its clock and its blocking task is driven rather than raced. One-shot,
+    /// and keyed by the seat it was armed for: another seat's read passes
+    /// through it.
+    #[cfg(any(test, feature = "testing"))]
+    page_hold: Mutex<Option<(SessionSlot, Arc<PageHold>)>>,
 }
 
 /// Where a held transcript seed parks.
@@ -813,6 +819,27 @@ pub struct SeedHold {
 
 #[cfg(any(test, feature = "testing"))]
 impl Default for SeedHold {
+    fn default() -> Self {
+        Self { entered: tokio::sync::Notify::new(), release: tokio::sync::Semaphore::new(0) }
+    }
+}
+
+/// Where a held page read parks.
+///
+/// The read announces it has arrived and waits to be let go, so a test can
+/// put real time in the window `page_wait_ms` measures - the spawn's wait and
+/// the join back - which a healthy blocking pool makes too fast to see.
+#[cfg(any(test, feature = "testing"))]
+pub struct PageHold {
+    /// Signalled once the read has parked. A notify with nobody waiting keeps
+    /// its permit, so the test may start waiting after the read arrives.
+    pub entered: tokio::sync::Notify,
+    /// Taken by the read once the test lets it go.
+    pub release: tokio::sync::Semaphore,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Default for PageHold {
     fn default() -> Self {
         Self { entered: tokio::sync::Notify::new(), release: tokio::sync::Semaphore::new(0) }
     }
@@ -1137,6 +1164,32 @@ impl Conversations {
     #[cfg(any(test, feature = "testing"))]
     pub async fn pass_the_seed_hold(&self) {
         let hold = self.seed_hold.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
+    }
+
+    /// Hold the next page read of `slot` before its blocking task, so a test
+    /// can put time where `page_wait_ms` measures it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_the_page(&self, slot: &SessionSlot, hold: Arc<PageHold>) {
+        *self.page_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some((slot.clone(), hold));
+    }
+
+    /// Park at a test's page hold when it was armed for `slot`: say it has
+    /// arrived, then wait to be let go. One-shot - the hold is cleared here,
+    /// so a later read does not park behind it - and another seat's read
+    /// passes through without touching it.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_page_hold(&self, slot: &SessionSlot) {
+        let hold = {
+            let mut held = self.page_hold.lock().unwrap_or_else(PoisonError::into_inner);
+            match held.as_ref() {
+                Some((armed, _)) if armed == slot => held.take().map(|(_, hold)| hold),
+                _ => None,
+            }
+        };
         if let Some(hold) = hold {
             hold.entered.notify_one();
             let _release = hold.release.acquire().await;
@@ -1521,7 +1574,7 @@ impl Conversations {
     }
 }
 
-/// The board's READS are the lead polling the board, not actions nobody
+/// The board's READS are the orchestrator polling the board, not actions nobody
 /// escalated, so the sample leaves them out; a board WRITE - an approve, an
 /// answer, a cancel - is a judgement call and samples like any other.
 fn is_board_tool(name: &str) -> bool {
@@ -1566,7 +1619,7 @@ mod tests {
     use super::*;
 
     fn a_seat() -> SessionSlot {
-        SessionSlot::lead("TestOrg", "proj")
+        SessionSlot::orchestrator("TestOrg", "proj")
     }
 
     /// **A copy with no occupant answers for any occupant.** The arm is
@@ -2804,7 +2857,7 @@ mod tests {
     /// changing the copy's weight would otherwise serve the old action.
     #[test]
     fn the_attention_sample_moves_when_a_same_weight_frame_lands() {
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         let conversations = Conversations::new();
         conversations.apply(&a_connect_for(&seat, vec![a_tool_frame("aa")]), None);
         let first = conversations.attention_actions("proj", SystemTime::UNIX_EPOCH);
@@ -2833,7 +2886,7 @@ mod tests {
     /// previous conversation's actions until a frame lands.
     #[test]
     fn the_attention_sample_moves_after_a_reseed() {
-        let seat = SessionSlot::worker("TestOrg", "proj", "w-1");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
         let conversations = Conversations::new();
         conversations.apply(&a_connect_for(&seat, vec![a_tool_frame("aa")]), None);
         let first = conversations.attention_actions("proj", SystemTime::UNIX_EPOCH);
@@ -2867,7 +2920,7 @@ mod tests {
     fn the_total_budget_evicts_the_least_recently_touched_seat() {
         let history =
             || -> Vec<Message> { (0..40).map(|i| a_frame(&format!("message {i}"))).collect() };
-        let seat = |project: &str| SessionSlot::lead("TestOrg", project);
+        let seat = |project: &str| SessionSlot::orchestrator("TestOrg", project);
         let weight = a_seat_weight();
         let budget = weight * 3 + weight / 2;
 
@@ -2921,8 +2974,8 @@ mod tests {
             "precondition: the charged pair crosses it: {charged_total} > {budget}",
         );
 
-        let seat_a = SessionSlot::lead("TestOrg", "proj-a");
-        let seat_b = SessionSlot::lead("TestOrg", "proj-b");
+        let seat_a = SessionSlot::orchestrator("TestOrg", "proj-a");
+        let seat_b = SessionSlot::orchestrator("TestOrg", "proj-b");
         let conversations = Conversations::with_budget(budget, None);
         conversations.apply(&a_connect_for(&seat_a, first), None);
         assert_eq!(conversations.len(), 1, "the first copy fits");
@@ -2940,7 +2993,7 @@ mod tests {
     fn ring_bytes_count_against_the_budget_and_drop_with_the_seat() {
         let history =
             || -> Vec<Message> { (0..40).map(|i| a_frame(&format!("message {i}"))).collect() };
-        let seat = |project: &str| SessionSlot::lead("TestOrg", project);
+        let seat = |project: &str| SessionSlot::orchestrator("TestOrg", project);
         let weight = a_seat_weight();
         let ring_weight = weight / 4;
         assert!(ring_weight > 0, "a ring weighs something too");
@@ -2982,8 +3035,8 @@ mod tests {
         let base =
             |n: usize| -> Vec<Message> { (0..n).map(|i| a_frame(&format!("base {i}"))).collect() };
         let extra: Vec<Message> = (0..20).map(|i| a_frame(&format!("added {i}"))).collect();
-        let seat_a = SessionSlot::lead("TestOrg", "proj-a");
-        let seat_b = SessionSlot::lead("TestOrg", "proj-b");
+        let seat_a = SessionSlot::orchestrator("TestOrg", "proj-a");
+        let seat_b = SessionSlot::orchestrator("TestOrg", "proj-b");
         let small = Conversation::new(base(5), 0, 0).bytes();
         let mut grown_copy = Conversation::new(base(5), 0, 0);
         for message in &extra {
@@ -3050,9 +3103,9 @@ mod tests {
     fn a_read_touch_makes_its_seat_the_youngest() {
         let weight = a_seat_weight();
         let budget = weight * 2 + weight / 2;
-        let seat_a = SessionSlot::lead("TestOrg", "proj-a");
-        let seat_b = SessionSlot::lead("TestOrg", "proj-b");
-        let seat_c = SessionSlot::lead("TestOrg", "proj-c");
+        let seat_a = SessionSlot::orchestrator("TestOrg", "proj-a");
+        let seat_b = SessionSlot::orchestrator("TestOrg", "proj-b");
+        let seat_c = SessionSlot::orchestrator("TestOrg", "proj-c");
         let history =
             || -> Vec<Message> { (0..40).map(|i| a_frame(&format!("message {i}"))).collect() };
         let conversations = Conversations::with_budget(budget, None);
@@ -3072,8 +3125,8 @@ mod tests {
         let weight = a_seat_weight();
         let ring_weight = weight / 2;
         let budget = weight * 2 + weight / 4;
-        let seat_a = SessionSlot::lead("TestOrg", "proj-a");
-        let seat_b = SessionSlot::lead("TestOrg", "proj-b");
+        let seat_a = SessionSlot::orchestrator("TestOrg", "proj-a");
+        let seat_b = SessionSlot::orchestrator("TestOrg", "proj-b");
         let history =
             || -> Vec<Message> { (0..40).map(|i| a_frame(&format!("message {i}"))).collect() };
         let evictor = Arc::new(RecordingEvictor::default());
@@ -3101,8 +3154,8 @@ mod tests {
     fn a_seat_with_a_read_in_flight_is_not_evicted() {
         let weight = a_seat_weight();
         let budget = weight + weight / 2;
-        let seat_a = SessionSlot::lead("TestOrg", "proj-a");
-        let seat_b = SessionSlot::lead("TestOrg", "proj-b");
+        let seat_a = SessionSlot::orchestrator("TestOrg", "proj-a");
+        let seat_b = SessionSlot::orchestrator("TestOrg", "proj-b");
         let history =
             || -> Vec<Message> { (0..40).map(|i| a_frame(&format!("message {i}"))).collect() };
         let conversations = Conversations::with_budget(budget, None);
@@ -3123,8 +3176,8 @@ mod tests {
     fn a_seat_whose_fill_is_running_is_not_evicted() {
         let weight = a_seat_weight();
         let budget = weight + weight / 2;
-        let seat_a = SessionSlot::lead("TestOrg", "proj-a");
-        let seat_b = SessionSlot::lead("TestOrg", "proj-b");
+        let seat_a = SessionSlot::orchestrator("TestOrg", "proj-a");
+        let seat_b = SessionSlot::orchestrator("TestOrg", "proj-b");
         let history =
             || -> Vec<Message> { (0..40).map(|i| a_frame(&format!("message {i}"))).collect() };
         let conversations = Conversations::with_budget(budget, None);
@@ -3144,8 +3197,8 @@ mod tests {
     #[test]
     fn a_ring_only_seat_is_evicted_by_its_own_recency() {
         let weight = a_seat_weight();
-        let seat_held = SessionSlot::lead("TestOrg", "proj-held");
-        let seat_ring = SessionSlot::lead("TestOrg", "proj-ring");
+        let seat_held = SessionSlot::orchestrator("TestOrg", "proj-held");
+        let seat_ring = SessionSlot::orchestrator("TestOrg", "proj-ring");
         let history =
             || -> Vec<Message> { (0..40).map(|i| a_frame(&format!("message {i}"))).collect() };
         let evictor = Arc::new(RecordingEvictor::default());
