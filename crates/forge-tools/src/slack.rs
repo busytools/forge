@@ -1142,17 +1142,15 @@ fn followed_parent_of(message: &SlackHistoryMessage) -> Option<String> {
     message.thread_ts.clone().or_else(|| is_thread_parent(message).then(|| message.ts.clone()))
 }
 
-/// The edits one conversation block handed over, per parent and per
-/// destination: a correction's stamp is shared, but who has it is not. The
-/// batch reaches subscriptions only, while the thread walk also delivers to
-/// a row's participants and to a DM class's subscribers, so the advance is
-/// the OLDEST of each in-scope destination's NEWEST correction, and only
-/// when every destination has one at all. **That is not a proof every
-/// destination holds every correction**: a destination handed a newer
-/// correction but not an older one still has the older one cleared below its
-/// newest stamp (#3230), which is a filed residual of this gate rather than
-/// something the shared mark can express.
-type HandedEdits = HashMap<String, Vec<(SlackThreadOwner, String)>>;
+/// The corrections one conversation block handed over, per parent and per
+/// destination: a correction's stamp is shared, but which corrections a
+/// destination holds is not. Each destination's entry is its corrected
+/// replies as `(reply ts, edit stamp)`, so the advance proves the SET per
+/// destination: a destination handed a newer correction but not an older
+/// one still has the older one cleared below its newest stamp, and the
+/// shared mark is the only path back to it (#3230).
+type HandedEdits =
+    HashMap<String, Vec<(SlackThreadOwner, std::collections::BTreeMap<String, String>)>>;
 
 /// Record one message a conversation block handed to a subscription: the
 /// per-pass dedupe set, the thread's edit stamp per destination, and the
@@ -1181,16 +1179,25 @@ fn hand_over_message(
     if message.ts != parent_ts
         && let Some(edited) = message.edited.as_deref()
     {
-        // **The stamp is per destination.** One shared max would say every
-        // destination had the newest correction whenever any one did.
+        // **The stamp is per destination and per reply.** One shared max
+        // would say every destination had the newest correction whenever
+        // any one did; a per-destination max would say a destination that
+        // held one newer correction also held every older one (#3230).
         let handed_to = handed_edits.entry(parent_ts.clone()).or_default();
-        match handed_to.iter_mut().find(|(seen, _)| seen == &owner) {
-            Some((_, stamp)) => {
-                if edited > stamp.as_str() {
-                    edited.clone_into(stamp);
+        if !handed_to.iter().any(|(seen, _)| seen == &owner) {
+            handed_to.push((owner.clone(), std::collections::BTreeMap::new()));
+        }
+        if let Some((_, corrections)) = handed_to.iter_mut().find(|(seen, _)| seen == &owner) {
+            match corrections.get_mut(&message.ts) {
+                Some(stamp) => {
+                    if edited > stamp.as_str() {
+                        edited.clone_into(stamp);
+                    }
+                }
+                None => {
+                    corrections.insert(message.ts.clone(), edited.to_owned());
                 }
             }
-            None => handed_to.push((owner.clone(), edited.to_owned())),
         }
     }
     host.follow_thread(workspace, conversation, &parent_ts, owner, &message.ts);
@@ -3261,6 +3268,11 @@ async fn sweep_pass(
         // The parents whose replies this block read through, so their
         // newest delivered reply may be recorded as the owner's high-water.
         let mut read_whole: HashSet<String> = HashSet::new();
+        // **Every correction each read-through thread holds**, per parent,
+        // as `(reply ts, edit stamp)`. The edit watermark's advance proves
+        // this SET per destination (#3230): the handed set alone cannot say
+        // what a destination the batch did not reach missed.
+        let mut thread_corrections: HashMap<String, Vec<(String, String)>> = HashMap::new();
         for (index, parent) in parents.iter().enumerate() {
             // The batch path's replies reads share the pass's allowance with
             // the followed-thread walk, but only up to its own limit: the
@@ -3363,6 +3375,19 @@ async fn sweep_pass(
             // reply the batch can reach, so recording its newest delivered
             // reply as the owner's high-water filters nothing still owed.
             read_whole.insert(parent.clone());
+            thread_corrections.insert(
+                parent.clone(),
+                replies
+                    .iter()
+                    // The parent is not one of its own thread's corrections:
+                    // the walk never hands it as a reply, and the block's
+                    // handed set can never cover it.
+                    .filter(|reply| reply.ts != parent.as_str())
+                    .filter_map(|reply| {
+                        reply.edited.as_ref().map(|edited| (reply.ts.clone(), edited.clone()))
+                    })
+                    .collect(),
+            );
             for reply in replies {
                 if is_news(&reply, watermark.as_deref()) && seen.insert(reply.ts.clone()) {
                     batch.push(reply);
@@ -3715,22 +3740,50 @@ async fn sweep_pass(
                         }
                     }
                 }
-                // The advance is the OLDEST of the destinations' newest
-                // corrections, never the batch's max: one destination's
-                // newer stamp says nothing about another's older one. A
-                // destination handed a newer correction but not an older
-                // one still has the older one cleared, which is #3230.
-                let mut oldest: Option<&str> = None;
+                // **The proof is the correction set, not the newest stamp.**
+                // Every correction the thread holds above the shared mark
+                // must have reached every in-scope destination - handed by
+                // this block, or the destination's own post - before the
+                // mark may pass it. A destination handed a newer correction
+                // but not an older one still has the older one cleared below
+                // its newest stamp, and the shared mark is then the only
+                // path back to it (#3230).
+                let mark = host.thread_edit_watermark(workspace, &conversation.id, &parent_ts);
+                let held_by_thread: &[(String, String)] =
+                    thread_corrections.get(&parent_ts).map_or(&[], Vec::as_slice);
+                let news: Vec<&(String, String)> = held_by_thread
+                    .iter()
+                    .filter(|(_, edited)| {
+                        mark.as_deref().is_none_or(|mark| is_newer(edited, Some(mark)))
+                    })
+                    .collect();
+                let Some(edited) = news.iter().map(|(_, edited)| edited.as_str()).max() else {
+                    continue;
+                };
                 let mut covered = true;
                 for destination in &in_scope {
-                    let Some((_, stamp)) = handed_to.iter().find(|(owner, _)| owner == destination)
-                    else {
-                        covered = false;
+                    let received = handed_to
+                        .iter()
+                        .find(|(owner, _)| owner == destination)
+                        .map(|(_, corrections)| corrections);
+                    for (reply_ts, stamp) in &news {
+                        let handed = received
+                            .and_then(|corrections| corrections.get(reply_ts))
+                            .is_some_and(|got| got.as_str() >= stamp.as_str());
+                        if !handed
+                            && !host.own_post_by(workspace, &conversation.id, reply_ts, destination)
+                        {
+                            covered = false;
+                            break;
+                        }
+                    }
+                    if !covered {
                         break;
-                    };
-                    oldest = Some(oldest.map_or(stamp.as_str(), |held| held.min(stamp.as_str())));
+                    }
                 }
-                let Some(edited) = oldest.filter(|_| covered) else { continue };
+                if !covered {
+                    continue;
+                }
                 let generation = match host.thread_generation(
                     workspace,
                     &conversation.id,
@@ -3765,8 +3818,7 @@ async fn sweep_pass(
                         continue;
                     }
                 };
-                let current = host.thread_edit_watermark(workspace, &conversation.id, &parent_ts);
-                if current.as_deref().is_none_or(|mark| is_newer(edited, Some(mark))) {
+                if mark.as_deref().is_none_or(|current| is_newer(edited, Some(current))) {
                     host.set_thread_edit_watermark(
                         workspace,
                         &conversation.id,
@@ -11308,6 +11360,68 @@ mod tests {
         );
     }
 
+    /// **A destination holding a newer correction still gets the older one
+    /// (#3230).** The batch handed the mentions-only watcher the corrected
+    /// reply that named the user and the all-messages seat both replies, so
+    /// both destinations held a correction and the old proof - the oldest of
+    /// the two maxima - moved the shared mark past the older, unmentioned
+    /// correction the watcher never received. With a delivery high-water
+    /// above it, the shared mark was then the only path back to it. The
+    /// advance proves the correction set per destination instead, holds the
+    /// mark, and the walk's whole read hands the older one over.
+    #[tokio::test]
+    async fn a_destination_holding_a_newer_correction_still_gets_the_older_one() {
+        let seat = thread_owner("forge", Some("a"));
+        let watcher = thread_owner("forge", Some("b"));
+        let mentions_only = SlackSubscription {
+            id: uuid::Uuid::new_v4(),
+            workspace: "acme".to_owned(),
+            project: "forge".to_owned(),
+            team_role: Some("b".to_owned()),
+            target: SlackSubscriptionTarget::Conversation {
+                id: "C1".to_owned(),
+                name: None,
+                mode: SlackWatchMode::MentionsOnly,
+            },
+            created_at: std::time::SystemTime::UNIX_EPOCH,
+        };
+        let host = FakeHost::with_subscriptions(vec![
+            sub_conversation_owned_by("acme", "forge", Some("a"), "C1"),
+            mentions_only,
+        ]);
+        host.set_watermark("acme", "C1", "050.0");
+        let parent = parent_with_latest_reply("100.0", 3, "250.0");
+        host.seed_history("C1", vec![parent.clone()]);
+        let mut older = reply("150.0", "100.0", "U8", "older, corrected");
+        older.edited = Some("160.0".to_owned());
+        let mut newer = reply("250.0", "100.0", "U8", "the newer one names <@U1>");
+        newer.edited = Some("990.0".to_owned());
+        host.seed_replies("C1", "100.0", vec![parent, older.clone(), newer]);
+        // The watcher is a participant of the thread, and its delivery
+        // high-water sits above the older correction: only the edit stamp
+        // can re-offer it.
+        host.seed_thread("acme", "C1", "100.0", "050.0", vec![seat], vec![watcher.clone()]);
+        host.set_thread_delivery("acme", "C1", "100.0", &watcher, "300.0", 0);
+
+        sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS)
+            .await
+            .expect("the conversation pass");
+
+        let delivered: Vec<(SlackMessage, SlackThreadOwner)> = host
+            .delivered()
+            .into_iter()
+            .zip(host.delivered_owners())
+            .filter(|(message, _)| message.ts == "150.0")
+            .collect();
+        assert!(
+            delivered.iter().any(|(message, owner)| {
+                message.edited.as_deref() == Some("160.0") && owner == &watcher
+            }),
+            "the older correction still reaches the destination that held the newer one: \
+             {delivered:?}",
+        );
+    }
+
     /// **The advance's in-scope set matches the walk's destination set.**
     /// A conversation the directory does not name, whose row stored
     /// `dm_class = Some(true)`, is walked as a DM: the DirectMessages
@@ -15622,7 +15736,11 @@ mod tests {
                 line.contains("DEBUG") && line.contains("slack_thread_generation_read_failed")
             })
             .count();
-        assert_eq!(second_debug, 2, "the second pass repeats both arms at debug: {second}");
+        // The first pass attempted both arms. The walk's own advance then
+        // moved the edit mark, so the second pass has nothing left to
+        // advance there and reads no generation for it; the delivery arm
+        // still re-attempts its write and repeats at debug.
+        assert_eq!(second_debug, 1, "the still-due arm repeats at debug: {second}");
         assert!(log.contains("conversation=C1"), "the line names the conversation: {log}");
         assert!(log.contains("parent=100.0"), "and the thread: {log}");
         assert!(
