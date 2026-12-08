@@ -147,6 +147,14 @@ fn report_participating_thread_drop(
 /// and cache uses.
 type SlackThreadKey = (String, String, String);
 
+/// The owner pair an anchor's alive-owner rule reconciles against.
+type AliveOwners = HashSet<(String, Option<String>)>;
+
+/// What an anchor prune reconciles against, read fresh per row: the
+/// subscription snapshot, the live ids (when the durable load succeeded),
+/// and the alive owners.
+type AnchorReconciliation = (Vec<SlackSubscription>, Option<HashSet<Uuid>>, AliveOwners);
+
 /// What the delivery-claim map remembers about one (destination, message).
 ///
 /// **Every mark carries the token of the hand-off that recorded it.** A
@@ -2458,24 +2466,17 @@ impl Slack {
                 return Vec::new();
             }
         };
-        // **The live ids reconcile the anchors** beside the alive owners: an
-        // anchor whose subscription is gone is dropped, and a failed durable
-        // load skips that reconciliation rather than reading the empty set
-        // as "every subscription is dead".
-        let subs = self.slack_subs.lock();
-        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
-            subs.iter().filter(|sub| sub.workspace == workspace).map(|sub| sub.id).collect()
-        });
-        let alive_owners: HashSet<(String, Option<String>)> = subs
-            .iter()
-            .filter(|sub| sub.workspace == workspace)
-            .map(|sub| (sub.project.clone(), sub.team_role.clone()))
-            .collect();
-        drop(subs);
         let idle_days = self.slack_thread_idle_days(workspace);
         let mut out = Vec::new();
         let mut dropped_any = false;
         for (parent_ts, _record) in rows {
+            // **The live ids reconcile the anchors** beside the alive
+            // owners: an anchor whose subscription is gone is dropped, and a
+            // failed durable load skips that reconciliation rather than
+            // reading the empty set as "every subscription is dead". The
+            // read is per row: a subscription added since the listing must
+            // keep the anchor its follow just wrote (see the helper).
+            let (_, live, alive_owners) = self.thread_anchor_reconciliation(workspace);
             // Each row is re-read and re-pruned inside one guarded update:
             // the listing above is only the set of keys, so an owner a
             // concurrent delivery added between the listing and here is
@@ -3248,6 +3249,33 @@ impl Slack {
     /// owner and no participant. A watch-mode change and a subscription
     /// removal are the two ways an owner stops owning a conversation it
     /// already anchored; this prune is the mode-change one.
+    /// The subscription snapshot an anchor prune reconciles against: the
+    /// live ids, the alive owners, and the records the legacy rule reads.
+    /// **Every prune re-reads this per row, before the guarded update and
+    /// never inside it.** A subscription added after the pass listed its
+    /// rows must keep the anchor its follow just wrote; a pass-wide snapshot
+    /// would reconcile that fresh id as dead. The read stays outside the
+    /// update closure because the closure runs under the store's lock, and
+    /// the subscription lock is never taken under it.
+    fn thread_anchor_reconciliation(&self, workspace: &str) -> AnchorReconciliation {
+        let subscriptions = self.slack_subs.lock().clone();
+        // A failed durable load skips reconciliation: an empty set would
+        // read as every subscription being dead.
+        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
+            subscriptions
+                .iter()
+                .filter(|subscription| subscription.workspace == workspace)
+                .map(|subscription| subscription.id)
+                .collect()
+        });
+        let alive = subscriptions
+            .iter()
+            .filter(|subscription| subscription.workspace == workspace)
+            .map(|subscription| (subscription.project.clone(), subscription.team_role.clone()))
+            .collect();
+        (subscriptions, live, alive)
+    }
+
     fn prune_thread_owners_for_conversation(&self, workspace: &str, conversation: &str) {
         if !self.store.available() {
             return;
@@ -3267,28 +3295,13 @@ impl Slack {
                 return;
             }
         };
-        // The live set is snapshotted before any row write: the store guard
-        // and this set's guard are not taken in an order the other prune
-        // paths share.
-        let subscriptions = self.slack_subs.lock().clone();
-        // A failed durable load skips reconciliation: an empty set would
-        // read as every subscription being dead.
-        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
-            subscriptions
-                .iter()
-                .filter(|subscription| subscription.workspace == workspace)
-                .map(|subscription| subscription.id)
-                .collect()
-        });
         for (held_conversation, parent_ts, _record) in rows {
             if held_conversation != conversation {
                 continue;
             }
-            let alive: HashSet<(String, Option<String>)> = subscriptions
-                .iter()
-                .filter(|subscription| subscription.workspace == workspace)
-                .map(|subscription| (subscription.project.clone(), subscription.team_role.clone()))
-                .collect();
+            // Re-read per row: a subscription added since the listing must
+            // keep the anchor its follow just wrote (see the helper).
+            let (subscriptions, live, alive) = self.thread_anchor_reconciliation(workspace);
             let mut dropped: Option<(String, bool, u64)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
@@ -3582,22 +3595,15 @@ impl Slack {
                 return;
             }
         };
-        // **The live ids reconcile the anchors** beside the alive owners: an
-        // anchor whose subscription is gone is dropped, and a failed durable
-        // load skips that reconciliation rather than reading the empty set
-        // as "every subscription is dead".
-        let subs = self.slack_subs.lock();
-        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
-            subs.iter().filter(|sub| sub.workspace == workspace).map(|sub| sub.id).collect()
-        });
-        let alive_owners: HashSet<(String, Option<String>)> = subs
-            .iter()
-            .filter(|sub| sub.workspace == workspace)
-            .map(|sub| (sub.project.clone(), sub.team_role.clone()))
-            .collect();
-        drop(subs);
         let idle_days = self.slack_thread_idle_days(workspace);
         for (conversation, parent_ts, _record) in rows {
+            // **The live ids reconcile the anchors** beside the alive
+            // owners: an anchor whose subscription is gone is dropped, and a
+            // failed durable load skips that reconciliation rather than
+            // reading the empty set as "every subscription is dead". The
+            // read is per row: a subscription added since the listing must
+            // keep the anchor its follow just wrote (see the helper).
+            let (_, live, alive_owners) = self.thread_anchor_reconciliation(workspace);
             // The row is re-read and re-pruned inside one guarded update, so
             // an owner a concurrent delivery added between the listing and
             // here survives: the filter runs on the row as it stands.
@@ -9443,6 +9449,53 @@ mod tests {
                 .any(|line| line.contains("DEBUG") && line.contains("slack_thread_anchor_stale")),
             "the line is debug, not a warning about forge's health: {log}",
         );
+    }
+
+    /// **The prune re-reads the live set per row.** A subscription added
+    /// after the pass listed the rows must keep the anchor its follow wrote:
+    /// a pass-wide snapshot reconciles that fresh id as dead and deletes the
+    /// thread it just anchored.
+    #[test]
+    fn the_prune_keeps_an_anchor_written_after_its_listing() {
+        let h = harness();
+        let fresh = Uuid::new_v4();
+        let race = owner("forge", Some("race"));
+        for _ in 0..2 {
+            let parent = recent_ts();
+            h.store.inner.lock().threads.insert(
+                ("acme".to_owned(), "C1".to_owned(), parent.clone()),
+                SlackThreadRecord {
+                    cursor: parent,
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    anchors: vec![ThreadOwnerAnchor {
+                        owner: race.clone(),
+                        origin: AnchorOrigin::Subscription(fresh),
+                        class: ThreadAnchorClass::Probe,
+                    }],
+                    owners: vec![race.clone()],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            );
+        }
+        // The first row's update is the window: the subscription lands
+        // there, after a pass-wide snapshot would have read the live set.
+        let slack = Arc::clone(&h.slack);
+        let mut sub = sub_for_conversation("forge", Some("race"), "C1");
+        sub.id = fresh;
+        *h.store.before_thread_update.lock() = Some(Box::new(move || {
+            slack.add_slack_subscription(sub, true);
+        }));
+
+        h.slack.prune_slack_threads("acme");
+
+        let threads = h.store.inner.lock().threads.clone();
+        assert_eq!(threads.len(), 1, "the row updated after the addition survives: {threads:?}");
+        let (_, row) = threads.iter().next().expect("the surviving row");
+        assert_eq!(row.anchors.len(), 1, "its fresh anchor is kept: {row:?}");
+        assert_eq!(row.owners, vec![race], "and its owner with it");
     }
 
     /// **The learned class is per workspace.** Two workspaces can hold a
