@@ -1723,32 +1723,69 @@ impl SlackHeldDelivery {
                 Ok(Some(row)) => row,
                 Ok(None) => continue,
                 Err(error) => {
-                    tracing::debug!(
-                        target: "forge_workspace::handoff",
-                        event_name = "slack_thread_high_water_read_failed",
-                        workspace = workspace_label,
-                        conversation,
-                        parent,
-                        %error,
-                        "reading a Slack thread row failed; a started delivery does not advance \
-                         its high-water",
-                    );
+                    // The pump's own convention: the first failure of a kind
+                    // is forge's problem and warns; the same failure after it
+                    // is the same news and stays behind RUST_LOG.
+                    if workspace.slack.first_sweep_mark_failure(
+                        workspace_label,
+                        "settle",
+                        "thread-row",
+                    ) {
+                        tracing::warn!(
+                            target: "forge_workspace::handoff",
+                            event_name = "slack_thread_high_water_read_failed",
+                            workspace = workspace_label,
+                            conversation,
+                            parent,
+                            %error,
+                            "reading a Slack thread row failed; a started delivery does not \
+                             advance its high-water",
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "forge_workspace::handoff",
+                            event_name = "slack_thread_high_water_read_failed",
+                            workspace = workspace_label,
+                            conversation,
+                            parent,
+                            %error,
+                            "reading a Slack thread row still fails; a started delivery does not \
+                             advance its high-water",
+                        );
+                    }
                     continue;
                 }
             };
             let watermark = match workspace.slack_ports.watermark(workspace_label, conversation) {
                 Ok(watermark) => watermark,
                 Err(error) => {
-                    tracing::debug!(
-                        target: "forge_workspace::handoff",
-                        event_name = "slack_thread_high_water_read_failed",
-                        workspace = workspace_label,
-                        conversation,
-                        parent,
-                        %error,
-                        "reading a conversation cursor failed; a started delivery does not \
-                         advance its thread's high-water",
-                    );
+                    if workspace.slack.first_sweep_mark_failure(
+                        workspace_label,
+                        "settle",
+                        "conversation-cursor",
+                    ) {
+                        tracing::warn!(
+                            target: "forge_workspace::handoff",
+                            event_name = "slack_thread_high_water_read_failed",
+                            workspace = workspace_label,
+                            conversation,
+                            parent,
+                            %error,
+                            "reading a conversation cursor failed; a started delivery does not \
+                             advance its thread's high-water",
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "forge_workspace::handoff",
+                            event_name = "slack_thread_high_water_read_failed",
+                            workspace = workspace_label,
+                            conversation,
+                            parent,
+                            %error,
+                            "reading a conversation cursor still fails; a started delivery does \
+                             not advance its thread's high-water",
+                        );
+                    }
                     continue;
                 }
             };
@@ -1763,15 +1800,32 @@ impl SlackHeldDelivery {
                 ts,
                 row.generation,
             ) {
-                tracing::debug!(
-                    target: "forge_workspace::handoff",
-                    event_name = "slack_thread_high_water_write_failed",
-                    workspace = workspace_label,
-                    conversation,
-                    parent,
-                    %error,
-                    "writing a Slack thread high-water failed; the reply may be re-offered once",
-                );
+                if workspace.slack.first_sweep_mark_failure(
+                    workspace_label,
+                    "settle",
+                    "thread-high-water",
+                ) {
+                    tracing::warn!(
+                        target: "forge_workspace::handoff",
+                        event_name = "slack_thread_high_water_write_failed",
+                        workspace = workspace_label,
+                        conversation,
+                        parent,
+                        %error,
+                        "writing a Slack thread high-water failed; a reply may be re-offered once",
+                    );
+                } else {
+                    tracing::debug!(
+                        target: "forge_workspace::handoff",
+                        event_name = "slack_thread_high_water_write_failed",
+                        workspace = workspace_label,
+                        conversation,
+                        parent,
+                        %error,
+                        "writing a Slack thread high-water still fails; a reply may be \
+                         re-offered once",
+                    );
+                }
             }
         }
     }
