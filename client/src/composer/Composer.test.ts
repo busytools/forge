@@ -13657,4 +13657,19 @@ describe('the images a draft carries', () => {
       'The images stay in the box; retrying from the pile sends the words alone.',
     );
   });
+
+  it('words an image-only failure for the retry the pile does not have', async () => {
+    const shared = wire();
+    open({}, shared);
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    shared.down = true;
+    press('Enter');
+    await crossed();
+
+    expect(chips(), 'the image stays in the box').toHaveLength(1);
+    expect(drawn(), 'and the line promises no retry of words that do not exist').toContain(
+      'The image stays in the box; there are no words for the pile to retry.',
+    );
+  });
 });

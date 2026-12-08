@@ -78,6 +78,19 @@
     text: 'The images stay in the box; retrying from the pile sends the words alone.',
   };
 
+  /**
+   * The line a failed image-bearing press leaves, worded for what the pile
+   * can retry: its retry sends the words, and an image-only press has none to
+   * send, so the line must not promise a retry that cannot exist.
+   */
+  const imagesStay = (text: string): { tone: string; text: string } =>
+    text === ''
+      ? {
+          tone: 'bad',
+          text: 'The image stays in the box; there are no words for the pile to retry.',
+        }
+      : IMAGES_STAY;
+
   let { record, slot, connection, seat, refused, dictation, reading, voice }: ComposerProps =
     $props();
 
@@ -1423,7 +1436,7 @@
       // with the retry the reader came back for.
       at.crossing = null;
       echoes.refuse(atKey, uuid, CONNECTION_DOWN);
-      if (carried.length > 0) at.pasteLine = IMAGES_STAY;
+      if (carried.length > 0) at.pasteLine = imagesStay(text);
       return;
     }
     void crossing.then(
@@ -1462,7 +1475,7 @@
         // and the row should say which one it was.
         at.crossing = null;
         echoes.refuse(atKey, uuid, why instanceof Error ? why.message : String(why));
-        if (carried.length > 0) at.pasteLine = IMAGES_STAY;
+        if (carried.length > 0) at.pasteLine = imagesStay(text);
       },
     );
   }
