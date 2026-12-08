@@ -19,6 +19,7 @@ const ready: PastedImage = {
   mime: 'image/png',
   state: 'ready',
   data: 'aGk=',
+  thumb: null,
   bytes: 2,
   reason: null,
 };
@@ -54,6 +55,18 @@ describe('a pasted image, drawn', () => {
       const remove = document.querySelector('button');
       expect(remove?.getAttribute('aria-label'), 'the control names what it removes').toBe(
         'remove shot.png',
+      );
+    } finally {
+      void unmount(app);
+    }
+  });
+
+  it('draws the small thumbnail when the platform made one', () => {
+    // The chip must not hand the renderer a full screenshot for a 34px square.
+    const app = draw({ ...ready, thumb: 'data:image/png;base64,dGh1bWI=' });
+    try {
+      expect(document.querySelector('img')?.getAttribute('src'), 'the downscaled copy').toBe(
+        'data:image/png;base64,dGh1bWI=',
       );
     } finally {
       void unmount(app);

@@ -26,7 +26,9 @@ describe('a pasted image, read off the clipboard', () => {
   it('turns the bytes into the base64 the wire carries', async () => {
     const file = pasted('image/png', new Uint8Array([104, 105]));
     const read = await readPasted(file);
-    expect(read, 'the image reads').toEqual({ ok: true, data: 'aGk=', bytes: 2 });
+    // jsdom has no createImageBitmap, so the thumbnail falls back to none and
+    // the chip draws the payload; the downscale itself is the look's.
+    expect(read, 'the image reads').toEqual({ ok: true, data: 'aGk=', bytes: 2, thumb: null });
   });
 
   it('encodes past a chunk boundary without dropping the tail', () => {

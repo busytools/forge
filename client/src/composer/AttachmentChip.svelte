@@ -26,7 +26,7 @@
   {#if image.state === 'ready' && image.data !== null}
     <img
       class="thumb"
-      src={`data:${image.mime};base64,${image.data}`}
+      src={image.thumb ?? `data:${image.mime};base64,${image.data}`}
       alt={`preview of ${image.name}`}
     />
   {:else}

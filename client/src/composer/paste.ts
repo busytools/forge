@@ -37,6 +37,11 @@ export interface PastedImage {
   state: 'reading' | 'ready' | 'error';
   /** The base64 payload, once read; `null` until then and on a refusal. */
   data: string | null;
+  /**
+   * A small data URL for the chip's thumbnail, or `null` where the platform
+   * cannot make one - the chip then draws the payload itself.
+   */
+  thumb: string | null;
   bytes: number | null;
   /** Why the paste was refused, on the chip that names the image. */
   reason: string | null;
@@ -51,7 +56,46 @@ export interface PasteFile {
 }
 
 /** What reading one pasted file came to. */
-export type PasteRead = { ok: true; data: string; bytes: number } | { ok: false; reason: string };
+export type PasteRead =
+  { ok: true; data: string; bytes: number; thumb: string | null } | { ok: false; reason: string };
+
+/** The longest side a chip's thumbnail needs, at a phone's pixel density. */
+const THUMB_PX = 68;
+
+/**
+ * A small picture for the chip, so a 34px square is not rasterized from a
+ * multi-megabyte screenshot.
+ *
+ * The payload itself still rides the send; this is a second, tiny copy kept
+ * only for the chip. Where the platform has no `createImageBitmap` or canvas
+ * (older webviews, and jsdom), `null` is answered and the chip draws the
+ * payload itself, which is the behaviour every client had before.
+ */
+async function thumbnailOf(buffer: ArrayBuffer, mime: string): Promise<string | null> {
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') return null;
+  try {
+    const bitmap = await createImageBitmap(new Blob([buffer], { type: mime }));
+    const largest = Math.max(bitmap.width, bitmap.height);
+    if (largest <= THUMB_PX) {
+      bitmap.close();
+      return null;
+    }
+    const scale = THUMB_PX / largest;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext('2d');
+    if (context === null) {
+      bitmap.close();
+      return null;
+    }
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
+  }
+}
 
 /** The chain a pasted image's identity is minted from, unique within the page. */
 let pastes = 0;
@@ -111,7 +155,12 @@ export async function readPasted(file: PasteFile): Promise<PasteRead> {
     return { ok: false, reason: 'Could not be read.' };
   }
   const bytes = new Uint8Array(buffer);
-  return { ok: true, data: base64Of(bytes), bytes: bytes.length };
+  return {
+    ok: true,
+    data: base64Of(bytes),
+    bytes: bytes.length,
+    thumb: await thumbnailOf(buffer, file.type),
+  };
 }
 
 /** A byte count in the one decimal a refusal's sentence reads in. */

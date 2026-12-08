@@ -303,6 +303,7 @@ export class Box {
         mime: file.type,
         state: 'reading',
         data: null,
+        thumb: null,
         bytes: null,
         reason: null,
       },
@@ -323,11 +324,12 @@ export class Box {
           ...held,
           state: 'error',
           data: read.data,
+          thumb: read.thumb,
           bytes: read.bytes,
           reason: 'The images together are past the 15 MB one prompt can carry.',
         };
       }
-      return { ...held, state: 'ready', data: read.data, bytes: read.bytes };
+      return { ...held, state: 'ready', data: read.data, thumb: read.thumb, bytes: read.bytes };
     });
   }
 
