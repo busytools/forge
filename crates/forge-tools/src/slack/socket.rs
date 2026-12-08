@@ -106,7 +106,7 @@ const SOCKET_DRAIN_BOUND: Duration = SOCKET_CONNECT_TIMEOUT;
 /// a fresh connection cannot spend its first acked event inside a window an
 /// older connection discovered.
 #[derive(Clone, Default)]
-pub struct RateLimitWindow(std::sync::Arc<parking_lot::Mutex<Option<Instant>>>);
+pub struct RateLimitWindow(std::sync::Arc<parking_lot::Mutex<Option<tokio::time::Instant>>>);
 
 /// A shutdown signal that may be polled any number of times. **A oneshot
 /// receiver panics if it is polled after it completed**, and every pump
@@ -150,9 +150,11 @@ impl RateLimitWindow {
     }
 
     /// **The later deadline wins.** A second 429 with a shorter retry-after
-    /// must not shorten a window Slack is still enforcing.
+    /// must not shorten a window Slack is still enforcing. The deadline is
+    /// a tokio instant so a paused-time test sees the same clock the pump
+    /// sleeps on.
     pub(crate) fn hold(&self, delay: Duration) {
-        let deadline = Instant::now() + delay;
+        let deadline = tokio::time::Instant::now() + delay;
         let mut window = self.0.lock();
         *window = Some(window.map_or(deadline, |held| held.max(deadline)));
     }
@@ -160,7 +162,7 @@ impl RateLimitWindow {
     /// The window still open, if any.
     pub(crate) fn remaining(&self) -> Option<Duration> {
         let at = (*self.0.lock())?;
-        let left = at.saturating_duration_since(Instant::now());
+        let left = at.saturating_duration_since(tokio::time::Instant::now());
         (!left.is_zero()).then_some(left)
     }
 
@@ -504,6 +506,35 @@ pub(crate) fn socket_entropy() -> u64 {
         .unwrap_or_default()
 }
 
+/// **The event path's author lookup is bounded.** The delivery worker is
+/// single, and a `users.info` that hangs must cost the display name, not the
+/// delivery: the lookup gets [`CLASS_LOOKUP_TIMEOUT`], and a miss leaves the
+/// author empty. A 429 still propagates, so the pump's window opens.
+async fn resolve_event_author(
+    host: &dyn SlackHost,
+    api: &dyn SlackApi,
+    workspace: &str,
+    history: &SlackHistoryMessage,
+    own: &mut OwnIdentity<'_>,
+    calls: &mut SweepCalls,
+) -> Result<Option<String>, SlackError> {
+    let lookup = tokio::time::timeout(
+        CLASS_LOOKUP_TIMEOUT,
+        resolve_author(host, api, workspace, history, own, calls),
+    )
+    .await;
+    if let Ok(result) = lookup {
+        return result;
+    }
+    tracing::debug!(
+        target: "forge_tools::slack::budget",
+        event_name = "slack_event_author_lookup_timed_out",
+        workspace,
+        "an event's author lookup timed out; the delivery carries no display name",
+    );
+    Ok(None)
+}
+
 /// One destination an event goes to, with every anchor a delivered reply
 /// should add for it.
 struct Target {
@@ -630,13 +661,14 @@ async fn directory_conversation(
             host.remember_conversation_class(workspace, found.clone());
             Ok((found, label, true))
         }
-        Ok(Err(error @ SlackError::RateLimited { .. })) => {
-            // **A throttle is not a classification failure.** The
-            // workspace's rate-limit window is its backoff; caching it would
-            // keep this conversation fallback-only long after the window
-            // lapses. The event is handed up (and dropped), as for any other
-            // event-path call, and the sweep backfills a message.
-            report_class_lookup_failure(host, workspace, channel, event_kind, &error);
+        Ok(Err(error @ SlackError::RateLimited { retry_after, .. })) => {
+            // **A throttle is not a classification failure.** It is not
+            // cached (the workspace's rate-limit window is its backoff), no
+            // fallback is used, and the event is dropped - handed up so the
+            // pump's window opens, as for any other event-path call; the
+            // sweep backfills a message. It gets its own record, so the
+            // classification-failure line keeps meaning what it says.
+            report_class_lookup_throttled(host, workspace, channel, event_kind, retry_after);
             Err(error)
         }
         Ok(Err(error)) => {
@@ -656,10 +688,48 @@ async fn directory_conversation(
     }
 }
 
+/// **A throttled class lookup is its own record.** The event is dropped (no
+/// fallback ran) and the throttle is not a classification failure, so it
+/// must not read as one: it takes its own once-per-workspace mark and
+/// names the workspace, conversation, event kind and retry-after. A repeat
+/// is debug, not a warning per event.
+fn report_class_lookup_throttled(
+    host: &dyn SlackHost,
+    workspace: &str,
+    conversation: &str,
+    event_kind: &str,
+    retry_after: Duration,
+) {
+    if host.first_sweep_mark_failure(workspace, "socket", "class-lookup-throttle") {
+        tracing::warn!(
+            target: "forge_tools::slack::throttle",
+            event_name = "slack_event_class_lookup_throttled",
+            workspace,
+            conversation,
+            event_kind,
+            retry_after_secs = retry_after.as_secs(),
+            "a classless event's conversation lookup was rate limited; the event is dropped and \
+             the workspace's window is held",
+        );
+    } else {
+        tracing::debug!(
+            target: "forge_tools::slack::throttle",
+            event_name = "slack_event_class_lookup_throttled",
+            workspace,
+            conversation,
+            event_kind,
+            retry_after_secs = retry_after.as_secs(),
+            "a classless event's conversation lookup is still rate limited",
+        );
+    }
+}
+
 /// **A failed class lookup is visible once per workspace.** The notice the
 /// event carried is the news, and the fallback shape may misclassify it; a
 /// debug line is invisible in a default install, so the first failure warns
 /// with the conversation and the event kind, and later ones repeat at debug.
+/// **A throttle is not one of these failures**: it has its own record, the
+/// event is dropped rather than falling back, and it never takes this mark.
 fn report_class_lookup_failure(
     host: &dyn SlackHost,
     workspace: &str,
@@ -891,7 +961,7 @@ async fn deliver_event_message(
         files: message.files.clone(),
     };
     let mut own = own_identity(host, workspace, &user_id);
-    let author = resolve_author(host, api, workspace, &history, &mut own, calls).await?;
+    let author = resolve_event_author(host, api, workspace, &history, &mut own, calls).await?;
     let slack_message = SlackMessage {
         workspace: workspace.to_owned(),
         conversation: message.channel.clone(),
@@ -999,7 +1069,7 @@ async fn deliver_event_deleted(
         files: Vec::new(),
     };
     let mut own = own_identity(host, workspace, &user_id);
-    let author = resolve_author(host, api, workspace, &history, &mut own, calls).await?;
+    let author = resolve_event_author(host, api, workspace, &history, &mut own, calls).await?;
     let slack_message = SlackMessage {
         workspace: workspace.to_owned(),
         conversation: channel.to_owned(),
@@ -1083,7 +1153,7 @@ async fn deliver_event_reaction(
         files: Vec::new(),
     };
     let mut own = own_identity(host, workspace, &user_id);
-    let author = resolve_author(host, api, workspace, &history, &mut own, calls).await?;
+    let author = resolve_event_author(host, api, workspace, &history, &mut own, calls).await?;
     let slack_message = SlackMessage {
         workspace: workspace.to_owned(),
         conversation: channel.to_owned(),
@@ -1225,8 +1295,11 @@ pub(crate) async fn deliver_events(
         // **The 429 window belongs to the workspace, not to this worker.**
         // It lives in `window`, which the supervisor owns across
         // connections, so a redial cannot spend its first event inside a
-        // window an older connection discovered.
-        if let Some(delay) = window.remaining() {
+        // window an older connection discovered. **The wait re-reads the
+        // window after each sleep**: a second, longer 429 landing while
+        // this worker sleeps must extend the wait, not leave it waking
+        // inside a window Slack is still enforcing.
+        while let Some(delay) = window.remaining() {
             tokio::time::sleep(delay).await;
         }
         let mut calls = SweepCalls::default();
@@ -2087,25 +2160,28 @@ mod tests {
         );
     }
 
-    /// **A hold keeps the later deadline.** Two throttles with different
-    /// retry-afters must leave the longer window: assigning the second would
-    /// shorten a window Slack is still enforcing.
-    #[tokio::test]
+    /// **A hold keeps the later deadline.** With paused time the assertion
+    /// is exact: the shorter second hold leaves the first deadline standing
+    /// (plain assignment would leave 40 ms), and a longer one is taken.
+    #[tokio::test(start_paused = true)]
     async fn a_hold_keeps_the_later_deadline() {
         let window = RateLimitWindow::new();
         window.hold(Duration::from_millis(200));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(window.remaining(), Some(Duration::from_millis(150)));
+
         window.hold(Duration::from_millis(40));
-        let remaining = window.remaining().expect("the window is open");
-        assert!(
-            remaining > Duration::from_millis(120),
-            "the shorter second hold does not shorten the window: {remaining:?}",
+        assert_eq!(
+            window.remaining(),
+            Some(Duration::from_millis(150)),
+            "a shorter second hold does not shorten the window",
         );
 
         window.hold(Duration::from_millis(400));
-        let remaining = window.remaining().expect("the window is open");
-        assert!(
-            remaining > Duration::from_millis(300),
-            "a longer second hold extends it: {remaining:?}",
+        assert_eq!(
+            window.remaining(),
+            Some(Duration::from_millis(400)),
+            "a longer second hold extends it",
         );
     }
 

@@ -151,9 +151,9 @@ type SlackThreadKey = (String, String, String);
 type AliveOwners = HashSet<(String, Option<String>)>;
 
 /// What an anchor prune reconciles against, read fresh per row: the
-/// subscription snapshot, the live ids (when the durable load succeeded),
-/// and the alive owners.
-type AnchorReconciliation = (Vec<SlackSubscription>, Option<HashMap<Uuid, bool>>, AliveOwners);
+/// live ids (when the durable load succeeded, each with whether it records
+/// thread high-water) and the alive owners.
+type AnchorReconciliation = (Option<HashMap<Uuid, bool>>, AliveOwners);
 
 /// What the delivery-claim map remembers about one (destination, message).
 ///
@@ -789,6 +789,11 @@ pub struct Slack {
     /// start interleave, and the probe's `try_lock` would succeed.
     #[cfg(test)]
     slack_start_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Fires before each prune row is reconciled, outside the subscription
+    /// guard, so a test can land a subscription between rows - the window
+    /// the held guard exists to close.
+    #[cfg(any(test, feature = "testing"))]
+    slack_prune_row_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
     /// Per-workspace pump liveness for the Inspector's SLACK section.
     /// Keyed by label for the same reason.
     slack_connected: Mutex<BTreeMap<String, bool>>,
@@ -912,6 +917,29 @@ pub struct Slack {
     slack_delivery_releases: std::sync::atomic::AtomicU64,
 }
 
+/// **A refused follow is explained, not guessed at.** The write is dropped
+/// to close a permanent-delivery window; the line names the thread and the
+/// stale subscription on `forge_tools::slack::anchor`, a target the default
+/// directives keep, so the drop stays visible under a default install.
+pub(crate) fn log_stale_anchor_follow(
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    subscription: Uuid,
+    class: ThreadAnchorClass,
+) {
+    tracing::debug!(
+        target: "forge_tools::slack::anchor",
+        event_name = "slack_thread_anchor_stale",
+        workspace,
+        conversation,
+        parent = %parent_ts,
+        subscription = %subscription,
+        class = ?class,
+        "refusing a Slack thread follow: its subscription is gone or has narrowed",
+    );
+}
+
 impl Slack {
     /// Build the subsystem. `subscriptions` is what the workspace loaded from
     /// the store at boot; `load_failed` is whether that read failed, so the
@@ -937,6 +965,8 @@ impl Slack {
             slack_client_builds: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             slack_start_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            slack_prune_row_hook: Mutex::new(None),
             slack_connected: Mutex::new(BTreeMap::new()),
             slack_inflight: Mutex::new(HashMap::new()),
             slack_user_ids: Mutex::new(BTreeMap::new()),
@@ -2004,38 +2034,30 @@ impl Slack {
         anchor: &ThreadOwnerAnchor,
         since: &str,
     ) {
-        // **An anchor naming a subscription that is no longer live writes
-        // nothing.** The event or pass that supplied it can race an
-        // unsubscribe; writing it would anchor the owner with no live
-        // subscription left to prune it - the permanent delivery the anchor
-        // reconciliation exists to close. **A live id is not enough**: the
-        // watch can have narrowed since the anchor was computed, and an
-        // AllWatch anchor from that stale snapshot would re-anchor an owner
-        // the narrowing dropped, so the class is re-derived from the live
-        // subscription. A legacy anchor is the test-only subscription-less
-        // follow, governed by the alive-owner rule.
+        // **The subscription guard is held across the class check AND the
+        // anchor write** (subscriptions then store, the order every writer
+        // takes): a narrowing or an unsubscribe that lands between the two
+        // must not leave a stale AllWatch anchor behind. **The one-way rule
+        // is the contract**: the follow refuses an AllWatch anchor whose
+        // live subscription no longer records thread high-water; Mention,
+        // Probe and Seed anchors write as computed; and a narrowing drops
+        // AllWatch anchors rather than converting them. A legacy anchor is
+        // the test-only subscription-less follow, governed by the
+        // alive-owner rule.
+        let subs = self.slack_subs.lock();
         if let AnchorOrigin::Subscription(subscription) = anchor.origin() {
-            let current = {
-                let subs = self.slack_subs.lock();
-                subs.iter().find(|live| live.id == subscription).is_some_and(|live| {
-                    live.workspace == workspace
-                        && (anchor.class() != ThreadAnchorClass::AllWatch
-                            || super::records_thread_high_water(live))
-                })
-            };
+            let current = subs.iter().find(|live| live.id == subscription).is_some_and(|live| {
+                live.workspace == workspace
+                    && (anchor.class() != ThreadAnchorClass::AllWatch
+                        || super::records_thread_high_water(live))
+            });
             if !current {
-                // **The drop is explained, not guessed at.** A refused
-                // follow leaves no row, so without this line the only trace
-                // of the race is a thread that never delivers.
-                tracing::debug!(
-                    target: "forge_tools::slack",
-                    event_name = "slack_thread_anchor_stale",
+                log_stale_anchor_follow(
                     workspace,
                     conversation,
-                    parent = %parent_ts,
-                    subscription = %subscription,
-                    class = ?anchor.class(),
-                    "refusing a Slack thread follow: its subscription is gone or has narrowed",
+                    parent_ts,
+                    subscription,
+                    anchor.class(),
                 );
                 return;
             }
@@ -2480,13 +2502,16 @@ impl Slack {
         let mut out = Vec::new();
         let mut dropped_any = false;
         for (parent_ts, _record) in rows {
-            // **The live ids reconcile the anchors** beside the alive
-            // owners: an anchor whose subscription is gone is dropped, and a
-            // failed durable load skips that reconciliation rather than
-            // reading the empty set as "every subscription is dead". The
-            // read is per row: a subscription added since the listing must
-            // keep the anchor its follow just wrote (see the helper).
-            let (_, live, alive_owners) = self.thread_anchor_reconciliation(workspace);
+            // **The subscription guard is held across the reconciliation and
+            // the row's store write** (subscriptions then store, the follow
+            // path's order): a subscription added, or a watch widened,
+            // between the two must not have its fresh anchor reconciled as
+            // dead and the row deleted. The guard is released between rows,
+            // so an add landing there is seen by the next row's read; the
+            // hook fires before the guard, which is the window a test drives.
+            Self::run_prune_row_hook(self);
+            let subs = self.slack_subs.lock();
+            let (live, alive_owners) = self.anchor_reconciliation(&subs, workspace);
             // Each row is re-read and re-pruned inside one guarded update:
             // the listing above is only the set of keys, so an owner a
             // concurrent delivery added between the listing and here is
@@ -3274,8 +3299,38 @@ impl Slack {
     /// would reconcile that fresh id as dead. The read stays outside the
     /// update closure because the closure runs under the store's lock, and
     /// the subscription lock is never taken under it.
-    fn thread_anchor_reconciliation(&self, workspace: &str) -> AnchorReconciliation {
-        let subscriptions = self.slack_subs.lock().clone();
+    /// Install a hook that fires before each prune row is reconciled,
+    /// outside the subscription guard. Test-only: the between-rows window is
+    /// where a subscription can land without deadlocking on the guard, so it
+    /// is how a race test drives the state the guard closes over.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_prune_row_hook(&self, hook: Box<dyn FnMut() + Send>) {
+        *self.slack_prune_row_hook.lock() = Some(hook);
+    }
+
+    /// Run the between-rows hook, if a test installed one.
+    fn run_prune_row_hook(slack: &Self) {
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = slack;
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(hook) = slack.slack_prune_row_hook.lock().as_mut() {
+            hook();
+        }
+    }
+
+    /// The live ids (each carrying whether it records thread high-water) and
+    /// the alive owners an anchor prune reconciles against, derived from the
+    /// subscription set the caller has guarded. **The caller holds the
+    /// subscription guard across this derivation AND the row's store
+    /// write**; subscriptions first, then the store, the follow path's
+    /// order. A subscription added or a watch widened between the two would
+    /// have its fresh anchor reconciled as dead, and a row it was the last
+    /// owner of would be deleted with nothing left to re-anchor it.
+    fn anchor_reconciliation(
+        &self,
+        subscriptions: &[SlackSubscription],
+        workspace: &str,
+    ) -> AnchorReconciliation {
         // A failed durable load skips reconciliation: an empty set would
         // read as every subscription being dead. The skip lasts for the
         // process - the read is never retried - and covers the pre-anchor
@@ -3298,7 +3353,7 @@ impl Slack {
             .filter(|subscription| subscription.workspace == workspace)
             .map(|subscription| (subscription.project.clone(), subscription.team_role.clone()))
             .collect();
-        (subscriptions, live, alive)
+        (live, alive)
     }
 
     /// Drop each thread row's owners that no live subscription of theirs
@@ -3329,9 +3384,14 @@ impl Slack {
             if held_conversation != conversation {
                 continue;
             }
-            // Re-read per row: a subscription added since the listing must
-            // keep the anchor its follow just wrote (see the helper).
-            let (subscriptions, live, alive) = self.thread_anchor_reconciliation(workspace);
+            // **The subscription guard is held across the reconciliation and
+            // the row's store write** (subscriptions then store, the follow
+            // path's order): a subscription added, or a watch widened,
+            // between the two must not have its fresh anchor reconciled as
+            // dead and the row deleted. The hook fires before the guard.
+            Self::run_prune_row_hook(self);
+            let subs = self.slack_subs.lock();
+            let (live, alive) = self.anchor_reconciliation(&subs, workspace);
             let mut dropped: Option<(String, bool, u64)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
@@ -3349,7 +3409,7 @@ impl Slack {
                     if live.is_some() {
                         existing.owners.retain(|owner| {
                             thread_owner_owns(
-                                &subscriptions,
+                                subs.as_slice(),
                                 workspace,
                                 &held_conversation,
                                 existing.dm_class,
@@ -3635,13 +3695,16 @@ impl Slack {
         };
         let idle_days = self.slack_thread_idle_days(workspace);
         for (conversation, parent_ts, _record) in rows {
-            // **The live ids reconcile the anchors** beside the alive
-            // owners: an anchor whose subscription is gone is dropped, and a
-            // failed durable load skips that reconciliation rather than
-            // reading the empty set as "every subscription is dead". The
-            // read is per row: a subscription added since the listing must
-            // keep the anchor its follow just wrote (see the helper).
-            let (_, live, alive_owners) = self.thread_anchor_reconciliation(workspace);
+            // **The subscription guard is held across the reconciliation and
+            // the row's store write** (subscriptions then store, the follow
+            // path's order): a subscription added, or a watch widened,
+            // between the two must not have its fresh anchor reconciled as
+            // dead and the row deleted. The guard is released between rows,
+            // so an add landing there is seen by the next row's read; the
+            // hook fires before the guard, which is the window a test drives.
+            Self::run_prune_row_hook(self);
+            let subs = self.slack_subs.lock();
+            let (live, alive_owners) = self.anchor_reconciliation(&subs, workspace);
             // The row is re-read and re-pruned inside one guarded update, so
             // an owner a concurrent delivery added between the listing and
             // here survives: the filter runs on the row as it stands.
@@ -9492,14 +9555,27 @@ mod tests {
             (0, "1700000000.000100".to_owned()),
         );
         h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
-
-        h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("a"),
-            "C1",
-            SlackWatchMode::MentionsOnly,
-            true,
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            h.slack.watch_slack_conversation(
+                "acme",
+                "forge",
+                Some("a"),
+                "C1",
+                SlackWatchMode::MentionsOnly,
+                true,
+            );
+        }
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(
+            log.contains("slack_thread_anchor_rewrite_failed"),
+            "premise: the mid-pass failure really fired: {log}",
         );
 
         assert!(
@@ -9519,6 +9595,83 @@ mod tests {
             )),
             "the removed row's clocks are settled before the failure is logged",
         );
+    }
+
+    /// **The teardown settles a failed rewrite's removals too.** A row the
+    /// failed pass deleted is gone from every listing, so only the settle
+    /// reaches its clocks; the trailing prune clears the row the pass never
+    /// reached. Watermarks on both rows make the settle's absence visible
+    /// whichever row the pass removed.
+    #[test]
+    fn a_teardown_rewrite_failure_still_settles_the_rows_it_removed() {
+        let (_host, slack, store) = host_with_c1_subscriber("forge", Some("a"));
+        let a_sub = slack
+            .slack_subscriptions_for_project("forge")
+            .into_iter()
+            .find(|sub| sub.team_role.as_deref() == Some("a"))
+            .expect("a's subscription");
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            a_sub.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        for parent in ["100.0", "200.0"] {
+            slack.follow_slack_thread("acme", "C1", parent, &anchor, &recent_ts());
+            slack.slack_thread_edit_watermarks.lock().insert(
+                ("acme".to_owned(), "C1".to_owned(), parent.to_owned()),
+                (0, "1700000000.000100".to_owned()),
+            );
+        }
+        store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
+
+        slack.remove_slack_subscriptions_for_worker("forge", "a");
+
+        for parent in ["100.0", "200.0"] {
+            assert!(
+                !slack.slack_thread_edit_watermarks.lock().contains_key(&(
+                    "acme".to_owned(),
+                    "C1".to_owned(),
+                    parent.to_owned()
+                )),
+                "the settled row's clock is gone: {parent}",
+            );
+        }
+    }
+
+    /// **The unsubscribe settles a failed rewrite's removals too.** Same
+    /// shape as the teardown: a watermark on each row, a mid-pass failure,
+    /// and both clocks gone.
+    #[test]
+    fn an_unsubscribe_rewrite_failure_still_settles_the_rows_it_removed() {
+        let h = harness();
+        let sub = sub_for_conversation("forge", Some("a"), "C1");
+        h.slack.add_slack_subscription(sub.clone(), true);
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            sub.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        for parent in ["100.0", "200.0"] {
+            h.slack.follow_slack_thread("acme", "C1", parent, &anchor, &recent_ts());
+            h.slack.slack_thread_edit_watermarks.lock().insert(
+                ("acme".to_owned(), "C1".to_owned(), parent.to_owned()),
+                (0, "1700000000.000100".to_owned()),
+            );
+        }
+        h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
+
+        h.slack.remove_slack_subscription_owned_by("forge", sub.id, Some("a"));
+
+        for parent in ["100.0", "200.0"] {
+            assert!(
+                !h.slack.slack_thread_edit_watermarks.lock().contains_key(&(
+                    "acme".to_owned(),
+                    "C1".to_owned(),
+                    parent.to_owned()
+                )),
+                "the settled row's clock is gone: {parent}",
+            );
+        }
     }
 
     /// **A failed durable load keeps the upgrade path.** On an install
@@ -9692,9 +9845,13 @@ mod tests {
                 async move { handle_event(&host, api_side.as_ref(), "acme", event).await },
             );
 
-        while !api.user_info_entered.load(Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !api.user_info_entered.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the event reached its author lookup");
         // The watch narrows while the author lookup is in flight.
         h.slack.watch_slack_conversation(
             "acme",
@@ -9806,21 +9963,17 @@ mod tests {
         );
     }
 
-    /// **The prune re-reads the live set per row.** A subscription added
-    /// after the pass listed the rows must keep the anchor its follow wrote:
-    /// a pass-wide snapshot reconciles that fresh id as dead and deletes the
-    /// thread it just anchored.
-    #[test]
-    fn the_prune_keeps_an_anchor_written_after_its_listing() {
-        let h = harness();
+    /// Seeds two rows only a not-yet-live subscription anchors. Returns the
+    /// subscription id the rows carry.
+    fn seed_rows_anchored_to_a_late_subscription(h: &Harness) -> Uuid {
         let fresh = Uuid::new_v4();
         let race = owner("forge", Some("race"));
-        for _ in 0..2 {
-            let parent = recent_ts();
+        for key in ["100.0", "200.0"] {
             h.store.inner.lock().threads.insert(
-                ("acme".to_owned(), "C1".to_owned(), parent.clone()),
+                ("acme".to_owned(), "C1".to_owned(), key.to_owned()),
                 SlackThreadRecord {
-                    cursor: parent,
+                    // The cursor, not the key: the row must not read as idle.
+                    cursor: recent_ts(),
                     generation: 0,
                     dm_class: None,
                     edit_watermark: None,
@@ -9835,22 +9988,97 @@ mod tests {
                 },
             );
         }
-        // The first row's update is the window: the subscription lands
-        // there, after a pass-wide snapshot would have read the live set.
+        fresh
+    }
+
+    /// Arms the between-rows hook: the subscription lands before the second
+    /// row's reconciliation, the window the held guard and the per-row read
+    /// exist to close. Arm it immediately before the prune under test.
+    fn arm_late_subscription(h: &Harness, fresh: Uuid) {
         let slack = Arc::clone(&h.slack);
         let mut sub = sub_for_conversation("forge", Some("race"), "C1");
         sub.id = fresh;
-        *h.store.before_thread_update.lock() = Some(Box::new(move || {
-            slack.add_slack_subscription(sub, true);
+        let mut calls = 0;
+        h.slack.set_prune_row_hook(Box::new(move || {
+            calls += 1;
+            // The second row's read is where the subscription has to be
+            // visible; the first row reconciles before it exists.
+            if calls == 2 {
+                slack.add_slack_subscription(sub.clone(), true);
+            }
         }));
+    }
+
+    /// **The workspace prune re-reads the live set per row.** A
+    /// subscription added between the rows must keep the anchor its follow
+    /// wrote: a snapshot hoisted above the loop reconciles that fresh id as
+    /// dead and deletes the thread it just anchored.
+    #[test]
+    fn the_prune_keeps_an_anchor_written_after_its_listing() {
+        let h = harness();
+        let fresh = seed_rows_anchored_to_a_late_subscription(&h);
+        arm_late_subscription(&h, fresh);
 
         h.slack.prune_slack_threads("acme");
 
         let threads = h.store.inner.lock().threads.clone();
-        assert_eq!(threads.len(), 1, "the row updated after the addition survives: {threads:?}");
+        assert_eq!(threads.len(), 1, "the row reconciled after the addition survives: {threads:?}");
         let (_, row) = threads.iter().next().expect("the surviving row");
         assert_eq!(row.anchors.len(), 1, "its fresh anchor is kept: {row:?}");
-        assert_eq!(row.owners, vec![race], "and its owner with it");
+        assert_eq!(row.owners, vec![owner("forge", Some("race"))], "and its owner with it");
+        assert!(
+            row.anchors[0].origin() == AnchorOrigin::Subscription(fresh),
+            "and it names the subscription that landed between rows: {row:?}",
+        );
+    }
+
+    /// **The followed-threads read re-reads the live set per row.** The
+    /// same between-rows add must keep its row in the listing the walk
+    /// reads, even though no rewrite ran.
+    #[test]
+    fn the_followed_threads_read_keeps_an_anchor_added_between_its_rows() {
+        let h = harness();
+        let fresh = seed_rows_anchored_to_a_late_subscription(&h);
+        arm_late_subscription(&h, fresh);
+
+        let threads = h.slack.slack_followed_threads("acme", "C1");
+
+        assert_eq!(threads.len(), 1, "the row reconciled after the addition is listed");
+        assert_eq!(threads[0].owners, vec![owner("forge", Some("race"))]);
+    }
+
+    /// **The watch prune re-reads the live set per row.** A subscription
+    /// added between the rows of a narrow's prune keeps its anchor.
+    #[test]
+    fn the_watch_prune_keeps_an_anchor_added_between_its_rows() {
+        let h = harness();
+        // The setup watch call prunes too; seed after it so the rows exist
+        // only for the narrowing's prune, and arm after it so the hook
+        // counts only that prune's rows.
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("w"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let fresh = seed_rows_anchored_to_a_late_subscription(&h);
+        arm_late_subscription(&h, fresh);
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("w"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+
+        let threads = h.store.inner.lock().threads.clone();
+        assert_eq!(threads.len(), 1, "the row reconciled after the addition survives: {threads:?}");
+        let (_, row) = threads.iter().next().expect("the surviving row");
+        assert_eq!(row.owners, vec![owner("forge", Some("race"))]);
     }
 
     /// **The learned class is per workspace.** Two workspaces can hold a

@@ -5695,6 +5695,18 @@ pub mod testing {
         episode.note_pass("acme", "conversation", configured, throttled);
     }
 
+    /// Emits the refused-follow record through its production site, so
+    /// another crate's log-filter test can read it under the defaults.
+    pub fn emit_a_refused_follow() {
+        super::subsystem::log_stale_anchor_follow(
+            "acme",
+            "C1",
+            "100.0",
+            uuid::Uuid::new_v4(),
+            super::ThreadAnchorClass::AllWatch,
+        );
+    }
+
     /// Emits one sweep budget record, so another crate's log-filter test can
     /// read the per-method counts under the default directives.
     pub fn emit_a_sweep_budget() {
@@ -7999,6 +8011,9 @@ mod tests {
         auth_test_rate_limited: std::sync::Mutex<Option<Duration>>,
         /// Set to make `users.info` answer 429 instead.
         user_info_rate_limited: std::sync::Mutex<Option<Duration>>,
+        /// A delay `users.info` answers after, so a test can pin the event
+        /// path's own author-lookup bound.
+        user_info_delay: std::sync::Mutex<Option<Duration>>,
         /// Set to make `users.info` fail with a transient error instead of
         /// settling anything about the user.
         user_info_transient: std::sync::Mutex<bool>,
@@ -8453,6 +8468,12 @@ mod tests {
 
         fn rate_limit_user_info(&self, retry_after: Duration) {
             *self.user_info_rate_limited.lock().expect("lock") = Some(retry_after);
+        }
+
+        /// Make `users.info` answer after this delay, so a test can pin the
+        /// event path's author-lookup bound.
+        fn delay_user_info(&self, delay: Duration) {
+            *self.user_info_delay.lock().expect("lock") = Some(delay);
         }
 
         fn fail_user_info_transiently(&self) {
@@ -9927,6 +9948,10 @@ mod tests {
                     method: "users.info".to_owned(),
                     detail: "connection reset".to_owned(),
                 });
+            }
+            let delay = *self.user_info_delay.lock().expect("lock");
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
             }
             let name = self.user_names.lock().expect("lock").get(user).cloned();
             let Some(name) = name else {
@@ -19365,6 +19390,108 @@ mod tests {
         );
     }
 
+    /// **A throttled class lookup is reported as a throttle, not a
+    /// classification failure, and the event is dropped.** The shared
+    /// first-failure mark stays unspent, so the next genuine lookup failure
+    /// still warns.
+    #[tokio::test]
+    async fn a_throttled_class_lookup_reports_a_throttle_and_keeps_the_failure_mark() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        host.set_conversation_info_rate_limited(Some(Duration::from_secs(7)));
+        let reaction = |channel: &str, ts: &str| SocketEvent::Reaction {
+            channel: channel.to_owned(),
+            ts: ts.to_owned(),
+            name: "eyes".to_owned(),
+            actor: Some("U9".to_owned()),
+            added: true,
+        };
+
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let (first, log) = captured(async move {
+            handle_event(host_side.as_ref(), api_side.as_ref(), "acme", reaction("D1", "100.1"))
+                .await
+        })
+        .await;
+        assert!(
+            matches!(first, Err(SlackError::RateLimited { .. })),
+            "the event is dropped, not delivered through a fallback: {first:?}",
+        );
+        assert!(
+            log.contains("slack_event_class_lookup_throttled"),
+            "the throttle has its own record: {log}",
+        );
+        for field in ["workspace=\"acme\"", "conversation=\"D1\"", "event_kind=\"reaction\""] {
+            assert!(log.contains(field), "the throttle record carries {field}: {log}");
+        }
+        assert!(
+            !log.contains("slack_event_class_lookup_failed"),
+            "a throttle is not a classification failure: {log}",
+        );
+        assert!(
+            log.lines()
+                .any(|line| line.contains("WARN")
+                    && line.contains("slack_event_class_lookup_throttled")),
+            "the first throttle warns: {log}",
+        );
+
+        // The shared classification mark is unspent: a genuine failure warns.
+        host.set_conversation_info_rate_limited(None);
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let (second, log) = captured(async move {
+            handle_event(host_side.as_ref(), api_side.as_ref(), "acme", reaction("D404", "101.1"))
+                .await
+        })
+        .await;
+        assert_eq!(second.expect("handled"), 0, "the fallback reaches no DM subscriber");
+        assert!(
+            log.lines()
+                .any(|line| line.contains("WARN")
+                    && line.contains("slack_event_class_lookup_failed")),
+            "the first genuine failure still warns: {log}",
+        );
+    }
+
+    /// **A hold extended while the worker sleeps extends the wait.** The
+    /// worker re-reads the window after each sleep, so a second, longer 429
+    /// cannot leave it waking inside a window Slack is still enforcing.
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_re_reads_an_extended_rate_limit_window() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let window = super::RateLimitWindow::new();
+        window.hold(Duration::from_millis(50));
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(SocketEvent::Message(socket_message("D1", "im", "100.1", "U9", "hello")))
+            .await
+            .expect("queue the event");
+        drop(tx);
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        let started = tokio::time::Instant::now();
+        let task = tokio::spawn(super::socket::deliver_events(
+            host_side,
+            api_side,
+            "acme".to_owned(),
+            window.clone(),
+            rx,
+        ));
+        // The worker sleeps inside the first window; the extension starts
+        // at the second hold, not at the first.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        window.hold(Duration::from_millis(300));
+        task.await.expect("the worker ends");
+
+        let held = started.elapsed();
+        assert!(
+            held >= Duration::from_millis(310),
+            "the worker waited the extended window, not the first: {held:?}",
+        );
+        assert_eq!(host.delivered().len(), 1, "the event is handled once the window closes");
+    }
+
     /// **A failing class lookup is remembered, per conversation.** A
     /// conversation whose lookup keeps failing costs one call inside the
     /// window: the second classless event falls back to its own shape
@@ -20687,6 +20814,33 @@ mod tests {
         );
     }
 
+    /// **A hanging author lookup costs the display name, not the delivery.**
+    /// The event path's `users.info` gets its own bound; a miss leaves the
+    /// author empty and the message still lands.
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_author_lookup_costs_only_the_display_name() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        host.delay_user_info(Duration::from_secs(3600));
+        let started = tokio::time::Instant::now();
+        let delivered = handle_event(
+            host.as_ref(),
+            host.as_ref(),
+            "acme",
+            SocketEvent::Message(socket_message("D1", "im", "100.1", "U9", "hello")),
+        )
+        .await
+        .expect("handled");
+        let held = started.elapsed();
+
+        assert_eq!(delivered, 1, "the message is delivered while the name is missing");
+        assert!(host.delivered()[0].author.is_none(), "the name is missing, not invented");
+        assert!(
+            held >= Duration::from_secs(3) && held <= Duration::from_secs(5),
+            "the event waits its own 3-5 s author bound, not the 30 s request timeout: {held:?}",
+        );
+    }
+
     /// **The directory warm dies with its pump.** Driven through the real
     /// pump: the warm parks in a listing that never answers, shutdown fires,
     /// and the warm's future is dropped (cancelled), not detached to keep
@@ -20721,9 +20875,13 @@ mod tests {
             window,
             shutdown_rx,
         ));
-        while !entered.load(std::sync::atomic::Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !entered.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the pump started its directory warm");
         assert!(
             !cancelled.load(std::sync::atomic::Ordering::SeqCst),
             "the warm is still running while its pump is",
