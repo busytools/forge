@@ -135,7 +135,8 @@ def validate_case_ids(cases):
 def validate_case_fields(cases):
     """The per-kind fields: a known-defect carries `finding_class` and
     `anchor`, a clean-control carries neither, an out-of-scope carries
-    `anchor` and no finding class."""
+    `anchor` and no finding class. A known-defect or out-of-scope case
+    carries its `expected` prose, and its anchor is a substring of it."""
     problems = []
     for case in cases:
         label = case_id(case)
@@ -157,19 +158,18 @@ def validate_case_fields(cases):
                 problems.append(f"{label}: an out-of-scope case carries no finding_class")
             if not isinstance(anchor, str) or not anchor.strip():
                 problems.append(f"{label}: an out-of-scope case needs an anchor")
-        # An anchor the case records must be a token its own expected prose
-        # names, so the field cannot drift from what the case grades.
+        # A harvested case carries its expected prose, and an anchor the case
+        # records must be a substring of it, so neither field can be dropped
+        # or drift from what the case grades.
         expected = case.get("expected")
-        if (
-            kind in ("known-defect", "out-of-scope")
-            and isinstance(anchor, str)
-            and anchor.strip()
-            and isinstance(expected, str)
-            and anchor not in expected
-        ):
-            problems.append(
-                f"{label}: the anchor {anchor!r} does not occur in the case's expected prose"
-            )
+        if kind in ("known-defect", "out-of-scope"):
+            if not isinstance(expected, str) or not expected.strip():
+                problems.append(f"{label}: a {kind} case needs its expected prose")
+            elif isinstance(anchor, str) and anchor.strip() and anchor not in expected:
+                problems.append(
+                    f"{label}: the anchor {anchor!r} is not a substring of the "
+                    "case's expected prose"
+                )
     return problems
 
 
@@ -6982,6 +6982,7 @@ def loop_selftest():
         "kind": "known-defect",
         "finding_class": "correctness",
         "anchor": "the defect",
+        "expected": "a finding names the defect",
     }
     for axis in ("performance", "numerical", "portability", "safety-critical"):
         problems = validate_case_fields([dict(base_case, finding_class=axis)])
@@ -7011,15 +7012,30 @@ def loop_selftest():
         expected="a finding names the defect",
     )
     if not any(
-        "does not occur in the case's expected prose" in problem
+        "is not a substring of the case's expected prose" in problem
         for problem in validate_case_fields([wrong_anchor])
     ):
         raise ValueError("an anchor absent from the case's expected prose was accepted")
+    missing_expected = {
+        key: value for key, value in base_case.items() if key != "expected"
+    }
+    if not any(
+        "needs its expected prose" in problem
+        for problem in validate_case_fields([missing_expected])
+    ):
+        raise ValueError("a known-defect without its expected prose was accepted")
+    nonstring_expected = dict(base_case, expected=["not", "a", "string"])
+    if not any(
+        "needs its expected prose" in problem
+        for problem in validate_case_fields([nonstring_expected])
+    ):
+        raise ValueError("a non-string expected prose was accepted")
     out_of_scope = {
         "id": "axis-out-of-scope",
         "agent": "axis",
         "kind": "out-of-scope",
         "anchor": "the axis",
+        "expected": "it deflects the axis",
     }
     if validate_case_fields([out_of_scope]):
         raise ValueError("an out-of-scope case with an anchor was rejected")
@@ -7028,9 +7044,17 @@ def loop_selftest():
         "needs an anchor" in problem for problem in validate_case_fields([out_missing])
     ):
         raise ValueError("an out-of-scope case without an anchor was accepted")
+    out_no_expected = {
+        key: value for key, value in out_of_scope.items() if key != "expected"
+    }
+    if not any(
+        "needs its expected prose" in problem
+        for problem in validate_case_fields([out_no_expected])
+    ):
+        raise ValueError("an out-of-scope case without its expected prose was accepted")
     checks.append(
-        "the per-kind fields take the four axes and refuse an unknown class "
-        "and a missing, blank or non-matching anchor"
+        "the per-kind fields take the four axes and refuse an unknown class, a "
+        "missing, blank or non-matching anchor and a missing expected prose"
     )
 
     # The cut row is chosen by its pinned subject, with no first-child
@@ -7424,14 +7448,17 @@ def loop_selftest():
         else ()
     ):
         text = re.sub(r"\s+", " ", path.read_text())
+        smoke_count = sum(1 for case in manifest_cases if case.get("kind") == "smoke")
+        harvested_count = len(manifest_cases) - smoke_count
         for needle in (
             f"{numwords(total)} controls",
             f"{numwords(rejections[0])} classification controls",
             f"{numwords(passing_sets[0])} passing",
             f"{numwords(rejections[0] - passing_sets[0])} mutations that must red",
             f"{numwords(structural)} structural pins",
-            "42 cases",
-            "30 smoke cases",
+            f"{len(manifest_cases)} cases",
+            f"{smoke_count} smoke cases",
+            f"{harvested_count} harvested level-2 cases",
         ):
             if needle not in text:
                 raise ValueError(

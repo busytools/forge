@@ -481,8 +481,9 @@ four agents.
   `anchor`; a `clean-control` carries neither; an `out-of-scope` carries
   `anchor`. The classes are the five language-family defects plus the
   specialist axes performance, numerical, portability and safety-critical,
-  each named by its agent's own definition. An anchor must occur in the
-  case's `expected` prose. **This manifest's `anchor` is one string**; the
+  each named by its agent's own definition. A harvested case carries its
+  `expected` prose, and its anchor is a substring of that prose. **This
+  manifest's `anchor` is one string**; the
   loop manifest's is an object, as its own section below describes - the
   two fields share a name, not a shape.
 - The per-agent checks keep reading `agent`; the smoke fields are unchanged.
