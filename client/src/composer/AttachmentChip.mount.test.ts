@@ -60,8 +60,26 @@ describe('a pasted image, drawn', () => {
     const onremove = vi.fn();
     const app = draw(ready, onremove);
     try {
-      document.querySelector('button')?.click();
+      const button = document.querySelector('button');
+      button?.focus();
+      button?.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }),
+      );
       expect(onremove, 'the press reaches the box that holds the image').toHaveBeenCalledTimes(1);
+      expect(onremove, 'and says the keyboard made it').toHaveBeenCalledWith(true);
+    } finally {
+      void unmount(app);
+    }
+  });
+
+  it('tells a pointer press from a keyboard one', () => {
+    const onremove = vi.fn();
+    const app = draw(ready, onremove);
+    try {
+      document
+        .querySelector('button')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+      expect(onremove, 'a click is not a keyboard activation').toHaveBeenCalledWith(false);
     } finally {
       void unmount(app);
     }

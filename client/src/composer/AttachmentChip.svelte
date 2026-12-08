@@ -11,8 +11,15 @@
    * paste the box refused with the reason it refused it. The remove control
    * is a real button, so it is reachable by keyboard as well as by touch, and
    * the thumbnail carries a name for a reader who cannot see it.
+   *
+   * **The press says how it came.** A keyboard activation (Enter or Space on
+   * the focused button) reports itself, because the chip and its button go on
+   * removal and the composer has to take the keyboard back; a pointer press
+   * leaves focus where the browser puts it rather than raising a phone's
+   * keyboard over the draft.
    */
-  let { image, onremove }: { image: PastedImage; onremove: () => void } = $props();
+  let { image, onremove }: { image: PastedImage; onremove: (fromKeyboard: boolean) => void } =
+    $props();
 </script>
 
 <div class="paste" class:bad={image.state === 'error'}>
@@ -40,7 +47,7 @@
     class="x"
     aria-label={`remove ${image.name}`}
     title={`remove ${image.name}`}
-    onclick={onremove}
+    onclick={(event: MouseEvent) => onremove(event.detail === 0)}
   >
     <Icon name="x" />
   </button>

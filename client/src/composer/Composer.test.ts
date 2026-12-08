@@ -13591,6 +13591,19 @@ describe('the images a draft carries', () => {
     expect(chips(), 'the chip is gone').toHaveLength(0);
   });
 
+  it('returns the keyboard to the field when a chip is removed by keyboard', async () => {
+    open();
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    const button = document.querySelector<HTMLButtonElement>('.comp .paste button');
+    button?.focus();
+    button?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }));
+    flushSync();
+
+    expect(chips(), 'the chip and its button are gone').toHaveLength(0);
+    expect(document.activeElement, 'the field takes the keyboard back').toBe(field());
+  });
+
   it('keeps the images when the send never crossed, and says the retry is words alone', async () => {
     const shared = wire();
     open({}, shared);

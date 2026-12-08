@@ -2190,7 +2190,16 @@
            or with the prompt it was sent in. -->
       <div class="pastes">
         {#each box.attachments as image (image.id)}
-          <AttachmentChip {image} onremove={() => box.removeAttachment(image.id)} />
+          <AttachmentChip
+            {image}
+            onremove={(fromKeyboard) => {
+              box.removeAttachment(image.id);
+              // **The chip and its button go with the press**, so a keyboard
+              // removal hands the keyboard back to the field rather than
+              // dropping it on the body.
+              if (fromKeyboard) field?.focus();
+            }}
+          />
         {/each}
       </div>
     {/if}
