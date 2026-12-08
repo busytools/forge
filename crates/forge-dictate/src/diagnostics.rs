@@ -52,6 +52,16 @@ impl TakeModels {
     }
 }
 
+/// What the chunked normalize pass came to, for `meta.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NormalizationSummary {
+    /// How many chunks the join was cut into.
+    pub(crate) chunks: usize,
+    /// Why each fallen-back chunk fell back, in chunk order; its length is
+    /// the count `meta.json` records as `fell_back`.
+    pub(crate) reasons: Vec<String>,
+}
+
 /// Everything one finished take contributes to the store.
 pub(crate) struct TakeRecord<'a> {
     pub(crate) audio: &'a [f32],
@@ -69,6 +79,8 @@ pub(crate) struct TakeRecord<'a> {
     pub(crate) start_lag_ms: u64,
     pub(crate) processing_ms: u64,
     pub(crate) truncated: bool,
+    /// The chunked normalize pass's own accounting, when one ran.
+    pub(crate) normalization: Option<&'a NormalizationSummary>,
     /// `transcript`, `empty` or `recognition_error`.
     pub(crate) outcome: &'a str,
     /// The window whose recognition failed and the error text, when
@@ -90,6 +102,10 @@ const RETAINED_TAKES: usize = 100;
 /// The unix-millisecond stamp a take directory is named by, as
 /// `take-<13 digits>`: sortable, and 13 digits holds until the year
 /// 2286 so lexicographic order never lies about recency.
+///
+/// Two takes stamped in one millisecond share a name and `claim_take_dir`
+/// advances one until it is free; the fallback warning logs the requested
+/// stamp, so it can then name the neighbouring directory (#3294).
 pub(crate) fn take_stamp() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
@@ -124,8 +140,9 @@ pub(crate) fn claim_take_dir(dir: &Path, stamp: u128) -> std::io::Result<(String
     }
 }
 
-/// Write one take into `dir/take-<take_id>/` and prune the store to
-/// [`RETAINED_TAKES`]. Nothing here can fail the caller: every step
+/// Write one take into `dir/take-<take_id>/`, or the next free
+/// millisecond name when that one is already taken, and prune the store
+/// to [`RETAINED_TAKES`]. Nothing here can fail the caller: every step
 /// logs its own failure and stops that take's capture.
 ///
 /// `cancel` is this take's token. Its answer is sent before the write
@@ -279,6 +296,13 @@ fn write_take(take_dir: &Path, take: &TakeRecord<'_>) -> bool {
     if let Some((window, error)) = &take.recognition_error {
         meta["recognition_error"] = json!({ "window": window, "error": error });
     }
+    if let Some(normalization) = take.normalization {
+        meta["normalization"] = json!({
+            "chunks": normalization.chunks,
+            "fell_back": normalization.reasons.len(),
+            "reasons": normalization.reasons,
+        });
+    }
     match serde_json::to_vec_pretty(&meta) {
         Ok(bytes) => {
             if let Err(error) = std::fs::write(take_dir.join("meta.json"), bytes) {
@@ -428,9 +452,31 @@ mod tests {
             start_lag_ms: 3,
             processing_ms: 7,
             truncated: false,
+            normalization: None,
             outcome: "transcript",
             recognition_error: None,
         }
+    }
+
+    /// The stamp is unix milliseconds, and a name already taken advances
+    /// by one millisecond rather than being shared. A same-millisecond
+    /// pair is the known divergence #3294 records: the warning logs the
+    /// requested stamp, which the claim may have moved off.
+    #[test]
+    fn the_take_stamp_is_milliseconds_and_the_claim_advances_a_taken_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = take_stamp();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        assert!(now.abs_diff(stamp) < 1_000, "the stamp is unix milliseconds, got {stamp}");
+        let (first, first_path) = claim_take_dir(dir.path(), stamp).expect("first claim");
+        let (second, second_path) = claim_take_dir(dir.path(), stamp).expect("second claim");
+        assert_eq!(first, format!("take-{stamp:013}"), "the first claim uses the stamp as given");
+        assert_eq!(
+            second,
+            format!("take-{:013}", stamp + 1),
+            "a taken name advances by one millisecond"
+        );
+        assert!(first_path.is_dir() && second_path.is_dir());
     }
 
     /// A take cancelled before its write starts still leaves no directory
@@ -603,6 +649,36 @@ mod tests {
             meta["forge_version"],
             env!("CARGO_PKG_VERSION"),
             "the release the take was made under"
+        );
+    }
+
+    /// The chunked normalize pass's accounting reaches the record:
+    /// how many chunks the join was cut into, how many fell back, and why.
+    #[test]
+    fn a_take_records_the_normalization_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = vec![0.5; 16];
+        let stages = Stages { normalize: Some(Duration::from_millis(5)), ..Stages::default() };
+        let windows = vec![];
+        let models = stub_models(Some(stub_normalizer()), None);
+        let summary = NormalizationSummary {
+            chunks: 4,
+            reasons: vec!["budget".to_owned(), "repetition".to_owned()],
+        };
+        let mut record = take_record(&models, &audio, &windows, "joined", "text", &stages);
+        record.normalization = Some(&summary);
+        capture_take(dir.path(), 10, &record, &CancelToken::new());
+
+        let meta: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("take-0000000000010/meta.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta["normalization"]["chunks"], 4, "the chunk count reaches the record");
+        assert_eq!(meta["normalization"]["fell_back"], 2, "one entry per fallen-back chunk");
+        assert_eq!(
+            meta["normalization"]["reasons"],
+            serde_json::json!(["budget", "repetition"]),
+            "each fallback's reason is recorded in order"
         );
     }
 
