@@ -324,20 +324,18 @@ pub fn thread(
         table.get(key.as_str())?.map(|value| value.value().to_owned())
     };
     let Some(bytes) = stored else { return Ok(None) };
-    match serde_json::from_str::<SlackThreadRecord>(&bytes) {
-        Ok(record) => Ok(Some(record)),
-        Err(_) => {
-            #[cfg(any(test, feature = "testing"))]
-            run_thread_single_discard_pause(db);
-            match discard_one_undecodable_thread(db, workspace, conversation, parent_ts)? {
-                UndecodableRead::Discarded => {
-                    warn_discarded_threads(workspace, Some(conversation), 1);
-                    Ok(None)
-                }
-                UndecodableRead::Healthy(record) => Ok(Some(record)),
-                UndecodableRead::Absent => Ok(None),
-            }
+    if let Ok(record) = serde_json::from_str::<SlackThreadRecord>(&bytes) {
+        return Ok(Some(record));
+    }
+    #[cfg(any(test, feature = "testing"))]
+    run_thread_single_discard_pause(db);
+    match discard_one_undecodable_thread(db, workspace, conversation, parent_ts)? {
+        UndecodableRead::Discarded => {
+            warn_discarded_threads(workspace, Some(conversation), 1);
+            Ok(None)
         }
+        UndecodableRead::Healthy(record) => Ok(Some(record)),
+        UndecodableRead::Absent => Ok(None),
     }
 }
 
