@@ -421,7 +421,7 @@
     {#if line !== null}
       <div class="ended">
         {line}
-        {#if ended !== null && retryable(ended.source)}
+        {#if ended !== null && retryable(ended.source) && ended.text !== ''}
           <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
             retry
           </button>
@@ -449,7 +449,7 @@
   {#if line !== null}
     <div class="ended">
       {line}
-      {#if ended !== null && retryable(ended.source)}
+      {#if ended !== null && retryable(ended.source) && ended.text !== ''}
         <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
           retry
         </button>
