@@ -13739,6 +13739,37 @@ describe('the images a draft carries', () => {
     );
   });
 
+  it('lands that disclosure on the box that sent it, not the seat on screen', async () => {
+    const harness = open();
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    type('look at this');
+    press('Enter');
+    await crossed();
+    const dispatch = (harness.sent[0]?.command['prompt_under'] ?? {})['dispatch_id'];
+
+    harness.page.slot = ELSEWHERE;
+    harness.page.record = record({ slot: ELSEWHERE });
+    flushSync();
+    harness.say({
+      kind: 'error',
+      what: 'dispatch',
+      why: 'the seat went away',
+      dispatch_id: dispatch as number,
+    });
+    flushSync();
+    expect(drawn(), "another seat's refusal is not shown here").not.toContain(
+      'The images did not go with the refused prompt.',
+    );
+
+    harness.page.slot = SLOT;
+    harness.page.record = record();
+    flushSync();
+    expect(drawn(), 'the seat that sent it says what it lost').toContain(
+      'The images did not go with the refused prompt.',
+    );
+  });
+
   it('says the images did not go when a crossed prompt is refused', async () => {
     const harness = open();
     paste(fileOf('image/png', new Uint8Array([104, 105])));
