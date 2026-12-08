@@ -423,19 +423,15 @@ pub trait SlackStore: Send + Sync {
         cursor: Option<&str>,
     ) -> Result<(), String>;
 
-    /// The page cursor one thread's reply walk stopped at, or `None` when
-    /// the last walk completed. A thread wider than a pass's slice either
-    /// resumes here or re-reads its first page every pass and never
-    /// completes, pinning every thread behind it.
+    /// The durable half of [`crate::slack::SlackHost::reply_resume`].
     fn reply_resume(
         &self,
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
     ) -> Result<Option<String>, String>;
-    /// Record or clear one thread's reply page cursor, but only on the row
-    /// the caller listed: `generation` is the row's generation as the walk
-    /// read it, and a row pruned and re-created since refuses the write.
+    /// The durable half of [`crate::slack::SlackHost::set_reply_resume`]:
+    /// the generation gate is the store's.
     fn set_reply_resume(
         &self,
         workspace: &str,

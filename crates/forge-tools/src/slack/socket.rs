@@ -81,8 +81,10 @@ pub(crate) const CLASS_LOOKUP_FAILURE_TTL: Duration = Duration::from_secs(60);
 /// (no OS-level deadline) must not outlive a shutdown signal.
 const SOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// A spawned task that dies with its holder: the socket pump's directory
-/// warm must not outlive the pump.
+/// A spawned task that dies with its holder. The socket pump's directory
+/// warm is the case: left running past the pump, it keeps spending
+/// `users.conversations` calls for a workspace nothing is watching, and a
+/// redial's fresh warm waits behind the stale one's single-flight lock.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
