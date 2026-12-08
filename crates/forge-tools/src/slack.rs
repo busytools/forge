@@ -18098,6 +18098,58 @@ mod tests {
         assert_eq!(host.delivered()[0].thread_ts.as_deref(), Some("90.0"));
     }
 
+    /// **His own post in an unwatched channel seeds the thread (#3192.4).**
+    /// No subscription covers the conversation, so nothing anchors the
+    /// thread: without the seed the sweep never learns it and every later
+    /// reply is invisible. The event carries `thread_ts`, so the thread is
+    /// followed for the sessions that asked to be told about his
+    /// involvement - the Mentions class, the same owners the polling
+    /// probe follows threads for - and the next reply lands.
+    #[tokio::test]
+    async fn an_own_post_in_an_unwatched_channel_seeds_a_followed_thread() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        let mut own = socket_message("C9", "channel", "100.1", "U-me", "my reply");
+        own.thread_ts = Some("90.0".to_owned());
+
+        let delivered =
+            handle_event(&host, &host, "acme", SocketEvent::Message(own)).await.expect("handled");
+        assert_eq!(delivered, 0, "no subscription covers the channel, so nothing is delivered");
+        let rows = host.followed_threads("acme", "C9");
+        assert_eq!(rows.len(), 1, "the thread is followed: {rows:?}");
+        assert_eq!(rows[0].parent_ts, "90.0", "at the thread's parent");
+
+        let mut answer = socket_message("C9", "channel", "110.1", "U8", "the answer");
+        answer.thread_ts = Some("90.0".to_owned());
+        let delivered = handle_event(&host, &host, "acme", SocketEvent::Message(answer))
+            .await
+            .expect("handled");
+        assert_eq!(
+            delivered, 1,
+            "the later reply reaches the mention subscriber through the seeded row",
+        );
+    }
+
+    /// A forge post is already anchored where it landed; the echo does not
+    /// seed a second follow at the same thread.
+    #[tokio::test]
+    async fn a_forge_post_echo_does_not_seed_a_followed_thread() {
+        let host = FakeHost::with_subscriptions(vec![sub_mentions("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        host.record_own_post("acme", "C9", "100.1", Some(thread_owner("forge", None)));
+        let mut own = socket_message("C9", "channel", "100.1", "U-me", "posted through forge");
+        own.thread_ts = Some("90.0".to_owned());
+
+        let delivered =
+            handle_event(&host, &host, "acme", SocketEvent::Message(own)).await.expect("handled");
+
+        assert_eq!(delivered, 0, "the echo reaches nobody");
+        assert!(
+            host.followed_threads("acme", "C9").is_empty(),
+            "and seeds no row: the post path already anchored it",
+        );
+    }
+
     #[tokio::test]
     async fn a_socket_edit_carries_its_edit_stamp() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);

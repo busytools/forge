@@ -31,8 +31,9 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use super::{
     API_ROOT, OwnIdentity, REQUEST_TIMEOUT, SlackApi, SlackDelivery, SlackError,
-    SlackHistoryMessage, SlackHost, SweepCalls, decode_envelope, encode_form, followed_parent_of,
-    matches, mentions, owns_threads, resolve_author, retry_after_of, retry_delay, status_failure,
+    SlackHistoryMessage, SlackHost, SweepCalls, covers, decode_envelope, encode_form,
+    followed_parent_of, matches, mentions, owns_threads, resolve_author, retry_after_of,
+    retry_delay, status_failure,
 };
 
 /// How often a quiet connection is pinged. Slack answers a protocol ping with
@@ -619,6 +620,49 @@ fn event_targets(
     targets
 }
 
+/// **His own post in an unwatched channel seeds a followed thread
+/// (#3192.4).** No subscription covers the conversation, so nothing anchors
+/// the thread: the sweep never learns it and every later reply is invisible,
+/// and polling cannot learn it, because it lists no such conversation. The
+/// event is the one place it is visible, and his reply carries
+/// `thread_ts`; the thread is followed for the sessions that asked to be
+/// told about his involvement (the Mentions class, the same owners the
+/// polling probe follows threads for). A forge post is skipped: the post
+/// path already anchored it where it landed.
+fn seed_own_thread_follow(
+    host: &dyn SlackHost,
+    workspace: &str,
+    conversation: &SlackConversation,
+    message: &SocketMessage,
+    user_id: &str,
+) {
+    let Some(parent) = message.thread_ts.as_deref() else { return };
+    if message.user.as_deref() != Some(user_id)
+        || parent == message.ts
+        || host.own_post_any(workspace, &conversation.id, &message.ts)
+    {
+        return;
+    }
+    let subscriptions = host.subscriptions(workspace);
+    if subscriptions.iter().any(|subscription| covers(subscription, conversation)) {
+        return;
+    }
+    for subscription in &subscriptions {
+        if matches!(subscription.target, SlackSubscriptionTarget::Mentions) {
+            host.follow_thread(
+                workspace,
+                &conversation.id,
+                parent,
+                SlackThreadOwner {
+                    project: subscription.project.clone(),
+                    team_role: subscription.team_role.clone(),
+                },
+                &message.ts,
+            );
+        }
+    }
+}
+
 /// Hand one event message to every destination, and follow the thread for
 /// the destinations whose rule asks for it.
 async fn deliver_event_message(
@@ -665,6 +709,12 @@ async fn deliver_event_message(
     }
     let targets = event_targets(host, workspace, &conversation, &message, &user_id);
     if targets.is_empty() {
+        // **The one event with no destination can still leave work behind.**
+        // His own reply in a conversation nothing watches anchors the thread
+        // for the sessions that asked to hear about his involvement, so its
+        // later replies have a row to reach. Nothing is delivered here, so
+        // the count stays zero.
+        seed_own_thread_follow(host, workspace, &conversation, &message, &user_id);
         return Ok(0);
     }
     let history = SlackHistoryMessage {
