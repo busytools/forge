@@ -87,6 +87,22 @@ describe('the pile retry', () => {
     }
   });
 
+  it('is not offered over an image-only ending while other prompts are drawn', () => {
+    // The drawn pile is the other rendering of the core's own ending.
+    const app = draw({
+      rows: [{ uuid: 'q-other', source: 'you', text: 'queued words' }],
+      ended: down,
+    });
+    try {
+      expect(document.querySelector('button.retry'), 'nothing to send again').toBeNull();
+      expect(document.body.textContent ?? '', 'the reason is still drawn').toContain(
+        'the connection is down',
+      );
+    } finally {
+      void unmount(app);
+    }
+  });
+
   it('is not offered over an image-only ending the core recorded', () => {
     const app = draw({ ended: down });
     try {
