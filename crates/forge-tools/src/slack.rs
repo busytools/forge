@@ -19292,6 +19292,42 @@ mod tests {
         );
     }
 
+    /// **A 429 is not a classification failure.** The workspace's
+    /// rate-limit window is the backoff; caching the throttle as a failed
+    /// classification would keep the conversation fallback-only after the
+    /// window lapses. The next event after the throttle looks up again.
+    #[tokio::test]
+    async fn a_rate_limited_class_lookup_is_not_negatively_cached() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        host.seed_history("D1", Vec::new());
+        host.set_conversation_info_rate_limited(Some(Duration::from_millis(10)));
+        let reaction = |ts: &str| SocketEvent::Reaction {
+            channel: "D1".to_owned(),
+            ts: ts.to_owned(),
+            name: "eyes".to_owned(),
+            actor: Some("U9".to_owned()),
+            added: true,
+        };
+
+        let first = handle_event(host.as_ref(), host.as_ref(), "acme", reaction("100.1")).await;
+        assert!(
+            matches!(first, Err(SlackError::RateLimited { .. })),
+            "the throttle is handed up to the pump: {first:?}",
+        );
+
+        host.set_conversation_info_rate_limited(None);
+        let second = handle_event(host.as_ref(), host.as_ref(), "acme", reaction("101.1"))
+            .await
+            .expect("handled");
+        assert_eq!(second, 1, "the next event looks up again and reaches the DM subscriber");
+        assert_eq!(
+            host.conversation_info_calls(),
+            2,
+            "one attempt per event: the 429 was not cached",
+        );
+    }
+
     /// **A failing class lookup is remembered, per conversation.** A
     /// conversation whose lookup keeps failing costs one call inside the
     /// window: the second classless event falls back to its own shape

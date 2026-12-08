@@ -625,7 +625,11 @@ async fn directory_conversation(
             Ok((found, label, true))
         }
         Ok(Err(error @ SlackError::RateLimited { .. })) => {
-            host.remember_class_lookup_failure(workspace, channel);
+            // **A throttle is not a classification failure.** The
+            // workspace's rate-limit window is its backoff; caching it would
+            // keep this conversation fallback-only long after the window
+            // lapses. The event is handed up (and dropped), as for any other
+            // event-path call, and the sweep backfills a message.
             report_class_lookup_failure(host, workspace, channel, event_kind, &error);
             Err(error)
         }
