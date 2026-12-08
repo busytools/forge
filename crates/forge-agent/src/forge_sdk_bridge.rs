@@ -412,11 +412,6 @@ impl ForgeSdkBridge {
         // log a breadcrumb on mismatch so the bypass is observable.
         self.trace_session_id_bypass(&session_id, "prompt_with_images");
         let chunks = prompt_chunks(text, images);
-        if chunks.is_empty() {
-            return Err(anyhow::anyhow!(
-                "the prompt carried no words and no image the server could send"
-            ));
-        }
         self.dispatch_with_failure(
             "prompt",
             move |client| async move { forge_sdk_worker::send_prompt(&client, chunks, &uuid).await },
@@ -1168,9 +1163,13 @@ impl ForgeSdkBridge {
 /// The chunks one prompt is sent as: the images that validate, then the words.
 ///
 /// **An image alone is a prompt.** A text chunk is pushed only when there are
-/// words - an empty text block is not content a user message carries - so the
-/// composer's pasted screenshot with nothing typed beside it reaches the model
-/// as the image it is.
+/// words, or when no image made it into the list - an empty text block beside
+/// an image is not content a user message carries, so the composer's pasted
+/// screenshot with nothing typed beside it reaches the model as the image it
+/// is. With no image at all the words chunk goes even when empty: an empty
+/// chunk list has no sender to refuse it (the bridge's error is log-only in
+/// the agent's dispatcher), so a prompting caller such as a cron would lose
+/// its prompt while its schedule read as delivered.
 ///
 /// An image the server's validation refuses is skipped with the reason in the
 /// log; the composer bounds its pastes to the same validation so a reader's
@@ -1196,7 +1195,7 @@ fn prompt_chunks(
             }),
         });
     }
-    if !text.is_empty() {
+    if !text.is_empty() || chunks.is_empty() {
         chunks.push(forge_primitives::PromptChunk {
             kind: "text".to_owned(),
             value: Value::String(text),
@@ -1784,5 +1783,35 @@ mod tests {
             }],
         );
         assert_eq!(chunks.iter().map(|chunk| chunk.kind.as_str()).collect::<Vec<_>>(), ["text"]);
+    }
+
+    /// **An empty prompt keeps its words chunk.** A cron may carry an empty
+    /// prompt, and a chunk list with nothing in it has no sender to refuse it:
+    /// the bridge's error is consumed by the agent's log-only dispatcher, so a
+    /// prompt would vanish while its schedule read as delivered. With no
+    /// image, the prompt is still the words it was sent as, and the CLI
+    /// answers what it always answered.
+    #[test]
+    fn an_empty_prompt_keeps_the_text_chunk_the_cli_answers() {
+        let chunks = prompt_chunks(String::new(), Vec::new());
+        assert_eq!(chunks.len(), 1, "never an empty chunk list: {chunks:?}");
+        assert_eq!(chunks[0].kind, "text");
+        assert_eq!(chunks[0].value, serde_json::json!(""));
+    }
+
+    /// An image-only prompt whose every image failed validation keeps the
+    /// words chunk too, for the same reason: the validation refusal is a
+    /// logged skip, never a visible one, so the prompt must still go.
+    #[test]
+    fn a_prompt_whose_only_image_is_refused_still_carries_a_chunk() {
+        let chunks = prompt_chunks(
+            String::new(),
+            vec![forge_primitives::ImageAttachment {
+                data: "not base64!".to_owned(),
+                mime_type: "image/png".to_owned(),
+            }],
+        );
+        assert_eq!(chunks.len(), 1, "the empty words chunk, and nothing else: {chunks:?}");
+        assert_eq!(chunks[0].kind, "text");
     }
 }
