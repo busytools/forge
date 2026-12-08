@@ -2425,17 +2425,17 @@ impl Slack {
                 let stale;
                 {
                     let Some(existing) = record.as_mut() else { return };
+                    // **The boundary is the anchors list.** A row with none
+                    // predates anchoring: its owners are that build's, and
+                    // the alive-owner rule governs them. A row with anchors
+                    // derives its owners from them: subscription anchors
+                    // follow the live ids, and subscription-less legacy
+                    // anchors follow the alive owners.
                     if existing.anchors.is_empty() {
-                        // A legacy row: the previous build's owners, held by
-                        // the alive-subscription rule as before.
                         existing.owners.retain(|owner| {
                             alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                         });
                     } else {
-                        // An anchored row: a subscription's own anchors stay
-                        // until a rewrite, a removal or a dead id drops them,
-                        // and the subscription-less legacy anchors follow the
-                        // alive set.
                         existing.prune_subscriptionless_anchors(live.as_ref(), &alive_owners);
                     }
                     empty = existing.owners.is_empty() && existing.participants.is_empty();
@@ -3224,10 +3224,14 @@ impl Slack {
             let mut dropped: Option<(String, bool, u64)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
+                // **The boundary is the anchors list.** A row with none
+                // predates anchoring and keeps its pre-anchor rule: an owner
+                // whose live subscriptions no longer own the conversation is
+                // dropped. A row with anchors derives its owners from them:
+                // the mode rewrite already dropped the changed subscription's
+                // AllWatch anchor, a dead id is reconciled here, and the
+                // subscription-less legacy anchors follow the alive set.
                 if existing.anchors.is_empty() {
-                    // A legacy row keeps the pre-anchor rule: an owner whose
-                    // live subscriptions no longer own the conversation is
-                    // dropped.
                     existing.owners.retain(|owner| {
                         thread_owner_owns(
                             &subscriptions,
@@ -3238,10 +3242,6 @@ impl Slack {
                         )
                     });
                 } else {
-                    // An anchored row: the mode rewrite already dropped the
-                    // changed subscription's AllWatch anchor; a dead id is
-                    // reconciled here, and subscription-less legacy anchors
-                    // follow the alive set.
                     existing.prune_subscriptionless_anchors(live.as_ref(), &alive);
                 }
                 if existing.owners.is_empty() && existing.participants.is_empty() {
@@ -3539,6 +3539,10 @@ impl Slack {
             let mut dropped_facts: Option<(String, Option<u64>, bool, u64)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
+                // **The boundary is the anchors list**: a row with none
+                // predates anchoring and keeps its alive-owner rule; a row
+                // with anchors follows the live ids, and its
+                // subscription-less legacy anchors follow the alive owners.
                 if existing.anchors.is_empty() {
                     existing.owners.retain(|owner| {
                         alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))

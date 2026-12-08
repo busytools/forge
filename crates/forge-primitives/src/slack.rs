@@ -426,8 +426,14 @@ pub struct SlackThreadRecord {
     /// The reasons this row delivers to an owner. **The delivery set
     /// (`owners`) is derived from these**: a watch that narrows or goes away
     /// rewrites only its own anchors, and the owners are recomputed from
-    /// what remains. A row written before this field existed has none, and
-    /// its owners are the pre-anchor build's.
+    /// what remains.
+    ///
+    /// **The boundary against the pre-anchor build is this list being
+    /// empty.** A row with no anchors was written before anchoring existed:
+    /// its owners are that build's, the alive-owner rule governs them, and
+    /// no subscription rewrite matches them; the first anchor such a row
+    /// gains turns its owners into subscription-less legacy anchors. A row
+    /// with any anchor derives its owners from the anchors alone.
     #[serde(default)]
     pub anchors: Vec<ThreadOwnerAnchor>,
     /// The delivery set, materialized from `anchors` on every anchor write.

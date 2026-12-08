@@ -1280,6 +1280,32 @@ mod tests {
         );
     }
 
+    /// **A seed anchor round-trips through the real store.** The legacy
+    /// anchor carries no subscription id, which is exactly the variant a
+    /// serde change could lose; the store must hand it back unchanged -
+    /// owner, origin and class - or a reconciled row loses its pre-anchor
+    /// owners on the next restart.
+    #[test]
+    fn a_seed_anchor_round_trips_through_the_store() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        let legacy = forge_primitives::slack::ThreadOwnerAnchor {
+            owner: SlackThreadOwner {
+                project: "forge".to_owned(),
+                team_role: Some("tester".to_owned()),
+            },
+            origin: forge_primitives::slack::AnchorOrigin::Legacy,
+            class: forge_primitives::slack::ThreadAnchorClass::Seed,
+        };
+        let mut record = thread_record("1700000000.000100", &[]);
+        record.anchors.push(legacy.clone());
+        record.owners.push(legacy.owner.clone());
+        set_thread(&db, "acme", "C1", "100.000001", &record).expect("set");
+        let back = thread(&db, "acme", "C1", "100.000001").expect("get").expect("present");
+        assert_eq!(back.anchors, vec![legacy], "the subscription-less seed anchor survives");
+        assert_eq!(back.owners.len(), 1, "and its owner rides as the delivery set");
+    }
+
     #[test]
     fn a_thread_row_is_scoped_to_workspace_conversation_and_parent() {
         let dir = tempdir().expect("tempdir");
