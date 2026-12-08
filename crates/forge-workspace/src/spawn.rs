@@ -1097,6 +1097,13 @@ pub(crate) fn deliver_slack_block(
         workspace.slack.slack_stale_after(&workspace_label),
         SystemTime::now(),
     );
+    // **The class the delivery carried, recorded now.** A claim can outlive a
+    // watch-mode change while a swap window holds it, and its settlement
+    // stamps by this record, never by the subscription set it then reads
+    // (#3229).
+    let thread_high_water = crate::handoff::destination_records_thread_high_water(
+        workspace, project, team_role, &pending,
+    );
 
     if let Some(role) = team_role
         && let Some(thread_key) = team_thread_key(workspace, project, role)
@@ -1111,6 +1118,7 @@ pub(crate) fn deliver_slack_block(
                 team_role: team_role.map(str::to_owned),
                 messages: pending.clone(),
                 token: None,
+                thread_high_water,
             };
             match workspace.dispatch_workspace_prompt_claiming(
                 &thread_key,
@@ -1198,6 +1206,7 @@ pub(crate) fn deliver_slack_block(
             team_role: team_role.map(str::to_owned),
             messages: pending.clone(),
             token: None,
+            thread_high_water,
         };
         match workspace.dispatch_workspace_prompt_claiming(
             &target_key,
@@ -4269,6 +4278,7 @@ provider = "anthropic"
             team_role: Some("tester".to_owned()),
             messages: claimed,
             token: None,
+            thread_high_water: true,
         };
         let result = ws.dispatch_workspace_prompt_claiming(
             &thread_key,
@@ -4315,8 +4325,8 @@ provider = "anthropic"
         assert_eq!(held[0].source, crate::protocol::PromptSource::Slack, "and keeps its source");
         assert!(held[0].text.contains("hello"), "and its words: {held:?}");
         assert!(
-            held[0].slack_delivery.is_some(),
-            "the held prompt carries its claim to the window's closer",
+            held[0].slack_delivery.as_ref().is_some_and(|claim| claim.thread_high_water),
+            "the held prompt carries its claim, with the class the delivery records",
         );
         // The release-on-failure half is driven through the real settle in
         // `workspace::tests::a_settled_window_is_closed_by_its_own_attempt`,

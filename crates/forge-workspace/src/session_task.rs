@@ -3796,6 +3796,9 @@ impl SessionTask {
                     team_role: batch.team_role.clone(),
                     messages,
                     token: Some(batch.token),
+                    // The pump stamped this park's threads when the delivery
+                    // was claimed; the drain settles the marks alone.
+                    thread_high_water: false,
                 };
                 if let Err(err) = workspace.dispatch_workspace_prompt_claiming(
                     &self.key,
@@ -6190,6 +6193,7 @@ mod tests {
                     team_role: Some("claim-carry".to_owned()),
                     messages: claimed,
                     token: None,
+                    thread_high_water: true,
                 }),
             )
             .expect("the window holds it");
@@ -6274,6 +6278,7 @@ mod tests {
                         team_role: Some("double-route".to_owned()),
                         messages: claimed,
                         token: None,
+                        thread_high_water: true,
                     }),
                 },
             )
@@ -6329,6 +6334,7 @@ mod tests {
                 team_role: Some("cancel-claim".to_owned()),
                 messages: claimed,
                 token: None,
+                thread_high_water: true,
             },
         );
 
@@ -6388,6 +6394,7 @@ mod tests {
                 team_role: Some("routed-held".to_owned()),
                 messages: claimed,
                 token: None,
+                thread_high_water: true,
             },
         );
         let attempt = workspace.begin_respawn(&slot, "new-session-id").expect("the seat is free");
@@ -6416,6 +6423,358 @@ mod tests {
             workspace.slack.slack_delivery_claim("forge", Some("routed-held"), vec![message]);
         assert_eq!(pending.len(), 1, "the claim is free, so the next sweep re-offers the message");
         assert!(held.is_empty(), "and it is not left in flight");
+    }
+
+    /// **A started thread reply settles the thread high-water beside its
+    /// claim.** The pump skips a reply a swap window held - a held message is
+    /// not the pass's to stamp - so after a restart the thread walk re-offered
+    /// it once. The claim's own settlement, the CLI's `started`, writes the
+    /// per-destination high-water the pump would have written (#3229).
+    #[tokio::test]
+    async fn a_started_thread_reply_settles_the_thread_high_water() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let slot = SessionSlot::thread("TestOrg", "forge", "thread-stamp");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+
+        // A followed thread this delivery's destination owns, and the
+        // conversation cursor beneath its row: the block's read through the
+        // replies is the one that carried the reply, the same guard the
+        // batch path applies before it stamps.
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("thread-stamp".to_owned()),
+        };
+        workspace
+            .slack_ports
+            .set_thread(
+                "acme",
+                "D1",
+                "1700000100.000000",
+                &forge_primitives::slack::SlackThreadRecord {
+                    cursor: "1700000100.000000".to_owned(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    owners: vec![owner.clone()],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            )
+            .expect("seed the followed thread");
+        workspace
+            .slack_ports
+            .set_watermark("acme", "D1", "1700000000.000000")
+            .expect("seed the conversation cursor");
+
+        let mut message = slack_message("1700000102.000000", "a reply");
+        message.thread_ts = Some("1700000100.000000".to_owned());
+        let (claimed, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("thread-stamp"),
+            vec![message.clone()],
+        );
+        assert_eq!(claimed.len(), 1, "premise: the delivery owns the reply");
+        task.record_queued_for_carry("slack-reply-1", PromptSource::Slack, "a reply", &[]);
+        task.domain.lock().record_slack_claim(
+            "slack-reply-1",
+            crate::handoff::SlackHeldDelivery {
+                project: "forge".to_owned(),
+                team_role: Some("thread-stamp".to_owned()),
+                messages: claimed,
+                token: None,
+                thread_high_water: true,
+            },
+        );
+
+        task.translate_event(command_lifecycle_event("slack-reply-1", "started"));
+
+        // Beside the delivery claim: the message is committed...
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("thread-stamp"), vec![message]);
+        assert!(pending.is_empty(), "the started prompt commits the delivery");
+        assert!(held.is_empty(), "and leaves nothing in flight");
+        // ...and the thread high-water the pump skipped is written.
+        let high_water = workspace
+            .slack_ports
+            .thread_delivery("acme", "D1", "1700000100.000000", &owner)
+            .expect("read the thread's per-destination high-water");
+        assert_eq!(
+            high_water.as_deref(),
+            Some("1700000102.000000"),
+            "the started reply settles the thread high-water its delivery claim rides",
+        );
+    }
+
+    /// **A reply handed to a mentions-only watch never settles a high-water,
+    /// even if the watch flips to all-replies before it starts.** The claim
+    /// records the class its delivery carried, so the flip cannot make it
+    /// stamp replies the delivery never carried - a stamp the thread walk
+    /// would then skip them for this destination forever (#3229).
+    #[tokio::test]
+    async fn a_reply_held_under_a_mentions_watch_does_not_settle_after_the_watch_flips_to_all() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let slot = SessionSlot::thread("TestOrg", "forge", "mentions-flip");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("mentions-flip".to_owned()),
+        };
+        workspace
+            .slack_ports
+            .set_thread(
+                "acme",
+                "D1",
+                "1700000100.000000",
+                &forge_primitives::slack::SlackThreadRecord {
+                    cursor: "1700000100.000000".to_owned(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    owners: vec![owner.clone()],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            )
+            .expect("seed the followed thread");
+        workspace
+            .slack_ports
+            .set_watermark("acme", "D1", "1700000000.000000")
+            .expect("seed the conversation cursor");
+
+        // The class the delivery carried, recorded when the claim was taken.
+        let mut message = slack_message("1700000102.000000", "a mention reply");
+        message.thread_ts = Some("1700000100.000000".to_owned());
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("mentions-flip"), vec![message]);
+        task.record_queued_for_carry(
+            "slack-mention-1",
+            PromptSource::Slack,
+            "a mention reply",
+            &[],
+        );
+        task.domain.lock().record_slack_claim(
+            "slack-mention-1",
+            crate::handoff::SlackHeldDelivery {
+                project: "forge".to_owned(),
+                team_role: Some("mentions-flip".to_owned()),
+                messages: claimed,
+                token: None,
+                thread_high_water: false,
+            },
+        );
+        // The watch widens before the prompt starts; the settlement must not
+        // re-read it.
+        workspace.slack.add_slack_subscription(
+            forge_primitives::slack::SlackSubscription {
+                id: uuid::Uuid::new_v4(),
+                workspace: "acme".to_owned(),
+                project: "forge".to_owned(),
+                team_role: Some("mentions-flip".to_owned()),
+                target: forge_primitives::slack::SlackSubscriptionTarget::Conversation {
+                    id: "D1".to_owned(),
+                    name: None,
+                    mode: forge_primitives::slack::SlackWatchMode::All,
+                },
+                created_at: std::time::SystemTime::UNIX_EPOCH,
+            },
+            false,
+        );
+        task.translate_event(command_lifecycle_event("slack-mention-1", "started"));
+
+        let high_water = workspace
+            .slack_ports
+            .thread_delivery("acme", "D1", "1700000100.000000", &owner)
+            .expect("read the thread's per-destination high-water");
+        assert!(
+            high_water.is_none(),
+            "the delivery's mentions-only class decides, not the widened set: {high_water:?}",
+        );
+    }
+
+    /// **A reply handed to an all-replies watch still settles if the watch
+    /// narrows before it starts.** The delivery carried every reply up to it,
+    /// so the stamp is safe, and the narrowed set must not resurrect the
+    /// duplicate it was being written to prevent (#3229).
+    #[tokio::test]
+    async fn a_reply_held_under_an_all_watch_still_settles_after_the_watch_flips_to_mentions() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let slot = SessionSlot::thread("TestOrg", "forge", "all-flip");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("all-flip".to_owned()),
+        };
+        workspace
+            .slack_ports
+            .set_thread(
+                "acme",
+                "D1",
+                "1700000100.000000",
+                &forge_primitives::slack::SlackThreadRecord {
+                    cursor: "1700000100.000000".to_owned(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    owners: vec![owner.clone()],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            )
+            .expect("seed the followed thread");
+        workspace
+            .slack_ports
+            .set_watermark("acme", "D1", "1700000000.000000")
+            .expect("seed the conversation cursor");
+
+        // The claim was taken while the destination watched every reply.
+        let mut message = slack_message("1700000102.000000", "a reply");
+        message.thread_ts = Some("1700000100.000000".to_owned());
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("all-flip"), vec![message]);
+        task.record_queued_for_carry("slack-all-1", PromptSource::Slack, "a reply", &[]);
+        task.domain.lock().record_slack_claim(
+            "slack-all-1",
+            crate::handoff::SlackHeldDelivery {
+                project: "forge".to_owned(),
+                team_role: Some("all-flip".to_owned()),
+                messages: claimed,
+                token: None,
+                thread_high_water: true,
+            },
+        );
+        // The watch narrows before the prompt starts; the settlement must not
+        // re-read it.
+        workspace.slack.add_slack_subscription(
+            forge_primitives::slack::SlackSubscription {
+                id: uuid::Uuid::new_v4(),
+                workspace: "acme".to_owned(),
+                project: "forge".to_owned(),
+                team_role: Some("all-flip".to_owned()),
+                target: forge_primitives::slack::SlackSubscriptionTarget::Conversation {
+                    id: "D1".to_owned(),
+                    name: None,
+                    mode: forge_primitives::slack::SlackWatchMode::MentionsOnly,
+                },
+                created_at: std::time::SystemTime::UNIX_EPOCH,
+            },
+            false,
+        );
+        task.translate_event(command_lifecycle_event("slack-all-1", "started"));
+
+        let high_water = workspace
+            .slack_ports
+            .thread_delivery("acme", "D1", "1700000100.000000", &owner)
+            .expect("read the thread's per-destination high-water");
+        assert_eq!(
+            high_water.as_deref(),
+            Some("1700000102.000000"),
+            "the delivery's all-replies class decides, not the narrowed set",
+        );
+    }
+
+    /// **A reply the block cannot prove it carried is not stamped.** The
+    /// conversation cursor sits above the thread's, so replies between the
+    /// two were never handed over; a high-water at the reply would hide them
+    /// from every later walk (the batch path's read-is-not-carried rule).
+    /// The settling side cannot tell a walk's delivery from a block's, so the
+    /// stricter rule governs and the worst case is the duplicate (#3229).
+    #[tokio::test]
+    async fn a_thread_reply_below_the_conversation_cursor_does_not_settle_a_high_water() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let slot = SessionSlot::thread("TestOrg", "forge", "read-not-carried");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("old-session-id"));
+        task.connected_once = true;
+
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("read-not-carried".to_owned()),
+        };
+        workspace
+            .slack_ports
+            .set_thread(
+                "acme",
+                "D1",
+                "1700000000.000000",
+                &forge_primitives::slack::SlackThreadRecord {
+                    cursor: "1700000050.000000".to_owned(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    owners: vec![owner.clone()],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            )
+            .expect("seed the followed thread");
+        // The block read replies only above this cursor, so the thread's own
+        // replies between it and the row's cursor were never carried.
+        workspace
+            .slack_ports
+            .set_watermark("acme", "D1", "1700000100.000000")
+            .expect("seed the conversation cursor");
+
+        let mut message = slack_message("1700000102.000000", "a reply");
+        message.thread_ts = Some("1700000000.000000".to_owned());
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("read-not-carried"), vec![message]);
+        task.record_queued_for_carry("slack-gap-1", PromptSource::Slack, "a reply", &[]);
+        task.domain.lock().record_slack_claim(
+            "slack-gap-1",
+            crate::handoff::SlackHeldDelivery {
+                project: "forge".to_owned(),
+                team_role: Some("read-not-carried".to_owned()),
+                messages: claimed,
+                token: None,
+                thread_high_water: true,
+            },
+        );
+        task.translate_event(command_lifecycle_event("slack-gap-1", "started"));
+
+        let high_water = workspace
+            .slack_ports
+            .thread_delivery("acme", "D1", "1700000000.000000", &owner)
+            .expect("read the thread's per-destination high-water");
+        assert!(
+            high_water.is_none(),
+            "the reply sits above replies this delivery cannot prove it carried: {high_water:?}",
+        );
     }
 
     /// **A routed prompt that never starts gives its claim back.** The
@@ -6451,6 +6810,7 @@ mod tests {
                     team_role: Some("claim-route-teardown".to_owned()),
                     messages: claimed,
                     token: None,
+                    thread_high_water: true,
                 }),
             )
             .expect("the window holds it");
@@ -6509,6 +6869,7 @@ mod tests {
                     team_role: Some("carry-no-frames".to_owned()),
                     messages: claimed,
                     token: None,
+                    thread_high_water: true,
                 }),
             )
             .expect("the window holds it");
@@ -6601,6 +6962,7 @@ mod tests {
                     team_role: Some("claim-abort-handback".to_owned()),
                     messages: claimed,
                     token: None,
+                    thread_high_water: true,
                 }),
             },
         );
@@ -6873,6 +7235,7 @@ mod tests {
                 team_role: Some("route-fail-settle".to_owned()),
                 messages: claimed,
                 token: None,
+                thread_high_water: true,
             },
         );
         // The re-hold: the window's copy, which carries no claim.
@@ -6945,6 +7308,7 @@ mod tests {
                 team_role: Some("w3-claim".to_owned()),
                 messages: claimed,
                 token: None,
+                thread_high_water: true,
             },
         );
         task.execute_command(Command::PromptUnder {
@@ -7000,6 +7364,7 @@ mod tests {
                     team_role: Some("claim-release".to_owned()),
                     messages: claimed,
                     token: None,
+                    thread_high_water: true,
                 }),
             )
             .expect("the window holds it");
@@ -7207,6 +7572,7 @@ mod tests {
                     team_role: Some("adopted-close".to_owned()),
                     messages: claimed,
                     token: None,
+                    thread_high_water: true,
                 }),
             )
             .expect("the window holds it");
@@ -7273,6 +7639,7 @@ mod tests {
                     team_role: None,
                     messages: claimed,
                     token: None,
+                    thread_high_water: true,
                 }),
             )
             .expect("the window holds it");
@@ -7699,6 +8066,7 @@ mod tests {
                     team_role: Some("fresh-id-close".to_owned()),
                     messages: claimed,
                     token: None,
+                    thread_high_water: true,
                 }),
             )
             .expect("the window holds it");
@@ -7767,6 +8135,7 @@ mod tests {
                     team_role: Some("claim-teardown".to_owned()),
                     messages: claimed,
                     token: None,
+                    thread_high_water: true,
                 }),
             )
             .expect("the window holds it");
@@ -8071,6 +8440,7 @@ mod tests {
                     team_role: Some("resumed-window".to_owned()),
                     messages: claimed,
                     token: None,
+                    thread_high_water: true,
                 }),
             )
             .expect("the pre-connect window holds it");
@@ -8684,6 +9054,7 @@ mod tests {
                 team_role: Some("r6-claim".to_owned()),
                 messages: claimed,
                 token: None,
+                thread_high_water: true,
             },
         );
         while update_rx.try_recv().is_ok() {}
@@ -8879,6 +9250,7 @@ mod tests {
                         team_role: Some("dead-abort".to_owned()),
                         messages: claimed,
                         token: None,
+                        thread_high_water: true,
                     }),
                 },
             )
