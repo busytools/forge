@@ -149,8 +149,12 @@ impl RateLimitWindow {
         Self::default()
     }
 
+    /// **The later deadline wins.** A second 429 with a shorter retry-after
+    /// must not shorten a window Slack is still enforcing.
     pub(crate) fn hold(&self, delay: Duration) {
-        *self.0.lock() = Some(Instant::now() + delay);
+        let deadline = Instant::now() + delay;
+        let mut window = self.0.lock();
+        *window = Some(window.map_or(deadline, |held| held.max(deadline)));
     }
 
     /// The window still open, if any.
@@ -2121,6 +2125,28 @@ mod tests {
         assert!(
             cancelled.load(std::sync::atomic::Ordering::SeqCst),
             "the warm future is cancelled, not detached, when its pump ends",
+        );
+    }
+
+    /// **A hold keeps the later deadline.** Two throttles with different
+    /// retry-afters must leave the longer window: assigning the second would
+    /// shorten a window Slack is still enforcing.
+    #[tokio::test]
+    async fn a_hold_keeps_the_later_deadline() {
+        let window = RateLimitWindow::new();
+        window.hold(Duration::from_millis(200));
+        window.hold(Duration::from_millis(40));
+        let remaining = window.remaining().expect("the window is open");
+        assert!(
+            remaining > Duration::from_millis(120),
+            "the shorter second hold does not shorten the window: {remaining:?}",
+        );
+
+        window.hold(Duration::from_millis(400));
+        let remaining = window.remaining().expect("the window is open");
+        assert!(
+            remaining > Duration::from_millis(300),
+            "a longer second hold extends it: {remaining:?}",
         );
     }
 
