@@ -1473,8 +1473,9 @@
         at.clearAttachments(carried);
         at.pasteLine = null;
         // What a refusal arriving after this crossing needs to disclose: the
-        // press it names, and whether it carried images the refusal lost.
-        at.lastCarried = { dispatch, images: carried.length > 0 };
+        // press it names, and whether IMAGES actually rode it - a refused
+        // chip that never reached `prompt_under.attachments` lost nothing.
+        at.lastCarried = { dispatch, images: riding.length > 0 };
         // The transport took the frame; the core's word is what the row waits
         // for next, and the 30 s bound is measured from here.
         echoes.accept(atKey, uuid, Date.now());

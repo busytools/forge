@@ -13677,6 +13677,28 @@ describe('the images a draft carries', () => {
     );
   });
 
+  it('does not claim a loss when the only chip was a refused paste', async () => {
+    const harness = open();
+    paste(fileOf('image/bmp', new Uint8Array([1, 2, 3])));
+    await read();
+    type('look at this');
+    press('Enter');
+    await crossed();
+
+    const dispatch = (harness.sent[0]?.command['prompt_under'] ?? {})['dispatch_id'];
+    harness.say({
+      kind: 'error',
+      what: 'dispatch',
+      why: 'the seat went away',
+      dispatch_id: dispatch as number,
+    });
+    flushSync();
+
+    expect(drawn(), 'no image rode, so no image is reported lost').not.toContain(
+      'The images did not go with the refused prompt.',
+    );
+  });
+
   it('says the images did not go when a crossed prompt is refused', async () => {
     const harness = open();
     paste(fileOf('image/png', new Uint8Array([104, 105])));
