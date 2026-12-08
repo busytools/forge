@@ -264,6 +264,35 @@ fn run_thread_discard_pause(db: &Db) {
     }
 }
 
+/// A one-shot pause the single-row read runs between its read and the
+/// compare-and-delete discard, armed only by the tests that race it: the
+/// closure may write to the same store (re-create the row, or delete it).
+#[cfg(any(test, feature = "testing"))]
+type ThreadSingleDiscardPause = parking_lot::Mutex<Option<Box<dyn FnOnce(&Db) + Send>>>;
+
+#[cfg(any(test, feature = "testing"))]
+static THREAD_SINGLE_DISCARD_PAUSE: std::sync::OnceLock<ThreadSingleDiscardPause> =
+    std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "testing"))]
+fn thread_single_discard_pause() -> &'static ThreadSingleDiscardPause {
+    THREAD_SINGLE_DISCARD_PAUSE.get_or_init(|| parking_lot::Mutex::new(None))
+}
+
+/// Arm a pause the single-row read runs once between its read and the
+/// discard.
+#[cfg(test)]
+pub(crate) fn pause_thread_single_discard_for_test(pause: impl FnOnce(&Db) + Send + 'static) {
+    *thread_single_discard_pause().lock() = Some(Box::new(pause));
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn run_thread_single_discard_pause(db: &Db) {
+    if let Some(pause) = thread_single_discard_pause().lock().take() {
+        pause(db);
+    }
+}
+
 /// `\u{0}` joins the triple; none of its parts can carry one.
 fn thread_key(workspace: &str, conversation: &str, parent_ts: &str) -> String {
     format!("{workspace}\u{0}{conversation}\u{0}{parent_ts}")
@@ -295,16 +324,18 @@ pub fn thread(
         table.get(key.as_str())?.map(|value| value.value().to_owned())
     };
     let Some(bytes) = stored else { return Ok(None) };
-    match serde_json::from_str::<SlackThreadRecord>(&bytes) {
-        Ok(record) => Ok(Some(record)),
-        Err(_) => match discard_one_undecodable_thread(db, workspace, conversation, parent_ts)? {
-            UndecodableRead::Discarded => {
-                warn_discarded_threads(workspace, Some(conversation), 1);
-                Ok(None)
-            }
-            UndecodableRead::Healthy(record) => Ok(Some(record)),
-            UndecodableRead::Absent => Ok(None),
-        },
+    if let Ok(record) = serde_json::from_str::<SlackThreadRecord>(&bytes) {
+        return Ok(Some(record));
+    }
+    #[cfg(any(test, feature = "testing"))]
+    run_thread_single_discard_pause(db);
+    match discard_one_undecodable_thread(db, workspace, conversation, parent_ts)? {
+        UndecodableRead::Discarded => {
+            warn_discarded_threads(workspace, Some(conversation), 1);
+            Ok(None)
+        }
+        UndecodableRead::Healthy(record) => Ok(Some(record)),
+        UndecodableRead::Absent => Ok(None),
     }
 }
 
@@ -2093,10 +2124,12 @@ mod tests {
         set_thread(&db, "acme", "C1", "100.000001", &thread_record("100.0", &[])).expect("seed");
         write_raw_thread(&db, "acme", "C2", "200.000001", "not a record");
 
-        let rows = threads_for_workspace(&db, "acme").expect("the listing answers");
+        let log = captured(|| {
+            let rows = threads_for_workspace(&db, "acme").expect("the listing answers");
+            assert_eq!(rows.len(), 1, "only the decodable row is listed");
+            assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), ("C1", "100.000001"));
+        });
 
-        assert_eq!(rows.len(), 1, "only the decodable row is listed");
-        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), ("C1", "100.000001"));
         assert!(
             raw_thread(&db, "acme", "C2", "200.000001").is_none(),
             "the undecodable row is discarded here too",
@@ -2106,6 +2139,12 @@ mod tests {
             Some("not a record"),
             "and its raw bytes are quarantined",
         );
+        assert_eq!(
+            log.matches("slack_thread_records_quarantined").count(),
+            1,
+            "one summary warn for the pass: {log}",
+        );
+        assert!(log.contains("discarded=1"), "and it names the count: {log}");
     }
 
     /// **An undecodable row reads as absent, is quarantined and discarded**,
@@ -2215,6 +2254,66 @@ mod tests {
         assert!(
             quarantined(&db, "acme", "C1", "100.000001").is_none(),
             "and a healthy row is not quarantined",
+        );
+    }
+
+    /// **The single-row read's discard is a compare-and-delete too.** The
+    /// read found the row undecodable, but a follow may re-create it before
+    /// the discard lands; the discard re-reads inside its transaction and
+    /// leaves a row that now decodes alone - the read answers the fresh
+    /// row, and nothing is deleted or quarantined.
+    #[test]
+    fn a_single_read_discard_leaves_a_row_a_follow_re_created_alone() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+        // Between the read and the discard, a follow re-creates the row.
+        pause_thread_single_discard_for_test(|db| {
+            set_thread(db, "acme", "C1", "100.000001", &thread_record("250.0", &[("forge", None)]))
+                .expect("the follow's row");
+        });
+
+        let read = thread(&db, "acme", "C1", "100.000001").expect("the read answers");
+
+        let record = read.expect("the fresh row survives the stale discard and is answered");
+        assert_eq!(record.cursor, "250.0", "it is the follow's row, untouched");
+        assert!(
+            quarantined(&db, "acme", "C1", "100.000001").is_none(),
+            "and a healthy row is not quarantined",
+        );
+    }
+
+    /// **A single read whose row vanished before the discard answers
+    /// absent.** The pause deletes the raw row in the window; the
+    /// compare-and-delete re-reads, finds nothing, and answers `Ok(None)` -
+    /// with nothing quarantined (there are no bytes left to keep, and none
+    /// to mistake for a corrupt row) and no quarantine warn.
+    #[test]
+    fn a_single_read_discard_of_a_vanished_row_answers_absent() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+        // Between the read and the discard, another hand deletes the row.
+        pause_thread_single_discard_for_test(|db| {
+            assert!(
+                remove_thread(db, "acme", "C1", "100.000001").expect("the delete"),
+                "the raw row is there to delete",
+            );
+        });
+
+        let log = captured(|| {
+            let read = thread(&db, "acme", "C1", "100.000001").expect("the read answers");
+            assert!(read.is_none(), "a vanished row reads as absent");
+        });
+
+        assert!(
+            quarantined(&db, "acme", "C1", "100.000001").is_none(),
+            "nothing is quarantined for a row that was gone",
+        );
+        assert_eq!(
+            log.matches("slack_thread_records_quarantined").count(),
+            0,
+            "and no quarantine warn fires: {log}",
         );
     }
 }
