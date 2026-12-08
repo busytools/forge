@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use forge_primitives::slack::{
-    AnchorOrigin, DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, DEFAULT_STALE_AFTER_HOURS,
+    DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, DEFAULT_STALE_AFTER_HOURS,
     DEFAULT_THREAD_IDLE_DAYS, MIN_DM_POLL_SECONDS, MIN_POLL_SECONDS, SlackConfig,
     SlackConversation, SlackDraft, SlackDraftAnswer, SlackDraftEnding, SlackFollowedThread,
     SlackMessage, SlackSubscription, SlackSubscriptionTarget, SlackThreadOwner, SlackThreadRecord,
@@ -1993,7 +1993,7 @@ impl Slack {
         // subscription left to prune it - the permanent delivery the anchor
         // reconciliation exists to close. A legacy anchor is the test-only
         // subscription-less follow, governed by the alive-owner rule.
-        if let AnchorOrigin::Subscription(subscription) = anchor.origin
+        if let Some(subscription) = anchor.subscription()
             && !self.slack_subs.lock().iter().any(|live| live.id == subscription)
         {
             return;
@@ -2028,7 +2028,7 @@ impl Slack {
                 dm_class: None,
                 edit_watermark: Some(since.to_owned()),
                 anchors: vec![anchor.clone()],
-                owners: vec![anchor.owner.clone()],
+                owners: vec![anchor.owner().clone()],
                 participants: Vec::new(),
                 participating: false,
             });
@@ -2042,8 +2042,8 @@ impl Slack {
                 workspace,
                 conversation,
                 parent = %parent_ts,
-                project = %anchor.owner.project,
-                team_role = ?anchor.owner.team_role,
+                project = %anchor.owner().project,
+                team_role = ?anchor.owner().team_role,
                 %error,
                 "reading or writing a Slack thread failed; the thread stays unfollowed",
             );
@@ -4613,7 +4613,7 @@ mod tests {
         MENTION_OVERLAP, MENTION_POLL_SECONDS, MessagePage, PostedMessage, SearchPage,
         SlackBookmark, SlackFile, SlackPin, SlackUser, SweepScope, sweep_scope,
     };
-    use forge_primitives::slack::{AnchorOrigin, DEFAULT_POLL_SECONDS};
+    use forge_primitives::slack::DEFAULT_POLL_SECONDS;
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -4668,7 +4668,7 @@ mod tests {
     /// The subscription-less legacy anchor a fixture follows with when only
     /// the owner matters: the alive-owner rule governs it.
     fn legacy_anchor(owner: SlackThreadOwner) -> ThreadOwnerAnchor {
-        ThreadOwnerAnchor { owner, origin: AnchorOrigin::Legacy, class: ThreadAnchorClass::Seed }
+        ThreadOwnerAnchor::legacy(owner)
     }
 
     fn anchor(project: &str, team_role: Option<&str>) -> ThreadOwnerAnchor {
@@ -5088,11 +5088,7 @@ mod tests {
             if let Some(record) = inner.threads.get_mut(&(w, conversation, parent)) {
                 // A follow lands as an anchor, the way the real host's does;
                 // the row's owners follow from it.
-                record.add_anchor(ThreadOwnerAnchor {
-                    owner,
-                    origin: AnchorOrigin::Legacy,
-                    class: ThreadAnchorClass::Seed,
-                });
+                record.add_anchor(ThreadOwnerAnchor::legacy(owner));
             }
         }
 
@@ -5375,11 +5371,7 @@ mod tests {
                 && let Some(record) = inner.threads.get_mut(&(w, conversation, parent))
             {
                 // A follow lands as an anchor, the way the real host's does.
-                record.add_anchor(ThreadOwnerAnchor {
-                    owner,
-                    origin: AnchorOrigin::Legacy,
-                    class: ThreadAnchorClass::Seed,
-                });
+                record.add_anchor(ThreadOwnerAnchor::legacy(owner));
             }
             Ok(rows)
         }
@@ -8941,11 +8933,11 @@ mod tests {
         let h = harness();
         let mentions = mentions_subscription("forge", Some("m"));
         h.slack.add_slack_subscription(mentions.clone(), true);
-        let probe = ThreadOwnerAnchor {
-            owner: owner("forge", Some("m")),
-            origin: AnchorOrigin::Subscription(mentions.id),
-            class: ThreadAnchorClass::Probe,
-        };
+        let probe = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("m")),
+            mentions.id,
+            ThreadAnchorClass::Probe,
+        );
         h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
 
         h.slack.watch_slack_conversation(
@@ -8981,11 +8973,11 @@ mod tests {
             SlackWatchMode::All,
             true,
         );
-        let all = ThreadOwnerAnchor {
-            owner: owner("forge", Some("a")),
-            origin: AnchorOrigin::Subscription(watch.id),
-            class: ThreadAnchorClass::AllWatch,
-        };
+        let all = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
         assert!(h.store.thread("acme", "C1", "100.0").is_some(), "the all watch anchored a row");
 
@@ -9035,11 +9027,11 @@ mod tests {
             SlackWatchMode::MentionsOnly,
             true,
         );
-        let mention = ThreadOwnerAnchor {
-            owner: owner("forge", Some("c")),
-            origin: AnchorOrigin::Subscription(watch_c.id),
-            class: ThreadAnchorClass::Mention,
-        };
+        let mention = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("c")),
+            watch_c.id,
+            ThreadAnchorClass::Mention,
+        );
         h.slack.follow_slack_thread("acme", "C2", "300.0", &mention, &recent_ts());
         h.slack.watch_slack_conversation(
             "acme",
@@ -9052,11 +9044,11 @@ mod tests {
         let row = h.store.thread("acme", "C2", "300.0").expect("the row survives the widening");
         assert_eq!(
             row.anchors,
-            vec![ThreadOwnerAnchor {
-                owner: owner("forge", Some("c")),
-                origin: AnchorOrigin::Subscription(watch_c.id),
-                class: ThreadAnchorClass::AllWatch,
-            }],
+            vec![ThreadOwnerAnchor::subscribed(
+                owner("forge", Some("c")),
+                watch_c.id,
+                ThreadAnchorClass::AllWatch,
+            )],
             "widening turns the Mention anchor into an AllWatch one",
         );
     }
@@ -9079,11 +9071,11 @@ mod tests {
             SlackWatchMode::All,
             true,
         );
-        let all = ThreadOwnerAnchor {
-            owner: owner("forge", Some("a")),
-            origin: AnchorOrigin::Subscription(watch.id),
-            class: ThreadAnchorClass::AllWatch,
-        };
+        let all = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
         let parent = recent_ts();
         h.slack.follow_slack_thread("acme", "C1", &parent, &all, &parent);
         let host = SlackSubsystemHost::new(&h.slack);
@@ -9142,26 +9134,26 @@ mod tests {
         );
         let mentions = mentions_subscription("forge", Some("m"));
         h.slack.add_slack_subscription(mentions.clone(), true);
-        let all = ThreadOwnerAnchor {
-            owner: owner("forge", Some("a")),
-            origin: AnchorOrigin::Subscription(watch.id),
-            class: ThreadAnchorClass::AllWatch,
-        };
-        let probe = ThreadOwnerAnchor {
-            owner: owner("forge", Some("m")),
-            origin: AnchorOrigin::Subscription(mentions.id),
-            class: ThreadAnchorClass::Probe,
-        };
+        let all = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let probe = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("m")),
+            mentions.id,
+            ThreadAnchorClass::Probe,
+        );
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
         h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
         // **An anchor whose subscription is not live is reconciled away.**
         // The pre-anchor prune healed a dead owner; the anchored row gets the
         // same healing by id on every prune.
-        let dead = ThreadOwnerAnchor {
-            owner: owner("forge", Some("dead")),
-            origin: AnchorOrigin::Subscription(Uuid::new_v4()),
-            class: ThreadAnchorClass::Probe,
-        };
+        let dead = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("dead")),
+            Uuid::new_v4(),
+            ThreadAnchorClass::Probe,
+        );
         h.slack.follow_slack_thread("acme", "C1", "100.0", &dead, &recent_ts());
 
         h.slack.remove_slack_subscription_owned_by("forge", watch.id, Some("a"));
@@ -9189,11 +9181,11 @@ mod tests {
             SlackWatchMode::All,
             true,
         );
-        let all = ThreadOwnerAnchor {
-            owner: owner("forge", Some("a")),
-            origin: AnchorOrigin::Subscription(watch.id),
-            class: ThreadAnchorClass::AllWatch,
-        };
+        let all = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
         h.slack.join_slack_thread("acme", "C1", "100.0", &owner("forge", Some("b")), &recent_ts());
 
@@ -9214,11 +9206,11 @@ mod tests {
     #[test]
     fn a_follow_with_a_stale_anchor_writes_nothing() {
         let h = harness();
-        let stale = ThreadOwnerAnchor {
-            owner: owner("forge", Some("a")),
-            origin: AnchorOrigin::Subscription(Uuid::new_v4()),
-            class: ThreadAnchorClass::AllWatch,
-        };
+        let stale = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            Uuid::new_v4(),
+            ThreadAnchorClass::AllWatch,
+        );
         h.slack.follow_slack_thread("acme", "C1", "100.0", &stale, &recent_ts());
         assert!(
             h.store.thread("acme", "C1", "100.0").is_none(),
@@ -9233,11 +9225,11 @@ mod tests {
             SlackWatchMode::All,
             true,
         );
-        let anchor = ThreadOwnerAnchor {
-            owner: owner("forge", Some("a")),
-            origin: AnchorOrigin::Subscription(live.id),
-            class: ThreadAnchorClass::AllWatch,
-        };
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            live.id,
+            ThreadAnchorClass::AllWatch,
+        );
         h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
         let row = h.store.thread("acme", "C1", "100.0").expect("the live anchor writes");
         assert_eq!(row.owners, vec![owner("forge", Some("a"))]);
@@ -9430,16 +9422,16 @@ mod tests {
             .expect("a's subscription");
         let shared = recent_ts();
         let solitary = recent_ts();
-        let a_anchor = ThreadOwnerAnchor {
-            owner: owner("forge", Some("a")),
-            origin: AnchorOrigin::Subscription(a_sub.id),
-            class: ThreadAnchorClass::AllWatch,
-        };
-        let b_anchor = ThreadOwnerAnchor {
-            owner: owner("forge", Some("b")),
-            origin: AnchorOrigin::Subscription(b_sub.id),
-            class: ThreadAnchorClass::AllWatch,
-        };
+        let a_anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            a_sub.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let b_anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("b")),
+            b_sub.id,
+            ThreadAnchorClass::AllWatch,
+        );
         // One row both subscriptions anchored, one a alone anchored.
         host.follow_thread_anchored("acme", "C1", &shared, a_anchor.clone(), &shared);
         host.follow_thread_anchored("acme", "C1", &shared, b_anchor, &shared);

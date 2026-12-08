@@ -373,10 +373,12 @@ pub enum ThreadAnchorClass {
 /// Where an owner's anchor came from: a subscription, or a row written
 /// before anchors existed.
 ///
-/// The variant is what stops a fabricated pair: a [`AnchorOrigin::Legacy`]
-/// anchor is only ever [`ThreadAnchorClass::Seed`], and no subscription
-/// rewrite or live-id reconciliation matches it - the pre-anchor alive-owner
-/// rule governs it instead.
+/// A [`AnchorOrigin::Legacy`] anchor is always [`ThreadAnchorClass::Seed`]:
+/// [`ThreadOwnerAnchor::legacy`] cannot name another class, and the
+/// deserializer refuses a stored payload that does, so the fabricated pair
+/// `{origin: Legacy, class: AllWatch}` neither compiles outside this crate
+/// nor decodes. No subscription rewrite or live-id reconciliation matches a
+/// legacy anchor - the pre-anchor alive-owner rule governs it instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnchorOrigin {
     /// Synthesized from a row written before anchors existed.
@@ -387,11 +389,80 @@ pub enum AnchorOrigin {
 
 /// One reason an owner sits on a followed thread's row: where the anchor
 /// came from and the class it carries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// **The pair is one invariant, not two fields.** A legacy anchor is always
+/// Seed, and the two constructors are the only way another crate can build
+/// one; the deserializer refuses the fabricated pairs the old public fields
+/// allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ThreadOwnerAnchor {
-    pub owner: SlackThreadOwner,
-    pub origin: AnchorOrigin,
-    pub class: ThreadAnchorClass,
+    owner: SlackThreadOwner,
+    origin: AnchorOrigin,
+    class: ThreadAnchorClass,
+}
+
+impl ThreadOwnerAnchor {
+    /// The synthesized anchor of a row written before anchors existed.
+    pub fn legacy(owner: SlackThreadOwner) -> Self {
+        Self { owner, origin: AnchorOrigin::Legacy, class: ThreadAnchorClass::Seed }
+    }
+
+    /// An anchor the named subscription wrote, under the class its rule
+    /// gave the thread.
+    pub fn subscribed(
+        owner: SlackThreadOwner,
+        subscription: Uuid,
+        class: ThreadAnchorClass,
+    ) -> Self {
+        Self { owner, origin: AnchorOrigin::Subscription(subscription), class }
+    }
+
+    pub fn owner(&self) -> &SlackThreadOwner {
+        &self.owner
+    }
+
+    pub fn origin(&self) -> AnchorOrigin {
+        self.origin
+    }
+
+    pub fn class(&self) -> ThreadAnchorClass {
+        self.class
+    }
+
+    /// The subscription whose rule wrote the anchor; `None` for a legacy
+    /// anchor.
+    pub fn subscription(&self) -> Option<Uuid> {
+        match self.origin {
+            AnchorOrigin::Legacy => None,
+            AnchorOrigin::Subscription(id) => Some(id),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ThreadOwnerAnchor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Raw {
+            owner: SlackThreadOwner,
+            origin: AnchorOrigin,
+            class: ThreadAnchorClass,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.origin {
+            AnchorOrigin::Legacy if raw.class == ThreadAnchorClass::Seed => {
+                Ok(Self::legacy(raw.owner))
+            }
+            AnchorOrigin::Legacy => Err(serde::de::Error::custom(
+                "a legacy thread anchor is always Seed",
+            )),
+            AnchorOrigin::Subscription(subscription) => {
+                Ok(Self::subscribed(raw.owner, subscription, raw.class))
+            }
+        }
+    }
 }
 
 /// What the store keeps about one followed thread: how far its replies have
@@ -472,11 +543,7 @@ impl SlackThreadRecord {
     pub fn add_anchor(&mut self, anchor: ThreadOwnerAnchor) {
         if self.anchors.is_empty() && !self.owners.is_empty() {
             for owner in &self.owners {
-                let legacy = ThreadOwnerAnchor {
-                    owner: owner.clone(),
-                    origin: AnchorOrigin::Legacy,
-                    class: ThreadAnchorClass::Seed,
-                };
+                let legacy = ThreadOwnerAnchor::legacy(owner.clone());
                 if !self.anchors.contains(&legacy) {
                     self.anchors.push(legacy);
                 }
@@ -510,11 +577,8 @@ impl SlackThreadRecord {
                 && from.is_none_or(|class| anchor.class == class);
             if matched {
                 if let Some(class) = to {
-                    let replaced = ThreadOwnerAnchor {
-                        owner: anchor.owner.clone(),
-                        origin: AnchorOrigin::Subscription(subscription),
-                        class,
-                    };
+                    let replaced =
+                        ThreadOwnerAnchor::subscribed(anchor.owner.clone(), subscription, class);
                     if !next.contains(&replaced) {
                         next.push(replaced);
                     }
@@ -913,7 +977,7 @@ mod tests {
         subscription: Uuid,
         class: ThreadAnchorClass,
     ) -> ThreadOwnerAnchor {
-        ThreadOwnerAnchor { owner, origin: AnchorOrigin::Subscription(subscription), class }
+        ThreadOwnerAnchor::subscribed(owner, subscription, class)
     }
 
     fn record(anchors: Vec<ThreadOwnerAnchor>, owners: Vec<SlackThreadOwner>) -> SlackThreadRecord {
@@ -927,6 +991,40 @@ mod tests {
             participating: false,
             dm_class: None,
         }
+    }
+
+    /// **A legacy anchor is Seed by construction and at decode.** The
+    /// fabricated pair `{origin: Legacy, class: AllWatch}` compiled and
+    /// decoded through the old public fields; the constructor takes no class
+    /// and the deserializer refuses the pair, so nothing can turn a
+    /// pre-anchor owner into an all-replies anchor.
+    #[test]
+    fn a_legacy_anchor_is_seed_by_construction_and_at_decode() {
+        let a = owner("forge", Some("a"));
+        let legacy = ThreadOwnerAnchor::legacy(a.clone());
+        assert_eq!(legacy.class(), ThreadAnchorClass::Seed, "the constructor takes no class");
+        assert_eq!(legacy.origin(), AnchorOrigin::Legacy);
+        let fabricated = serde_json::json!({
+            "owner": {"project": "forge", "team_role": "a"},
+            "origin": "Legacy",
+            "class": "AllWatch",
+        });
+        assert!(
+            serde_json::from_value::<ThreadOwnerAnchor>(fabricated).is_err(),
+            "a stored legacy anchor naming AllWatch is refused",
+        );
+        let round_tripped: ThreadOwnerAnchor =
+            serde_json::from_str(&serde_json::to_string(&legacy).expect("serialize"))
+                .expect("the real legacy anchor decodes");
+        assert_eq!(round_tripped, legacy, "and it round-trips unchanged");
+
+        let subscription = Uuid::new_v4();
+        let live = ThreadOwnerAnchor::subscribed(a, subscription, ThreadAnchorClass::Probe);
+        assert_eq!(live.subscription(), Some(subscription));
+        let round_tripped: ThreadOwnerAnchor =
+            serde_json::from_str(&serde_json::to_string(&live).expect("serialize"))
+                .expect("a subscription anchor decodes");
+        assert_eq!(round_tripped, live, "the subscription anchor round-trips too");
     }
 
     /// The delivery set is the anchors' owners, recomputed on every write;
@@ -1024,7 +1122,7 @@ mod tests {
         assert_eq!(row.owners, vec![legacy.clone(), fresh], "the legacy owner is kept");
         assert!(
             row.anchors.iter().any(|held| held.origin == AnchorOrigin::Legacy
-                && held.class == ThreadAnchorClass::Seed
+                && held.class() == ThreadAnchorClass::Seed
                 && held.owner == legacy),
             "and represented by a subscription-less seed anchor: {:?}",
             row.anchors,
@@ -1041,11 +1139,7 @@ mod tests {
         let live = owner("forge", Some("live"));
         let mut row = record(
             vec![
-                ThreadOwnerAnchor {
-                    owner: legacy.clone(),
-                    origin: AnchorOrigin::Legacy,
-                    class: ThreadAnchorClass::Seed,
-                },
+                ThreadOwnerAnchor::legacy(legacy.clone()),
                 anchor(live.clone(), sub, ThreadAnchorClass::AllWatch),
             ],
             vec![legacy.clone(), live.clone()],

@@ -733,8 +733,8 @@ mod tests {
     use std::time::Duration;
 
     use forge_primitives::slack::{
-        AnchorOrigin, SlackConfig, SlackDraft, SlackDraftAnswer, SlackDraftEnding,
-        SlackSubscriptionTarget, SlackWatchMode, ThreadOwnerAnchor,
+        SlackConfig, SlackDraft, SlackDraftAnswer, SlackDraftEnding, SlackSubscriptionTarget,
+        SlackWatchMode, ThreadOwnerAnchor,
     };
     use forge_tools::slack::{DraftResolution, SlackHost as _, SlackUpdate};
 
@@ -1229,7 +1229,7 @@ mod tests {
         subscription: Uuid,
         class: ThreadAnchorClass,
     ) -> ThreadOwnerAnchor {
-        ThreadOwnerAnchor { owner, origin: AnchorOrigin::Subscription(subscription), class }
+        ThreadOwnerAnchor::subscribed(owner, subscription, class)
     }
 
     fn seeded_row(
@@ -1423,11 +1423,11 @@ mod tests {
                 "acme",
                 "C1",
                 "200.0",
-                &ThreadOwnerAnchor {
-                    owner: racer.clone(),
-                    origin: AnchorOrigin::Subscription(race_watch.id),
-                    class: ThreadAnchorClass::Probe,
-                },
+                &ThreadOwnerAnchor::subscribed(
+                    racer.clone(),
+                    race_watch.id,
+                    ThreadAnchorClass::Probe,
+                ),
                 "1700000000.000200",
             );
         });
@@ -1443,14 +1443,14 @@ mod tests {
 
         let row = ports.thread("acme", "C1", "200.0").expect("read").expect("the row survives");
         assert!(
-            row.anchors.iter().any(|held| held.owner.team_role.as_deref() == Some("race")
-                && held.class == ThreadAnchorClass::Probe),
+            row.anchors.iter().any(|held| held.owner().team_role.as_deref() == Some("race")
+                && held.class() == ThreadAnchorClass::Probe),
             "the anchor a follow wrote mid-pass survives: {:?}",
             row.anchors,
         );
         assert!(
-            row.anchors.iter().any(|held| held.owner.team_role.as_deref() == Some("a")
-                && held.class == ThreadAnchorClass::Mention),
+            row.anchors.iter().any(|held| held.owner().team_role.as_deref() == Some("a")
+                && held.class() == ThreadAnchorClass::Mention),
             "and the rewrite's own change landed: {:?}",
             row.anchors,
         );

@@ -15,9 +15,9 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::oneshot;
 
 use forge_primitives::slack::{
-    AnchorOrigin, SlackBookmark, SlackConversation, SlackFile, SlackFollowedThread, SlackMessage,
-    SlackPin, SlackSearchMatch, SlackSubscription, SlackSubscriptionTarget, SlackThreadOwner,
-    SlackUser, SlackWatchMode, ThreadAnchorClass, ThreadOwnerAnchor,
+    SlackBookmark, SlackConversation, SlackFile, SlackFollowedThread, SlackMessage, SlackPin,
+    SlackSearchMatch, SlackSubscription, SlackSubscriptionTarget, SlackThreadOwner, SlackUser,
+    SlackWatchMode, ThreadAnchorClass, ThreadOwnerAnchor,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -412,11 +412,7 @@ pub trait SlackHost: Send + Sync {
             workspace,
             conversation,
             parent_ts,
-            ThreadOwnerAnchor {
-                owner,
-                origin: AnchorOrigin::Legacy,
-                class: ThreadAnchorClass::Seed,
-            },
+            ThreadOwnerAnchor::legacy(owner),
             since,
         );
     }
@@ -1286,14 +1282,14 @@ fn subscribed_anchor(
     subscription: &SlackSubscription,
     class: ThreadAnchorClass,
 ) -> ThreadOwnerAnchor {
-    ThreadOwnerAnchor {
-        owner: SlackThreadOwner {
+    ThreadOwnerAnchor::subscribed(
+        SlackThreadOwner {
             project: subscription.project.clone(),
             team_role: subscription.team_role.clone(),
         },
-        origin: AnchorOrigin::Subscription(subscription.id),
+        subscription.id,
         class,
-    }
+    )
 }
 
 /// The anchor a conversation-level follow puts on a thread: AllWatch for a
