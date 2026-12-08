@@ -2380,6 +2380,11 @@ async fn sweep_pass(
             walk.conversations
         }
         Err(SlackError::RateLimited { retry_after, .. }) => {
+            // **A throttled listing is still a spent call (#3233).** Slack
+            // counted the attempt, so the record carries it the same way the
+            // history window read charges its own 429; without the charge the
+            // meter reads zero on exactly the episode it exists to explain.
+            calls.conversations += 1;
             return Ok(SweepOutcome { delivered: 0, rate_limited: Some(retry_after) });
         }
         Err(error) => return Err(error),
@@ -9514,6 +9519,28 @@ mod tests {
         assert!(
             !is_thread_parent(&reply("1.1", "1.0", "U8", "a reply")),
             "a reply is not a parent, however it is spelled",
+        );
+    }
+
+    /// **A throttled listing is a spent call (#3233).** The directory's own
+    /// 429 answers no page, but Slack counted the attempt; the pass's record
+    /// carries it as a `users.conversations` call, the rule the history
+    /// window read already follows.
+    #[tokio::test]
+    async fn a_throttled_listing_is_charged_as_a_conversation_call() {
+        let mut host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        host.set_user_id(Some("U-me".to_owned()));
+        host.fail_with_rate_limit(Duration::from_secs(10));
+
+        let (_, log) = captured(async {
+            sweep_scope(&host, &host, "acme", SweepScope::Conversations, DEFAULT_POLL_SECONDS).await
+        })
+        .await;
+
+        assert!(log.contains("event_name=\"slack_sweep_budget\""), "the budget record: {log}");
+        assert!(
+            log.contains("users_conversations=1"),
+            "the throttled listing attempt is charged: {log}",
         );
     }
 
