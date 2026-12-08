@@ -510,10 +510,15 @@ pub(crate) fn socket_entropy() -> u64 {
 /// single, and a `users.info` that hangs must cost the display name, not the
 /// delivery: the lookup gets [`CLASS_LOOKUP_TIMEOUT`], and a miss leaves the
 /// author empty. A 429 still propagates, so the pump's window opens.
+///
+/// **A timeout warns once per author**, the same line the resolve error arm
+/// owns: a hung `users.info` is forge's own problem, and a persistent one
+/// would otherwise say so for every event from the same author.
 async fn resolve_event_author(
     host: &dyn SlackHost,
     api: &dyn SlackApi,
     workspace: &str,
+    conversation: &str,
     history: &SlackHistoryMessage,
     own: &mut OwnIdentity<'_>,
     calls: &mut SweepCalls,
@@ -526,12 +531,27 @@ async fn resolve_event_author(
     if let Ok(result) = lookup {
         return result;
     }
-    tracing::debug!(
-        target: "forge_tools::slack::budget",
-        event_name = "slack_event_author_lookup_timed_out",
-        workspace,
-        "an event's author lookup timed out; the delivery carries no display name",
-    );
+    if let Some(user) = history.user.as_deref() {
+        if host.first_author_failure(workspace, user) {
+            tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_author_lookup_timed_out",
+                workspace,
+                conversation,
+                user,
+                "an event's author lookup timed out; the delivery carries no display name",
+            );
+        } else {
+            tracing::debug!(
+                target: "forge_tools::slack",
+                event_name = "slack_author_lookup_timed_out",
+                workspace,
+                conversation,
+                user,
+                "an event's author lookup is still timing out",
+            );
+        }
+    }
     Ok(None)
 }
 
@@ -961,7 +981,9 @@ async fn deliver_event_message(
         files: message.files.clone(),
     };
     let mut own = own_identity(host, workspace, &user_id);
-    let author = resolve_event_author(host, api, workspace, &history, &mut own, calls).await?;
+    let author =
+        resolve_event_author(host, api, workspace, &message.channel, &history, &mut own, calls)
+            .await?;
     let slack_message = SlackMessage {
         workspace: workspace.to_owned(),
         conversation: message.channel.clone(),
@@ -1069,7 +1091,8 @@ async fn deliver_event_deleted(
         files: Vec::new(),
     };
     let mut own = own_identity(host, workspace, &user_id);
-    let author = resolve_event_author(host, api, workspace, &history, &mut own, calls).await?;
+    let author =
+        resolve_event_author(host, api, workspace, channel, &history, &mut own, calls).await?;
     let slack_message = SlackMessage {
         workspace: workspace.to_owned(),
         conversation: channel.to_owned(),
@@ -1153,7 +1176,8 @@ async fn deliver_event_reaction(
         files: Vec::new(),
     };
     let mut own = own_identity(host, workspace, &user_id);
-    let author = resolve_event_author(host, api, workspace, &history, &mut own, calls).await?;
+    let author =
+        resolve_event_author(host, api, workspace, channel, &history, &mut own, calls).await?;
     let slack_message = SlackMessage {
         workspace: workspace.to_owned(),
         conversation: channel.to_owned(),

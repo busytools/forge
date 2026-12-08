@@ -20841,6 +20841,43 @@ mod tests {
         );
     }
 
+    /// **A hung author lookup warns once per author, naming the
+    /// conversation and the user.** The first timeout is a warning about
+    /// forge's own call; a repeat for the same author is debug.
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_author_lookup_warns_once_per_author() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        host.delay_user_info(Duration::from_secs(3600));
+        let event = |ts: &str| SocketEvent::Message(socket_message("D1", "im", ts, "U9", "hello"));
+
+        let ((), log) = captured(async {
+            handle_event(host.as_ref(), host.as_ref(), "acme", event("100.1"))
+                .await
+                .expect("handled");
+        })
+        .await;
+        let warns = log
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("slack_author_lookup_timed_out"))
+            .count();
+        assert_eq!(warns, 1, "the first timeout warns: {log}");
+        assert!(log.contains("conversation=\"D1\""), "the line names the conversation: {log}");
+        assert!(log.contains("user=\"U9\""), "and the user: {log}");
+
+        let ((), log) = captured(async {
+            handle_event(host.as_ref(), host.as_ref(), "acme", event("101.1"))
+                .await
+                .expect("handled");
+        })
+        .await;
+        let warns = log
+            .lines()
+            .filter(|line| line.contains("WARN") && line.contains("slack_author_lookup_timed_out"))
+            .count();
+        assert_eq!(warns, 0, "a repeat for the same author is debug: {log}");
+    }
+
     /// **The directory warm dies with its pump.** Driven through the real
     /// pump: the warm parks in a listing that never answers, shutdown fires,
     /// and the warm's future is dropped (cancelled), not detached to keep
