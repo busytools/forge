@@ -975,6 +975,7 @@ mod tests {
             edit_watermark: None,
             participating: false,
             participants: Vec::new(),
+            anchors: Vec::new(),
             owners: owners
                 .iter()
                 .map(|(project, role)| SlackThreadOwner {
