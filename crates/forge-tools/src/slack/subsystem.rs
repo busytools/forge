@@ -58,6 +58,7 @@ fn next_thread_generation() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+use crate::slack::socket::CLASS_LOOKUP_FAILURE_TTL;
 use crate::slack::{
     AuthTest, CONVERSATION_TTL, CONVERSATION_WALK_TIMEOUT, ConversationWalk,
     MAX_CONVERSATION_PAGES, MENTION_CURSOR, REQUEST_TIMEOUT, SlackApi, SlackClient, SlackError,
@@ -807,8 +808,14 @@ pub struct Slack {
     slack_conversation_resumes: Mutex<BTreeMap<String, String>>,
     /// The classes classless events' bounded `conversations.info` lookups
     /// learned, per workspace and conversation, so a repeated classless
-    /// event in one conversation spends no second lookup.
+    /// event in one conversation spends no second lookup. **Successes are
+    /// remembered for good** (a conversation's class does not change);
+    /// failures are the separate negative cache below, and it expires.
     slack_conversation_classes: Mutex<BTreeMap<(String, String), SlackConversation>>,
+    /// When each conversation's class lookup last failed, per workspace and
+    /// conversation. A failing conversation costs no repeated lookups inside
+    /// [`CLASS_LOOKUP_FAILURE_TTL`]; the entry is pruned as it expires.
+    slack_class_lookup_failures: Mutex<BTreeMap<(String, String), Instant>>,
     /// One in-flight listing walk per workspace. The cache miss is
     /// single-flight: two callers arriving together - the two pumps at
     /// boot, or a tool call overlapping a pass - would both see an empty
@@ -927,6 +934,7 @@ impl Slack {
             slack_conversations: Mutex::new(BTreeMap::new()),
             slack_conversation_resumes: Mutex::new(BTreeMap::new()),
             slack_conversation_classes: Mutex::new(BTreeMap::new()),
+            slack_class_lookup_failures: Mutex::new(BTreeMap::new()),
             slack_conversation_walks: tokio::sync::Mutex::new(HashMap::new()),
             slack_author_failures: Mutex::new(HashSet::new()),
             slack_draft_user_failures: Mutex::new(HashSet::new()),
@@ -1255,6 +1263,32 @@ impl Slack {
         self.slack_conversation_classes
             .lock()
             .insert((workspace.to_owned(), conversation.id.clone()), conversation);
+    }
+
+    /// Whether this conversation's class lookup failed inside the negative
+    /// cache window. A hit is pruned as it lapses, so the map stays bounded
+    /// by the conversations whose lookups are currently failing.
+    pub fn class_lookup_failed_recently(&self, workspace: &str, conversation: &str) -> bool {
+        let key = (workspace.to_owned(), conversation.to_owned());
+        let mut failures = self.slack_class_lookup_failures.lock();
+        match failures.get(&key) {
+            Some(at) if at.elapsed() < CLASS_LOOKUP_FAILURE_TTL => true,
+            Some(_) => {
+                failures.remove(&key);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Record that this conversation's class lookup failed now, so a
+    /// repeated classless event costs no second call until the window
+    /// lapses. The write also prunes lapsed entries: nothing else walks the
+    /// map.
+    pub fn remember_class_lookup_failure(&self, workspace: &str, conversation: &str) {
+        let mut failures = self.slack_class_lookup_failures.lock();
+        failures.retain(|_, at| at.elapsed() < CLASS_LOOKUP_FAILURE_TTL);
+        failures.insert((workspace.to_owned(), conversation.to_owned()), Instant::now());
     }
 
     /// Register a Slack subscription in the active set. Durable ones also
@@ -4138,6 +4172,18 @@ impl SlackHost for SlackSubsystemHost {
     fn remember_conversation_class(&self, workspace: &str, conversation: SlackConversation) {
         if let Some(slack) = self.0.upgrade() {
             slack.remember_conversation_class(workspace, conversation);
+        }
+    }
+
+    fn class_lookup_failed_recently(&self, workspace: &str, conversation: &str) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|slack| slack.class_lookup_failed_recently(workspace, conversation))
+    }
+
+    fn remember_class_lookup_failure(&self, workspace: &str, conversation: &str) {
+        if let Some(slack) = self.0.upgrade() {
+            slack.remember_class_lookup_failure(workspace, conversation);
         }
     }
 
