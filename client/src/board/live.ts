@@ -33,10 +33,69 @@ import {
   tasksFrame,
   type BoardRead,
   type BoardWire,
+  type ProjectBoardWire,
 } from '../wire/board';
-import { tasksChanged } from '../wire/home';
+import { patchCount, sameValue } from '../wire/equal';
+import { tasksChanged, type BoardRow } from '../wire/home';
 
 const NOTHING: BoardRead = { wire: null, refused: null };
+
+/** Two values with the same fields and the same values, by identity. */
+function sameFields(before: object, next: object): boolean {
+  const left = before as Record<string, unknown>;
+  const right = next as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((key) => left[key] === right[key]);
+}
+
+/** The previous list when it is the same elements in the same order. */
+function reuseList<T>(before: readonly T[] | undefined, next: T[]): T[] {
+  if (before === undefined || before.length !== next.length) return next;
+  for (let at = 0; at < next.length; at += 1) {
+    if (before[at] !== next[at]) return next;
+  }
+  return before as T[];
+}
+
+/** One project of the drawn record, by its org and name. */
+function drawnProject(
+  previous: BoardWire | null,
+  project: ProjectBoardWire,
+): ProjectBoardWire | null {
+  if (previous === null) return null;
+  return (
+    previous.projects.find(
+      (held) =>
+        held.project.org === project.project.org && held.project.name === project.project.name,
+    ) ?? null
+  );
+}
+
+/**
+ * Give back the project objects nothing moved.
+ *
+ * **The narrowing keeps every row a patch did not carry** (`wire/stable.ts`),
+ * so a project's record is unchanged when its rows and its own lists are -
+ * and a record a page already holds must stay the record it holds, or every
+ * project's task rows re-derive for one project's write.
+ */
+function reuseProjects(previous: BoardWire | null, next: BoardWire): BoardWire {
+  if (previous === null) return next;
+  const projects = next.projects.map((project) => {
+    const before = drawnProject(previous, project);
+    if (before === null) return project;
+    const rows = reuseList(before.rows, project.rows);
+    const detail = reuseList(before.detail, project.detail ?? []);
+    const merged =
+      rows === project.rows && detail === project.detail ? project : { ...project, rows, detail };
+    return sameFields(before, merged) ? before : merged;
+  });
+  const unchanged =
+    projects.length === previous.projects.length &&
+    projects.every((project, at) => project === previous.projects[at]);
+  return unchanged ? previous : { projects };
+}
 
 const STORES = new WeakMap<Connection, Readable<BoardRead>>();
 
@@ -56,6 +115,9 @@ function boardStore(connection: Connection): Readable<BoardRead> {
   const lastTasks = new Map<string, string>();
   /** The last board draw, so a frame's own facts can be applied into it. */
   let drawn: BoardWire | null = null;
+  /** The value last published, so a draw that says nothing new notifies no
+   *  reader and invalidates no derived state. */
+  let published: BoardRead | null = null;
   /**
    * What the last draw was made from, so the store's own notifications -
    * which fire for a pushed frame as much as for a new record - redraw only
@@ -85,6 +147,16 @@ function boardStore(connection: Connection): Readable<BoardRead> {
   const anchors = new Map<string, number>();
   /** The raw rows the last write left, so identity says which rows it carried. */
   const carried = new Map<string, unknown>();
+  /**
+   * The row each project's clock anchor was stamped on.
+   *
+   * **A row that did not move is the same row the page already draws**: the
+   * narrowed object is reused while its record is (`wire/stable.ts`), so the
+   * stamp only has to be applied again when the record or its anchor moved.
+   * Re-copying every row on every patch was the whole board rebuilt for the
+   * one project the patch carried.
+   */
+  const anchored = new Map<string, { source: BoardRow; at: number; row: BoardRow }>();
 
   /**
    * Anchor the rows this write carried to the instant it landed.
@@ -109,7 +181,11 @@ function boardStore(connection: Connection): Readable<BoardRead> {
         const id = (row as { task?: { id?: unknown } } | null)?.task?.id;
         if (typeof id !== 'string') continue;
         seen.add(id);
-        if (carried.get(id) !== row) anchors.set(id, at);
+        // **A row is anchored to the write that MOVED it.** A patch whose
+        // entry is the record the page already holds did not move it, and
+        // moving its anchor would shave the elapsed time off its drawn age.
+        const before = carried.get(id);
+        if (before === undefined || !sameValue(before, row)) anchors.set(id, at);
         carried.set(id, row);
       }
     }
@@ -117,21 +193,40 @@ function boardStore(connection: Connection): Readable<BoardRead> {
       if (!seen.has(id)) {
         anchors.delete(id);
         carried.delete(id);
+        anchored.delete(id);
       }
     }
   }
 
+  /** One row with its own clock anchor stamped on it, reused while it holds.
+   *  `landed` is the record's own instant, the fallback for a row that has
+   *  carried no anchor yet. */
+  function anchoredRow(row: BoardRow, landed: number): BoardRow {
+    const at = anchors.get(row.task.id) ?? landed;
+    const held = anchored.get(row.task.id);
+    // **The same record under a fresh object is the same row**: a patch that
+    // re-sends an unchanged entry draws the row the page already holds.
+    if (
+      held !== undefined &&
+      held.at === at &&
+      (held.source === row || sameValue(held.source, row))
+    ) {
+      anchored.set(row.task.id, { source: row, at, row: held.row });
+      return held.row;
+    }
+    const next = { ...row, read_at: at };
+    anchored.set(row.task.id, { source: row, at, row: next });
+    return next;
+  }
+
   /** The narrowed record with each row's own clock anchor stamped on it. */
-  function anchorRecord(record: BoardWire): BoardWire {
+  function anchorRecord(record: BoardWire, previous: BoardWire | null, landed: number): BoardWire {
     return {
-      ...record,
-      projects: record.projects.map((project) => ({
-        ...project,
-        rows: project.rows.map((row) => ({
-          ...row,
-          read_at: anchors.get(row.task.id) ?? readAt,
-        })),
-      })),
+      projects: record.projects.map((project) => {
+        const rows = project.rows.map((row) => anchoredRow(row, landed));
+        const before = drawnProject(previous, project);
+        return { ...project, rows: reuseList(before?.rows, rows) };
+      }),
     };
   }
 
@@ -149,7 +244,7 @@ function boardStore(connection: Connection): Readable<BoardRead> {
       // Nothing to apply into: a frame that landed before the refusal must
       // not paint the refused subject back (#3074 review).
       drawn = null;
-      view.set({
+      publish({
         wire: null,
         refused: state.why,
         readAt,
@@ -163,18 +258,34 @@ function boardStore(connection: Connection): Readable<BoardRead> {
     // **The clock is the record's, not the store state's.** A version gap
     // moves the state without a new record, and stamping the receive time
     // there would undercount a running row's worked time by the gap.
+    let landed = readAt;
     if (data !== drawnSnapshot || version !== drawnVersion) {
       drawnSnapshot = data;
       drawnVersion = version;
-      readAt = Date.now();
-      anchorRows(data, readAt);
+      landed = Date.now();
+      anchorRows(data, landed);
     }
     const record = data === null ? null : boardFrom(data as unknown as BoardWire);
     // **A whole read never carries the drawer's own rows; they survive it.**
     // The record replaces the lanes, and a row the drawer asked whole keeps
-    // its brief and history across the read.
-    drawn = record === null ? null : carryDetail(drawn, anchorRecord(record));
-    view.set({
+    // its brief and history across the read. **Then the projects nothing
+    // moved get their identity back**: a patch carries one project's rows,
+    // and the board the page already draws for the others is still theirs.
+    const previous = drawn;
+    const carried =
+      record === null ? null : carryDetail(previous, anchorRecord(record, previous, landed));
+    let next = carried === null ? null : reuseProjects(previous, carried);
+    // **A record that draws the same board is no news.** The read's objects
+    // are fresh, but every drawn fact is the one already on screen, and
+    // re-stamping the clock would move the page's figures for a record that
+    // did not move. The drawn wire keeps its own read instant.
+    if (previous !== null && next !== null && sameValue(previous, next)) {
+      next = previous;
+    } else {
+      readAt = landed;
+    }
+    drawn = next;
+    publish({
       wire: drawn,
       refused: null,
       // **A malformed record is a failure, not an empty board**: `null` from
@@ -184,6 +295,30 @@ function boardStore(connection: Connection): Readable<BoardRead> {
       resyncing: state.kind === 'resyncing',
       heldPatches: held.unexpected(),
     });
+  }
+
+  /**
+   * Hand the drawn board to its readers, unless it says what the last draw
+   * said.
+   *
+   * **A fold and a read both write the view whole**, so this is the one door:
+   * a draw whose wire, refusal, clock and held patches are the ones already
+   * published notifies nobody and invalidates no derived value.
+   */
+  function publish(next: BoardRead): void {
+    if (
+      published !== null &&
+      published.wire === next.wire &&
+      published.refused === next.refused &&
+      published.failed === next.failed &&
+      published.readAt === next.readAt &&
+      published.resyncing === next.resyncing &&
+      patchCount(published.heldPatches) === patchCount(next.heldPatches)
+    ) {
+      return;
+    }
+    published = next;
+    view.set(next);
   }
 
   /**
@@ -252,7 +387,7 @@ function boardStore(connection: Connection): Readable<BoardRead> {
           frame === null ? null : applyTasks(drawn, frame.project, frame.tasks, Date.now());
         if (applied !== null) {
           drawn = applied;
-          view.set(folded());
+          publish(folded());
         }
         return;
       }
@@ -264,7 +399,7 @@ function boardStore(connection: Connection): Readable<BoardRead> {
         const applied = applyDetail(drawn, detail.project, detail.row ?? null);
         if (applied !== null) {
           drawn = applied;
-          view.set(folded());
+          publish(folded());
         }
         return;
       }
@@ -273,7 +408,7 @@ function boardStore(connection: Connection): Readable<BoardRead> {
         const applied = applyCrons(drawn, crons.project, crons.crons);
         if (applied !== null) {
           drawn = applied;
-          view.set(folded());
+          publish(folded());
         }
         return;
       }
@@ -287,7 +422,7 @@ function boardStore(connection: Connection): Readable<BoardRead> {
             : applyConnectors(drawn, connectors.project, connectors.gotify, connectors.slack);
         if (applied !== null) {
           drawn = applied;
-          view.set(folded());
+          publish(folded());
         }
       }
       // **A frame this page cannot fold is not lost**: it marked the board

@@ -65,7 +65,9 @@ function serverBoardVariants(): { names: string[]; arm: number; seat: number } {
  */
 function parsedTask(task: Record<string, unknown>): Record<string, unknown> {
   const raw = {
-    projects: [{ work: { gate: 'in_repo' }, rows: [{ task }] }],
+    projects: [
+      { project: { org: 'TestOrg', name: 'proj' }, work: { gate: 'in_repo' }, rows: [{ task }] },
+    ],
   } as unknown as BoardWire;
   const parsed = boardFrom(raw);
   if (parsed === null) throw new Error('the board record did not parse');
@@ -368,5 +370,19 @@ describe("the drawer's row", () => {
     );
     expect(next?.projects[0]?.detail, 'one entry per row').toHaveLength(1);
     expect(next?.projects[0]?.detail?.[0]?.task.detail).toBe('second');
+  });
+
+  /** **A project entry this build cannot draw is a record it cannot read.**
+   *  The page draws that failure (rule 22); letting the narrowing throw
+   *  would leave the board drawn stale with nothing said. An array is no
+   *  record (`typeof []` is `object`), and an entry with no `project`
+   *  object has no identity for the page to place. */
+  it('reads a project entry that is not a record as unreadable', () => {
+    expect(boardFrom({ projects: [null] } as unknown as BoardWire)).toBeNull();
+    expect(boardFrom({ projects: [7] } as unknown as BoardWire)).toBeNull();
+    expect(boardFrom({ projects: [[]] } as unknown as BoardWire)).toBeNull();
+    expect(boardFrom({ projects: [{}] } as unknown as BoardWire)).toBeNull();
+    expect(boardFrom({ projects: [{ project: null }] } as unknown as BoardWire)).toBeNull();
+    expect(boardFrom({ projects: [{ project: [] }] } as unknown as BoardWire)).toBeNull();
   });
 });

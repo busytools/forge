@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyFleetCounts, type HomeWire } from './home';
+import { applyFleetCounts, homeFrom, type HomeWire } from './home';
 
 function wire(fleet: HomeWire['fleet']): HomeWire {
   return {
@@ -104,5 +104,64 @@ describe('the fleet row a task frame carries', () => {
       after?.fleet[0]?.waiting_on_user,
       'the inherited-gate park was counted as an ask on the person',
     ).toBe(1);
+  });
+
+  /** **A null section is a server saying none**, not a record this build
+   *  cannot read: voice draws off and dictation draws its empty snapshot,
+   *  exactly as an absent section does. */
+  it('reads a null voice or dictate section as absent', () => {
+    const read = homeFrom({
+      ...wire([]),
+      voice: null,
+      dictate: null,
+    } as unknown as HomeWire);
+    expect(read.voice).toEqual({ enabled: false, models_dir: null });
+    expect(read.dictate).toEqual({
+      enabled: false,
+      snapshot: { models: [], failure: null },
+      models_dir: null,
+    });
+  });
+
+  /** **A section that states no optional field draws the neutral value**,
+   *  never an `undefined` a renderer would print. */
+  it('defaults the optional fields a section leaves out', () => {
+    const read = homeFrom({
+      ...wire([]),
+      voice: { enabled: true },
+      dictate: {},
+    } as unknown as HomeWire);
+    expect(read.voice.models_dir).toBeNull();
+    expect(read.dictate.snapshot.failure).toBeNull();
+  });
+
+  /** **A null enrolment list is no device enrolled**, not a failed read. */
+  it('reads a null enrolment list as no device enrolled', () => {
+    const read = homeFrom({ ...wire([]), biometric: null } as unknown as HomeWire);
+    expect(read.biometric).toEqual({ outcome: 'read', value: [] });
+  });
+
+  /** **A chip state this build cannot name draws as the neutral one.** A
+   *  project row carrying a state a newer server invented must read as a
+   *  chip, not as a value a renderer would compare against nothing. */
+  it('reads a chip state this build cannot name as the neutral one', () => {
+    const project = {
+      project: {
+        key: 'k',
+        name: 'proj',
+        org: 'TestOrg',
+        path: '/p',
+        display_path: '~/p',
+        accounts: [],
+        fallback_accounts: [],
+        has_model: false,
+        sessions: [],
+      },
+      work: { branch: null, changed: null, gate: 'in_repo' },
+      would_bind: false,
+      chip: { account_name: 'Acct', state: 'a-state-this-build-cannot-name' },
+    };
+    const read = homeFrom({ ...wire([]), projects: [project] } as unknown as HomeWire);
+    expect(read.projects[0]?.chip?.state).toBe('normal');
   });
 });

@@ -34,6 +34,7 @@ import type { Connection, ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import { coversHome, serviceReport, type ServiceReport } from '../wire/fleet';
 import { tasksFrame } from '../wire/board';
+import { patchCount, sameValue } from '../wire/equal';
 import {
   accountsPayload,
   applyBackgroundWork,
@@ -48,6 +49,7 @@ import {
   fatalErrorFrame,
   homeFrom,
   promptLifecycleFrame,
+  rebindHome,
   tasksChanged,
   vaultLockFrame,
   type HomeWire,
@@ -195,6 +197,10 @@ export function watchHome(connection: Connection): Readable<HomeRead> {
     return a.org === b.org && a.project === b.project && a.label === b.label;
   }
 
+  /** The value last published, so a draw that says nothing new notifies no
+   *  reader and invalidates no derived state. */
+  let published: HomeRead | null = null;
+
   /** Publish a fold the frame itself stated. */
   function publishFold(next: HomeWire): void {
     if (next === drawn) return;
@@ -206,19 +212,35 @@ export function watchHome(connection: Connection): Readable<HomeRead> {
    * Publish a draw, carrying whether the subject is catching up on a gap.
    *
    * **Every draw goes through here**, so the catching-up line can never be
-   * cleared by a fold while the read it names is still owed.
+   * cleared by a fold while the read it names is still owed. **A draw that
+   * says what the last one said is no draw**: a patch re-sent with the
+   * record the page already holds would otherwise hand every derived value
+   * a new wire and re-lay-out the document for nothing.
    */
   function publish(next: {
     wire: HomeWire | null;
     refused: string | null;
     failed: string | null;
   }): void {
-    view.set({
+    const value: HomeRead = {
       ...next,
       report,
       catchingUp: held?.state().kind === 'resyncing',
       heldPatches: held?.unexpected() ?? [],
-    });
+    };
+    if (
+      published !== null &&
+      published.wire === value.wire &&
+      published.refused === value.refused &&
+      published.failed === value.failed &&
+      published.report === value.report &&
+      published.catchingUp === value.catchingUp &&
+      patchCount(published.heldPatches) === patchCount(value.heldPatches)
+    ) {
+      return;
+    }
+    published = value;
+    view.set(value);
   }
 
   /**
@@ -341,7 +363,15 @@ export function watchHome(connection: Connection): Readable<HomeRead> {
     // narrows every union member in it straight afterwards. The guard above
     // covers the collections; the catch covers an element shape neither saw.
     try {
-      const wire = homeFrom(data as unknown as HomeWire);
+      const narrowed = homeFrom(data as unknown as HomeWire);
+      // **A record narrowed back to the drawn one is no news.** A patch's
+      // JSON is fresh objects even where every value is the record's, so the
+      // comparison is content's: keeping the drawn wire publishes nothing
+      // and leaves every derived value the page holds exactly where it is.
+      const wire = drawn !== null && sameValue(drawn, narrowed) ? drawn : narrowed;
+      // **The equal read's tree is repointed at the draw the page kept**, so
+      // the next patch's untouched entries narrow into what is on screen.
+      if (wire === drawn && drawn !== null) rebindHome(data, drawn);
       drawn = wire;
       // **Every answer re-bases the set to what the server vouches for.** A
       // seat it says is idle has nothing in flight, so its set goes; a seat
