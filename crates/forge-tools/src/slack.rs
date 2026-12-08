@@ -20875,9 +20875,13 @@ mod tests {
             window,
             shutdown_rx,
         ));
-        while !entered.load(std::sync::atomic::Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !entered.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the pump started its directory warm");
         assert!(
             !cancelled.load(std::sync::atomic::Ordering::SeqCst),
             "the warm is still running while its pump is",

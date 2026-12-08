@@ -9845,9 +9845,13 @@ mod tests {
                 async move { handle_event(&host, api_side.as_ref(), "acme", event).await },
             );
 
-        while !api.user_info_entered.load(Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !api.user_info_entered.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the event reached its author lookup");
         // The watch narrows while the author lookup is in flight.
         h.slack.watch_slack_conversation(
             "acme",
