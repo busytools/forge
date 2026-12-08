@@ -242,6 +242,13 @@ fn thread_key(workspace: &str, conversation: &str, parent_ts: &str) -> String {
 }
 
 /// One thread's record, or `None` when that thread is not followed.
+///
+/// **An undecodable row reads as absent and is discarded.** A row the old
+/// dev shape left behind cannot be updated in place - every writer decodes
+/// it first - so a skip would keep it invisible for ever. Reading `None`
+/// lets the caller's guarded update create the row afresh, and the discard
+/// takes its high-waters with it so nothing the broken row held is
+/// inherited.
 pub fn thread(
     db: &Db,
     workspace: &str,
@@ -249,15 +256,23 @@ pub fn thread(
     parent_ts: &str,
 ) -> anyhow::Result<Option<SlackThreadRecord>> {
     let key = thread_key(workspace, conversation, parent_ts);
-    let txn = db.database().begin_read()?;
-    let table = match txn.open_table(THREADS) {
-        Ok(t) => t,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
-        Err(e) => return Err(e.into()),
+    let stored = {
+        let txn = db.database().begin_read()?;
+        let table = match txn.open_table(THREADS) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        table.get(key.as_str())?.map(|value| value.value().to_owned())
     };
-    match table.get(key.as_str())? {
-        Some(value) => Ok(Some(serde_json::from_str(value.value())?)),
-        None => Ok(None),
+    let Some(bytes) = stored else { return Ok(None) };
+    match serde_json::from_str::<SlackThreadRecord>(&bytes) {
+        Ok(record) => Ok(Some(record)),
+        Err(err) => {
+            warn_undecodable_thread(workspace, conversation, parent_ts, &err);
+            remove_thread(db, workspace, conversation, parent_ts)?;
+            Ok(None)
+        }
     }
 }
 
@@ -281,60 +296,77 @@ pub fn set_thread(
 }
 
 /// Every followed thread of one conversation, as (parent ts, record).
+///
+/// **An undecodable row is discarded, not skipped for ever.** Skipping
+/// leaves the sweep re-listing a row it can never read every pass; the read
+/// drops it here (with its high-waters), the warn names the key once, and
+/// the next follow re-anchors the thread from its own history.
 pub fn threads_for(
     db: &Db,
     workspace: &str,
     conversation: &str,
 ) -> anyhow::Result<Vec<(String, SlackThreadRecord)>> {
     let prefix = format!("{workspace}\u{0}{conversation}\u{0}");
-    let txn = db.database().begin_read()?;
-    let table = match txn.open_table(THREADS) {
-        Ok(t) => t,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
     let mut out = Vec::new();
-    for entry in table.iter()? {
-        let (key, value) = entry?;
-        let Some(parent_ts) = key.value().strip_prefix(&prefix) else { continue };
-        match serde_json::from_str::<SlackThreadRecord>(value.value()) {
-            Ok(record) => out.push((parent_ts.to_owned(), record)),
-            Err(err) => tracing::warn!(
-                target: "forge_workspace::store::slack",
-                error = %err,
-                "skipping Slack thread record that failed to decode",
-            ),
+    let mut undecodable: Vec<String> = Vec::new();
+    {
+        let txn = db.database().begin_read()?;
+        let table = match txn.open_table(THREADS) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Some(parent_ts) = key.value().strip_prefix(&prefix) else { continue };
+            match serde_json::from_str::<SlackThreadRecord>(value.value()) {
+                Ok(record) => out.push((parent_ts.to_owned(), record)),
+                Err(err) => {
+                    warn_undecodable_thread(workspace, conversation, parent_ts, &err);
+                    undecodable.push(parent_ts.to_owned());
+                }
+            }
         }
+    }
+    for parent_ts in undecodable {
+        remove_thread(db, workspace, conversation, &parent_ts)?;
     }
     Ok(out)
 }
 
 /// Every followed thread of one workspace, across its conversations, as
-/// (conversation, parent ts, record). Backs removal-time pruning.
+/// (conversation, parent ts, record). Backs removal-time pruning. An
+/// undecodable row is discarded here too, for the reason
+/// [`threads_for`] states.
 pub fn threads_for_workspace(
     db: &Db,
     workspace: &str,
 ) -> anyhow::Result<Vec<(String, String, SlackThreadRecord)>> {
     let prefix = format!("{workspace}\u{0}");
-    let txn = db.database().begin_read()?;
-    let table = match txn.open_table(THREADS) {
-        Ok(t) => t,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
     let mut out = Vec::new();
-    for entry in table.iter()? {
-        let (key, value) = entry?;
-        let Some(rest) = key.value().strip_prefix(&prefix) else { continue };
-        let Some((conversation, parent_ts)) = rest.split_once('\u{0}') else { continue };
-        match serde_json::from_str::<SlackThreadRecord>(value.value()) {
-            Ok(record) => out.push((conversation.to_owned(), parent_ts.to_owned(), record)),
-            Err(err) => tracing::warn!(
-                target: "forge_workspace::store::slack",
-                error = %err,
-                "skipping Slack thread record that failed to decode",
-            ),
+    let mut undecodable: Vec<(String, String)> = Vec::new();
+    {
+        let txn = db.database().begin_read()?;
+        let table = match txn.open_table(THREADS) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Some(rest) = key.value().strip_prefix(&prefix) else { continue };
+            let Some((conversation, parent_ts)) = rest.split_once('\u{0}') else { continue };
+            match serde_json::from_str::<SlackThreadRecord>(value.value()) {
+                Ok(record) => out.push((conversation.to_owned(), parent_ts.to_owned(), record)),
+                Err(err) => {
+                    warn_undecodable_thread(workspace, conversation, parent_ts, &err);
+                    undecodable.push((conversation.to_owned(), parent_ts.to_owned()));
+                }
+            }
         }
+    }
+    for (conversation, parent_ts) in undecodable {
+        remove_thread(db, workspace, &conversation, &parent_ts)?;
     }
     Ok(out)
 }
@@ -350,12 +382,50 @@ pub fn remove_thread(
     parent_ts: &str,
 ) -> anyhow::Result<bool> {
     let key = thread_key(workspace, conversation, parent_ts);
-    let prefix = delivery_prefix(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
     let existed = {
         let mut table = txn.open_table(THREADS)?;
         table.remove(key.as_str())?.is_some()
     };
+    remove_thread_traces(&txn, workspace, conversation, parent_ts)?;
+    txn.commit()?;
+    Ok(existed)
+}
+
+/// Warn that a stored thread row no longer decodes, naming the key a bare
+/// serde error cannot. **The caller discards the row in the same pass**, so
+/// this fires once per row rather than once per sweep: a row merely skipped
+/// would be re-listed and re-warned for the life of the store and could
+/// never heal.
+fn warn_undecodable_thread(
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    error: &serde_json::Error,
+) {
+    tracing::warn!(
+        target: "forge_workspace::store::slack",
+        event_name = "slack_thread_record_undecodable",
+        workspace,
+        conversation,
+        parent = parent_ts,
+        error = %error,
+        "discarding a Slack thread record that failed to decode; the next follow re-anchors \
+         the thread",
+    );
+}
+
+/// Delete the traces a thread row's removal must take with it: the
+/// per-destination high-waters and the reply page mark. Shared by
+/// [`remove_thread`] and the undecodable-row discard, so a re-created row
+/// never inherits a position from the row it replaced.
+fn remove_thread_traces(
+    txn: &redb::WriteTransaction,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+) -> anyhow::Result<()> {
+    let prefix = delivery_prefix(workspace, conversation, parent_ts);
     {
         // **A failed iteration aborts the whole removal.** Taking only the
         // keys that read cleanly and committing anyway would leave the
@@ -384,8 +454,22 @@ pub fn remove_thread(
         let mut marks = txn.open_table(SWEEP_MARKS)?;
         marks.remove(reply_key(workspace, conversation, parent_ts).as_str())?;
     }
-    txn.commit()?;
-    Ok(existed)
+    Ok(())
+}
+
+/// Delete an undecodable row inside a caller's transaction, with the traces
+/// a row deletion takes. The write paths that meet such a row cannot call
+/// [`remove_thread`] - they already hold the one write transaction - so this
+/// is the same deletion in their transaction, and the next follow re-creates
+/// the row from the thread's own history.
+fn discard_thread_row_txn(
+    txn: &redb::WriteTransaction,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+) -> anyhow::Result<()> {
+    txn.open_table(THREADS)?.remove(thread_key(workspace, conversation, parent_ts).as_str())?;
+    remove_thread_traces(txn, workspace, conversation, parent_ts)
 }
 
 /// The newest reply each destination was handed, per (thread, owner). The
@@ -435,7 +519,8 @@ pub fn thread_delivery(
 /// value only moves forward: an edit handed later can carry an older stamp,
 /// and it must not lower what the destination has seen. Returns whether a
 /// write was actually committed: the no-row and unchanged-high-water arms
-/// commit nothing.
+/// commit nothing, while an undecodable row is discarded and that deletion
+/// is committed.
 pub fn set_thread_delivery(
     db: &Db,
     workspace: &str,
@@ -458,28 +543,37 @@ pub fn set_thread_delivery(
         let threads = txn.open_table(THREADS)?;
         let row = threads.get(thread_key.as_str())?.map(|value| value.value().to_owned());
         drop(threads);
-        let same_row = row
-            .as_deref()
-            .and_then(|row| serde_json::from_str::<SlackThreadRecord>(row).ok())
-            .is_some_and(|record| record.generation == generation);
-        if !same_row {
-            return Ok(false);
+        match row.as_deref().map(serde_json::from_str::<SlackThreadRecord>) {
+            None => return Ok(false),
+            Some(Err(err)) => {
+                // **An undecodable row is discarded here too**, not read as
+                // "no row" and left to be met by every delivery for ever:
+                // the deletion commits below and the next follow re-creates
+                // the thread.
+                warn_undecodable_thread(workspace, conversation, parent_ts, &err);
+                discard_thread_row_txn(&txn, workspace, conversation, parent_ts)?;
+                None
+            }
+            Some(Ok(record)) => {
+                if record.generation != generation {
+                    return Ok(false);
+                }
+                let mut table = txn.open_table(THREAD_DELIVERIES)?;
+                let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
+                if current.as_deref().is_some_and(|current| ts <= current) {
+                    // **An unchanged high-water is not a write.** Every
+                    // hand-off re-records the block's newest ts, so a thread
+                    // delivering nothing new would pay a redb commit per
+                    // owner per pass for a value already stored.
+                    return Ok(false);
+                }
+                table.insert(key.as_str(), ts)?;
+                Some(true)
+            }
         }
-        let mut table = txn.open_table(THREAD_DELIVERIES)?;
-        let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
-        if current.as_deref().is_some_and(|current| ts <= current) {
-            // **An unchanged high-water is not a write.** Every hand-off
-            // re-records the block's newest ts, so a thread delivering
-            // nothing new would pay a redb commit per owner per pass for a
-            // value already stored.
-            drop(table);
-            return Ok(false);
-        }
-        table.insert(key.as_str(), ts)?;
-        true
     };
     txn.commit()?;
-    Ok(wrote)
+    Ok(wrote.unwrap_or(false))
 }
 
 /// Where each scope's sweep resumes: the conversation a throttled pass
@@ -650,12 +744,19 @@ pub fn set_reply_resume(
         let row = threads.get(thread.as_str())?.map(|value| value.value().to_owned());
         drop(threads);
         let Some(row) = row else { return Ok(()) };
-        let same_row = serde_json::from_str::<SlackThreadRecord>(&row)
-            .is_ok_and(|record| record.generation == generation);
-        if !same_row {
-            return Ok(());
+        match serde_json::from_str::<SlackThreadRecord>(&row) {
+            Ok(record) if record.generation == generation => {
+                write_mark_txn(&txn, &key, cursor)?;
+            }
+            Ok(_) => return Ok(()),
+            Err(err) => {
+                // **An undecodable row is discarded here too**, so the walk
+                // that met it is the last to see it: the deletion commits
+                // below and the next follow re-creates the thread.
+                warn_undecodable_thread(workspace, conversation, parent_ts, &err);
+                discard_thread_row_txn(&txn, workspace, conversation, parent_ts)?;
+            }
         }
-        write_mark_txn(&txn, &key, cursor)?;
     }
     txn.commit()?;
     Ok(())
@@ -1673,6 +1774,208 @@ mod tests {
             thread_resume(&db, "acme", "conversations").expect("read"),
             None,
             "a clean pass clears the mark",
+        );
+    }
+
+    /// Buffer tracing output so a discard's record can be read back.
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("the capture is not poisoned").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn captured(emit: impl FnOnce()) -> String {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, emit);
+        String::from_utf8_lossy(&capture.0.lock().expect("the capture is not poisoned"))
+            .into_owned()
+    }
+
+    /// Write a row's bytes without going through serde: the shape a store
+    /// whose schema drifted leaves behind.
+    fn write_raw_thread(
+        db: &Db,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        bytes: &str,
+    ) {
+        let txn = db.database().begin_write().expect("write txn");
+        {
+            let mut table = txn.open_table(THREADS).expect("the threads table");
+            table
+                .insert(thread_key(workspace, conversation, parent_ts).as_str(), bytes)
+                .expect("insert the raw row");
+        }
+        txn.commit().expect("commit the raw row");
+    }
+
+    fn raw_thread(db: &Db, workspace: &str, conversation: &str, parent_ts: &str) -> Option<String> {
+        let txn = db.database().begin_read().expect("read txn");
+        let table = txn.open_table(THREADS).expect("the threads table");
+        table
+            .get(thread_key(workspace, conversation, parent_ts).as_str())
+            .expect("raw read")
+            .map(|value| value.value().to_owned())
+    }
+
+    fn write_raw_delivery(
+        db: &Db,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+        ts: &str,
+    ) {
+        let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
+        let txn = db.database().begin_write().expect("write txn");
+        {
+            let mut table = txn.open_table(THREAD_DELIVERIES).expect("the deliveries table");
+            table.insert(key.as_str(), ts).expect("insert the raw high-water");
+        }
+        txn.commit().expect("commit the raw high-water");
+    }
+
+    /// **An undecodable thread row is named and discarded by the listing.**
+    /// The failing shape is a pre-round-4 dev store's row. A skip leaves the
+    /// sweep re-listing a row it can never read every pass; the read drops
+    /// it - with the high-water and reply mark that key off it, so a
+    /// re-followed thread inherits nothing - and the warn names the triple a
+    /// bare serde error cannot.
+    #[test]
+    fn an_undecodable_thread_row_is_discarded_by_the_conversation_listing() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        set_thread(&db, "acme", "C1", "100.000001", &thread_record("100.0", &[])).expect("seed");
+        write_raw_thread(&db, "acme", "C1", "200.000001", "{\"cursor\":");
+        let owner =
+            SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
+        write_raw_delivery(&db, "acme", "C1", "200.000001", &owner, "200.0");
+        write_mark(&db, &reply_key("acme", "C1", "200.000001"), Some("3"))
+            .expect("seed a reply mark");
+
+        let log = captured(|| {
+            let rows = threads_for(&db, "acme", "C1").expect("the listing answers");
+            assert_eq!(rows.len(), 1, "only the decodable row is listed");
+            assert_eq!(rows[0].0, "100.000001");
+        });
+
+        assert!(
+            raw_thread(&db, "acme", "C1", "200.000001").is_none(),
+            "the undecodable row is discarded, so the next follow can re-anchor it",
+        );
+        assert!(
+            thread_delivery(&db, "acme", "C1", "200.000001", &owner).expect("read").is_none(),
+            "and its high-water goes with it",
+        );
+        assert!(
+            reply_resume(&db, "acme", "C1", "200.000001").expect("read").is_none(),
+            "and its reply page mark",
+        );
+        assert!(
+            log.contains("acme") && log.contains("C1") && log.contains("200.000001"),
+            "the warn names the row's triple: {log}",
+        );
+    }
+
+    /// The workspace-wide listing discards the same shape across every
+    /// conversation it reads.
+    #[test]
+    fn an_undecodable_thread_row_is_discarded_by_the_workspace_listing() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        set_thread(&db, "acme", "C1", "100.000001", &thread_record("100.0", &[])).expect("seed");
+        write_raw_thread(&db, "acme", "C2", "200.000001", "not a record");
+
+        let rows = threads_for_workspace(&db, "acme").expect("the listing answers");
+
+        assert_eq!(rows.len(), 1, "only the decodable row is listed");
+        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), ("C1", "100.000001"));
+        assert!(
+            raw_thread(&db, "acme", "C2", "200.000001").is_none(),
+            "the undecodable row is discarded here too",
+        );
+    }
+
+    /// **An undecodable row reads as absent and is discarded**, so the
+    /// guarded update over it (a follow's create, a prune's judge) sees no
+    /// row and writes fresh instead of failing or no-opping for ever.
+    #[test]
+    fn an_undecodable_thread_row_reads_as_absent_and_is_discarded() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+
+        assert!(
+            thread(&db, "acme", "C1", "100.000001").expect("the read answers").is_none(),
+            "the undecodable row reads as absent",
+        );
+        assert!(
+            raw_thread(&db, "acme", "C1", "100.000001").is_none(),
+            "and the row itself is gone",
+        );
+    }
+
+    /// The delivery high-water write discards an undecodable row instead of
+    /// reading it as "no row" and returning quietly for ever.
+    #[test]
+    fn the_high_water_write_discards_an_undecodable_row() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+        let owner = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+        write_raw_delivery(&db, "acme", "C1", "100.000001", &owner, "150.0");
+
+        let wrote = set_thread_delivery(&db, "acme", "C1", "100.000001", &owner, "200.0", 0)
+            .expect("the write answers");
+
+        assert!(!wrote, "no high-water is written for a row that does not decode");
+        assert!(
+            raw_thread(&db, "acme", "C1", "100.000001").is_none(),
+            "the undecodable row is discarded",
+        );
+        assert!(
+            thread_delivery(&db, "acme", "C1", "100.000001", &owner).expect("read").is_none(),
+            "and its high-water with it",
+        );
+    }
+
+    /// The reply page-cursor write discards an undecodable row instead of
+    /// returning quietly and leaving it to be met by every walk.
+    #[test]
+    fn the_reply_resume_write_discards_an_undecodable_row() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+
+        set_reply_resume(&db, "acme", "C1", "100.000001", Some("3"), 0).expect("the write answers");
+
+        assert!(
+            raw_thread(&db, "acme", "C1", "100.000001").is_none(),
+            "the undecodable row is discarded",
+        );
+        assert!(
+            reply_resume(&db, "acme", "C1", "100.000001").expect("read").is_none(),
+            "and no page mark is written for it",
         );
     }
 }
