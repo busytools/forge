@@ -565,16 +565,14 @@ fn discard_one_undecodable_thread(
         threads.get(key.as_str())?.map(|value| value.value().to_owned())
     };
     let Some(bytes) = stored else { return Ok(UndecodableRead::Absent) };
-    match serde_json::from_str::<SlackThreadRecord>(&bytes) {
+    if let Ok(record) = serde_json::from_str::<SlackThreadRecord>(&bytes) {
         // Lost the race to a follow: nothing is written and the transaction
         // is dropped uncommitted.
-        Ok(record) => Ok(UndecodableRead::Healthy(record)),
-        Err(_) => {
-            quarantine_and_remove_thread_in_txn(&txn, workspace, conversation, parent_ts, &bytes)?;
-            txn.commit()?;
-            Ok(UndecodableRead::Discarded)
-        }
+        return Ok(UndecodableRead::Healthy(record));
     }
+    quarantine_and_remove_thread_in_txn(&txn, workspace, conversation, parent_ts, &bytes)?;
+    txn.commit()?;
+    Ok(UndecodableRead::Discarded)
 }
 
 /// What one thread write that carries a generation guard did.
@@ -674,38 +672,28 @@ pub fn set_thread_delivery(
         let row = threads.get(thread_key.as_str())?.map(|value| value.value().to_owned());
         drop(threads);
         let Some(bytes) = row else { return Ok(ThreadWrite::Unchanged) };
-        match serde_json::from_str::<SlackThreadRecord>(&bytes) {
-            Ok(record) => {
-                if record.generation != generation {
-                    return Ok(ThreadWrite::Unchanged);
-                }
-                let mut table = txn.open_table(THREAD_DELIVERIES)?;
-                let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
-                if current.as_deref().is_some_and(|current| ts <= current) {
-                    // **An unchanged high-water is not a write.** Every
-                    // hand-off re-records the block's newest ts, so a thread
-                    // delivering nothing new would pay a redb commit per
-                    // owner per pass for a value already stored.
-                    return Ok(ThreadWrite::Unchanged);
-                }
-                table.insert(key.as_str(), ts)?;
-                ThreadWrite::Written
+        if let Ok(record) = serde_json::from_str::<SlackThreadRecord>(&bytes) {
+            if record.generation != generation {
+                return Ok(ThreadWrite::Unchanged);
             }
-            Err(_) => {
-                // **An undecodable row is quarantined and discarded here
-                // too**, not read as "no row" and left to be met by every
-                // delivery for ever: the quarantine keeps the bytes, the
-                // deletion commits below, and the next follow re-creates the
-                // thread.
-                quarantine_and_remove_thread_in_txn(
-                    &txn,
-                    workspace,
-                    conversation,
-                    parent_ts,
-                    &bytes,
-                )?;
-                ThreadWrite::Discarded
+            let mut table = txn.open_table(THREAD_DELIVERIES)?;
+            let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
+            if current.as_deref().is_some_and(|current| ts <= current) {
+                // **An unchanged high-water is not a write.** Every hand-off
+                // re-records the block's newest ts, so a thread delivering
+                // nothing new would pay a redb commit per owner per pass for
+                // a value already stored.
+                return Ok(ThreadWrite::Unchanged);
             }
+            table.insert(key.as_str(), ts)?;
+            ThreadWrite::Written
+        } else {
+            // **An undecodable row is quarantined and discarded here too**,
+            // not read as "no row" and left to be met by every delivery for
+            // ever: the quarantine keeps the bytes, the deletion commits
+            // below, and the next follow re-creates the thread.
+            quarantine_and_remove_thread_in_txn(&txn, workspace, conversation, parent_ts, &bytes)?;
+            ThreadWrite::Discarded
         }
     };
     txn.commit()?;
