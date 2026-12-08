@@ -1404,7 +1404,17 @@ mod tests {
                 .expect("seed the thread");
         }
         // Between the first row and the second, a follow anchors the second
-        // row with another subscription.
+        // row through a subscription of its own. The subscription is live:
+        // the follow path refuses an anchor whose subscription is gone, and
+        // the watch that supplies a follow in production always holds one.
+        let race_watch = ws.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("race"),
+            "C2",
+            SlackWatchMode::All,
+            false,
+        );
         let racing = Arc::clone(&ws);
         let racer =
             SlackThreadOwner { project: "forge".to_owned(), team_role: Some("race".to_owned()) };
@@ -1415,7 +1425,7 @@ mod tests {
                 "200.0",
                 &ThreadOwnerAnchor {
                     owner: racer.clone(),
-                    origin: AnchorOrigin::Subscription(Uuid::new_v4()),
+                    origin: AnchorOrigin::Subscription(race_watch.id),
                     class: ThreadAnchorClass::Probe,
                 },
                 "1700000000.000200",
