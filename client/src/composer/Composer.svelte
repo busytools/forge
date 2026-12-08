@@ -1433,8 +1433,10 @@
         if (at.crossing !== dispatch) return;
         at.crossing = null;
         // The images were the prompt's: they leave with it, and a send that
-        // never crossed keeps them in the box for the next press.
+        // never crossed keeps them in the box for the next press. The line a
+        // failed send left described that draft, so it goes with it.
         at.clearAttachments(carried);
+        at.pasteLine = null;
         // The transport took the frame; the core's word is what the row waits
         // for next, and the 30 s bound is measured from here.
         echoes.accept(atKey, uuid, Date.now());

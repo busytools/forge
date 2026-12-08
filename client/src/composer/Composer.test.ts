@@ -13619,4 +13619,25 @@ describe('the images a draft carries', () => {
       'The images stay in the box; retrying from the pile sends the words alone.',
     );
   });
+
+  it('retires the failed send line once a later press takes the images', async () => {
+    const shared = wire();
+    open({}, shared);
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    type('look at this');
+    shared.down = true;
+    press('Enter');
+    await crossed();
+    expect(drawn(), 'the refusal is up').toContain('The images stay in the box');
+
+    shared.down = false;
+    press('Enter');
+    await crossed();
+    expect(chips(), 'the images left with the prompt').toHaveLength(0);
+    expect(drawn(), 'and the line that described them is gone').not.toContain(
+      'The images stay in the box',
+    );
+  });
+
 });
