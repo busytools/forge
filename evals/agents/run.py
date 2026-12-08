@@ -1300,8 +1300,8 @@ def check_loop_prereqs():
     """The loop's machine prerequisites, checked before the build spends its
     time: the tools its stack shells, the engine binary answering --version,
     a signing key gpg can reach without a prompt, and the live config's
-    OpenRouter-TM account. Returns the engine's version line, which the
-    report carries as the run's engine identity."""
+    chosen account. Returns the engine's version line, which the report
+    carries as the run's engine identity."""
     # The fixture sessions run the built-in `forge` engine, which spawns
     # `claude-headless`; the `claude` CLI is read only for its version and
     # plugin inventory, so it is not the engine prerequisite.
@@ -1560,14 +1560,14 @@ def stage_fixture(entry, stack, project):
 
 
 def live_account_block():
-    """The live config's OpenRouter-TM [[accounts]] block, copied read-only.
-    Text rather than a TOML re-serialisation so `[accounts.env]` and the
-    upstream slugs cross exactly as the live config spells them."""
+    """The live config's [[accounts]] block for the run's account, copied
+    read-only. Text rather than a TOML re-serialisation so `[accounts.env]`
+    and the upstream slugs cross exactly as the live config spells them."""
     live = live_config_path()
     if not live.exists():
         raise HarnessError(
             f"the live config {live} does not exist; the loop half needs a live "
-            "forge.toml with an [[accounts]] block named OpenRouter-TM"
+            f"forge.toml with an [[accounts]] block named {FIXTURE_ACCOUNT}"
         )
     blocks = []
     current = None
@@ -1589,13 +1589,16 @@ def live_account_block():
             current.append(line.strip())
     if current is not None:
         blocks.append(current)
+    needle = re.compile(r'display_name\s*=\s*"' + re.escape(FIXTURE_ACCOUNT) + r'"')
     for block in blocks:
         while block and (not block[-1] or block[-1].lstrip().startswith("#")):
             block.pop()
         text = "\n".join(block).strip()
-        if re.search(r'display_name\s*=\s*"OpenRouter-TM"', text):
+        if needle.search(text):
             return text
-    raise HarnessError(f"the live config at {live} carries no OpenRouter-TM account")
+    raise HarnessError(
+        f"the live config at {live} carries no {FIXTURE_ACCOUNT} account"
+    )
 
 
 def write_stack_config(stack, project, repo):
@@ -3850,7 +3853,7 @@ def loop_selftest():
 
     # The controls re-point these module globals; one declaration up front
     # so no use precedes it.
-    global MERGED_GATE_MAX_SECS, BUILD_TARGET
+    global MERGED_GATE_MAX_SECS, BUILD_TARGET, FIXTURE_MODEL, FIXTURE_ACCOUNT
 
     # install_cleanup is what a TERM relies on to leave a result behind: a
     # dropped handler would kill the interpreter before any finally runs.
@@ -6091,6 +6094,60 @@ def loop_selftest():
             else:
                 os.environ["CLAUDE_CONFIG_DIR"] = previous
     checks.append("the live account block names its two refusals")
+
+    # **The model and account are arguments.** The override reaches the
+    # generated stack config, the account block the prereq check reads, and
+    # the report identity; omitted, the defaults flow unchanged.
+    with tempfile.TemporaryDirectory(prefix="evals-model-override-") as scratch:
+        previous_config = os.environ.get("CLAUDE_CONFIG_DIR")
+        saved_model, saved_account = FIXTURE_MODEL, FIXTURE_ACCOUNT
+        os.environ["CLAUDE_CONFIG_DIR"] = scratch
+        live = Path(scratch) / "forge" / "forge.toml"
+        live.parent.mkdir(parents=True)
+        live.write_text(
+            '[[accounts]]\ndisplay_name = "OpenRouter-TM"\n'
+            '[accounts.env]\nOPENROUTER_API_KEY = "selftest"\n\n'
+            '[[accounts]]\ndisplay_name = "Subspace"\n'
+            'provider = "anthropic"\n[accounts.env]\nANTHROPIC_API_KEY = "selftest"\n'
+        )
+        stack = Path(scratch) / "stack"
+        repo = Path(scratch) / "repo"
+        repo.mkdir()
+        try:
+            FIXTURE_MODEL = "claude-opus-5-5"
+            FIXTURE_ACCOUNT = "Subspace"
+            write_stack_config(stack, "override-project", repo)
+            written = (stack / "config" / "forge" / "forge.toml").read_text()
+            if 'accounts = ["Subspace"]' not in written:
+                raise ValueError("the account override did not reach write_stack_config")
+            if 'model = "claude-opus-5-5"' not in written:
+                raise ValueError("the model override did not reach write_stack_config")
+            if 'display_name = "Subspace"' not in live_account_block():
+                raise ValueError("the prereq account block ignores the account override")
+            report_dir = stack / "report"
+            report_dir.mkdir(parents=True, exist_ok=True)
+            report = write_report(report_dir, "selftest", "head", [], 1.0, False, None)
+            text = report.read_text()
+            if "- model: `claude-opus-5-5`" not in text:
+                raise ValueError("the report identity ignores the model override")
+            if "- account: `Subspace`" not in text:
+                raise ValueError("the report identity ignores the account override")
+        finally:
+            FIXTURE_MODEL, FIXTURE_ACCOUNT = saved_model, saved_account
+        write_stack_config(stack, "default-project", repo)
+        written = (stack / "config" / "forge" / "forge.toml").read_text()
+        if 'accounts = ["OpenRouter-TM"]' not in written:
+            raise ValueError("the default account no longer flows to write_stack_config")
+        if f'model = "{FIXTURE_MODEL}"' not in written:
+            raise ValueError("the default model no longer flows to write_stack_config")
+        if previous_config is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = previous_config
+    checks.append(
+        "the model and account overrides reach the stack config, the account "
+        "block and the report identity"
+    )
 
     # The lost-baseline note is driven on the pure comparison: a before dict
     # carrying it surfaces as a report note and invents no failure, and no
@@ -8537,6 +8594,10 @@ def positive_int(value):
 
 
 def main():
+    # The run's model and account are arguments; every site that names them
+    # (the stack config, the prereq check, the report identity, the error
+    # text) reads these globals, so the override reaches all of them.
+    global FIXTURE_MODEL, FIXTURE_ACCOUNT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--static", action="store_true", help="asset checks only; no CLI")
     parser.add_argument("--agent", action="append", default=[], help="run only this agent")
@@ -8555,9 +8616,15 @@ def main():
     parser.add_argument("--fixture", action="append", default=[], help="run only these loop fixtures")
     parser.add_argument("--quarantine", default=None,
                         help="read quarantine entries from this file instead of quarantine.json")
+    parser.add_argument("--model", default=FIXTURE_MODEL,
+                        help="the fixture project's model (default: %(default)s)")
+    parser.add_argument("--account", default=FIXTURE_ACCOUNT,
+                        help="the account the fixture org binds (default: %(default)s)")
     parser.add_argument("--timeout", type=int, default=900, help="per-run timeout, seconds")
     parser.add_argument("--keep", action="store_true", help="keep the scratch directories")
     args = parser.parse_args()
+    FIXTURE_MODEL = args.model
+    FIXTURE_ACCOUNT = args.account
 
     if args.loop_selftest:
         # The self-test asserts the handlers exist, so it installs them the

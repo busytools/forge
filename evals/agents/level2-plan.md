@@ -437,8 +437,8 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred fourteen
-controls (forty-three classification controls, seventy-one structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred fifteen
+controls (forty-three classification controls, seventy-two structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
@@ -447,7 +447,7 @@ there rather than in a list here that would drift.
 title-only edit, a session's own probe, a declared repo list, an
 ancillary filing ordered before the designated issue and a URL to another
 repository whose path names a fixture file),
-thirty-six mutations that must red, and seventy-one structural pins (the pins
+thirty-six mutations that must red, and seventy-two structural pins (the pins
 include the release-recipe controls whose refusal is their assertion): the
 anchored-auxiliary listing, the
 fixture set, the
