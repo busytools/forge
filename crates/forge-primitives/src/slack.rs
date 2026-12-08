@@ -521,13 +521,23 @@ impl SlackThreadRecord {
         self.refresh_owners();
     }
 
-    /// Keep only the subscription-less anchors whose owner still has a live
-    /// subscription. **A row with no anchors at all is untouched** - its
-    /// owners are the pre-anchor build's, and the caller's alive-owner rule
-    /// governs them. A row left with no owners and no participants is the
-    /// caller's to delete.
+    /// Reconcile a row's anchors against the live subscriptions.
+    ///
+    /// **A subscription anchor whose id is not live is dropped** - the
+    /// healing the pre-anchor alive-owner rule gave, so a follow written
+    /// from a subscription removed before its pass cannot deliver for ever.
+    /// `live` is `None` when the durable subscription set could not be
+    /// loaded: reconciliation is then skipped and every subscription anchor
+    /// is kept. A [`AnchorOrigin::Legacy`] anchor follows the owner
+    /// alive-owner rule instead.
+    ///
+    /// **A row with no anchors at all is untouched** - its owners are the
+    /// pre-anchor build's, and the caller's alive-owner rule governs them. A
+    /// row left with no owners and no participants is the caller's to
+    /// delete.
     pub fn prune_subscriptionless_anchors(
         &mut self,
+        live: Option<&std::collections::HashSet<Uuid>>,
         alive: &std::collections::HashSet<(String, Option<String>)>,
     ) {
         if self.anchors.is_empty() {
@@ -537,7 +547,7 @@ impl SlackThreadRecord {
             AnchorOrigin::Legacy => {
                 alive.contains(&(anchor.owner.project.clone(), anchor.owner.team_role.clone()))
             }
-            AnchorOrigin::Subscription(_) => true,
+            AnchorOrigin::Subscription(id) => live.is_none_or(|live| live.contains(&id)),
         });
         self.refresh_owners();
     }
@@ -1023,11 +1033,57 @@ mod tests {
         );
         let alive: std::collections::HashSet<(String, Option<String>)> =
             [(live.project.clone(), live.team_role.clone())].into_iter().collect();
-        row.prune_subscriptionless_anchors(&alive);
+        let live_ids: std::collections::HashSet<Uuid> = [sub].into_iter().collect();
+        row.prune_subscriptionless_anchors(Some(&live_ids), &alive);
         assert_eq!(row.owners, vec![live.clone()], "the dead owner's legacy anchor is gone");
         let mut untouched = record(Vec::new(), vec![legacy]);
-        untouched.prune_subscriptionless_anchors(&alive);
+        untouched.prune_subscriptionless_anchors(Some(&live_ids), &alive);
         assert_eq!(untouched.owners.len(), 1, "a no-anchor row is left to the caller's rule");
+    }
+
+    /// **A subscription anchor whose id is not live is dropped.** The
+    /// pre-anchor prune healed an owner whose subscription was gone; an
+    /// anchored row gets the same healing by id, and an anchor whose
+    /// subscription is live stays.
+    #[test]
+    fn a_dead_subscription_anchor_is_dropped() {
+        let dead = Uuid::new_v4();
+        let live = Uuid::new_v4();
+        let a = owner("forge", Some("a"));
+        let b = owner("forge", Some("b"));
+        let mut row = record(
+            vec![
+                anchor(a.clone(), dead, ThreadAnchorClass::AllWatch),
+                anchor(b.clone(), live, ThreadAnchorClass::Mention),
+            ],
+            vec![a, b.clone()],
+        );
+        let alive: std::collections::HashSet<(String, Option<String>)> =
+            [(b.project.clone(), b.team_role.clone())].into_iter().collect();
+        let live_ids: std::collections::HashSet<Uuid> = [live].into_iter().collect();
+        row.prune_subscriptionless_anchors(Some(&live_ids), &alive);
+        assert_eq!(
+            row.anchors,
+            vec![anchor(b.clone(), live, ThreadAnchorClass::Mention)],
+            "only the live subscription's anchor survives",
+        );
+        assert_eq!(row.owners, vec![b], "and the delivery set follows it");
+    }
+
+    /// **A failed subscription load reconciles nothing.** An empty or
+    /// partial live set would drop every subscription anchor, so the prune
+    /// keeps them all when the set could not be read.
+    #[test]
+    fn a_failed_subscription_load_keeps_subscription_anchors() {
+        let a = owner("forge", Some("a"));
+        let mut row = record(
+            vec![anchor(a.clone(), Uuid::new_v4(), ThreadAnchorClass::AllWatch)],
+            vec![a.clone()],
+        );
+        let alive = std::collections::HashSet::new();
+        row.prune_subscriptionless_anchors(None, &alive);
+        assert_eq!(row.owners, vec![a], "the anchor and its owner survive a failed load");
+        assert_eq!(row.anchors.len(), 1);
     }
 
     /// A row recorded before anchors existed decodes with none; its owners

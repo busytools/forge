@@ -1250,9 +1250,12 @@ mod tests {
         assert_eq!(row.owners, vec![a, b], "and the delivery set is unchanged");
     }
 
-    /// **A removal drops only that subscription's anchors.** An owner
-    /// another subscription still anchors stays, a participant keeps its
-    /// row alive, and a row left with neither owner nor participant goes.
+    /// **A removal drops only that subscription's anchors, and the next
+    /// prune reconciles a dead id.** The rewrite keeps another anchor even
+    /// when its subscription is not live (the rewrite is not the
+    /// reconciler); the prune then drops the dead-id anchor, while a
+    /// participant keeps its row alive and a row left with neither owner nor
+    /// participant goes.
     #[test]
     fn a_removal_drops_only_that_subscriptions_anchors() {
         let (ws, dir, _rx) = workspace_with_one_slack_workspace("acme");
@@ -1272,6 +1275,9 @@ mod tests {
             vec![a.clone()],
         );
         shared.participants.push(joined);
+        // A real join sets this: forge posted as the user, so the row is not
+        // idle-pruned while the participant keeps it.
+        shared.participating = true;
         ports.set_thread("acme", "C1", "100.0", &shared).expect("seed the shared row");
         let doomed =
             seeded_row(vec![anchor(a.clone(), removed, ThreadAnchorClass::Probe)], vec![a.clone()]);
@@ -1279,6 +1285,8 @@ mod tests {
 
         ports.rewrite_thread_anchors("acme", removed, None, None).expect("the subscription goes");
 
+        // The rewrite drops the removed subscription's anchors only; the
+        // kept id is not reconciled here.
         let row = ports
             .thread("acme", "C1", "100.0")
             .expect("read")
@@ -1288,12 +1296,22 @@ mod tests {
             vec![anchor(a.clone(), kept, ThreadAnchorClass::AllWatch)],
             "only the kept subscription's anchor remains",
         );
-        assert_eq!(row.owners, vec![a], "the owner it alone anchored stays, by its other anchor");
-        assert_eq!(row.participants.len(), 1, "participants are not anchors and survive");
+        assert_eq!(row.owners, vec![a.clone()], "the owner it alone anchored stays");
         assert!(
             ports.thread("acme", "C1", "200.0").expect("read").is_none(),
             "a row left with no owners and no participants is removed",
         );
+
+        // The kept subscription is not live, so the prune reconciles it away;
+        // the participant keeps the row.
+        ws.slack.prune_slack_threads("acme");
+        let row = ports
+            .thread("acme", "C1", "100.0")
+            .expect("read")
+            .expect("the participant still keeps its row");
+        assert!(row.anchors.is_empty(), "the dead-id anchor is dropped by the prune");
+        assert!(row.owners.is_empty(), "and its owner leaves the delivery set");
+        assert_eq!(row.participants.len(), 1, "participants are not anchors and survive");
     }
 
     /// **A mentions-anchored row survives a watch call.** The round-2 prune

@@ -2369,13 +2369,20 @@ impl Slack {
                 return Vec::new();
             }
         };
-        let alive_owners: HashSet<(String, Option<String>)> = self
-            .slack_subs
-            .lock()
+        // **The live ids reconcile the anchors** beside the alive owners: an
+        // anchor whose subscription is gone is dropped, and a failed durable
+        // load skips that reconciliation rather than reading the empty set
+        // as "every subscription is dead".
+        let subs = self.slack_subs.lock();
+        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
+            subs.iter().filter(|sub| sub.workspace == workspace).map(|sub| sub.id).collect()
+        });
+        let alive_owners: HashSet<(String, Option<String>)> = subs
             .iter()
             .filter(|sub| sub.workspace == workspace)
             .map(|sub| (sub.project.clone(), sub.team_role.clone()))
             .collect();
+        drop(subs);
         let idle_days = self.slack_thread_idle_days(workspace);
         let mut out = Vec::new();
         let mut dropped_any = false;
@@ -2403,10 +2410,10 @@ impl Slack {
                         });
                     } else {
                         // An anchored row: a subscription's own anchors stay
-                        // until a rewrite or a removal drops them, and only
-                        // the subscription-less legacy anchors follow the
+                        // until a rewrite, a removal or a dead id drops them,
+                        // and the subscription-less legacy anchors follow the
                         // alive set.
-                        existing.prune_subscriptionless_anchors(&alive_owners);
+                        existing.prune_subscriptionless_anchors(live.as_ref(), &alive_owners);
                     }
                     empty = existing.owners.is_empty() && existing.participants.is_empty();
                     // **A participating row is never idle-pruned (#3192.3).**
@@ -3172,6 +3179,15 @@ impl Slack {
         // and this set's guard are not taken in an order the other prune
         // paths share.
         let subscriptions = self.slack_subs.lock().clone();
+        // A failed durable load skips reconciliation: an empty set would
+        // read as every subscription being dead.
+        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
+            subscriptions
+                .iter()
+                .filter(|subscription| subscription.workspace == workspace)
+                .map(|subscription| subscription.id)
+                .collect()
+        });
         for (held_conversation, parent_ts, _record) in rows {
             if held_conversation != conversation {
                 continue;
@@ -3199,9 +3215,10 @@ impl Slack {
                     });
                 } else {
                     // An anchored row: the mode rewrite already dropped the
-                    // changed subscription's AllWatch anchor; only
-                    // subscription-less legacy anchors follow the alive set.
-                    existing.prune_subscriptionless_anchors(&alive);
+                    // changed subscription's AllWatch anchor; a dead id is
+                    // reconciled here, and subscription-less legacy anchors
+                    // follow the alive set.
+                    existing.prune_subscriptionless_anchors(live.as_ref(), &alive);
                 }
                 if existing.owners.is_empty() && existing.participants.is_empty() {
                     dropped = Some((
@@ -3474,13 +3491,20 @@ impl Slack {
                 return;
             }
         };
-        let alive_owners: HashSet<(String, Option<String>)> = self
-            .slack_subs
-            .lock()
+        // **The live ids reconcile the anchors** beside the alive owners: an
+        // anchor whose subscription is gone is dropped, and a failed durable
+        // load skips that reconciliation rather than reading the empty set
+        // as "every subscription is dead".
+        let subs = self.slack_subs.lock();
+        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
+            subs.iter().filter(|sub| sub.workspace == workspace).map(|sub| sub.id).collect()
+        });
+        let alive_owners: HashSet<(String, Option<String>)> = subs
             .iter()
             .filter(|sub| sub.workspace == workspace)
             .map(|sub| (sub.project.clone(), sub.team_role.clone()))
             .collect();
+        drop(subs);
         let idle_days = self.slack_thread_idle_days(workspace);
         for (conversation, parent_ts, _record) in rows {
             // The row is re-read and re-pruned inside one guarded update, so
@@ -3497,7 +3521,7 @@ impl Slack {
                         alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                     });
                 } else {
-                    existing.prune_subscriptionless_anchors(&alive_owners);
+                    existing.prune_subscriptionless_anchors(live.as_ref(), &alive_owners);
                 }
                 let empty = existing.owners.is_empty() && existing.participants.is_empty();
                 // **A participating row is never idle-pruned (#3192.3).** The
@@ -8922,12 +8946,25 @@ mod tests {
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
         h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
+        // **An anchor whose subscription is not live is reconciled away.**
+        // The pre-anchor prune healed a dead owner; the anchored row gets the
+        // same healing by id on every prune.
+        let dead = ThreadOwnerAnchor {
+            owner: owner("forge", Some("dead")),
+            origin: AnchorOrigin::Subscription(Uuid::new_v4()),
+            class: ThreadAnchorClass::Probe,
+        };
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &dead, &recent_ts());
 
         h.slack.remove_slack_subscription_owned_by("forge", watch.id, Some("a"));
 
         let row = h.store.thread("acme", "C1", "100.0").expect("the mentions anchor keeps the row");
-        assert_eq!(row.anchors, vec![probe], "only the removed subscription's anchor is gone");
-        assert_eq!(row.owners, vec![owner("forge", Some("m"))], "and only its owner");
+        assert_eq!(
+            row.anchors,
+            vec![probe],
+            "the removed subscription's anchor and the dead id's anchor are gone",
+        );
+        assert_eq!(row.owners, vec![owner("forge", Some("m"))], "and only their owners");
     }
 
     /// **A removal keeps a participant's row.** A participant joined by
