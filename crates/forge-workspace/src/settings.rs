@@ -3279,8 +3279,8 @@ models = ["m"]
     }
 
     /// The chunk ceiling's row reports the documented default when the
-    /// file does not set it; the every-key fixture sets 512, so this is
-    /// the unset direction S2 asks for.
+    /// file does not set it; the every-key fixture sets 512, so this test
+    /// covers the unset direction.
     #[test]
     fn an_unset_chunk_ceiling_row_reports_the_default_400() {
         let raw = EVERY_KEY.replace("chunk_tokens = 512\n", "");
