@@ -608,14 +608,13 @@ impl ProdSlackFacade {
     /// an edit addressed one way lands in the same conversation the sweep
     /// reads. The label is what the approval prompt shows: a channel's name
     /// carries the `#` the card draws, a DM is named after its partner - the
-    /// partner's id when Slack names none. A failed lookup is not a reason to
-    /// refuse the action - but it IS why the prompt would show an id, so it
-    /// says so.
+    /// partner's id when Slack names none.
     ///
-    /// The listing comes from the walk both sweeps and the tool path share,
-    /// so a tool call that names a conversation costs no `users.conversations`
-    /// walk of its own inside the TTL - one walk per post, edit, react and
-    /// upload is what the audit measured.
+    /// **The read is the cached listing only, never a walk.** A tool call
+    /// that names a conversation must not block behind a directory walk; the
+    /// cache resolves the id when it exists, and without it the request's
+    /// own address stands in, which Slack accepts. The prompt then shows
+    /// what the caller sent, and the next sweep fills the cache.
     pub fn resolve_conversation(
         slack: &Arc<Slack>,
         workspace: &str,
@@ -661,8 +660,6 @@ impl ProdSlackFacade {
         }
     }
 
-    /// A failed listing is not a reason to refuse the action, but it IS why
-    /// the prompt would show an id, so it says so.
     /// How much of a thread's parent the card's line quotes.
     pub const THREAD_EXCERPT_CHARS: usize = 80;
 
