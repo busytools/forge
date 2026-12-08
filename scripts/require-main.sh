@@ -114,8 +114,8 @@ fi
 # double fork, any reparenting such as an intermediate parent exiting, or a
 # fork during the take-down that outlives its parent - is the known
 # residual, as is a pid seen earlier and reaped and reused before the KILL
-# pass. The watchdog's own streams are detached so it never holds them
-# either.
+# pass - a window kill_subtree widens to the pid's whole subtree. The
+# watchdog's own streams are detached so it never holds them either.
 fetch_pid=""
 watchdog_pid=""
 if ! fetch_stop_marker=$(mktemp "${TMPDIR:-/tmp}/forge-fetch-stop.XXXXXX" 2>/dev/null); then
@@ -126,7 +126,10 @@ if ! fetch_stop_marker=$(mktemp "${TMPDIR:-/tmp}/forge-fetch-stop.XXXXXX" 2>/dev
 fi
 # The marker exists from here on and stays empty until the watchdog fires;
 # creating it at fire time would let a vanishing TMPDIR end the watchdog
-# silently with the bound unenforced.
+# silently with the bound unenforced. A TERM in the window before the full
+# cleanup trap is installed would otherwise leave the empty file behind;
+# SIGKILL still can, and nothing can run then.
+trap 'rm -f "$fetch_stop_marker"' EXIT
 child_pids() {
     # pgrep where it exists; ps otherwise, because a PATH without pgrep
     # would otherwise degrade the walk to the root alone and let the helper
@@ -234,7 +237,7 @@ fetch_pid=$!
                 exit 2
             fi
             stop_fetch
-            exit 0
+            exit 3
         fi
         sleep 0.2
     done
@@ -243,16 +246,21 @@ watchdog_pid=$!
 fetch_stopped=0
 fetch_status=0
 wait "$fetch_pid" 2>/dev/null || fetch_status=$?
-# The watchdog writes a byte to the marker when it fires; a marker whose
-# directory vanished mid-run cannot be written, and the exit status 2 it
-# leaves then says the stop happened anyway.
-fetch_stopped=0
-[ -s "$fetch_stop_marker" ] && fetch_stopped=1
+# The parent is done with this pid: the watchdog holds its own copy, and a
+# signal in the wait below must not run stop_fetch on a reaped pid.
+fetch_pid=""
+# The watchdog's exit status is the fire signal: 3 fired and wrote the
+# marker, 2 fired and could not (a marker whose directory vanished). It is
+# read after the wait, so a marker written and then removed with its
+# directory still reports the stop.
 watchdog_status=0
 wait "$watchdog_pid" 2>/dev/null || watchdog_status=$?
-[ "$watchdog_status" -eq 2 ] && fetch_stopped=1
+fetch_stopped=0
+if [ "$watchdog_status" -eq 2 ] || [ "$watchdog_status" -eq 3 ]; then
+    fetch_stopped=1
+fi
+[ -s "$fetch_stop_marker" ] && fetch_stopped=1
 watchdog_pid=""
-fetch_pid=""
 trap - INT TERM HUP EXIT
 rm -f "$fetch_stop_marker"
 if [ "$fetch_status" -ne 0 ]; then
