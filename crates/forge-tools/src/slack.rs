@@ -5695,6 +5695,18 @@ pub mod testing {
         episode.note_pass("acme", "conversation", configured, throttled);
     }
 
+    /// Emits the refused-follow record through its production site, so
+    /// another crate's log-filter test can read it under the defaults.
+    pub fn emit_a_refused_follow() {
+        super::subsystem::log_stale_anchor_follow(
+            "acme",
+            "C1",
+            "100.0",
+            uuid::Uuid::new_v4(),
+            super::ThreadAnchorClass::AllWatch,
+        );
+    }
+
     /// Emits one sweep budget record, so another crate's log-filter test can
     /// read the per-method counts under the default directives.
     pub fn emit_a_sweep_budget() {

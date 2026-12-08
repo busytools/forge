@@ -177,6 +177,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_dictate=debug,\
     forge_tools::slack::throttle=debug,\
     forge_tools::slack::budget=debug,\
+    forge_tools::slack::anchor=debug,\
     llama_cpp_2=error,\
     llama-cpp-2=error";
 
@@ -785,6 +786,24 @@ mod tests {
             "the delivery-class record must land under the default directives: {caught}",
         );
         assert!(caught.contains("MixedBlock"), "and it names the class: {caught}");
+    }
+
+    /// **The refused-follow line is the only trace of a dropped follow.** It
+    /// is a `debug` on its own anchor target, so the default directives are
+    /// the only thing that keeps it readable; driven through the production
+    /// site, not a target written here.
+    #[test]
+    fn the_refused_follow_line_emits_under_the_default_directives() {
+        let caught = emitted_under_defaults(forge_tools::slack::testing::emit_a_refused_follow);
+
+        assert!(
+            caught.contains("slack_thread_anchor_stale"),
+            "the refusal record must land under the default directives: {caught}",
+        );
+        assert!(
+            caught.contains("forge_tools::slack::anchor"),
+            "and on the anchor target its directive names: {caught}",
+        );
     }
 
     /// **The handoff's brief-size line is the shape instrument.** It is a

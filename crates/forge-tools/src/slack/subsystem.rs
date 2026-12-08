@@ -917,6 +917,29 @@ pub struct Slack {
     slack_delivery_releases: std::sync::atomic::AtomicU64,
 }
 
+/// **A refused follow is explained, not guessed at.** The write is dropped
+/// to close a permanent-delivery window; the line names the thread and the
+/// stale subscription on `forge_tools::slack::anchor`, a target the default
+/// directives keep, so the drop stays visible under a default install.
+pub(crate) fn log_stale_anchor_follow(
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    subscription: Uuid,
+    class: ThreadAnchorClass,
+) {
+    tracing::debug!(
+        target: "forge_tools::slack::anchor",
+        event_name = "slack_thread_anchor_stale",
+        workspace,
+        conversation,
+        parent = %parent_ts,
+        subscription = %subscription,
+        class = ?class,
+        "refusing a Slack thread follow: its subscription is gone or has narrowed",
+    );
+}
+
 impl Slack {
     /// Build the subsystem. `subscriptions` is what the workspace loaded from
     /// the store at boot; `load_failed` is whether that read failed, so the
@@ -2029,18 +2052,12 @@ impl Slack {
                         || super::records_thread_high_water(live))
             });
             if !current {
-                // **The drop is explained, not guessed at.** A refused
-                // follow leaves no row, so without this line the only trace
-                // of the race is a thread that never delivers.
-                tracing::debug!(
-                    target: "forge_tools::slack",
-                    event_name = "slack_thread_anchor_stale",
+                log_stale_anchor_follow(
                     workspace,
                     conversation,
-                    parent = %parent_ts,
-                    subscription = %subscription,
-                    class = ?anchor.class(),
-                    "refusing a Slack thread follow: its subscription is gone or has narrowed",
+                    parent_ts,
+                    subscription,
+                    anchor.class(),
                 );
                 return;
             }
