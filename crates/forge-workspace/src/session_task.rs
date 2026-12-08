@@ -3796,8 +3796,12 @@ impl SessionTask {
                     team_role: batch.team_role.clone(),
                     messages,
                     token: Some(batch.token),
-                    // The pump stamped this park's threads when the delivery
-                    // was claimed; the drain settles the marks alone.
+                    // **The pump owns this park's thread stamp.** It wrote one
+                    // only if the delivery's class records a high-water, and
+                    // only after the hand-off returned; the drain settles the
+                    // delivery marks alone. Recording a stamp here would let a
+                    // mentions-only park - which must keep its one-after-restart
+                    // duplicate rather than hide a reply - stamp after all.
                     thread_stamp: crate::handoff::ThreadStamp::none(),
                 };
                 if let Err(err) = workspace.dispatch_workspace_prompt_claiming(
@@ -7676,6 +7680,78 @@ mod tests {
             .position(|text| text.contains("held during the replacement"))
             .expect("the window's hold follows");
         assert!(parked < held, "the parked bucket routes first: {routed:?}");
+    }
+
+    /// **A park's drain settles the delivery marks, never a thread stamp.**
+    /// The pump writes the stamp for a park only when the delivery's class
+    /// records one, and only after the hand-off returned; a mentions-only
+    /// park must keep its one-after-restart duplicate rather than hide the
+    /// non-mention replies it never carried. The drain records none, so a
+    /// started drain leaves the destination's high-water untouched (#3229).
+    #[tokio::test]
+    async fn a_mentions_only_parked_deliverys_drain_does_not_stamp() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let slot = SessionSlot::thread("TestOrg", "forge", "park-mentions");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.domain.lock().session_id = Some(forge_primitives::SessionId::new("park-session"));
+        task.connected_once = true;
+
+        let parent = "1700000100.000000";
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("park-mentions".to_owned()),
+        };
+        workspace
+            .slack_ports
+            .set_thread(
+                "acme",
+                "D1",
+                parent,
+                &forge_primitives::slack::SlackThreadRecord {
+                    cursor: parent.to_owned(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    owners: vec![owner.clone()],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            )
+            .expect("seed the followed thread");
+        workspace
+            .slack_ports
+            .set_watermark("acme", "D1", "1700000000.000000")
+            .expect("seed the conversation cursor");
+
+        let mut reply = slack_message("1700000102.000000", "a mention reply");
+        reply.thread_ts = Some(parent.to_owned());
+        workspace.park_slack_for_test(&slot, vec![reply]);
+        task.drain_parked();
+        let uuid = workspace
+            .drain_test_dispatch_buffer()
+            .into_iter()
+            .find_map(|command| match command {
+                Command::PromptUnder { uuid, .. } => Some(uuid),
+                _ => None,
+            })
+            .expect("the parked delivery routes");
+        task.translate_event(command_lifecycle_event(&uuid, "started"));
+
+        let high_water = workspace
+            .slack_ports
+            .thread_delivery("acme", "D1", parent, &owner)
+            .expect("read the thread's per-destination high-water");
+        assert!(
+            high_water.is_none(),
+            "the drain settles the delivery marks, not the thread stamp: {high_water:?}",
+        );
     }
 
     /// **A task that dies before its first connect closes the window it
