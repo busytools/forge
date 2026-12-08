@@ -30,7 +30,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use super::{
-    API_ROOT, OwnIdentity, REQUEST_TIMEOUT, SlackApi, SlackDelivery, SlackError,
+    API_ROOT, DeliveryClass, OwnIdentity, REQUEST_TIMEOUT, SlackApi, SlackDelivery, SlackError,
     SlackHistoryMessage, SlackHost, SweepCalls, covers, decode_envelope, encode_form,
     followed_parent_of, matches, mentions, owns_threads, resolve_author, retry_after_of,
     retry_delay, status_failure,
@@ -472,14 +472,27 @@ pub(crate) fn socket_entropy() -> u64 {
 struct Target {
     owner: SlackThreadOwner,
     follow: bool,
+    /// The watch class this event matched the destination under: the
+    /// pass snapshot the claim records, never a live subscription read.
+    class: DeliveryClass,
 }
 
-fn push_target(targets: &mut Vec<Target>, owner: SlackThreadOwner, follow: bool) {
+fn push_target(
+    targets: &mut Vec<Target>,
+    owner: SlackThreadOwner,
+    follow: bool,
+    class: DeliveryClass,
+) {
     if let Some(existing) = targets.iter_mut().find(|target| target.owner == owner) {
         existing.follow |= follow;
+        // An all-replies match wins over a mention-only one: the owner is a
+        // destination of every reply either way.
+        if class == DeliveryClass::EveryReply {
+            existing.class = DeliveryClass::EveryReply;
+        }
         return;
     }
-    targets.push(Target { owner, follow });
+    targets.push(Target { owner, follow, class });
 }
 
 /// The token user's identity for one event, with any name the host already
@@ -514,45 +527,34 @@ fn event_conversation(channel: &str, channel_type: Option<&str>) -> SlackConvers
 /// raw conversation id when the directory cannot name it. **The class comes
 /// from here for events that do not carry one**: a reaction's item names a
 /// channel and a ts and nothing else, so the directory is the only place its
-/// DM class can come from. A failed listing falls back to the event's own
-/// shape, and never fails the delivery.
-async fn directory_conversation(
+/// DM class can come from. The third element says whether the class is
+/// actually known - the directory named the conversation, or the event
+/// carried a channel type - because an unknown class must not be treated as
+/// a channel. A failed listing falls back to the event's own shape, and
+/// never fails the delivery.
+fn directory_conversation(
     host: &dyn SlackHost,
-    api: &dyn SlackApi,
+    _api: &dyn SlackApi,
     workspace: &str,
     channel: &str,
     channel_type: Option<&str>,
-    calls: &mut SweepCalls,
-) -> Result<(SlackConversation, String), SlackError> {
+    _calls: &mut SweepCalls,
+) -> Result<(SlackConversation, String, bool), SlackError> {
     let fallback = event_conversation(channel, channel_type);
-    let walk = match host.list_conversations_cached(api, workspace).await {
-        Ok(walk) => walk,
-        // A failed attempt is a spent call. A 429 is propagated so the
-        // workspace's rate-limit window opens; any other failure falls back
-        // to the event's own shape, the way the delivery path always has.
-        Err(error) => {
-            calls.conversations += 1;
-            if matches!(error, SlackError::RateLimited { .. }) {
-                return Err(error);
-            }
-            tracing::debug!(
-                target: "forge_tools::slack::socket",
-                workspace,
-                %error,
-                "the Slack directory walk failed; the event's own shape stands in",
-            );
-            return Ok((fallback, channel.to_owned()));
-        }
+    // **The event path never waits behind a directory walk.** The walk can
+    // run for its whole budget, the socket's delivery queue is bounded, and
+    // a notice dropped behind it - a delete, a reaction - is lost for good.
+    // The cached listing names the conversation when one exists; without it
+    // the event's own shape stands in, and the next sweep fills the cache.
+    let Some(walk) = host.list_conversations_live(workspace) else {
+        return Ok((fallback, channel.to_owned(), channel_type.is_some()));
     };
-    // The walk's pages are Web API calls like any other: the budget record
-    // counts them whether the sweep or the socket asked.
-    calls.conversations += walk.pages;
     let Some(found) = walk.conversations.into_iter().find(|held| held.id == channel) else {
-        return Ok((fallback, channel.to_owned()));
+        return Ok((fallback, channel.to_owned(), channel_type.is_some()));
     };
     let label =
         found.name.clone().or_else(|| found.user.clone()).unwrap_or_else(|| channel.to_owned());
-    Ok((found, label))
+    Ok((found, label, true))
 }
 
 /// The destinations an event message goes to: the subscriptions that want
@@ -572,6 +574,10 @@ fn event_targets(
     let mut targets = Vec::new();
     for subscription in &subscriptions {
         if matches(subscription, conversation, &message.text, &message.ts, user_id, &own_post) {
+            // **An event carries one message, not the thread's run.** Its
+            // earlier replies may have been missed while the socket was
+            // down, and the walk is the only path to them; recording this
+            // reply's high-water would hide them for good.
             push_target(
                 &mut targets,
                 SlackThreadOwner {
@@ -579,12 +585,14 @@ fn event_targets(
                     team_role: subscription.team_role.clone(),
                 },
                 owns_threads(subscription, conversation),
+                DeliveryClass::Single,
             );
         }
     }
     // A mention event is the search sweep's hit arriving immediately: every
     // mention subscriber gets it, and the thread it names is followed the
-    // same way the mention path follows a search hit.
+    // same way the mention path follows a search hit. It matched because it
+    // named him, so it stamps no thread high-water.
     if mentions(&message.text, user_id) {
         for subscription in &subscriptions {
             if matches!(subscription.target, SlackSubscriptionTarget::Mentions) {
@@ -595,12 +603,15 @@ fn event_targets(
                         team_role: subscription.team_role.clone(),
                     },
                     true,
+                    DeliveryClass::MentionsOnly,
                 );
             }
         }
     }
     // A reply in a followed thread reaches the sessions that own or joined
-    // it, whether or not a subscription still covers the conversation.
+    // it, whether or not a subscription still covers the conversation. The
+    // row's destinations want every reply, but this event carries one: the
+    // walk remains the path to the thread's earlier replies.
     if let Some(parent) = message.thread_ts.as_deref()
         && parent != message.ts
         && let Some(row) = host
@@ -609,7 +620,7 @@ fn event_targets(
             .find(|row| row.parent_ts == parent)
     {
         for owner in row.owners.into_iter().chain(row.participants) {
-            push_target(&mut targets, owner, false);
+            push_target(&mut targets, owner, false, DeliveryClass::Single);
         }
     }
     // A session that posted through forge still receives everyone else's
@@ -621,22 +632,32 @@ fn event_targets(
 }
 
 /// **His own post in an unwatched channel seeds a followed thread
-/// (#3192.4).** No subscription covers the conversation, so nothing anchors
-/// the thread: the sweep never learns it and every later reply is invisible,
-/// and polling cannot learn it, because it lists no such conversation. The
-/// event is the one place it is visible, and his reply carries
-/// `thread_ts`; the thread is followed for the sessions that asked to be
-/// told about his involvement (the Mentions class, the same owners the
-/// polling probe follows threads for). A forge post is skipped: the post
-/// path already anchored it where it landed.
+/// (#3192.4).** No subscription covers the conversation, so the pass skips
+/// it: the directory names the conversation, but with nothing subscribing
+/// to it there is no reason to read its history, and no followed row to
+/// walk its threads. The event is the one place it is visible, and his
+/// reply carries `thread_ts`; the thread is followed for the sessions that
+/// asked to be told about his involvement (the Mentions class, the same
+/// owners the polling probe follows threads for). A forge post is skipped:
+/// the post path anchors a thread under the seat that posted, and the
+/// polling probe covers the Mentions owners' reach.
 fn seed_own_thread_follow(
     host: &dyn SlackHost,
     workspace: &str,
     conversation: &SlackConversation,
     message: &SocketMessage,
     user_id: &str,
+    classified: bool,
 ) {
     let Some(parent) = message.thread_ts.as_deref() else { return };
+    // **Only a positively classified CHANNEL seeds.** A DM thread's delivery
+    // rule is the DM class, not a followed row under the Mentions owners: a
+    // seed there would hand later DM replies to projects that never asked
+    // for them. An unknown class is not a channel either - the event's own
+    // shape is the only authority when the directory has not named it.
+    if !classified || conversation.is_im || conversation.is_mpim {
+        return;
+    }
     if message.user.as_deref() != Some(user_id)
         || parent == message.ts
         || host.own_post_any(workspace, &conversation.id, &message.ts)
@@ -688,15 +709,14 @@ async fn deliver_event_message(
     // The directory names the conversation's class as well as its label: a
     // `message_changed` event can arrive without a `channel_type`, and a DM
     // edit must still match the DM class.
-    let (conversation, label) = directory_conversation(
+    let (conversation, label, classified) = directory_conversation(
         host,
         api,
         workspace,
         &message.channel,
         message.channel_type.as_deref(),
         calls,
-    )
-    .await?;
+    )?;
     // A post addressed by a DM partner is marked under that user id until it
     // resolves, so the channel-only check above cannot see it. The directory
     // names the partner, which closes the echo window for a DM.
@@ -714,7 +734,7 @@ async fn deliver_event_message(
         // for the sessions that asked to hear about his involvement, so its
         // later replies have a row to reach. Nothing is delivered here, so
         // the count stays zero.
-        seed_own_thread_follow(host, workspace, &conversation, &message, &user_id);
+        seed_own_thread_follow(host, workspace, &conversation, &message, &user_id, classified);
         return Ok(0);
     }
     let history = SlackHistoryMessage {
@@ -754,6 +774,7 @@ async fn deliver_event_message(
             &target.owner.project,
             target.owner.team_role.as_deref(),
             std::slice::from_ref(&slack_message),
+            target.class,
         );
         if !matches!(handed, SlackDelivery::Committed { .. }) {
             continue;
@@ -804,9 +825,8 @@ async fn deliver_event_deleted(
         edited: None,
         bot_name: None,
     };
-    let (conversation, label) =
-        directory_conversation(host, api, workspace, channel, channel_type.as_deref(), calls)
-            .await?;
+    let (conversation, label, _) =
+        directory_conversation(host, api, workspace, channel, channel_type.as_deref(), calls)?;
     let targets = event_targets(host, workspace, &conversation, &notice, &user_id);
     if targets.is_empty() {
         return Ok(0);
@@ -848,6 +868,7 @@ async fn deliver_event_deleted(
                 &target.owner.project,
                 target.owner.team_role.as_deref(),
                 std::slice::from_ref(&slack_message),
+                target.class,
             ),
             SlackDelivery::Committed { .. }
         ) {
@@ -888,8 +909,8 @@ async fn deliver_event_reaction(
     };
     // A reaction's item names no channel type, so the directory supplies the
     // DM class the DM subscription matches on.
-    let (conversation, label) =
-        directory_conversation(host, api, workspace, channel, None, calls).await?;
+    let (conversation, label, _) =
+        directory_conversation(host, api, workspace, channel, None, calls)?;
     let targets = event_targets(host, workspace, &conversation, &notice, &user_id);
     if targets.is_empty() {
         return Ok(0);
@@ -931,6 +952,7 @@ async fn deliver_event_reaction(
                 &target.owner.project,
                 target.owner.team_role.as_deref(),
                 std::slice::from_ref(&slack_message),
+                target.class,
             ),
             SlackDelivery::Committed { .. }
         ) {
