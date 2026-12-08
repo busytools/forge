@@ -2284,4 +2284,38 @@ mod tests {
             "and a healthy row is not quarantined",
         );
     }
+
+    /// **A single read whose row vanished before the discard answers
+    /// absent.** The pause deletes the raw row in the window; the
+    /// compare-and-delete re-reads, finds nothing, and answers `Ok(None)` -
+    /// with nothing quarantined (there are no bytes left to keep, and none
+    /// to mistake for a corrupt row) and no quarantine warn.
+    #[test]
+    fn a_single_read_discard_of_a_vanished_row_answers_absent() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+        // Between the read and the discard, another hand deletes the row.
+        pause_thread_single_discard_for_test(|db| {
+            assert!(
+                remove_thread(db, "acme", "C1", "100.000001").expect("the delete"),
+                "the raw row is there to delete",
+            );
+        });
+
+        let log = captured(|| {
+            let read = thread(&db, "acme", "C1", "100.000001").expect("the read answers");
+            assert!(read.is_none(), "a vanished row reads as absent");
+        });
+
+        assert!(
+            quarantined(&db, "acme", "C1", "100.000001").is_none(),
+            "nothing is quarantined for a row that was gone",
+        );
+        assert_eq!(
+            log.matches("slack_thread_records_quarantined").count(),
+            0,
+            "and no quarantine warn fires: {log}",
+        );
+    }
 }
