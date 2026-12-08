@@ -1595,11 +1595,12 @@ pub(crate) struct SlackHeldDelivery {
 pub(crate) struct ThreadStamp {
     /// Whether the delivery's class records a high-water at all: true for an
     /// all-replies watch, the DM class, or the thread walk's own delivery;
-    /// false for a mentions-only watch or a search-driven mention, whose
-    /// stamp would hide every reply it never carried. **The DM class records
-    /// regardless of any mentions watch on the same destination**: the block
-    /// that delivered the reply was the DM class's, and it carried every
-    /// reply of that thread.
+    /// false for a mentions-only watch, a search-driven mention, a
+    /// `MixedBlock` whose whole-replies claim the pump could not prove, or a
+    /// single-message delivery - each stamp would hide replies it never
+    /// carried. **The DM class records regardless of any mentions watch on
+    /// the same destination**: the block that delivered the reply was the DM
+    /// class's, and it carried every reply of that thread.
     pub records: bool,
     /// **Each thread's oldest reply another hand-off holds in flight.** The
     /// stamp stops below it: that reply's outcome is unknown, and a

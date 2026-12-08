@@ -1119,6 +1119,19 @@ pub(crate) fn deliver_slack_block(
         records: class == forge_tools::slack::DeliveryClass::EveryReply,
         held_floors: crate::handoff::held_reply_floors(&batch, &held),
     };
+    // **The record can answer why a block stamped nothing.** The class is
+    // the pump's pass snapshot; a MixedBlock or Single delivery records no
+    // high-water, and this line names the class the block carried.
+    tracing::debug!(
+        target: "forge_workspace::spawn",
+        event_name = "slack_delivery_class",
+        project = %project,
+        team_role = ?team_role,
+        conversation = %conversation,
+        class = ?class,
+        records = thread_stamp.records,
+        "a slack block's delivery class",
+    );
 
     if let Some(role) = team_role
         && let Some(thread_key) = team_thread_key(workspace, project, role)
@@ -4474,6 +4487,25 @@ provider = "anthropic"
         let closed = ws.close_owned_window(&thread_key, attempt, "test").expect("the window");
         let claim = closed.held[0].slack_delivery.as_ref().expect("the held claim");
         assert!(!claim.thread_stamp.records, "a single event message is not a whole-thread read");
+
+        // **A MixedBlock records nothing either**: the pump could not prove
+        // its whole-replies claim, so a stamp would sit above replies the
+        // block never carried.
+        let attempt = ws.begin_respawn(&thread_key, "thread-successor").expect("the seat is free");
+        let delivery = deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![slack_msg_at("100.000004", "U9", "a mixed block")],
+            forge_tools::slack::DeliveryClass::MixedBlock,
+        );
+        assert!(matches!(delivery, SlackDelivery::Held { .. }), "the window holds it");
+        let closed = ws.close_owned_window(&thread_key, attempt, "test").expect("the window");
+        let claim = closed.held[0].slack_delivery.as_ref().expect("the held claim");
+        assert!(
+            !claim.thread_stamp.records,
+            "a block whose whole-replies claim was not proved records no high-water",
+        );
     }
 
     /// **A failed dispatch to a connected thread releases its claim too.**
