@@ -13780,6 +13780,29 @@ describe('the images a draft carries', () => {
     ]);
   });
 
+  it('keeps a refusal written while the send is crossing', async () => {
+    const shared = wire();
+    shared.deferred = true;
+    open({}, shared);
+    for (let at = 0; at < 4; at += 1) {
+      paste(fileOf('image/png', new Uint8Array([at + 1])));
+      await read();
+    }
+    type('four images');
+    press('Enter');
+
+    // The frame is still on its way; the fifth paste is refused for the count.
+    paste(fileOf('image/png', new Uint8Array([9])));
+    await read();
+    expect(drawn()).toContain('Only 4 images fit in one prompt; shot.png was not added.');
+
+    shared.releaseDispatches();
+    await crossed();
+    expect(drawn(), 'the answer does not erase a refusal it never made').toContain(
+      'Only 4 images fit in one prompt',
+    );
+  });
+
   it('keeps a chip pasted while the send is crossing', async () => {
     const shared = wire();
     shared.deferred = true;

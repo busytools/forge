@@ -1418,8 +1418,12 @@
     // what tells this send from another seat's when the reason arrives.
     const dispatch = echoes.mint();
     at.crossing = dispatch;
-    // A new press retires the line the last failed one left.
+    // A new press retires the lines the last one left. **At the press, not at
+    // the answer**: a refusal written while the frame is crossing (a paste
+    // this send never carried) describes the draft as it is now, and an
+    // answer arriving later must not erase it.
     at.sendLine = null;
+    at.pasteLine = null;
     // **The message lives in the queue from the press.** Its one home until
     // the core answers is the pile's card, drawn as `sending`; a refusal keeps
     // it there with the reason and a retry. The chat draws it only when the
@@ -1469,9 +1473,9 @@
         at.crossing = null;
         // The images were the prompt's: they leave with it, and a send that
         // never crossed keeps them in the box for the next press. The line a
-        // failed send left described that draft, so it goes with it.
+        // failed send left was already retired at the press, so nothing a
+        // refusal wrote during the crossing is erased here.
         at.clearAttachments(carried);
-        at.pasteLine = null;
         // What a refusal arriving after this crossing needs to disclose: the
         // press it names, and whether IMAGES actually rode it - a refused
         // chip that never reached `prompt_under.attachments` lost nothing.
