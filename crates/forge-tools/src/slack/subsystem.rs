@@ -9392,7 +9392,9 @@ mod tests {
             mentions.id,
             ThreadAnchorClass::Probe,
         );
-        // The watch narrows; only then does the stale snapshot's follow land.
+        // The watch narrows; the stale snapshot's anchor is seeded through
+        // the store because the follow path now refuses a stale-class anchor
+        // outright - the prune is the second line of defence this pins.
         h.slack.watch_slack_conversation(
             "acme",
             "forge",
@@ -9401,13 +9403,28 @@ mod tests {
             SlackWatchMode::MentionsOnly,
             true,
         );
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &stale, &recent_ts());
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
-        let row = h.store.thread("acme", "C1", "100.0").expect("the follows wrote the row");
+        h.store
+            .set_thread(
+                "acme",
+                "C1",
+                "100.0",
+                &SlackThreadRecord {
+                    cursor: recent_ts(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    anchors: vec![stale.clone(), probe.clone()],
+                    owners: vec![owner("forge", Some("a")), owner("forge", Some("m"))],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            )
+            .expect("seed the stale row");
+        let row = h.store.thread("acme", "C1", "100.0").expect("the seeded row");
         assert_eq!(
             row.anchors,
             vec![stale.clone(), probe.clone()],
-            "precondition: both anchors landed",
+            "precondition: both anchors are on the row",
         );
 
         h.slack.prune_slack_threads("acme");
