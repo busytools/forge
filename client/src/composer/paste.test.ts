@@ -59,7 +59,7 @@ describe('a pasted image, read off the clipboard', () => {
   it('names the weight of an image past the cap, without reading it', async () => {
     const file = pasted('image/png', new Uint8Array([1]), 'huge.png', MAX_IMAGE_BYTES + 1);
     const read = await readPasted(file);
-    expect(read).toEqual({ ok: false, reason: 'Weighs 5.0 MB; the most is 5 MB.' });
+    expect(read).toEqual({ ok: false, reason: 'Weighs 5.1 MB; the most is 5 MB.' });
     expect(file.reads, 'the size is refused before the bytes are read').toBe(0);
   });
 

@@ -13550,7 +13550,7 @@ describe('the images a draft carries', () => {
 
     expect(document.querySelector('.comp .paste img'), 'no thumbnail').toBeNull();
     expect(drawn(), 'the chip names the reason and the bound').toContain(
-      'Weighs 5.0 MB; the most is 5 MB.',
+      'Weighs 5.1 MB; the most is 5 MB.',
     );
     type('words still go');
     press('Enter');

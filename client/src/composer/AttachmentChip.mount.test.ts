@@ -124,17 +124,17 @@ describe('a pasted image, drawn', () => {
       state: 'error',
       data: null,
       bytes: null,
-      reason: 'Weighs 5.0 MB; the most is 5 MB.',
+      reason: 'Weighs 5.1 MB; the most is 5 MB.',
     });
     try {
       expect(document.querySelector('img'), 'no thumbnail for a refused paste').toBeNull();
       expect(document.body.textContent ?? '', 'the reason is named on the chip').toContain(
-        'Weighs 5.0 MB; the most is 5 MB.',
+        'Weighs 5.1 MB; the most is 5 MB.',
       );
       expect(
         document.querySelector('[role="status"]')?.textContent,
         'and the live region announces the refusal',
-      ).toContain('Weighs 5.0 MB');
+      ).toContain('Weighs 5.1 MB');
       expect(
         document.querySelector('.paste')?.className,
         'and it wears the failure tone',

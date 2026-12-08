@@ -165,5 +165,7 @@ export async function readPasted(file: PasteFile): Promise<PasteRead> {
 
 /** A byte count in the one decimal a refusal's sentence reads in. */
 function mb(count: number): string {
-  return `${(count / (1024 * 1024)).toFixed(1)} MB`;
+  // Rounded UP, so a file one byte over the cap reads as over it rather than
+  // as the cap itself ("Weighs 5.0 MB; the most is 5 MB").
+  return `${(Math.ceil((count / (1024 * 1024)) * 10) / 10).toFixed(1)} MB`;
 }
