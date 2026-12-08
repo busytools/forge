@@ -464,6 +464,7 @@ impl SlackEmit for SlackPorts {
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
+        class: forge_tools::slack::DeliveryClass,
     ) -> forge_tools::slack::SlackDelivery {
         let Some(workspace) = self.host() else {
             tracing::debug!(
@@ -479,7 +480,7 @@ impl SlackEmit for SlackPorts {
         // own outcome, and a bus round-trip reports only that the command
         // was accepted - a mid-delivery failure would read as success and
         // advance the cursor past an undelivered message.
-        crate::spawn::deliver_slack_block(&workspace, project, team_role, messages.to_vec())
+        crate::spawn::deliver_slack_block(&workspace, project, team_role, messages.to_vec(), class)
     }
 }
 
@@ -1590,7 +1591,12 @@ stale_after_hours = {hours}
             message_saying("C1", "101.0", "second"),
             message_saying("C1", "102.0", "third"),
         ];
-        match ws.slack_ports.deliver("orcproj", None, &messages) {
+        match ws.slack_ports.deliver(
+            "orcproj",
+            None,
+            &messages,
+            forge_tools::slack::DeliveryClass::EveryReply,
+        ) {
             forge_tools::slack::SlackDelivery::Held { dispatched, held } => {
                 assert!(dispatched.is_empty(), "accepted at the route is not done");
                 assert_eq!(

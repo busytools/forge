@@ -6865,6 +6865,7 @@ mod tests {
             "forge",
             Some("floor-test"),
             vec![held_reply.clone(), pending_reply.clone()],
+            forge_tools::slack::DeliveryClass::EveryReply,
         );
         assert!(
             matches!(delivery, forge_tools::slack::SlackDelivery::Held { .. }),

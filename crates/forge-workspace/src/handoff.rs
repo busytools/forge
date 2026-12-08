@@ -1583,10 +1583,10 @@ pub(crate) struct SlackHeldDelivery {
     /// whose marks cannot have been replaced while it held them.
     pub token: Option<forge_tools::slack::DeliveryToken>,
     /// What this claim may write for its followed threads' reply high-water,
-    /// recorded when the claim is taken: the class of the subscription that
-    /// matched the delivery - never the live set at settlement - and the
-    /// replies another hand-off holds in flight, below which the stamp must
-    /// stop (#3229).
+    /// recorded when the claim is taken: the class the pass matched the
+    /// delivery under - never the live subscription set at settlement - and
+    /// the replies another hand-off holds in flight, below which the stamp
+    /// must stop (#3229).
     pub thread_stamp: ThreadStamp,
 }
 
@@ -1596,7 +1596,10 @@ pub(crate) struct ThreadStamp {
     /// Whether the delivery's class records a high-water at all: true for an
     /// all-replies watch, the DM class, or the thread walk's own delivery;
     /// false for a mentions-only watch or a search-driven mention, whose
-    /// stamp would hide every reply it never carried.
+    /// stamp would hide every reply it never carried. **The DM class records
+    /// regardless of any mentions watch on the same destination**: the block
+    /// that delivered the reply was the DM class's, and it carried every
+    /// reply of that thread.
     pub records: bool,
     /// **Each thread's oldest reply another hand-off holds in flight.** The
     /// stamp stops below it: that reply's outcome is unknown, and a
@@ -1822,65 +1825,6 @@ pub(crate) fn held_reply_floors(
             floor_ts: floor_ts.to_owned(),
         })
         .collect()
-}
-
-/// Whether a delivery's destination keeps a thread high-water at all: the
-/// value a claim records when it is taken.
-///
-/// **Only a subscription that wants every reply may keep one**: the pump
-/// writes none for a mentions-only watch or a search-driven mention, because
-/// a high-water above a mention makes the thread walk skip every non-mention
-/// reply below it for that destination. **No subscription covering this
-/// conversation is the walk's own delivery** - a participant that outlived
-/// its subscription - which does record one.
-///
-/// **Read here, at claim time, and never re-read at settlement**: a claim can
-/// outlive a watch-mode change, and the class that matters is the one the
-/// delivery carried (#3229). A DM subscription cannot be resolved against a
-/// conversation at claim time without its class, and reading it as no cover
-/// only errs towards not stamping - a duplicate after a restart, never a
-/// loss. A block is one conversation's; a batch that ever spanned two takes
-/// the stricter answer.
-pub(crate) fn destination_records_thread_high_water(
-    workspace: &crate::Workspace,
-    project: &str,
-    team_role: Option<&str>,
-    messages: &[forge_primitives::slack::SlackMessage],
-) -> bool {
-    use forge_primitives::slack::{SlackSubscriptionTarget, SlackWatchMode};
-
-    messages.iter().all(|message| {
-        let mut watched = false;
-        let mut records = false;
-        for subscription in workspace.slack_subscriptions_for_project(project) {
-            if subscription.workspace != message.workspace
-                || subscription.team_role.as_deref() != team_role
-            {
-                continue;
-            }
-            let covers = match &subscription.target {
-                // See the doc above: an unresolved DM class reads as no
-                // cover, which can only decline a stamp.
-                SlackSubscriptionTarget::DirectMessages => false,
-                SlackSubscriptionTarget::Conversation { id, .. } => id == &message.conversation,
-                // Swept by search, which reaches any conversation.
-                SlackSubscriptionTarget::Mentions => true,
-            };
-            if !covers {
-                continue;
-            }
-            watched = true;
-            records = records
-                || match &subscription.target {
-                    SlackSubscriptionTarget::DirectMessages => true,
-                    SlackSubscriptionTarget::Conversation { mode, .. } => {
-                        matches!(mode, SlackWatchMode::All)
-                    }
-                    SlackSubscriptionTarget::Mentions => false,
-                };
-        }
-        !watched || records
-    })
 }
 
 /// One seat's occupant-replacement window: what opened it, the occupant it is
@@ -3946,66 +3890,6 @@ fix the parser, then the client row.";
             workspace.slack.slack_delivery_claim("forge", Some("r5-hold"), vec![message]);
         assert_eq!(pending.len(), 1, "the hold's claim goes back to its sweep");
         assert!(held.is_empty(), "and is not left in flight");
-    }
-
-    /// **The class a claim records is the delivery's, read when it is
-    /// taken.** A mentions-only watch records none; an all-replies watch and
-    /// the walk's own delivery to a subscription-less participant do; another
-    /// destination's watch is not this one's (#3229).
-    #[test]
-    fn the_claim_records_the_class_the_delivery_carried() {
-        use forge_primitives::slack::{SlackSubscription, SlackSubscriptionTarget, SlackWatchMode};
-
-        let (workspace, _rx) = crate::Workspace::testing_stub();
-        let message = slack_message_at("100.000001");
-        let watch = |team_role: &str, mode: SlackWatchMode| SlackSubscription {
-            id: uuid::Uuid::new_v4(),
-            workspace: "acme".to_owned(),
-            project: "forge".to_owned(),
-            team_role: Some(team_role.to_owned()),
-            target: SlackSubscriptionTarget::Conversation { id: "D1".to_owned(), name: None, mode },
-            created_at: std::time::SystemTime::UNIX_EPOCH,
-        };
-
-        // No subscription is the walk's own delivery to a participant: it
-        // records one.
-        assert!(destination_records_thread_high_water(
-            &workspace,
-            "forge",
-            Some("tester"),
-            std::slice::from_ref(&message),
-        ));
-
-        workspace
-            .slack
-            .add_slack_subscription(watch("tester", SlackWatchMode::MentionsOnly), false);
-        assert!(
-            !destination_records_thread_high_water(
-                &workspace,
-                "forge",
-                Some("tester"),
-                std::slice::from_ref(&message),
-            ),
-            "a mentions-only watch's delivery records no high-water",
-        );
-        // Another destination's watch is not this one's.
-        assert!(destination_records_thread_high_water(
-            &workspace,
-            "forge",
-            Some("other"),
-            std::slice::from_ref(&message),
-        ));
-
-        // An all-replies watch on the same destination records one, whether
-        // or not a mentions watch exists beside it: that block delivers every
-        // reply anyway.
-        workspace.slack.add_slack_subscription(watch("tester", SlackWatchMode::All), false);
-        assert!(destination_records_thread_high_water(
-            &workspace,
-            "forge",
-            Some("tester"),
-            std::slice::from_ref(&message),
-        ));
     }
 
     fn swap_request(slot: &SessionSlot, token: Option<Attempt>) -> SwapRequest {
