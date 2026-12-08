@@ -12098,12 +12098,12 @@ mod tests {
     /// **A correction the batch handed to one subscription still reaches a
     /// participant no subscription covers.** The batch delivers to
     /// subscriptions only; the thread walk is the path to a participant.
-    /// Advancing the shared edit watermark on the batch's delivery moved it
-    /// past the correction for the walk's per-destination filter, and the
-    /// participant never saw it. The advance now requires every in-scope
-    /// destination to have a correction and takes the oldest of their newest
-    /// stamps; it is not a proof every destination holds every correction (a
-    /// destination handed a newer one but not an older one is #3230).
+    /// The shared edit watermark may only pass a correction when every
+    /// in-scope destination holds every correction the thread owes: the
+    /// proof is the whole correction set per destination, not the newest
+    /// stamp, so a destination handed a newer correction but not an older
+    /// one keeps the mark (#3230). Production's parked and routed blocks
+    /// settle through the delivery claim at the prompt's start.
     #[tokio::test]
     async fn a_correction_the_batch_reached_one_subscription_for_still_reaches_a_participant() {
         let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
@@ -16659,10 +16659,14 @@ mod tests {
         host.seed_history("C1", vec![parent_with_replies("400.0", 1)]);
         // The user is in the thread, so the batch reads it through - the
         // read-through both collects the corrections and proves the block
-        // carried every reply.
-        let mut fixed = reply("420.0", "400.0", "U-me", "the fix");
+        // carried every reply. The edited reply is a ledgered own post, so
+        // the block refuses to deliver it back while the correction stays
+        // in the read-through set.
+        let mut fixed = reply("420.0", "400.0", "U8", "the fix");
         fixed.edited = Some("430.0".to_owned());
-        host.seed_replies("C1", "400.0", vec![fixed]);
+        let mine = reply("425.0", "400.0", "U-me", "mine");
+        host.seed_replies("C1", "400.0", vec![fixed, mine]);
+        host.record_own_post("acme", "C1", "420.0", Some(thread_owner("forge", Some("tester"))));
 
         sweep(&host, &host, "acme").await.expect("the sweep");
 
@@ -16674,6 +16678,63 @@ mod tests {
                 && correction.edit_ts == "430.0"),
             "the outstanding correction is carried on the claim: {carried:?}",
         );
+        // **The carried set is the pump's thread_corrections, not the
+        // block's own messages.** The edited reply is the user's own post,
+        // which the batch refuses to deliver back: it is absent from the
+        // delivered block while its correction is still carried, so a
+        // settlement reading only `edit_corrections(&messages)` would miss
+        // it.
+        assert!(
+            host.delivered().iter().all(|message| message.ts != "420.0"),
+            "the destination's own post is not delivered: {:?}",
+            host.delivered(),
+        );
+    }
+
+    /// **A parked delete and reaction are handed now.** The event count is
+    /// the destinations handed the notice (a Held park counts, an
+    /// already-delivered duplicate does not), on the delete and reaction
+    /// paths as on a message (#3284).
+    #[tokio::test]
+    async fn a_parked_delete_and_reaction_are_handed_now() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_user_id(Some("U-me".to_owned()));
+        host.delivery_held.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let handed = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Deleted {
+                channel: "C1".to_owned(),
+                ts: "100.1".to_owned(),
+                previous: None,
+            },
+        )
+        .await
+        .expect("handled");
+        assert_eq!(handed, 1, "a parked delete is handed to its destination now");
+
+        let handed = handle_event(
+            &host,
+            &host,
+            "acme",
+            SocketEvent::Reaction {
+                channel: "C1".to_owned(),
+                ts: "100.1".to_owned(),
+                name: "eyes".to_owned(),
+                actor: Some("U9".to_owned()),
+                added: true,
+            },
+        )
+        .await
+        .expect("handled");
+        assert_eq!(handed, 1, "a parked reaction is handed to its destination now");
     }
 
     /// **A held block still anchors its thread.** The anchor used to be

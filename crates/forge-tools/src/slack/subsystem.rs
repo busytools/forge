@@ -789,10 +789,11 @@ pub struct Slack {
     /// its own critical section when the check runs can land after it: a
     /// watch change edits the set before its durable insert takes the
     /// database lock this write holds, so its bump waits but its edit does
-    /// not. The residues are #3293 (that insert under the guard), the two
-    /// unsubscribes and the conversation-name heal (which bump with no store
-    /// write to order them), and a rewrite that failed part-way (it cannot
-    /// create a row a prune deleted).
+    /// not. The residues are #3293 (that insert under the guard),
+    /// `remove_slack_subscriptions_for_worker` and
+    /// `remove_slack_subscription_owned_by` and the conversation-name heal
+    /// (which bump with no store write to order them), and a rewrite that
+    /// failed part-way (it cannot create a row a prune deleted).
     slack_subs_generation: std::sync::atomic::AtomicU64,
     /// The running Slack pumps, one per workspace label, each with the
     /// signal that stops it and its task. Slack has a pump per `[[slack]]`

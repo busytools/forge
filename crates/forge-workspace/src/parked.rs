@@ -59,11 +59,12 @@ pub(crate) struct ParkedSlack {
     pub(crate) project: String,
     pub(crate) team_role: Option<String>,
     pub(crate) messages: Vec<forge_primitives::slack::SlackMessage>,
-    /// What the drain may write for its followed threads' reply high-water:
-    /// the class the pass matched the block under, and the replies another
-    /// hand-off held in flight below which the stamp must stop. The pump
-    /// cannot write it at park time any more (a park may never run), so it
-    /// settles when the parked prompt starts (`SlackHeldDelivery::commit`).
+    /// What the drain may write when the parked prompt starts: the class the
+    /// pass matched the block under (whether a reply high-water records), the
+    /// replies another hand-off held in flight below which it must stop, and
+    /// the outstanding edit corrections the pass's read-through threads owe.
+    /// The pump cannot write any of it at park time (a park may never run),
+    /// so it settles with the prompt's start (`SlackHeldDelivery::commit`).
     pub(crate) thread_stamp: crate::handoff::ThreadStamp,
 }
 
@@ -207,9 +208,10 @@ impl crate::Workspace {
 
     /// Drop everything parked for `slot`, acknowledging each peer message
     /// back to its sender so a message that never landed is not left
-    /// looking delivered. The parked message is the only payload with a
-    /// sender, so the Gotify and Slack drops have no one to tell and are
-    /// logged instead.
+    /// looking delivered. A parked Slack batch's claim is released for the
+    /// sweep to re-offer (recorded with a warning; its sender is the channel,
+    /// not a seat), and a dropped Gotify notification has no sender to tell
+    /// and is logged.
     pub(crate) fn expire_parked_for_slot(
         self: &Arc<Self>,
         slot: &SessionSlot,

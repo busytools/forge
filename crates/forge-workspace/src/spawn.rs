@@ -1072,8 +1072,8 @@ pub(crate) fn record_slack_delivery_class(
 }
 
 /// The block-level hand-off: dispatch one conversation's or thread's block
-/// to its destination session - now when that session is running, buffered
-/// on the session's own domain when it is still spawning or asleep - and
+/// to its destination session - now when that session is running, parked in
+/// the slot's bucket when it is still spawning or asleep - and
 /// report what this call itself handed over and whether another in-flight
 /// hand-off already held part of the block, so a caller never advances a
 /// shared cursor over a message whose outcome it does not know. Mirrors
@@ -1383,15 +1383,26 @@ pub(crate) fn deliver_slack_block_with_corrections(
             // session is coming to drain the bucket, so the slot's expiry
             // releases the claim for the sweep to re-offer instead of
             // pinning the slot until a later spawn or a restart (#3284).
-            let slot = crate::SessionSlot::orchestrator(&view.org, &view.name);
-            workspace.expire_parked_for_slot(
-                &slot,
-                crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
-            );
+            release_unspawned_park(workspace, &view.org, &view.name);
             return SlackDelivery::Failed;
         }
         SlackDelivery::Held { dispatched: Vec::new(), held: held_ts }
     }
+}
+
+/// Withdraw a park whose spawn dispatch never reached the dispatcher.
+///
+/// No session is coming to drain the bucket, so the slot's expiry releases
+/// the claim for the sweep to re-offer rather than pinning the slot until a
+/// later spawn or a restart (#3284). Its own fn so the defensive arm - the
+/// command bus accepting every `SpawnProject` today - is still pinned by a
+/// test.
+fn release_unspawned_park(workspace: &Arc<Workspace>, org: &str, project: &str) {
+    let slot = crate::SessionSlot::orchestrator(org, project);
+    workspace.expire_parked_for_slot(
+        &slot,
+        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+    );
 }
 
 /// [`deliver_slack_block_with_corrections`] with no outstanding set, for the
@@ -7461,6 +7472,29 @@ heal_stable = "30s"
         assert!(held.is_empty(), "and leaves nothing in flight");
     }
 
+    /// **A spawn dispatch that never reaches the dispatcher releases its
+    /// park.** The arm is defensive (the command bus accepts every
+    /// `SpawnProject` today), so the release is driven directly here: no
+    /// session is coming to drain the bucket (#3284).
+    #[test]
+    fn an_unsent_spawn_dispatch_releases_the_asleep_park() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("overlayonly", "/tmp/slack-unsent-spawn");
+        let slot = crate::SessionSlot::orchestrator("TestOrg", "overlayonly");
+        ws.park_slack_for_test(&slot, vec![slack_msg("hello")]);
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("overlayonly", None, vec![slack_msg("hello")]);
+        assert!(pending.is_empty(), "premise: the park holds the mark");
+        assert_eq!(held, vec!["100.000001".to_owned()], "premise: the sweep waits on it");
+
+        release_unspawned_park(&ws, "TestOrg", "overlayonly");
+
+        let (pending, held) =
+            ws.slack.slack_delivery_claim("overlayonly", None, vec![slack_msg("hello")]);
+        assert_eq!(pending.len(), 1, "the unsent dispatch releases the park for re-offer");
+        assert!(held.is_empty(), "and leaves nothing in flight");
+    }
+
     /// **A park and a despawn cannot cross.** A close's teardown removes the
     /// live entry and expires the slot's bucket; a delivery that looked the
     /// thread up before the close but parked after it would leave a bucket
@@ -8009,6 +8043,12 @@ heal_stable = "30s"
             ],
         );
 
+        // A block parked while the thread was spawning has no drainer once
+        // the spawn is refused: the refusal's expiry must release its claim
+        // for the sweep to re-offer (#3284).
+        let slot = crate::SessionSlot::thread("Default", "forge", "reviewer");
+        workspace.park_slack_for_test(&slot, vec![slack_msg("parked while spawning")]);
+
         let err = spawn_reply(&workspace, &key, "reviewer", false)
             .await
             .expect("reply channel")
@@ -8024,6 +8064,13 @@ heal_stable = "30s"
             workspace.thread_rows_for_project(&key).is_empty(),
             "and nothing durable survives to re-spawn it on the next boot"
         );
+        let (pending, held) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("reviewer"),
+            vec![slack_msg("parked while spawning")],
+        );
+        assert_eq!(pending.len(), 1, "the refused spawn's park is released for re-offer");
+        assert!(held.is_empty(), "and is not left in flight");
     }
 
     /// A boot re-spawn's reply is dropped, so rolling the entry back would
@@ -10196,6 +10243,12 @@ provider = "anthropic"
             .key;
         let mut rx = workspace.subscribe_answerer();
 
+        // A block parked while the thread spawned has no drainer once the
+        // spawn rolls back: the rollback's expiry must release its claim for
+        // the sweep to re-offer (#3284).
+        let slot = crate::SessionSlot::thread("TestOrg", "ghost", "reviewer");
+        workspace.park_slack_for_test(&slot, vec![slack_msg("parked while spawning")]);
+
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_spawn_thread(
             &workspace,
@@ -10230,6 +10283,13 @@ provider = "anthropic"
             vec![WorktreeDisposition::Absent],
             "nothing was created, so the toast must not name a worktree",
         );
+        let (pending, held) = workspace.slack.slack_delivery_claim(
+            "ghost",
+            Some("reviewer"),
+            vec![slack_msg("parked while spawning")],
+        );
+        assert_eq!(pending.len(), 1, "the rollback's park is released for re-offer");
+        assert!(held.is_empty(), "and is not left in flight");
     }
 
     /// The despawn keeps a `worktree-<label>` branch the thread committed
@@ -12097,8 +12157,9 @@ provider = "anthropic"
     }
 
     /// A thread closed while it was still spawning drops whatever was buffered
-    /// for it. The delivery already committed, so nothing re-delivers it, and
-    /// the release is the last point that can record the loss.
+    /// for it. The claim was still in flight, so the close's expiry releases
+    /// it for the sweep to re-offer - the recorded retry rather than a silent
+    /// loss.
     #[test]
     fn close_thread_records_the_delivery_parked_for_its_label() {
         let (workspace, _rx) = Workspace::testing_stub();

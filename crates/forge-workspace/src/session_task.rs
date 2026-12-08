@@ -622,11 +622,12 @@ impl SessionTask {
                         });
                     }
                     // **The old occupant's waiting prompts go to the
-                    // successor, not to an ending row.** Their callers
-                    // committed them as delivered when they were accepted,
-                    // so a swap that ends them loses the message outright
-                    // (#3190). They come before what the window held: they
-                    // were accepted first.
+                    // successor, not to an ending row.** Their claim is in
+                    // flight until the prompt starts, so a swap that simply
+                    // ended them would release them for a later sweep to
+                    // re-offer instead of running them now (#3190). They
+                    // come before what the window held: they were accepted
+                    // first.
                     //
                     // **A prompt the window re-held is the window's.** Its
                     // carry may also have left a queue entry under the same
@@ -1725,12 +1726,13 @@ impl SessionTask {
 
     /// Hand the prompts the old occupant never started to its successor.
     ///
-    /// **They were accepted, not sent.** A delivery's caller committed it as
-    /// delivered the moment the prompt was taken, so ending it here would
-    /// lose the message: the sender's cursor has already moved past it
-    /// (#3190). The id travels with the prompt - the transcript row and the
-    /// live row share it, and a cron's pairing is stored under it, so a fresh
-    /// one would orphan the row's schedule (#1815).
+    /// **They were accepted, not sent.** A delivery's claim stays in flight
+    /// until the prompt starts, so ending an unstarted prompt here would
+    /// release the claim for a later sweep to re-offer rather than run it
+    /// now: the successor is the seat the words were meant for, and the id
+    /// travels with the prompt - the transcript row and the live row share
+    /// it, and a cron's pairing is stored under it, so a fresh one would
+    /// orphan the row's schedule (#3190, #1815).
     ///
     /// **At-least-once is the floor.** A prompt the trailing history already
     /// carries is settled as sent instead of running again; one whose row
@@ -1753,8 +1755,12 @@ impl SessionTask {
                 // the successor's replayed window holds the row, so the card
                 // settles as sent rather than the turn running twice
                 // (#3190). The delivery did run, so its claim is committed -
-                // settling the attempt by id keeps it exactly once.
-                if let Some(claim) = self.domain.lock().take_slack_claim(&prompt.uuid) {
+                // settling the attempt by id keeps it exactly once. The take
+                // is scoped out of the guard: the commit reads and writes
+                // stores, and a pump delivering to this seat waits on the
+                // slot's mutex behind it.
+                let claim = self.domain.lock().take_slack_claim(&prompt.uuid);
+                if let Some(claim) = claim {
                     claim.commit(&workspace);
                 }
                 let (state, source) = forge_sent("the transcript already carries this prompt");
@@ -1839,10 +1845,10 @@ impl SessionTask {
             self.domain.lock().drop_queued_prompt(&prompt.uuid);
             // **A routed prompt that never started gives its claim back.**
             // The queue entry is the claim's record, so settling the entry
-            // settles the claim exactly once.
-            if let Some(claim) = self.domain.lock().take_slack_claim(&prompt.uuid)
-                && let Some(workspace) = self.workspace.upgrade()
-            {
+            // settles the claim exactly once. The take is scoped out of the
+            // guard: the release is store work.
+            let claim = self.domain.lock().take_slack_claim(&prompt.uuid);
+            if let (Some(claim), Some(workspace)) = (claim, self.workspace.upgrade()) {
                 claim.release(&workspace);
             }
             // **The words are re-announced so the ending line can carry them.**
@@ -2133,8 +2139,8 @@ impl SessionTask {
                     // handoff to open its gate, and a delivery arriving
                     // between this command and its successor's connect would
                     // otherwise be written into the process on its way out -
-                    // or refused by the gap between the two - after its
-                    // caller already committed it as delivered (#3190). The
+                    // or refused by the gap between the two - while the
+                    // delivery's claim is already in flight (#3190). The
                     // successor id is the one this command minted or named:
                     // the window closes on that occupant's connect, not on a
                     // login or logout that lands first.
@@ -6199,13 +6205,25 @@ mod tests {
         participants: Vec<forge_primitives::slack::SlackThreadOwner>,
         dm_class: Option<bool>,
     ) {
+        seed_edit_thread_at(workspace, owner, participants, dm_class, PARENT);
+    }
+
+    /// [`seed_edit_thread`] for one parent, so a positive case can use a
+    /// thread whose whole outstanding set its claim carries.
+    fn seed_edit_thread_at(
+        workspace: &crate::Workspace,
+        owner: &forge_primitives::slack::SlackThreadOwner,
+        participants: Vec<forge_primitives::slack::SlackThreadOwner>,
+        dm_class: Option<bool>,
+        parent: &str,
+    ) {
         use forge_tools::slack::SlackStore as _;
         workspace
             .slack_ports
             .set_thread(
                 "acme",
                 "D1",
-                PARENT,
+                parent,
                 &forge_primitives::slack::SlackThreadRecord {
                     cursor: "1700000050.000000".to_owned(),
                     generation: 0,
@@ -7471,22 +7489,28 @@ mod tests {
             "the held reply's correction gates the shared mark",
         );
 
-        // **A claim that carries exactly the outstanding corrections it
-        // covers settles the mark.** This is the positive case of the proof.
-        let mut later = slack_message("1700000107.000000", "a later corrected reply");
-        later.thread_ts = Some(PARENT.to_owned());
-        later.edited = Some("1700000190.000000".to_owned());
+        // **The positive case uses a thread whose whole outstanding set its
+        // claim carries.** The pump passes every correction the read-through
+        // thread owes, never a subset, so the proof is exercised with the
+        // set a park would really carry: two replies this claim delivers.
+        let future_parent = "1700000200.000000";
+        seed_edit_thread_at(&workspace, &owner, Vec::new(), None, future_parent);
+        let first = edited_reply("1700000202.000000", future_parent, "1700000260.000000");
+        let second = edited_reply("1700000206.000000", future_parent, "1700000300.000000");
         let claim = edit_claim(
             &workspace,
             "park-stamp",
-            vec![later],
-            vec![correction(PARENT, "1700000107.000000", "1700000190.000000")],
+            vec![first, second],
+            vec![
+                correction(future_parent, "1700000202.000000", "1700000260.000000"),
+                correction(future_parent, "1700000206.000000", "1700000300.000000"),
+            ],
         );
         claim.commit(&workspace);
         assert_eq!(
-            workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
-            Some("1700000190.000000"),
-            "a covered claim settles the newest carried stamp",
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", future_parent).as_deref(),
+            Some("1700000300.000000"),
+            "a claim carrying the whole outstanding set it covers settles the newest stamp",
         );
     }
 
@@ -7588,6 +7612,48 @@ mod tests {
         );
     }
 
+    /// **A destination whose own post covers the correction lets the mark
+    /// pass.** The other-destination half of the proof is the own-post
+    /// ledger: a participant who posted the replied message itself holds it
+    /// without a delivery, and coverage then succeeds (#3284).
+    #[tokio::test]
+    async fn a_destination_whose_own_post_covers_the_correction_settles_the_mark() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("own-post".to_owned()),
+        };
+        let participant = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("seat".to_owned()),
+        };
+        seed_edit_thread(&workspace, &owner, vec![participant.clone()], Some(false));
+        // The participant posted the replied message itself: its own post is
+        // never delivered to it, and that ledger row is what covers the
+        // correction for the destination.
+        workspace
+            .slack_ports
+            .record_own_post("acme", "D1", "1700000206.000000", 0, Some(&participant))
+            .expect("record the participant's own post");
+
+        let corrected = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
+        let c = correction(PARENT, "1700000206.000000", "1700000300.000000");
+        edit_claim(&workspace, "own-post", vec![corrected], vec![c]).commit(&workspace);
+
+        assert_eq!(
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
+            Some("1700000300.000000"),
+            "the own-post row covers the participant and the mark advances",
+        );
+    }
+
     /// **A newer covered correction cannot hide an older uncovered one.**
     /// The mark advances over the whole outstanding set, one write at a
     /// time only when every destination covers every correction: a block
@@ -7667,8 +7733,10 @@ mod tests {
             "the other project's DM subscriber holds the mark",
         );
 
-        // An unknown class does not add the DM subscribers; a carried
-        // correction this claim's messages hold settles the mark.
+        // **An unknown class covers the DM subscribers conservatively.** The
+        // walk derives its class from the listing as well as the stored row,
+        // so a settlement that reads the row before the walk's first
+        // classified read must not pass the mark over them.
         seed_edit_thread(&workspace, &owner, Vec::new(), None);
         let corrected = edited_reply("1700000207.000000", PARENT, "1700000310.000000");
         edit_claim(
@@ -7680,8 +7748,25 @@ mod tests {
         .commit(&workspace);
         assert_eq!(
             workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
-            Some("1700000310.000000"),
-            "an unknown class takes the walk's channel rule and the mark advances",
+            Some("1700000050.000000"),
+            "an unknown class still counts the other project's DM subscriber",
+        );
+
+        // **A class stored as a channel removes them**, and the same carried
+        // correction then settles.
+        seed_edit_thread(&workspace, &owner, Vec::new(), Some(false));
+        let corrected = edited_reply("1700000208.000000", PARENT, "1700000320.000000");
+        edit_claim(
+            &workspace,
+            "dm-proof",
+            vec![corrected],
+            vec![correction(PARENT, "1700000208.000000", "1700000320.000000")],
+        )
+        .commit(&workspace);
+        assert_eq!(
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
+            Some("1700000320.000000"),
+            "a channel class takes no DM subscriber and the mark advances",
         );
     }
 
@@ -7743,8 +7828,11 @@ mod tests {
         seed_edit_thread(&workspace, &owner, Vec::new(), None);
         let gate_workspace = Arc::clone(&workspace);
         let gate_owner = owner.clone();
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate_fired = Arc::clone(&fired);
         workspace.set_slack_edit_settle_gate(Box::new(move || {
             use forge_tools::slack::SlackStore as _;
+            gate_fired.store(true, std::sync::atomic::Ordering::SeqCst);
             // The row is pruned and re-created under the same key, with a
             // new generation, between the settlement's read and its write.
             let _ = gate_workspace.slack_ports.remove_thread("acme", "D1", PARENT);
@@ -7772,6 +7860,7 @@ mod tests {
         let c = correction(PARENT, "1700000206.000000", "1700000300.000000");
         edit_claim(&workspace, "recreate", vec![corrected], vec![c]).commit(&workspace);
 
+        assert!(fired.load(std::sync::atomic::Ordering::SeqCst), "the recreate window ran");
         assert_eq!(
             workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
             Some("1700000050.000000"),
@@ -19925,10 +20014,10 @@ provider = "anthropic"
     }
 
     /// **A prompt queued into an occupant that is replaced is handed to its
-    /// successor instead of ended** (#3190): its caller committed it as
-    /// delivered when the prompt was accepted, so the replacement is the
-    /// only thing that could still lose it. The id travels with it, and
-    /// nothing is settled as unsent on the successor.
+    /// successor instead of ended** (#3190): its claim is in flight until
+    /// the prompt starts, so the successor is the seat that still delivers
+    /// it now. The id travels with it, and nothing is settled as unsent on
+    /// the successor.
     #[tokio::test]
     async fn a_lost_queue_is_handed_to_the_successor_on_replacement() {
         let dir = tempfile::tempdir().expect("tempdir");

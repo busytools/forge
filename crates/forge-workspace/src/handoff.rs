@@ -1609,12 +1609,14 @@ pub(crate) struct ThreadStamp {
     /// high-water above it filters it out of every later walk if the holding
     /// hand-off releases it (#3229).
     pub held_floors: Vec<HeldReplyFloor>,
-    /// **The edit corrections this delivery carries.** The pump cannot
-    /// advance a thread's shared edit watermark at hand-off time any more: a
-    /// parked or routed block may never run, and a mark over a correction it
-    /// never delivered hides the correction from every later walk. The claim
-    /// settles them when its prompt starts, under the coverage proof
-    /// (#3284, judge L2).
+    /// **The outstanding edit corrections the pass's read-through threads
+    /// owe.** The pump cannot advance a thread's shared edit watermark at
+    /// hand-off time any more: a parked or routed block may never run, and a
+    /// mark over a correction it never delivered hides the correction from
+    /// every later walk. The claim settles them when its prompt starts, over
+    /// the whole carried set: every owner, participant and - when the row's
+    /// stored class is a DM or unknown - every workspace DM subscriber must
+    /// cover every correction (#3284, judge L2).
     pub corrections: Vec<forge_tools::slack::SlackEditCorrection>,
 }
 
@@ -1868,12 +1870,18 @@ impl SlackHeldDelivery {
     /// ([`forge_tools::slack::edit_corrections`]); every other destination
     /// must have posted the replied message itself (its own post is never
     /// delivered to it). In-scope is the row's owners and participants plus
-    /// the workspace's DirectMessages subscriptions when the row's class is
-    /// a DM - the walk's class as the row records it; an unknown class does
-    /// not add them, matching the walk. The write is one
-    /// `max(news)` bound to the generation of the row that was read, so a
-    /// row pruned and re-created under the same key takes no stamp (#3284,
-    /// #3230).
+    /// the workspace's DirectMessages subscriptions whenever the row's
+    /// stored class is a DM or unknown (`dm_class != Some(false)`): the walk
+    /// derives its class from the listing as well as the stored row, so a
+    /// settlement reading the row before the walk's first classified read
+    /// must cover the DM subscribers conservatively - a class stored as a
+    /// channel is the only one that removes them. **When the proof holds,
+    /// the walk is no fallback, and when it does not, the walk is the
+    /// fallback**: a mark this settlement leaves alone is settled by the
+    /// thread walk's own delivery, which clears the corrections it hands to
+    /// the remaining destinations. The write is one `max(news)` bound to the
+    /// generation of the row that was read, so a row pruned and re-created
+    /// under the same key takes no stamp (#3284, #3230).
     fn settle_thread_edits(&self, workspace: &crate::Workspace) {
         use forge_tools::slack::SlackStore as _;
 
@@ -1928,12 +1936,13 @@ impl SlackHeldDelivery {
                     in_scope.push(participant.clone());
                 }
             }
-            // **The walk's class, as the row records it.** A row stored as
-            // a DM takes every DM-class subscriber in the workspace as a
-            // destination, whichever project owns it; one stored as a
-            // channel or with an unknown class takes neither, the walk's
-            // own rule.
-            if row.dm_class == Some(true) {
+            // **A DM or unknown class takes every DM-class subscriber in the
+            // workspace as a destination, whichever project owns it.** The
+            // walk derives its class from the listing as well as the stored
+            // row, so an unknown class must cover the DM subscribers
+            // conservatively: a class stored as a channel is the only one
+            // that removes them.
+            if row.dm_class != Some(false) {
                 for owner in workspace.slack.slack_dm_owners_for_workspace(workspace_label) {
                     if !in_scope.contains(&owner) {
                         in_scope.push(owner);
