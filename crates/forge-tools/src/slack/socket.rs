@@ -498,38 +498,39 @@ pub(crate) fn socket_entropy() -> u64 {
         .unwrap_or_default()
 }
 
-/// One destination an event goes to, and whether a delivered reply should
-/// anchor the thread row for it.
+/// One destination an event goes to, with every anchor a delivered reply
+/// should add for it.
 struct Target {
     owner: SlackThreadOwner,
-    follow: bool,
     /// The watch class the pass or event matched the destination under: the
     /// snapshot the claim records, never a live subscription read.
     class: DeliveryClass,
-    /// The anchor a follow should add, when the target came from a
-    /// subscription that owns threads. A target from a followed-row fallback
-    /// carries none: its row already has the anchors that put it there.
-    anchor: Option<ThreadOwnerAnchor>,
+    /// One anchor per subscription that owns threads. **A target carries
+    /// them all**: two subscriptions for one owner both matched by an event
+    /// each anchor the row, and keeping one would drop the other's reason
+    /// to deliver. A target from a followed-row fallback carries none: its
+    /// row already has the anchors that put it there.
+    anchors: Vec<ThreadOwnerAnchor>,
 }
 
 fn push_target(
     targets: &mut Vec<Target>,
     owner: SlackThreadOwner,
-    follow: bool,
     class: DeliveryClass,
-    anchor: Option<ThreadOwnerAnchor>,
+    anchors: Vec<ThreadOwnerAnchor>,
 ) {
     if let Some(existing) = targets.iter_mut().find(|target| target.owner == owner) {
-        existing.follow |= follow;
         // The class of the first match stands. Every event-path call site
         // passes a non-recording class (Single or MentionsOnly), so a
         // target matched twice is non-recording either way.
-        if existing.anchor.is_none() {
-            existing.anchor = anchor;
+        for anchor in anchors {
+            if !existing.anchors.contains(&anchor) {
+                existing.anchors.push(anchor);
+            }
         }
         return;
     }
-    targets.push(Target { owner, follow, class, anchor });
+    targets.push(Target { owner, class, anchors });
 }
 
 /// The token user's identity for one event, with any name the host already
@@ -700,17 +701,19 @@ fn event_targets(
             // down, and the walk is the only path to them; recording this
             // reply's high-water would hide them for good.
             let owns = owns_threads(subscription, conversation);
-            let anchor =
-                owns.then(|| super::subscribed_anchor(subscription, ThreadAnchorClass::AllWatch));
+            let anchors = if owns {
+                vec![super::subscribed_anchor(subscription, ThreadAnchorClass::AllWatch)]
+            } else {
+                Vec::new()
+            };
             push_target(
                 &mut targets,
                 SlackThreadOwner {
                     project: subscription.project.clone(),
                     team_role: subscription.team_role.clone(),
                 },
-                owns,
                 DeliveryClass::Single,
-                anchor,
+                anchors,
             );
         }
     }
@@ -727,9 +730,8 @@ fn event_targets(
                         project: subscription.project.clone(),
                         team_role: subscription.team_role.clone(),
                     },
-                    true,
                     DeliveryClass::MentionsOnly,
-                    Some(super::subscribed_anchor(subscription, ThreadAnchorClass::Probe)),
+                    vec![super::subscribed_anchor(subscription, ThreadAnchorClass::Probe)],
                 );
             }
         }
@@ -747,7 +749,7 @@ fn event_targets(
     {
         for owner in row.owners.into_iter().chain(row.participants) {
             // No anchor: the row already has the anchors that put it here.
-            push_target(&mut targets, owner, false, DeliveryClass::Single, None);
+            push_target(&mut targets, owner, DeliveryClass::Single, Vec::new());
         }
     }
     // A session that posted through forge still receives everyone else's
@@ -907,16 +909,16 @@ async fn deliver_event_message(
             continue;
         }
         delivered += 1;
-        if let Some(anchor) = target.anchor
-            && let Some(parent_ts) = parent.as_deref()
-        {
-            host.follow_thread_anchored(
-                workspace,
-                &message.channel,
-                parent_ts,
-                anchor,
-                &message.ts,
-            );
+        if let Some(parent_ts) = parent.as_deref() {
+            for anchor in target.anchors {
+                host.follow_thread_anchored(
+                    workspace,
+                    &message.channel,
+                    parent_ts,
+                    anchor,
+                    &message.ts,
+                );
+            }
         }
     }
     // A mention pulls the session into the conversation, exactly as the
@@ -2040,6 +2042,37 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(window.remaining(), None, "the window closes on its own");
+    }
+
+    /// **A target keeps every subscription's anchor.** Two subscriptions
+    /// for one owner, both matched by one event, must leave both anchors on
+    /// the row: one anchor per owner would silently drop one, and a later
+    /// prune of the kept subscription would take the row from the other.
+    #[test]
+    fn a_target_keeps_every_subscriptions_anchor() {
+        let owner =
+            SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
+        let first = ThreadOwnerAnchor {
+            owner: owner.clone(),
+            subscription: Some(uuid::Uuid::new_v4()),
+            class: ThreadAnchorClass::AllWatch,
+        };
+        let second = ThreadOwnerAnchor {
+            owner: owner.clone(),
+            subscription: Some(uuid::Uuid::new_v4()),
+            class: ThreadAnchorClass::AllWatch,
+        };
+
+        let mut targets = Vec::new();
+        push_target(&mut targets, owner.clone(), DeliveryClass::Single, vec![first.clone()]);
+        push_target(&mut targets, owner.clone(), DeliveryClass::Single, vec![second.clone()]);
+
+        assert_eq!(targets.len(), 1, "one destination, one delivery");
+        assert_eq!(
+            targets[0].anchors,
+            vec![first, second],
+            "both subscriptions' anchors ride the one delivery",
+        );
     }
 
     /// A connection is idle only past the deadline: a pong or an event just
