@@ -54,4 +54,46 @@ describe("the box's images", () => {
     ).toBe('ready');
     expect(box.ridingAttachments()).toHaveLength(2);
   });
+
+  it('names a nameless paste in the count refusal', async () => {
+    const box = new Box();
+    for (let at = 0; at < MAX_IMAGES; at += 1) {
+      await box.attach(file('image/png', new Uint8Array([at + 1])));
+    }
+    await box.attach(file('image/png', new Uint8Array([9]), ''));
+    expect(box.pasteLine?.text, 'the line uses the same fallback the chip does').toContain(
+      'pasted image was not added',
+    );
+  });
+
+  it('bounds the refusals it draws', async () => {
+    const box = new Box();
+    for (let at = 0; at < MAX_IMAGES + 2; at += 1) {
+      await box.attach(file('image/bmp', new Uint8Array([1]), `bad-${String(at)}.bmp`));
+    }
+    const refused = box.attachments.filter((image) => image.state === 'error');
+    expect(refused, 'a prompt-worth of refusals, and no more').toHaveLength(MAX_IMAGES);
+    expect(
+      refused.some((image) => image.name === 'bad-0.bmp'),
+      'the oldest went first',
+    ).toBe(false);
+  });
+
+  it('bounds the refused payloads it keeps for promotion', async () => {
+    const box = new Box();
+    const big = (name: string) => file('image/png', new Uint8Array(MAX_IMAGE_BYTES), name);
+    for (const name of ['a', 'b', 'c', 'd', 'e']) await box.attach(big(`${name}.png`));
+
+    const refused = box.attachments.filter((image) => image.state === 'error');
+    expect(refused, 'each refusal keeps its chip').toHaveLength(3);
+    expect(
+      refused.filter((image) => image.data !== null),
+      'but the payloads kept for promotion stay under the prompt bound',
+    ).toHaveLength(2);
+    expect(
+      box.attachments.find((image) => image.name === 'c.png')?.data,
+      'the oldest payload went first',
+    ).toBeNull();
+    expect(refused.length, 'and the refusals whose payload went still say why').toBeGreaterThan(0);
+  });
 });

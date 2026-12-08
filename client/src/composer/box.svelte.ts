@@ -283,6 +283,12 @@ export class Box {
    * from the prompt without a word.
    */
   async attach(file: PasteFile): Promise<void> {
+    // The name every line about this paste uses, including the chip's.
+    const name = file.name === '' ? 'pasted image' : file.name;
+    // **Refusals are bounded too.** A refused chip stays for its reason, but
+    // the draft keeps at most a prompt-worth of them, oldest first out;
+    // otherwise a run of failed pastes grows the composer without limit.
+    this.evictOldestRefusal();
     // **Only a chip that could ride takes a slot.** A refusal stays in the
     // list so its reason is drawn on it, but it never rides and must not
     // stand a valid paste off with a count it is not part of.
@@ -290,7 +296,7 @@ export class Box {
     if (riding >= MAX_IMAGES) {
       this.pasteLine = {
         tone: 'bad',
-        text: `Only ${String(MAX_IMAGES)} images fit in one prompt; ${file.name} was not added.`,
+        text: `Only ${String(MAX_IMAGES)} images fit in one prompt; ${name} was not added.`,
       };
       return;
     }
@@ -299,7 +305,7 @@ export class Box {
       ...this.attachments,
       {
         id,
-        name: file.name === '' ? 'pasted image' : file.name,
+        name,
         mime: file.type,
         state: 'reading',
         data: null,
@@ -331,6 +337,41 @@ export class Box {
       }
       return { ...held, state: 'ready', data: read.data, thumb: read.thumb, bytes: read.bytes };
     });
+    this.capRetainedPayloads();
+  }
+
+  /** Drop the oldest refusal once the draft holds a prompt-worth of them. */
+  private evictOldestRefusal(): void {
+    const refused = this.attachments.filter((held) => held.state === 'error');
+    if (refused.length < MAX_IMAGES) return;
+    const oldest = refused[0]?.id;
+    if (oldest === undefined) return;
+    this.attachments = this.attachments.filter((held) => held.id !== oldest);
+  }
+
+  /**
+   * Keep the bytes a weight refusal holds for promotion under the bound the
+   * prompt itself obeys.
+   *
+   * The payload is what lets a refused image be admitted when room frees, so
+   * it is kept - but only up to the same 15 MB the riding images share, oldest
+   * payload first out. A refusal whose payload goes keeps its chip, its name
+   * and its reason; it only stops being promotable.
+   */
+  private capRetainedPayloads(): void {
+    let retained = this.attachments.reduce(
+      (sum, held) => sum + (held.state === 'error' ? (held.data?.length ?? 0) : 0),
+      0,
+    );
+    if (retained <= MAX_TOTAL_BASE64) return;
+    for (const held of this.attachments) {
+      if (retained <= MAX_TOTAL_BASE64) break;
+      if (held.state !== 'error' || held.data === null) continue;
+      retained -= held.data.length;
+      this.attachments = this.attachments.map((image) =>
+        image.id === held.id ? { ...image, data: null, thumb: null, bytes: null } : image,
+      );
+    }
   }
 
   /** Take one image off the draft, by the id its chip was drawn under. */
