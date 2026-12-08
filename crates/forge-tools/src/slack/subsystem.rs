@@ -34,7 +34,7 @@ use forge_primitives::slack::{
     DEFAULT_THREAD_IDLE_DAYS, MIN_DM_POLL_SECONDS, MIN_POLL_SECONDS, SlackConfig,
     SlackConversation, SlackDraft, SlackDraftAnswer, SlackDraftEnding, SlackFollowedThread,
     SlackMessage, SlackSubscription, SlackSubscriptionTarget, SlackThreadOwner, SlackThreadRecord,
-    SlackWatchMode, ThreadAnchorClass, ThreadOwnerAnchor,
+    AnchorOrigin, SlackWatchMode, ThreadAnchorClass, ThreadOwnerAnchor, ThreadRowDrop,
 };
 use forge_primitives::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind, SessionSlot};
 use parking_lot::Mutex;
@@ -323,7 +323,7 @@ pub trait SlackStore: Send + Sync {
         subscription: Uuid,
         from: Option<ThreadAnchorClass>,
         to: Option<ThreadAnchorClass>,
-    ) -> Result<(), String>;
+    ) -> Result<Vec<ThreadRowDrop>, String>;
     fn remove_thread(
         &self,
         workspace: &str,
@@ -1595,10 +1595,9 @@ impl Slack {
             }
             // The dead thread's anchors go with its subscriptions; the
             // participant strip above already removed its participation.
-            if let Err(error) =
-                self.store.rewrite_thread_anchors(&sub.workspace, sub.id, None, None)
-            {
-                tracing::warn!(
+            match self.store.rewrite_thread_anchors(&sub.workspace, sub.id, None, None) {
+                Ok(removed) => self.settle_removed_thread_rows(&sub.workspace, removed),
+                Err(error) => tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_thread_anchor_prune_failed",
                     workspace = %sub.workspace,
@@ -1606,7 +1605,7 @@ impl Slack {
                     %error,
                     "dropping a dead thread's Slack thread anchors failed; a thread it anchored \
                      may still deliver",
-                );
+                ),
             }
             let _ = workspaces.insert(sub.workspace.clone());
         }
@@ -1994,7 +1993,7 @@ impl Slack {
         // subscription left to prune it - the permanent delivery the anchor
         // reconciliation exists to close. A subscription-less anchor is the
         // test-only legacy follow, governed by the alive-owner rule.
-        if let Some(subscription) = anchor.subscription
+        if let AnchorOrigin::Subscription(subscription) = anchor.origin
             && !self.slack_subs.lock().iter().any(|live| live.id == subscription)
         {
             return;
@@ -2167,6 +2166,30 @@ impl Slack {
     /// follow that re-created the row between the delete and here has set
     /// its own mark, and wiping it would judge the new row's first walk a
     /// full one and re-offer its corrections.
+    /// Forget everything a removed thread row leaves behind: its clocks, a
+    /// resume mark naming its conversation, and a participating row's loss
+    /// line. The rewrite removed the row from the store; these are the
+    /// traces outside it.
+    fn settle_removed_thread_rows(&self, workspace: &str, removed: Vec<ThreadRowDrop>) {
+        for dropped in removed {
+            self.forget_thread_clocks(
+                workspace,
+                &dropped.conversation,
+                &dropped.parent_ts,
+                dropped.generation,
+            );
+            self.clear_thread_resume_naming(workspace, &dropped.conversation);
+            if dropped.participating {
+                report_participating_thread_drop(
+                    workspace,
+                    &dropped.conversation,
+                    &dropped.parent_ts,
+                    &dropped.cursor,
+                );
+            }
+        }
+    }
+
     pub fn forget_thread_clocks(
         &self,
         workspace: &str,
@@ -2410,13 +2433,20 @@ impl Slack {
                 return Vec::new();
             }
         };
-        let alive_owners: HashSet<(String, Option<String>)> = self
-            .slack_subs
-            .lock()
+        // **The live ids reconcile the anchors** beside the alive owners: an
+        // anchor whose subscription is gone is dropped, and a failed durable
+        // load skips that reconciliation rather than reading the empty set
+        // as "every subscription is dead".
+        let subs = self.slack_subs.lock();
+        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
+            subs.iter().filter(|sub| sub.workspace == workspace).map(|sub| sub.id).collect()
+        });
+        let alive_owners: HashSet<(String, Option<String>)> = subs
             .iter()
             .filter(|sub| sub.workspace == workspace)
             .map(|sub| (sub.project.clone(), sub.team_role.clone()))
             .collect();
+        drop(subs);
         let idle_days = self.slack_thread_idle_days(workspace);
         let mut out = Vec::new();
         let mut dropped_any = false;
@@ -2436,18 +2466,18 @@ impl Slack {
                 let stale;
                 {
                     let Some(existing) = record.as_mut() else { return };
+                    // **The boundary is the anchors list.** A row with none
+                    // predates anchoring: its owners are that build's, and
+                    // the alive-owner rule governs them. A row with anchors
+                    // derives its owners from them: subscription anchors
+                    // follow the live ids, and subscription-less legacy
+                    // anchors follow the alive owners.
                     if existing.anchors.is_empty() {
-                        // A legacy row: the previous build's owners, held by
-                        // the alive-subscription rule as before.
                         existing.owners.retain(|owner| {
                             alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                         });
                     } else {
-                        // An anchored row: a subscription's own anchors stay
-                        // until a rewrite or a removal drops them, and only
-                        // the subscription-less legacy anchors follow the
-                        // alive set.
-                        existing.prune_subscriptionless_anchors(&alive_owners);
+                        existing.prune_subscriptionless_anchors(live.as_ref(), &alive_owners);
                     }
                     empty = existing.owners.is_empty() && existing.participants.is_empty();
                     // **A participating row is never idle-pruned (#3192.3).**
@@ -3167,8 +3197,9 @@ impl Slack {
             } else {
                 (Some(ThreadAnchorClass::Mention), Some(ThreadAnchorClass::AllWatch))
             };
-            if let Err(error) = self.store.rewrite_thread_anchors(workspace, sub.id, from, to) {
-                tracing::warn!(
+            match self.store.rewrite_thread_anchors(workspace, sub.id, from, to) {
+                Ok(removed) => self.settle_removed_thread_rows(workspace, removed),
+                Err(error) => tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_thread_anchor_rewrite_failed",
                     workspace,
@@ -3177,7 +3208,7 @@ impl Slack {
                     %error,
                     "rewriting a changed watch's Slack thread anchors failed; an owner the new \
                      mode no longer covers may still receive replies",
-                );
+                ),
             }
         }
         // **A legacy row (no anchors) keeps the old owner rule**: its owners
@@ -3215,6 +3246,15 @@ impl Slack {
         // and this set's guard are not taken in an order the other prune
         // paths share.
         let subscriptions = self.slack_subs.lock().clone();
+        // A failed durable load skips reconciliation: an empty set would
+        // read as every subscription being dead.
+        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
+            subscriptions
+                .iter()
+                .filter(|subscription| subscription.workspace == workspace)
+                .map(|subscription| subscription.id)
+                .collect()
+        });
         for (held_conversation, parent_ts, _record) in rows {
             if held_conversation != conversation {
                 continue;
@@ -3227,10 +3267,14 @@ impl Slack {
             let mut dropped: Option<(String, bool, u64)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
+                // **The boundary is the anchors list.** A row with none
+                // predates anchoring and keeps its pre-anchor rule: an owner
+                // whose live subscriptions no longer own the conversation is
+                // dropped. A row with anchors derives its owners from them:
+                // the mode rewrite already dropped the changed subscription's
+                // AllWatch anchor, a dead id is reconciled here, and the
+                // subscription-less legacy anchors follow the alive set.
                 if existing.anchors.is_empty() {
-                    // A legacy row keeps the pre-anchor rule: an owner whose
-                    // live subscriptions no longer own the conversation is
-                    // dropped.
                     existing.owners.retain(|owner| {
                         thread_owner_owns(
                             &subscriptions,
@@ -3241,10 +3285,7 @@ impl Slack {
                         )
                     });
                 } else {
-                    // An anchored row: the mode rewrite already dropped the
-                    // changed subscription's AllWatch anchor; only
-                    // subscription-less legacy anchors follow the alive set.
-                    existing.prune_subscriptionless_anchors(&alive);
+                    existing.prune_subscriptionless_anchors(live.as_ref(), &alive);
                 }
                 if existing.owners.is_empty() && existing.participants.is_empty() {
                     dropped = Some((
@@ -3323,10 +3364,9 @@ impl Slack {
         // **The removed subscription's anchors go with it**, across every
         // thread row in the workspace; a row left with no owners and no
         // participants is removed, and participants keep theirs.
-        if let Err(error) =
-            self.store.rewrite_thread_anchors(&removed_sub.workspace, id, None, None)
-        {
-            tracing::warn!(
+        match self.store.rewrite_thread_anchors(&removed_sub.workspace, id, None, None) {
+            Ok(removed) => self.settle_removed_thread_rows(&removed_sub.workspace, removed),
+            Err(error) => tracing::warn!(
                 target: "forge_tools::slack",
                 event_name = "slack_thread_anchor_prune_failed",
                 workspace = %removed_sub.workspace,
@@ -3334,7 +3374,7 @@ impl Slack {
                 %error,
                 "dropping the removed subscription's Slack thread anchors failed; a thread it \
                  anchored may still deliver",
-            );
+            ),
         }
         self.prune_slack_threads(&removed_sub.workspace);
         self.clear_slack_cursors_after_removal(&removed_sub);
@@ -3517,13 +3557,20 @@ impl Slack {
                 return;
             }
         };
-        let alive_owners: HashSet<(String, Option<String>)> = self
-            .slack_subs
-            .lock()
+        // **The live ids reconcile the anchors** beside the alive owners: an
+        // anchor whose subscription is gone is dropped, and a failed durable
+        // load skips that reconciliation rather than reading the empty set
+        // as "every subscription is dead".
+        let subs = self.slack_subs.lock();
+        let live: Option<HashSet<Uuid>> = (!self.slack_subscription_load_failed()).then(|| {
+            subs.iter().filter(|sub| sub.workspace == workspace).map(|sub| sub.id).collect()
+        });
+        let alive_owners: HashSet<(String, Option<String>)> = subs
             .iter()
             .filter(|sub| sub.workspace == workspace)
             .map(|sub| (sub.project.clone(), sub.team_role.clone()))
             .collect();
+        drop(subs);
         let idle_days = self.slack_thread_idle_days(workspace);
         for (conversation, parent_ts, _record) in rows {
             // The row is re-read and re-pruned inside one guarded update, so
@@ -3535,12 +3582,16 @@ impl Slack {
             let mut dropped_facts: Option<(String, Option<u64>, bool, u64)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
+                // **The boundary is the anchors list**: a row with none
+                // predates anchoring and keeps its alive-owner rule; a row
+                // with anchors follows the live ids, and its
+                // subscription-less legacy anchors follow the alive owners.
                 if existing.anchors.is_empty() {
                     existing.owners.retain(|owner| {
                         alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                     });
                 } else {
-                    existing.prune_subscriptionless_anchors(&alive_owners);
+                    existing.prune_subscriptionless_anchors(live.as_ref(), &alive_owners);
                 }
                 let empty = existing.owners.is_empty() && existing.participants.is_empty();
                 // **A participating row is never idle-pruned (#3192.3).** The
@@ -4562,7 +4613,7 @@ mod tests {
         MENTION_OVERLAP, MENTION_POLL_SECONDS, MessagePage, PostedMessage, SearchPage,
         SlackBookmark, SlackFile, SlackPin, SlackUser, SweepScope, sweep_scope,
     };
-    use forge_primitives::slack::DEFAULT_POLL_SECONDS;
+    use forge_primitives::slack::{AnchorOrigin, DEFAULT_POLL_SECONDS};
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -4617,7 +4668,7 @@ mod tests {
     /// The subscription-less legacy anchor a fixture follows with when only
     /// the owner matters: the alive-owner rule governs it.
     fn legacy_anchor(owner: SlackThreadOwner) -> ThreadOwnerAnchor {
-        ThreadOwnerAnchor { owner, subscription: None, class: ThreadAnchorClass::Seed }
+        ThreadOwnerAnchor { owner, origin: AnchorOrigin::Legacy, class: ThreadAnchorClass::Seed }
     }
 
     fn anchor(project: &str, team_role: Option<&str>) -> ThreadOwnerAnchor {
@@ -5039,7 +5090,7 @@ mod tests {
                 // the row's owners follow from it.
                 record.add_anchor(ThreadOwnerAnchor {
                     owner,
-                    subscription: None,
+                    origin: AnchorOrigin::Legacy,
                     class: ThreadAnchorClass::Seed,
                 });
             }
@@ -5257,7 +5308,7 @@ mod tests {
             subscription: Uuid,
             from: Option<ThreadAnchorClass>,
             to: Option<ThreadAnchorClass>,
-        ) -> Result<(), String> {
+        ) -> Result<Vec<ThreadRowDrop>, String> {
             if self.fail_thread_listing.load(Ordering::SeqCst) {
                 return Err("the thread listing cannot be read".to_owned());
             }
@@ -5268,10 +5319,22 @@ mod tests {
                 .filter(|(held_workspace, _, _)| held_workspace == workspace)
                 .cloned()
                 .collect();
+            let mut removed = Vec::new();
             for key in keys {
+                let mut dropped = None;
                 let empty = match inner.threads.get_mut(&key) {
                     Some(record) => {
+                        let before = record.clone();
                         record.rewrite_anchors(subscription, from, to);
+                        if *record != before {
+                            dropped = Some(ThreadRowDrop {
+                                conversation: key.1.clone(),
+                                parent_ts: key.2.clone(),
+                                generation: record.generation,
+                                cursor: record.cursor.clone(),
+                                participating: record.participating,
+                            });
+                        }
                         record.owners.is_empty() && record.participants.is_empty()
                     }
                     None => false,
@@ -5279,8 +5342,11 @@ mod tests {
                 if empty {
                     inner.threads.remove(&key);
                 }
+                if let Some(dropped) = dropped.filter(|_| empty) {
+                    removed.push(dropped);
+                }
             }
-            Ok(())
+            Ok(removed)
         }
 
         fn threads_for_workspace(
@@ -5311,7 +5377,7 @@ mod tests {
                 // A follow lands as an anchor, the way the real host's does.
                 record.add_anchor(ThreadOwnerAnchor {
                     owner,
-                    subscription: None,
+                    origin: AnchorOrigin::Legacy,
                     class: ThreadAnchorClass::Seed,
                 });
             }
@@ -8877,7 +8943,7 @@ mod tests {
         h.slack.add_slack_subscription(mentions.clone(), true);
         let probe = ThreadOwnerAnchor {
             owner: owner("forge", Some("m")),
-            subscription: Some(mentions.id),
+            origin: AnchorOrigin::Subscription(mentions.id),
             class: ThreadAnchorClass::Probe,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
@@ -8917,7 +8983,7 @@ mod tests {
         );
         let all = ThreadOwnerAnchor {
             owner: owner("forge", Some("a")),
-            subscription: Some(watch.id),
+            origin: AnchorOrigin::Subscription(watch.id),
             class: ThreadAnchorClass::AllWatch,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
@@ -8971,7 +9037,7 @@ mod tests {
         );
         let mention = ThreadOwnerAnchor {
             owner: owner("forge", Some("c")),
-            subscription: Some(watch_c.id),
+            origin: AnchorOrigin::Subscription(watch_c.id),
             class: ThreadAnchorClass::Mention,
         };
         h.slack.follow_slack_thread("acme", "C2", "300.0", &mention, &recent_ts());
@@ -8988,7 +9054,7 @@ mod tests {
             row.anchors,
             vec![ThreadOwnerAnchor {
                 owner: owner("forge", Some("c")),
-                subscription: Some(watch_c.id),
+                origin: AnchorOrigin::Subscription(watch_c.id),
                 class: ThreadAnchorClass::AllWatch,
             }],
             "widening turns the Mention anchor into an AllWatch one",
@@ -9015,7 +9081,7 @@ mod tests {
         );
         let all = ThreadOwnerAnchor {
             owner: owner("forge", Some("a")),
-            subscription: Some(watch.id),
+            origin: AnchorOrigin::Subscription(watch.id),
             class: ThreadAnchorClass::AllWatch,
         };
         let parent = recent_ts();
@@ -9078,22 +9144,35 @@ mod tests {
         h.slack.add_slack_subscription(mentions.clone(), true);
         let all = ThreadOwnerAnchor {
             owner: owner("forge", Some("a")),
-            subscription: Some(watch.id),
+            origin: AnchorOrigin::Subscription(watch.id),
             class: ThreadAnchorClass::AllWatch,
         };
         let probe = ThreadOwnerAnchor {
             owner: owner("forge", Some("m")),
-            subscription: Some(mentions.id),
+            origin: AnchorOrigin::Subscription(mentions.id),
             class: ThreadAnchorClass::Probe,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
         h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
+        // **An anchor whose subscription is not live is reconciled away.**
+        // The pre-anchor prune healed a dead owner; the anchored row gets the
+        // same healing by id on every prune.
+        let dead = ThreadOwnerAnchor {
+            owner: owner("forge", Some("dead")),
+            origin: AnchorOrigin::Subscription(Uuid::new_v4()),
+            class: ThreadAnchorClass::Probe,
+        };
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &dead, &recent_ts());
 
         h.slack.remove_slack_subscription_owned_by("forge", watch.id, Some("a"));
 
         let row = h.store.thread("acme", "C1", "100.0").expect("the mentions anchor keeps the row");
-        assert_eq!(row.anchors, vec![probe], "only the removed subscription's anchor is gone");
-        assert_eq!(row.owners, vec![owner("forge", Some("m"))], "and only its owner");
+        assert_eq!(
+            row.anchors,
+            vec![probe],
+            "the removed subscription's anchor and the dead id's anchor are gone",
+        );
+        assert_eq!(row.owners, vec![owner("forge", Some("m"))], "and only their owners");
     }
 
     /// **A removal keeps a participant's row.** A participant joined by
@@ -9112,7 +9191,7 @@ mod tests {
         );
         let all = ThreadOwnerAnchor {
             owner: owner("forge", Some("a")),
-            subscription: Some(watch.id),
+            origin: AnchorOrigin::Subscription(watch.id),
             class: ThreadAnchorClass::AllWatch,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
@@ -9137,7 +9216,7 @@ mod tests {
         let h = harness();
         let stale = ThreadOwnerAnchor {
             owner: owner("forge", Some("a")),
-            subscription: Some(Uuid::new_v4()),
+            origin: AnchorOrigin::Subscription(Uuid::new_v4()),
             class: ThreadAnchorClass::AllWatch,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &stale, &recent_ts());
@@ -9156,7 +9235,7 @@ mod tests {
         );
         let anchor = ThreadOwnerAnchor {
             owner: owner("forge", Some("a")),
-            subscription: Some(live.id),
+            origin: AnchorOrigin::Subscription(live.id),
             class: ThreadAnchorClass::AllWatch,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
@@ -9353,12 +9432,12 @@ mod tests {
         let solitary = recent_ts();
         let a_anchor = ThreadOwnerAnchor {
             owner: owner("forge", Some("a")),
-            subscription: Some(a_sub.id),
+            origin: AnchorOrigin::Subscription(a_sub.id),
             class: ThreadAnchorClass::AllWatch,
         };
         let b_anchor = ThreadOwnerAnchor {
             owner: owner("forge", Some("b")),
-            subscription: Some(b_sub.id),
+            origin: AnchorOrigin::Subscription(b_sub.id),
             class: ThreadAnchorClass::AllWatch,
         };
         // One row both subscriptions anchored, one a alone anchored.
