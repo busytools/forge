@@ -889,6 +889,11 @@ pub struct Workspace {
     /// drainer is refused (#3284, judge L3).
     #[cfg(any(test, feature = "testing"))]
     pub(crate) slack_park_gate: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// Fires between a delivery claim's edit-mark row read and its stamp
+    /// write, so a test can prune and re-create the row in that window and
+    /// prove the write is bound to the generation that was read (#3284).
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) slack_edit_settle_gate: Mutex<Option<Box<dyn FnMut() + Send>>>,
     /// The per-orchestrator clock of the injected board sweep, keyed by the
     /// orchestrator's slot. In memory only, so a restart re-arms every orchestrator:
     /// the sweep is a moment, not a schedule the store should own.
@@ -2825,6 +2830,8 @@ impl Workspace {
             live_threads: Mutex::new(HashMap::new()),
             #[cfg(any(test, feature = "testing"))]
             slack_park_gate: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            slack_edit_settle_gate: Mutex::new(None),
             drive_clocks: Mutex::new(HashMap::new()),
             worktree_claims: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             despawn_cleanups: Mutex::new(HashSet::new()),
@@ -12137,6 +12144,13 @@ impl Workspace {
                     );
                     let removed = workspace.remove_latest_thread(&project_key, &label);
                     if let Some(entry) = removed {
+                        // **A removed entry is not a drainer.** Whatever was
+                        // parked for the slot goes with it, so its claim is
+                        // released for re-offer (#3284).
+                        workspace.expire_parked_for_slot(
+                            &entry.slot,
+                            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                        );
                         // The row goes with the thread only when all
                         // three hold: this connection is the first of a
                         // spawn that minted the row, and the thread never
@@ -12746,6 +12760,15 @@ pub(crate) fn transition_thread_to_failed(
             worktree: crate::protocol::WorktreeDisposition::untouched(is_git_repo_at_spawn),
         });
     }
+    // **A failed entry is not a drainer.** Whatever was parked for the slot
+    // while it spawned has no session left to read it, so the bucket goes
+    // with the failure - the same discipline every entry removal takes
+    // (#3284). It is idempotent, so the no-op transitions (a heal already
+    // under way, an identical diagnostic) run it harmlessly.
+    workspace.expire_parked_for_slot(
+        session_key,
+        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+    );
 }
 
 /// Wrap `mutations::tag_session` with a retry loop scoped to the JSONL-

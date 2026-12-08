@@ -912,6 +912,18 @@ fn seed_own_thread_follow(
     }
 }
 
+/// Whether this answer handed the block to a destination now. A park or a
+/// routed prompt holds it for a prompt that will read it, and a synchronous
+/// consumer takes it on the spot; an already-delivered answer (an empty
+/// `dispatched`) is not a hand-off now, and a failure is none at all.
+fn handed_now(answer: &SlackDelivery) -> bool {
+    match answer {
+        SlackDelivery::Committed { dispatched } => !dispatched.is_empty(),
+        SlackDelivery::Held { .. } => true,
+        SlackDelivery::Failed => false,
+    }
+}
+
 /// Hand one event message to every destination, and follow the thread for
 /// the destinations whose rule asks for it.
 async fn deliver_event_message(
@@ -1001,21 +1013,24 @@ async fn deliver_event_message(
         reaction: None,
     };
     let parent = followed_parent_of(&history);
-    let mut delivered = 0;
+    let mut handed_count = 0;
     for target in targets {
         let handed = host.deliver(
             &target.owner.project,
             target.owner.team_role.as_deref(),
             std::slice::from_ref(&slack_message),
             target.class,
+            // A single event message holds no whole-thread read, so it
+            // carries no outstanding corrections and settles none.
+            &[],
         );
         // **The anchor is written for every answer but a failure.** It
         // records that the subscription follows the thread, not that this
         // message was handed over: a parked or routed block holds the
         // message in flight and the sweep re-offers it, while a reply to a
         // parent outside the newest history page has no other path into the
-        // walk (#3284, judge L1). The count stays the destinations this
-        // event was handed to now.
+        // walk (#3284, judge L1). A Failed answer anchors nothing this pass;
+        // the sweep re-runs the message.
         if !matches!(handed, SlackDelivery::Failed)
             && let Some(parent_ts) = parent.as_deref()
         {
@@ -1029,8 +1044,8 @@ async fn deliver_event_message(
                 );
             }
         }
-        if matches!(handed, SlackDelivery::Committed { .. }) {
-            delivered += 1;
+        if handed_now(&handed) {
+            handed_count += 1;
         }
     }
     // A mention pulls the session into the conversation, exactly as the
@@ -1041,7 +1056,7 @@ async fn deliver_event_message(
     {
         host.auto_subscribe(workspace, &slack_message);
     }
-    Ok(delivered)
+    Ok(handed_count)
 }
 
 /// A deleted message is a notice about a `ts`: deliver it to whoever would
@@ -1117,21 +1132,20 @@ async fn deliver_event_deleted(
         deleted: true,
         reaction: None,
     };
-    let mut delivered = 0;
+    let mut handed_count = 0;
     for target in targets {
-        if matches!(
-            host.deliver(
-                &target.owner.project,
-                target.owner.team_role.as_deref(),
-                std::slice::from_ref(&slack_message),
-                target.class,
-            ),
-            SlackDelivery::Committed { .. }
-        ) {
-            delivered += 1;
+        let handed = host.deliver(
+            &target.owner.project,
+            target.owner.team_role.as_deref(),
+            std::slice::from_ref(&slack_message),
+            target.class,
+            &[],
+        );
+        if handed_now(&handed) {
+            handed_count += 1;
         }
     }
-    Ok(delivered)
+    Ok(handed_count)
 }
 
 /// A reaction is a notice about a `ts` too, delivered to the conversation's
@@ -1202,26 +1216,27 @@ async fn deliver_event_reaction(
         deleted: false,
         reaction: Some(SlackReaction { name: name.to_owned(), added }),
     };
-    let mut delivered = 0;
+    let mut handed_count = 0;
     for target in targets {
-        if matches!(
-            host.deliver(
-                &target.owner.project,
-                target.owner.team_role.as_deref(),
-                std::slice::from_ref(&slack_message),
-                target.class,
-            ),
-            SlackDelivery::Committed { .. }
-        ) {
-            delivered += 1;
+        let handed = host.deliver(
+            &target.owner.project,
+            target.owner.team_role.as_deref(),
+            std::slice::from_ref(&slack_message),
+            target.class,
+            &[],
+        );
+        if handed_now(&handed) {
+            handed_count += 1;
         }
     }
-    Ok(delivered)
+    Ok(handed_count)
 }
 
 /// Route one decoded event into the delivery path. The count is how many
-/// destinations took it, for the debug record. Test-only: the pump calls
-/// [`handle_event_with_calls`] so the socket path reports its calls.
+/// destinations were handed the event now (a park or a routed prompt
+/// counts; an already-delivered duplicate does not), for the debug
+/// record. Test-only: the pump calls [`handle_event_with_calls`] so the
+/// socket path reports its calls.
 #[cfg(test)]
 pub(crate) async fn handle_event(
     host: &dyn SlackHost,
@@ -1350,16 +1365,16 @@ pub(crate) async fn deliver_events(
         // sweeps write, so the operator reads one meter for every path.
         calls.report_socket(&workspace, rate_limited);
         match result {
-            Ok(delivered) if delivered > 0 => {
+            Ok(handed) if handed > 0 => {
                 // `handle_ms` is the frame-read-to-delivery span: the ack is
                 // already sent, and the sweep is not in this path at all.
                 tracing::debug!(
                     target: "forge_tools::slack::socket",
                     workspace = %workspace,
-                    delivered,
+                    handed,
                     handle_ms =
                         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    "slack event delivered",
+                    "slack event handed",
                 );
             }
             Ok(_) => {}

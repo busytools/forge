@@ -34,14 +34,16 @@ pub use socket::{RateLimitWindow, SlackSocketClient, SocketApi, run_socket_pump}
 
 /// What one hand-off attempt did with a block. **An accepted message whose
 /// outcome is not known is not a completed delivery**: another hand-off's
-/// claim, or this call's own routed delivery waiting for its prompt to
-/// start, holds the shared cursor rather than advancing over it.
+/// claim, this call's own routed delivery waiting for its prompt to start,
+/// or its own parked block waiting for a drain, holds the shared cursor
+/// rather than advancing over it.
 pub enum SlackDelivery {
     /// Every message in the block had already been delivered by an earlier
-    /// hand-off. The caller may advance. **A block handed to a destination
-    /// now is not this**: a routed prompt and a parked block both wait for
-    /// their start, so they answer [`Self::Held`] and commit only when a
-    /// prompt runs them (#3284).
+    /// hand-off, or a synchronous consumer has taken it now. The caller may
+    /// advance. **A block handed to a destination that will read it later is
+    /// not this**: a routed prompt and a parked block both wait for their
+    /// start, so they answer [`Self::Held`] and commit only when a prompt
+    /// runs them (#3284).
     Committed {
         /// The `ts` values a synchronous consumer took at hand-off; empty
         /// for every answer the production host gives, whose deliveries are
@@ -451,13 +453,19 @@ pub trait SlackHost: Send + Sync {
     /// set is owners ∪ participants and a participant need hold no
     /// subscription. `class` is the watch class the pass matched it under,
     /// snapshotted at the match: a subscription changed after the pass
-    /// cannot change what the delivery carried.
+    /// cannot change what the delivery carried. `corrections` is the
+    /// per-parent set of edits the thread still owes (the pass's read-through
+    /// threads), so a parked or routed block can settle the shared edit
+    /// watermark at its own start under the full-coverage proof (#3284). A
+    /// pass that did not read a parent through carries none of its
+    /// corrections.
     fn deliver(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
         class: DeliveryClass,
+        corrections: &[SlackEditCorrection],
     ) -> SlackDelivery;
 
     /// Called after a mention is delivered, so the conversation it came
@@ -701,8 +709,8 @@ pub struct SlackEditCorrection {
 
 /// The edit corrections a block carries: every reply it hands over whose
 /// text was edited. The parent repeated as its thread's own first row is not
-/// a reply, and a parent's own edit is judged by the thread walk, not by a
-/// correction.
+/// a reply; a parent's own edit travels the conversation batch (its `ts` is
+/// news there), not a thread correction.
 pub fn edit_corrections(messages: &[SlackMessage]) -> Vec<SlackEditCorrection> {
     messages
         .iter()
@@ -1375,10 +1383,11 @@ type HandedEdits =
 /// Record one message a conversation block handed to a subscription: the
 /// per-pass dedupe set and the thread's edit stamp per destination. Kept out
 /// of the delivery loop so the per-thread delivery high-water bookkeeping
-/// beside it stays readable. **The thread anchor is not recorded here**: it
-/// is written for every matched reply whatever the delivery answered (a
-/// parked or routed block holds its messages in flight but still follows
-/// their threads), so the loop writes it before this call (#3284, L1).
+/// beside it stays readable. **The thread anchor is not recorded here**: a
+/// Committed or Held answer anchors every matched reply (a parked or routed
+/// block holds its messages in flight but still follows their threads), and
+/// the loop writes it before this call; a Failed answer skips the anchor
+/// that pass, and the sweep re-runs the message (#3284, L1).
 fn hand_over_message(
     conversation: &str,
     subscription: &SlackSubscription,
@@ -3864,11 +3873,33 @@ async fn sweep_pass(
             } else {
                 DeliveryClass::MixedBlock
             };
+            // **The outstanding corrections the block's read-through
+            // threads owe**, carried on its claim so the shared edit
+            // watermark settles at the prompt's start under the full
+            // coverage proof. Only an every-reply block read its parents
+            // through; a mixed block or a mention carries none.
+            let corrections: Vec<SlackEditCorrection> = if class == DeliveryClass::EveryReply {
+                thread_corrections
+                    .iter()
+                    .flat_map(|(parent_ts, corrections)| {
+                        corrections.iter().map(|(reply_ts, edit_ts)| SlackEditCorrection {
+                            workspace: workspace.to_owned(),
+                            conversation: conversation.id.clone(),
+                            parent_ts: parent_ts.clone(),
+                            reply_ts: reply_ts.clone(),
+                            edit_ts: edit_ts.clone(),
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let delivery = host.deliver(
                 &subscription.project,
                 subscription.team_role.as_deref(),
                 &messages,
                 class,
+                &corrections,
             );
             let (dispatched, held): (HashSet<&str>, HashSet<&str>) = match &delivery {
                 SlackDelivery::Committed { dispatched } => {
@@ -3899,15 +3930,16 @@ async fn sweep_pass(
             let mut thread_delivered: HashMap<String, Vec<String>> = HashMap::new();
             let mut held_replies: HashMap<String, Vec<String>> = HashMap::new();
             for message in &wanted {
-                // **The thread is anchored whichever way the delivery
-                // answered.** An anchor says the subscription follows the
+                // **A Committed or Held answer anchors every matched
+                // reply.** An anchor says the subscription follows the
                 // thread; it is not a record of the hand-off. A parked or
                 // routed block holds its messages in flight and the sweep
                 // re-offers them, but a reply to a parent outside the newest
                 // history page has no other path into the walk - gating this
                 // on `dispatched` (empty for every production answer) wrote
-                // no row at all, and later replies were never delivered
-                // (#3284, judge L1).
+                // no row at all, and later replies were never delivered. A
+                // Failed answer skips the anchor this pass; the sweep
+                // re-runs the message (#3284, judge L1).
                 if let Some(parent_ts) = followed_parent_of(message) {
                     host.follow_thread_anchored(
                         workspace,
@@ -4069,6 +4101,14 @@ async fn sweep_pass(
         // a cursor advanced past an undelivered message loses it, and the
         // wire's newest-first pages mean any advance jumps over everything
         // at and below the failure. Dedupe absorbs the re-delivery.
+        //
+        // **The per-destination edit proof below is the synchronous host's
+        // path.** It needs this pass's own hand-over receipts
+        // (`handed_edits`), which only a host that takes the messages on the
+        // spot produces; the production host answers Committed or Held
+        // without dispatching, so its `dispatched` is empty and this proof
+        // is a no-op there. Production's deliveries settle their corrections
+        // through the claim at the prompt's start (#3284).
         if all_handed {
             // **One listing for the block, not one per corrected parent.**
             // The rows are the same set for every parent, and the list is
@@ -4926,11 +4966,15 @@ async fn sweep_pass(
             }
             // The walk reads a thread whole, so its delivery is every-reply
             // whatever the row's anchoring subscription asked for.
+            // The walk settles its thread's edits itself after the hand-off
+            // (its whole read is the proof it holds), so the claim carries
+            // none.
             let hand_off = host.deliver(
                 &owner.project,
                 owner.team_role.as_deref(),
                 &messages,
                 DeliveryClass::EveryReply,
+                &[],
             );
             match &hand_off {
                 SlackDelivery::Failed => {
@@ -4956,13 +5000,15 @@ async fn sweep_pass(
                         None
                     };
                     delivered += 1;
-                    // **The high-water is the newest reply TS this call
-                    // handed over**, dispatched or buffered for a
-                    // destination that will read it, never an edit stamp and
-                    // never a message another hand-off only claimed. The
-                    // filter compares it against a reply's `ts`; writing an
-                    // edit stamp above that made the store read as
-                    // "everything through the edit was delivered" and
+                    // **The high-water is the newest reply TS a synchronous
+                    // host took here**, never an edit stamp and never a
+                    // message another hand-off only claimed. A Held answer
+                    // stamps nothing: the walk holds its cursor over it, and
+                    // production's parked or routed delivery settles its
+                    // high-water through the claim at the prompt's start.
+                    // The filter compares this against a reply's `ts`;
+                    // writing an edit stamp above that made the store read
+                    // as "everything through the edit was delivered" and
                     // filtered out a reply below it.
                     let newest = dispatched
                         .iter()
@@ -5003,13 +5049,16 @@ async fn sweep_pass(
                         .any(|owner| !destinations.contains(owner))
                 });
         if !walk_failed {
-            // **The edit watermark moves over what was handed over, and
-            // only after it was.** Every branch delivers edits - the
-            // first walk, the cheap tick and the whole read - so every
-            // branch has to clear them, or the next whole read offers the
-            // same correction again once the delivery memory has lapsed.
-            // A failed hand-off leaves it alone, so the correction is
-            // still news when the cursor cannot reach it.
+            // **The edit watermark moves over what a synchronous host took,
+            // and only after it did.** This is the walk's own all-dedupe
+            // pass: every branch that delivered edits - the first walk, the
+            // cheap tick and the whole read - clears what it handed over
+            // here, so the next whole read does not offer the same
+            // correction again once the delivery memory has lapsed.
+            // Production's parked and routed deliveries settle through the
+            // claim instead (its start), and a failed hand-off leaves this
+            // mark alone, so the correction is still news when the cursor
+            // cannot reach it.
             let delivered_edit =
                 deliverable.iter().filter_map(|(reply, _)| reply.edited.as_deref()).max();
             if let Some(edited) = delivered_edit
@@ -5481,6 +5530,7 @@ async fn sweep_mentions_pass(
                         subscription.team_role.as_deref(),
                         std::slice::from_ref(&message),
                         DeliveryClass::MentionsOnly,
+                        &[],
                     ),
                     SlackDelivery::Committed { .. }
                 ) {
@@ -8115,6 +8165,9 @@ mod tests {
         /// which paths are whole-thread carriers and which carry one
         /// message.
         delivery_classes: std::sync::Mutex<Vec<DeliveryClass>>,
+        /// The outstanding edit corrections each delivery carried, in
+        /// delivery order, so a test can pin what the claim is given.
+        delivery_corrections: std::sync::Mutex<Vec<Vec<SlackEditCorrection>>>,
         /// Each batch handed over, in delivery order, so a test can see how
         /// the sweep grouped a conversation's news.
         batches: std::sync::Mutex<Vec<Vec<SlackMessage>>>,
@@ -8728,6 +8781,10 @@ mod tests {
             self.delivery_classes.lock().expect("lock").clone()
         }
 
+        fn delivery_corrections(&self) -> Vec<Vec<SlackEditCorrection>> {
+            self.delivery_corrections.lock().expect("lock").clone()
+        }
+
         fn thread_cursor(
             &self,
             workspace: &str,
@@ -8861,8 +8918,10 @@ mod tests {
             team_role: Option<&str>,
             messages: &[SlackMessage],
             class: DeliveryClass,
+            corrections: &[SlackEditCorrection],
         ) -> SlackDelivery {
             self.delivery_classes.lock().expect("lock").push(class);
+            self.delivery_corrections.lock().expect("lock").push(corrections.to_vec());
             // One attempt per batch, not per message: the whole slice lands
             // or none of it does, which is what `fail_delivery_at` indexes.
             let attempt = {
@@ -16552,6 +16611,69 @@ mod tests {
         assert!(line.contains("conversation=D9"), "the line names the conversation: {line}");
         assert!(line.contains("parent=1700000200.0"), "and the thread: {line}");
         assert!(line.contains("hold_secs=60"), "and states the hold's bound: {line}");
+    }
+
+    /// **A parked socket event still anchors its thread.** The reply's
+    /// parent is outside the newest history page, so the sweep's window
+    /// never sees it; the event is the only path. A delivery that answers
+    /// Held (a park, or a routed prompt) must still write the row, or every
+    /// later reply in the thread is invisible (#3284, judge L1).
+    #[tokio::test]
+    async fn a_parked_socket_reply_anchors_a_parent_outside_the_page() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_user_id(Some("U-me".to_owned()));
+        host.delivery_held.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut reply = socket_message("C1", "channel", "100.1", "U9", "in the thread");
+        reply.thread_ts = Some("90.0".to_owned());
+
+        let handed =
+            handle_event(&host, &host, "acme", SocketEvent::Message(reply)).await.expect("handled");
+
+        assert_eq!(handed, 1, "a parked destination is handed the event now");
+        assert!(
+            host.threads.lock().expect("lock").contains_key("acme/C1/90.0"),
+            "the held reply's thread is anchored for the walk",
+        );
+    }
+
+    /// **The pass hands the claim the thread's outstanding corrections.** A
+    /// claim settles a thread's shared edit mark only over the whole
+    /// outstanding set, so the pump must carry every correction its
+    /// read-through threads owe - not just the replies this block hands
+    /// over (#3284).
+    #[tokio::test]
+    async fn a_sweep_carries_the_outstanding_corrections_on_the_delivery() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_user_id(Some("U-me".to_owned()));
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![parent_with_replies("400.0", 1)]);
+        // The user is in the thread, so the batch reads it through - the
+        // read-through both collects the corrections and proves the block
+        // carried every reply.
+        let mut fixed = reply("420.0", "400.0", "U-me", "the fix");
+        fixed.edited = Some("430.0".to_owned());
+        host.seed_replies("C1", "400.0", vec![fixed]);
+
+        sweep(&host, &host, "acme").await.expect("the sweep");
+
+        let carried = host.delivery_corrections();
+        assert_eq!(carried.len(), 1, "one block was delivered");
+        assert!(
+            carried[0].iter().any(|correction| correction.parent_ts == "400.0"
+                && correction.reply_ts == "420.0"
+                && correction.edit_ts == "430.0"),
+            "the outstanding correction is carried on the claim: {carried:?}",
+        );
     }
 
     /// **A held block still anchors its thread.** The anchor used to be

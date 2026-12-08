@@ -540,6 +540,8 @@ impl Workspace {
             live_threads: Mutex::new(HashMap::new()),
             #[cfg(any(test, feature = "testing"))]
             slack_park_gate: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            slack_edit_settle_gate: Mutex::new(None),
             drive_clocks: Mutex::new(HashMap::new()),
             worktree_claims: std::sync::Arc::new(parking_lot::Mutex::new(HashMap::new())),
             despawn_cleanups: Mutex::new(HashSet::new()),

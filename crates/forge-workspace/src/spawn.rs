@@ -399,7 +399,8 @@ fn spawn_project_inner(
             // No SessionTask exists to run its ConnectionFailed arm, so
             // record everything parked for this project's orchestrator here -
             // otherwise the caller's LLM waits on a spawn that never
-            // happened, and a committed delivery is lost unannounced.
+            // happened, and a parked delivery's claim stays in flight
+            // unannounced instead of being released for re-offer.
             workspace.expire_parked_for_slot(
                 &crate::SessionSlot::orchestrator(&project.org, &project.name),
                 crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
@@ -1081,9 +1082,10 @@ pub(crate) fn record_slack_delivery_class(
 /// entirely: the despawn race (teardown removed its subscriptions first),
 /// or a `Failed` entry, which is kept by design and is not live - a bucket
 /// parked for one would never drain. The fall-through claims under the
-/// thread's own dedupe key, so the handed-over batch stays with the
-/// orchestrator and a durable thread that later respawns does not
-/// re-receive it.
+/// thread's own dedupe key, so while the claim holds (its prompt starts) the
+/// batch stays with the orchestrator and a durable thread that later
+/// respawns does not re-receive it; a failed or expired park releases the
+/// claim for re-offer, and a respawned thread is a delivery target again.
 ///
 /// **The dedupe entries are claimed before the hand-off and released when
 /// it fails**, rather than committed only on success: a re-run must skip
@@ -1093,12 +1095,13 @@ pub(crate) fn record_slack_delivery_class(
 /// prompt's own start commits it; every early return that fails releases it
 /// and answers [`SlackDelivery::Failed`], so the pump holds its cursor over
 /// the batch and the next sweep re-runs it.
-pub(crate) fn deliver_slack_block(
+pub(crate) fn deliver_slack_block_with_corrections(
     workspace: &Arc<Workspace>,
     project: &str,
     team_role: Option<&str>,
     messages: Vec<SlackMessage>,
     class: forge_tools::slack::DeliveryClass,
+    corrections: &[forge_tools::slack::SlackEditCorrection],
 ) -> SlackDelivery {
     fn outcome(dispatched: Vec<String>, held: Vec<String>) -> SlackDelivery {
         if held.is_empty() {
@@ -1150,11 +1153,16 @@ pub(crate) fn deliver_slack_block(
     let thread_stamp = crate::handoff::ThreadStamp {
         records: class == forge_tools::slack::DeliveryClass::EveryReply,
         held_floors: crate::handoff::held_reply_floors(&batch, &held),
-        // **The corrections this call claimed**, settled when the prompt
-        // starts: a parked or routed block may never run, so the pump no
-        // longer writes the thread's shared edit watermark at hand-off time
-        // (#3284, judge L2).
-        corrections: forge_tools::slack::edit_corrections(&pending),
+        // **The outstanding corrections the pass's read-through threads
+        // owe**, carried so the prompt's start settles the shared edit
+        // watermark under the full-coverage proof. Only an every-reply
+        // block read its parents through; a MixedBlock or a mention
+        // carries none and settles nothing (#3284, judge L2).
+        corrections: if class == forge_tools::slack::DeliveryClass::EveryReply {
+            corrections.to_vec()
+        } else {
+            Vec::new()
+        },
     };
     // **The record can answer why a block stamped nothing.** The class is
     // the pump's pass snapshot; a MixedBlock or Single delivery records no
@@ -1371,9 +1379,33 @@ pub(crate) fn deliver_slack_block(
                 error = ?err,
                 "slack fire SpawnProject dispatch failed",
             );
+            // **A dispatch that never reached the spawner is not a park.** No
+            // session is coming to drain the bucket, so the slot's expiry
+            // releases the claim for the sweep to re-offer instead of
+            // pinning the slot until a later spawn or a restart (#3284).
+            let slot = crate::SessionSlot::orchestrator(&view.org, &view.name);
+            workspace.expire_parked_for_slot(
+                &slot,
+                crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+            );
+            return SlackDelivery::Failed;
         }
         SlackDelivery::Held { dispatched: Vec::new(), held: held_ts }
     }
+}
+
+/// [`deliver_slack_block_with_corrections`] with no outstanding set, for the
+/// fixtures whose block carries no read-through thread. Fixtures only:
+/// production goes through the seam, which always passes the pass's set.
+#[cfg(test)]
+pub(crate) fn deliver_slack_block(
+    workspace: &Arc<Workspace>,
+    project: &str,
+    team_role: Option<&str>,
+    messages: Vec<SlackMessage>,
+    class: forge_tools::slack::DeliveryClass,
+) -> SlackDelivery {
+    deliver_slack_block_with_corrections(workspace, project, team_role, messages, class, &[])
 }
 
 /// The team thread labelled `label` in `project`, if a LIVE entry
@@ -1876,6 +1908,12 @@ pub(crate) fn handle_spawn_thread(
             );
         } else {
             let _ = workspace.remove_latest_thread(&project_key, label);
+            // The refused entry is gone, so anything parked for its slot is
+            // released for re-offer (#3284).
+            workspace.expire_parked_for_slot(
+                &slot,
+                crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+            );
         }
         // The obstacle text reads as one sentence, so the MCP tool's
         // "worktree creation failed:" label lands on top of it as one
@@ -2129,8 +2167,14 @@ pub(crate) fn handle_spawn_thread(
             if !is_resume && !from_boot_respawn {
                 let _ = workspace.delete_thread_row(&project_key, label);
             }
-            // Roll back the live_threads entry we just inserted.
+            // Roll back the live_threads entry we just inserted, and release
+            // whatever was parked for its slot while it spawned - the
+            // rolled-back entry is no drainer (#3284).
             let removed = workspace.remove_latest_thread(&project_key, label);
+            workspace.expire_parked_for_slot(
+                &slot,
+                crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+            );
             if let Some(mut rolled) = removed {
                 // The last-known snapshot is carried for symmetry, so the
                 // reason rides it too: a view that renders the event's
@@ -7368,6 +7412,10 @@ heal_stable = "30s"
     fn an_asleep_orchestrator_park_answers_held_and_its_expiry_reoffers() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("overlayonly", "/tmp/slack-asleep-park");
+        // **The spawn the park fires is captured, not run.** Run inline, the
+        // failed spawn would expire the bucket before the test can see the
+        // mark in flight; the test drives the expiry itself below.
+        ws.enable_test_dispatch_intercept();
 
         match deliver_slack_block(
             &ws,
@@ -7386,10 +7434,19 @@ heal_stable = "30s"
             }
             _ => panic!("an asleep project's park answers Held"),
         }
+        // **The mark is in flight, not committed.** A re-sweep is told to
+        // wait on it, which is what lets the expiry's release re-offer the
+        // message.
+        let (pending, held) = ws.slack.slack_delivery_claim(
+            "overlayonly",
+            Some("reviewer"),
+            vec![slack_msg("hello")],
+        );
+        assert!(pending.is_empty(), "the park holds the mark");
+        assert_eq!(held, vec!["100.000001".to_owned()], "and the sweep waits on it");
 
-        // The spawn fails before a session exists (the stub may already have
-        // run it inline; a second call expires nothing extra), and the
-        // caller's expiry gives the claim back.
+        // No session is coming: the failed spawn's expiry gives the claim
+        // back.
         let _ = crate::spawn::handle_spawn_project(
             &ws,
             "overlayonly",

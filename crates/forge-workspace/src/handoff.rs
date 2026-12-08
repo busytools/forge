@@ -1581,15 +1581,18 @@ pub(crate) struct SlackHeldDelivery {
     pub project: String,
     pub team_role: Option<String>,
     pub messages: Vec<forge_primitives::slack::SlackMessage>,
-    /// What this claim may write for its followed threads' reply high-water,
-    /// recorded when the claim is taken: the class the pass matched the
-    /// delivery under - never the live subscription set at settlement - and
-    /// the replies another hand-off holds in flight, below which the stamp
-    /// must stop (#3229).
+    /// What this claim may write when its prompt starts, recorded when the
+    /// claim is taken: the class the pass matched the delivery under - never
+    /// the live subscription set at settlement - the replies another
+    /// hand-off holds in flight, below which the reply high-water must stop
+    /// (#3229), and the outstanding edit corrections the pass's read-through
+    /// threads owe, which settle under the full-coverage proof (#3284).
     pub thread_stamp: ThreadStamp,
 }
 
-/// What a claim records for its followed threads' reply high-water.
+/// What a claim records for its followed threads: which classes write a
+/// reply high-water, the replies another hand-off holds in flight, and the
+/// outstanding edit corrections to settle at the prompt's start.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ThreadStamp {
     /// Whether the delivery's class records a high-water at all: true for an
@@ -1646,10 +1649,11 @@ impl ThreadStamp {
 impl SlackHeldDelivery {
     /// The prompt landed on a live session: the delivery is carried, so its
     /// claim becomes delivered and the sweep stops re-offering it. **The
-    /// followed threads' high-water settles beside it**: the pump could not
-    /// write it for a held delivery, so a reply a swap window carried would
-    /// otherwise be re-offered once by the thread walk after a restart
-    /// (#3229).
+    /// followed threads' reply high-water and the carried edit corrections
+    /// settle beside it**: the pump could not write either for a held
+    /// delivery, so replies and corrections a parked or routed block carried
+    /// would otherwise be re-offered once the walk reaches them (#3229,
+    /// #3284).
     pub(crate) fn commit(&self, workspace: &crate::Workspace) {
         workspace.slack.slack_delivery_commit(
             &self.project,
@@ -1853,16 +1857,23 @@ impl SlackHeldDelivery {
         }
     }
 
-    /// **Advance each carried correction's thread edit watermark, under the
-    /// coverage proof.** A correction is news to every destination of its
-    /// thread until the shared mark passes it, and the mark may only pass
-    /// when every in-scope destination holds it. This delivery accounts for
-    /// its own destination; every other destination must have posted the
-    /// replied message itself (its own post is never delivered to it), or
-    /// the mark holds and the thread walk settles it when the others receive
-    /// the correction. The proof is read from the row as it stands, so a
-    /// participant who joined since is covered too; the generation binds the
-    /// write to that row (#3284, judge L2; #3230).
+    /// **Advance a thread's shared edit watermark only over its whole
+    /// outstanding set, with every in-scope destination covering every
+    /// correction.** The carried set is the pass's per-parent outstanding
+    /// corrections (the block's read-through threads), so the mark cannot
+    /// pass an older correction this block happened to miss: `news` is
+    /// every carried correction above the row's mark, and one uncovered
+    /// correction holds the mark for all of them. This claim covers `me`
+    /// only for the corrections its own messages carry
+    /// ([`forge_tools::slack::edit_corrections`]); every other destination
+    /// must have posted the replied message itself (its own post is never
+    /// delivered to it). In-scope is the row's owners and participants plus
+    /// the workspace's DirectMessages subscriptions when the row's class is
+    /// a DM - the walk's class as the row records it; an unknown class does
+    /// not add them, matching the walk. The write is one
+    /// `max(news)` bound to the generation of the row that was read, so a
+    /// row pruned and re-created under the same key takes no stamp (#3284,
+    /// #3230).
     fn settle_thread_edits(&self, workspace: &crate::Workspace) {
         use forge_tools::slack::SlackStore as _;
 
@@ -1873,19 +1884,42 @@ impl SlackHeldDelivery {
             project: self.project.clone(),
             team_role: self.team_role.clone(),
         };
+        // Corrections this claim's own messages carry, for `me`'s coverage.
+        let own = forge_tools::slack::edit_corrections(&self.messages);
+        let mut groups: std::collections::BTreeMap<
+            (&str, &str, &str),
+            Vec<&forge_tools::slack::SlackEditCorrection>,
+        > = std::collections::BTreeMap::new();
         for correction in &self.thread_stamp.corrections {
-            let Ok(Some(row)) = workspace.slack_ports.thread(
-                &correction.workspace,
-                &correction.conversation,
-                &correction.parent_ts,
-            ) else {
+            groups
+                .entry((
+                    correction.workspace.as_str(),
+                    correction.conversation.as_str(),
+                    correction.parent_ts.as_str(),
+                ))
+                .or_default()
+                .push(correction);
+        }
+        for ((workspace_label, conversation, parent_ts), carried) in groups {
+            let Ok(Some(row)) =
+                workspace.slack_ports.thread(workspace_label, conversation, parent_ts)
+            else {
                 // A missing row is not a followed thread: nothing walks it
                 // to re-offer the correction either. A read that fails is
                 // skipped too; its retry is a duplicate at worst.
                 continue;
             };
-            if row.edit_watermark.as_deref().is_some_and(|mark| correction.edit_ts.as_str() <= mark)
-            {
+            // **Every carried correction above the mark is news.** The mark
+            // may not pass one of them for the others' sake.
+            let news: Vec<&forge_tools::slack::SlackEditCorrection> = carried
+                .into_iter()
+                .filter(|correction| {
+                    row.edit_watermark
+                        .as_deref()
+                        .is_none_or(|mark| correction.edit_ts.as_str() > mark)
+                })
+                .collect();
+            if news.is_empty() {
                 continue;
             }
             let mut in_scope: Vec<forge_primitives::slack::SlackThreadOwner> = row.owners.clone();
@@ -1894,53 +1928,66 @@ impl SlackHeldDelivery {
                     in_scope.push(participant.clone());
                 }
             }
-            // **The walk's class, as far as the row knows it.** A row stored
-            // as a DM takes the DM class's subscribers as destinations; one
-            // stored as a channel does not. An unknown class counts the DM
-            // subscribers in, the conservative side of the proof.
-            if row.dm_class != Some(false) {
-                for subscription in workspace.slack.slack_subscriptions_for_project(&self.project) {
-                    if matches!(
-                        subscription.target,
-                        forge_primitives::slack::SlackSubscriptionTarget::DirectMessages
-                    ) {
-                        let owner = forge_primitives::slack::SlackThreadOwner {
-                            project: subscription.project.clone(),
-                            team_role: subscription.team_role.clone(),
-                        };
-                        if !in_scope.contains(&owner) {
-                            in_scope.push(owner);
-                        }
+            // **The walk's class, as the row records it.** A row stored as
+            // a DM takes every DM-class subscriber in the workspace as a
+            // destination, whichever project owns it; one stored as a
+            // channel or with an unknown class takes neither, the walk's
+            // own rule.
+            if row.dm_class == Some(true) {
+                for owner in workspace.slack.slack_dm_owners_for_workspace(workspace_label) {
+                    if !in_scope.contains(&owner) {
+                        in_scope.push(owner);
                     }
                 }
             }
             let mut covered = true;
             for destination in &in_scope {
-                if *destination == me {
-                    continue;
+                for correction in &news {
+                    let holds = if *destination == me {
+                        // This claim must carry the correction itself; the
+                        // outstanding set also names corrections an older
+                        // pass delivered (or failed to).
+                        own.iter().any(|held| {
+                            held.parent_ts == correction.parent_ts
+                                && held.reply_ts == correction.reply_ts
+                                && held.edit_ts.as_str() >= correction.edit_ts.as_str()
+                        })
+                    } else {
+                        workspace
+                            .slack_ports
+                            .own_post_by(
+                                workspace_label,
+                                conversation,
+                                &correction.reply_ts,
+                                Some(destination),
+                            )
+                            .unwrap_or(false)
+                    };
+                    if !holds {
+                        covered = false;
+                        break;
+                    }
                 }
-                let own = workspace
-                    .slack_ports
-                    .own_post_by(
-                        &correction.workspace,
-                        &correction.conversation,
-                        &correction.reply_ts,
-                        Some(destination),
-                    )
-                    .unwrap_or(false);
-                if !own {
-                    covered = false;
+                if !covered {
                     break;
                 }
             }
             if !covered {
                 continue;
             }
+            let Some(newest) = news.iter().map(|correction| correction.edit_ts.as_str()).max()
+            else {
+                continue;
+            };
+            // The prune-and-recreate gate: a test can replace the row
+            // between this read and the write, proving the write is bound
+            // to the generation read here.
+            crate::Workspace::run_slack_edit_settle_gate(workspace);
             workspace.slack.set_slack_thread_edit_watermark(
-                &correction.workspace,
-                &correction.conversation,
-                &correction.parent_ts,
-                &correction.edit_ts,
+                workspace_label,
+                conversation,
+                parent_ts,
+                newest,
                 row.generation,
             );
         }
@@ -1954,6 +2001,28 @@ impl SlackHeldDelivery {
             self.team_role.as_deref(),
             &self.messages,
         );
+    }
+}
+
+impl crate::Workspace {
+    /// Fire the edit-settlement gate, if a test installed one. It runs
+    /// between the row read and the stamp write, with no lock held, so a
+    /// test can prune and re-create the row in exactly that window
+    /// (#3284).
+    pub(crate) fn run_slack_edit_settle_gate(&self) {
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = self;
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(gate) = self.slack_edit_settle_gate.lock().as_mut() {
+            gate();
+        }
+    }
+
+    /// Install the edit-settlement gate. Test-only: see
+    /// [`Self::run_slack_edit_settle_gate`].
+    #[cfg(test)]
+    pub(crate) fn set_slack_edit_settle_gate(&self, gate: Box<dyn FnMut() + Send>) {
+        *self.slack_edit_settle_gate.lock() = Some(gate);
     }
 }
 

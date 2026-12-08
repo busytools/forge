@@ -43,7 +43,8 @@ pub(crate) struct ParkedForSlot {
 /// **The identity is stored, never derived from the parking slot.** A
 /// fall-through delivery for a subscription's team role is parked on the
 /// project's lead slot, so a release that recomputed the key from the slot
-/// released the wrong mark and left the real one delivered (#3225, C).
+/// released the wrong mark and left the real claim in flight under a key
+/// nothing would settle (#3225, C).
 ///
 /// **The park holds its marks in flight; nothing is committed here.** The
 /// pump answered `Held` for the block, so its cursor waits over the parked

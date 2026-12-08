@@ -196,13 +196,17 @@ pub trait SlackEmit: Send + Sync {
     /// destination may be a subscriber or a participant holding no
     /// subscription. `class` is the watch class the pass matched it under,
     /// snapshotted at the match, so the claim it records cannot see a
-    /// subscription changed after the pass.
+    /// subscription changed after the pass. `corrections` is the per-parent
+    /// set of edits the pass's read-through threads still owe, carried on
+    /// the delivery claim so the shared edit watermark settles at the
+    /// prompt's start under the full-coverage proof (#3284).
     fn deliver(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
         class: crate::slack::DeliveryClass,
+        corrections: &[crate::slack::SlackEditCorrection],
     ) -> crate::slack::SlackDelivery;
 }
 
@@ -517,10 +521,11 @@ const DELIVERY_REMEMBER: Duration = Duration::from_secs(2 * 60 * 60);
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
 /// How often a prune or follow re-derives its subscription snapshot when a
-/// watch change lands in the window between the check and the store write.
-/// The generation is bumped only by a mutation, so eight attempts is a
-/// generous bound against human-paced watch changes; a set that keeps
-/// moving leaves the row for the next pass rather than pinning the caller.
+/// mutation completed between its check and the store write. The re-check
+/// compares `slack_subs_generation`, so it refuses a change that bumped
+/// before it; eight attempts is a generous bound against human-paced watch
+/// changes, and a set that keeps moving leaves the row for the next pass
+/// rather than pinning the caller.
 const SUBSCRIPTION_RETRY_ATTEMPTS: u32 = 8;
 
 /// The room the outer walk bound keeps over the inner budget plus one
@@ -3719,6 +3724,25 @@ impl Slack {
         }
     }
 
+    /// The owners of every DM-class subscription in `workspace`, whichever
+    /// project owns it: the walk delivers a DM thread's replies to all of
+    /// them, and a correction's coverage proof must count them as
+    /// destinations (#3284).
+    pub fn slack_dm_owners_for_workspace(&self, workspace: &str) -> Vec<SlackThreadOwner> {
+        self.slack_subs
+            .lock()
+            .iter()
+            .filter(|sub| {
+                sub.workspace == workspace
+                    && matches!(sub.target, SlackSubscriptionTarget::DirectMessages)
+            })
+            .map(|sub| SlackThreadOwner {
+                project: sub.project.clone(),
+                team_role: sub.team_role.clone(),
+            })
+            .collect()
+    }
+
     /// Every Slack subscription owned in `project`, whichever session
     /// owns it. Backs the pump, which needs the whole set.
     pub fn slack_subscriptions_for_project(&self, project: &str) -> Vec<SlackSubscription> {
@@ -5049,6 +5073,7 @@ impl SlackHost for SlackSubsystemHost {
         team_role: Option<&str>,
         messages: &[SlackMessage],
         class: crate::slack::DeliveryClass,
+        corrections: &[crate::slack::SlackEditCorrection],
     ) -> crate::slack::SlackDelivery {
         let Some(slack) = self.0.upgrade() else {
             return crate::slack::SlackDelivery::Failed;
@@ -5057,7 +5082,7 @@ impl SlackHost for SlackSubsystemHost {
         // own outcome, and a bus round-trip reports only that the command
         // was accepted - a mid-delivery failure would read as success and
         // advance the cursor past an undelivered message.
-        slack.emit.deliver(project, team_role, messages, class)
+        slack.emit.deliver(project, team_role, messages, class, corrections)
     }
 }
 
@@ -5473,6 +5498,10 @@ mod tests {
         /// a witness can prove a concurrent subscription read does not wait
         /// on a subscription guard spanning the write (#3289).
         block_thread_update: Mutex<Option<BlockingThreadUpdate>>,
+        /// Fires at the top of the next watermark drop, so a witness can
+        /// prove the unsubscribe cleanup's check-and-drop is one critical
+        /// section under the subscription guard (#3289).
+        before_remove_watermark: Mutex<Option<Box<dyn FnMut() + Send>>>,
         /// Fires at the top of the next anchor rewrite, so a witness can
         /// prove the watch-change rewrite runs under the subscription guard
         /// (#3290).
@@ -5666,6 +5695,9 @@ mod tests {
         }
 
         fn remove_watermark(&self, workspace: &str, conversation: &str) -> Result<bool, String> {
+            if let Some(mut probe) = self.before_remove_watermark.lock().take() {
+                probe();
+            }
             let mut inner = self.inner.lock();
             if !inner.available {
                 return Ok(false);
@@ -6268,6 +6300,7 @@ mod tests {
             team_role: Option<&str>,
             messages: &[SlackMessage],
             _class: crate::slack::DeliveryClass,
+            _corrections: &[crate::slack::SlackEditCorrection],
         ) -> crate::slack::SlackDelivery {
             self.delivered.lock().push((
                 project.to_owned(),
@@ -10854,6 +10887,33 @@ mod tests {
         );
     }
 
+    /// **The cursor cleanup's coverage check and its drop are one critical
+    /// section.** Proven from inside the store write: `try_lock` there
+    /// answers `None` while the cleanup holds the subscription guard, so a
+    /// watcher landing between the two cannot lose the cursor it just
+    /// baselined from (#3289).
+    #[test]
+    fn the_cursor_cleanup_checks_and_drops_under_one_guard() {
+        let h = harness();
+        let sub = sub_for_conversation("forge", Some("a"), "C2");
+        h.slack.set_slack_watermark("acme", "C2", "100.0");
+        let fired = Arc::new(AtomicBool::new(false));
+        let slack = Arc::clone(&h.slack);
+        let seen = Arc::clone(&fired);
+        *h.store.before_remove_watermark.lock() = Some(Box::new(move || {
+            seen.store(true, Ordering::SeqCst);
+            assert!(
+                slack.slack_subs.try_lock().is_none(),
+                "the cursor's check and drop share the subscription guard",
+            );
+        }));
+
+        h.slack.clear_slack_cursors_after_removal(&sub);
+
+        assert!(fired.load(Ordering::SeqCst), "the cleanup dropped the uncovered cursor");
+        assert_eq!(h.store.watermark("acme", "C2"), None, "and the cursor is gone");
+    }
+
     /// **A slow store write does not block a subscription read.** The
     /// subscription guard is not held across the store's commit: under disk
     /// pressure every subscription read - event matching, `slack__list`, the
@@ -11925,6 +11985,7 @@ mod tests {
                     sub.team_role.as_deref(),
                     &messages,
                     crate::slack::DeliveryClass::EveryReply,
+                    &[],
                 ),
                 crate::slack::SlackDelivery::Committed { .. }
             ),
@@ -11944,6 +12005,7 @@ mod tests {
                     sub.team_role.as_deref(),
                     &messages,
                     crate::slack::DeliveryClass::EveryReply,
+                    &[],
                 ),
                 crate::slack::SlackDelivery::Failed
             ),
