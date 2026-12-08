@@ -13640,4 +13640,21 @@ describe('the images a draft carries', () => {
     );
   });
 
+  it('keeps the images through a refused write, and says so', async () => {
+    // The desktop shell refuses a write on an open socket by rejecting, not
+    // throwing: that arm carries the same line as a closed socket.
+    const shared = wire();
+    open({}, shared);
+    paste(fileOf('image/png', new Uint8Array([104, 105])));
+    await read();
+    type('look at this');
+    shared.dead = true;
+    press('Enter');
+    await crossed();
+
+    expect(chips(), 'the images stay in the box').toHaveLength(1);
+    expect(drawn(), 'and the refused write says what the retry sends').toContain(
+      'The images stay in the box; retrying from the pile sends the words alone.',
+    );
+  });
 });
