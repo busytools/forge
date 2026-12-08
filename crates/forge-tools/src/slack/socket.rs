@@ -10,6 +10,15 @@
 //! event: nothing reads one back. Nothing here advances or replaces a sweep
 //! cursor.
 //!
+//! **A classless event learns its conversation's class from one bounded
+//! `conversations.info` lookup** when the listing cache does not name it: a
+//! reaction carries no channel type, and a delete's previous message often
+//! does not. The learned class is remembered for the conversation, and a
+//! failed lookup is remembered as failed for about a minute, so a failing
+//! conversation costs no repeated calls. The lookup is not the only live
+//! call an event may make: a message's author resolution spends a
+//! `users.info` too.
+//!
 //! Every envelope is acknowledged before its event is handled: Slack closes a
 //! connection whose acknowledgement is more than three seconds late, and the
 //! handling includes `users.info` lookups that must not sit inside that
@@ -20,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use forge_primitives::slack::{
     SlackConversation, SlackFile, SlackMessage, SlackReaction, SlackSubscriptionTarget,
-    SlackThreadOwner,
+    SlackThreadOwner, ThreadAnchorClass, ThreadOwnerAnchor,
 };
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -30,9 +39,10 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use super::{
-    API_ROOT, OwnIdentity, REQUEST_TIMEOUT, SlackApi, SlackDelivery, SlackError,
-    SlackHistoryMessage, SlackHost, SweepCalls, decode_envelope, encode_form, followed_parent_of,
-    matches, mentions, owns_threads, resolve_author, retry_after_of, retry_delay, status_failure,
+    API_ROOT, DeliveryClass, OwnIdentity, REQUEST_TIMEOUT, SlackApi, SlackDelivery, SlackError,
+    SlackHistoryMessage, SlackHost, SweepCalls, covers, decode_envelope, encode_form,
+    followed_parent_of, matches, mentions, owns_threads, resolve_author, retry_after_of,
+    retry_delay, status_failure,
 };
 
 /// How often a quiet connection is pinged. Slack answers a protocol ping with
@@ -55,9 +65,33 @@ pub(crate) const SOCKET_BACKOFF_CAP: Duration = Duration::from_secs(60);
 /// fast drop is a failure to escalate, a long-lived session that ends is not.
 pub(crate) const SOCKET_HEALTHY_UPTIME: Duration = Duration::from_secs(30);
 
+/// **The bound on a classless event's `conversations.info` lookup.** Its
+/// own bound, not [`REQUEST_TIMEOUT`]: the delivery worker is single, and a
+/// missing lookup may not hold every queued event behind a full Web API
+/// request's budget. Three to five seconds is enough for one lookup; a miss
+/// is a failed lookup, and the event falls back to its own shape.
+pub(crate) const CLASS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// How long a failed class lookup is remembered, per (workspace,
+/// conversation). A failing conversation costs no repeated calls inside the
+/// window; past it the lookup is attempted again.
+pub(crate) const CLASS_LOOKUP_FAILURE_TTL: Duration = Duration::from_secs(60);
+
 /// The dial bound: a stuck `apps.connections.open` or websocket handshake
 /// (no OS-level deadline) must not outlive a shutdown signal.
 const SOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A spawned task that dies with its holder. The socket pump's directory
+/// warm is the case: left running past the pump, it keeps spending
+/// `users.conversations` calls for a workspace nothing is watching, and a
+/// redial's fresh warm waits behind the stale one's single-flight lock.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// How long a redial may wait for the old connection's delivery backlog.
 /// A redial never waits on it indefinitely: whatever is still queued when
@@ -72,7 +106,7 @@ const SOCKET_DRAIN_BOUND: Duration = SOCKET_CONNECT_TIMEOUT;
 /// a fresh connection cannot spend its first acked event inside a window an
 /// older connection discovered.
 #[derive(Clone, Default)]
-pub struct RateLimitWindow(std::sync::Arc<parking_lot::Mutex<Option<Instant>>>);
+pub struct RateLimitWindow(std::sync::Arc<parking_lot::Mutex<Option<tokio::time::Instant>>>);
 
 /// A shutdown signal that may be polled any number of times. **A oneshot
 /// receiver panics if it is polled after it completed**, and every pump
@@ -115,14 +149,20 @@ impl RateLimitWindow {
         Self::default()
     }
 
+    /// **The later deadline wins.** A second 429 with a shorter retry-after
+    /// must not shorten a window Slack is still enforcing. The deadline is
+    /// a tokio instant so a paused-time test sees the same clock the pump
+    /// sleeps on.
     pub(crate) fn hold(&self, delay: Duration) {
-        *self.0.lock() = Some(Instant::now() + delay);
+        let deadline = tokio::time::Instant::now() + delay;
+        let mut window = self.0.lock();
+        *window = Some(window.map_or(deadline, |held| held.max(deadline)));
     }
 
     /// The window still open, if any.
     pub(crate) fn remaining(&self) -> Option<Duration> {
         let at = (*self.0.lock())?;
-        let left = at.saturating_duration_since(Instant::now());
+        let left = at.saturating_duration_since(tokio::time::Instant::now());
         (!left.is_zero()).then_some(left)
     }
 
@@ -466,19 +506,88 @@ pub(crate) fn socket_entropy() -> u64 {
         .unwrap_or_default()
 }
 
-/// One destination an event goes to, and whether a delivered reply should
-/// anchor the thread row for it.
-struct Target {
-    owner: SlackThreadOwner,
-    follow: bool,
+/// **The event path's author lookup is bounded.** The delivery worker is
+/// single, and a `users.info` that hangs must cost the display name, not the
+/// delivery: the lookup gets [`CLASS_LOOKUP_TIMEOUT`], and a miss leaves the
+/// author empty. A 429 still propagates, so the pump's window opens.
+///
+/// **A timeout warns once per author**, the same line the resolve error arm
+/// owns: a hung `users.info` is forge's own problem, and a persistent one
+/// would otherwise say so for every event from the same author.
+async fn resolve_event_author(
+    host: &dyn SlackHost,
+    api: &dyn SlackApi,
+    workspace: &str,
+    conversation: &str,
+    history: &SlackHistoryMessage,
+    own: &mut OwnIdentity<'_>,
+    calls: &mut SweepCalls,
+) -> Result<Option<String>, SlackError> {
+    let lookup = tokio::time::timeout(
+        CLASS_LOOKUP_TIMEOUT,
+        resolve_author(host, api, workspace, history, own, calls),
+    )
+    .await;
+    if let Ok(result) = lookup {
+        return result;
+    }
+    if let Some(user) = history.user.as_deref() {
+        if host.first_author_failure(workspace, user) {
+            tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_author_lookup_timed_out",
+                workspace,
+                conversation,
+                user,
+                "an event's author lookup timed out; the delivery carries no display name",
+            );
+        } else {
+            tracing::debug!(
+                target: "forge_tools::slack",
+                event_name = "slack_author_lookup_timed_out",
+                workspace,
+                conversation,
+                user,
+                "an event's author lookup is still timing out",
+            );
+        }
+    }
+    Ok(None)
 }
 
-fn push_target(targets: &mut Vec<Target>, owner: SlackThreadOwner, follow: bool) {
+/// One destination an event goes to, with every anchor a delivered reply
+/// should add for it.
+struct Target {
+    owner: SlackThreadOwner,
+    /// The watch class the pass or event matched the destination under: the
+    /// snapshot the claim records, never a live subscription read.
+    class: DeliveryClass,
+    /// One anchor per subscription that owns threads. **A target carries
+    /// them all**: two subscriptions for one owner both matched by an event
+    /// each anchor the row, and keeping one would drop the other's reason
+    /// to deliver. A target from a followed-row fallback carries none: its
+    /// row already has the anchors that put it there.
+    anchors: Vec<ThreadOwnerAnchor>,
+}
+
+fn push_target(
+    targets: &mut Vec<Target>,
+    owner: SlackThreadOwner,
+    class: DeliveryClass,
+    anchors: Vec<ThreadOwnerAnchor>,
+) {
     if let Some(existing) = targets.iter_mut().find(|target| target.owner == owner) {
-        existing.follow |= follow;
+        // The class of the first match stands. Every event-path call site
+        // passes a non-recording class (Single or MentionsOnly), so a
+        // target matched twice is non-recording either way.
+        for anchor in anchors {
+            if !existing.anchors.contains(&anchor) {
+                existing.anchors.push(anchor);
+            }
+        }
         return;
     }
-    targets.push(Target { owner, follow });
+    targets.push(Target { owner, class, anchors });
 }
 
 /// The token user's identity for one event, with any name the host already
@@ -512,9 +621,28 @@ fn event_conversation(channel: &str, channel_type: Option<&str>) -> SlackConvers
 /// block's header carries: the directory's name, a DM's partner id, or the
 /// raw conversation id when the directory cannot name it. **The class comes
 /// from here for events that do not carry one**: a reaction's item names a
-/// channel and a ts and nothing else, so the directory is the only place its
-/// DM class can come from. A failed listing falls back to the event's own
-/// shape, and never fails the delivery.
+/// channel and a ts and nothing else, so this is the only place its DM class
+/// can come from. The third element says whether the class is actually
+/// known - the listing, the learned-class memory, the event's own channel
+/// type, or a successful lookup - because an unknown class must not be
+/// treated as a channel.
+///
+/// **A classless event whose conversation nothing names spends one bounded
+/// `conversations.info` lookup and learns the class for good.** The lookup
+/// is one live Slack call an event may make - a message's author resolution
+/// spends a `users.info` too - and its bound is [`CLASS_LOOKUP_TIMEOUT`],
+/// not [`REQUEST_TIMEOUT`]: the delivery worker is single and a missing
+/// lookup may not hold the queue behind a full request. A fill-wait was the
+/// alternative and it guessed at a walk's timing. **A classification
+/// failure is negatively cached per (workspace, conversation) for
+/// [`CLASS_LOOKUP_FAILURE_TTL`]**, so a failing conversation costs no
+/// repeated calls; the event is handled with its own shape and the first
+/// failure is reported per workspace, because the notice it could not
+/// classify is the news. **A 429 is not one of those failures**: it is not
+/// cached (the workspace's rate-limit window is its backoff), it does not
+/// take the fallback shape, and the event is dropped - handed up so the
+/// pump's workspace-wide window opens, exactly as for any other event-path
+/// call.
 async fn directory_conversation(
     host: &dyn SlackHost,
     api: &dyn SlackApi,
@@ -522,36 +650,135 @@ async fn directory_conversation(
     channel: &str,
     channel_type: Option<&str>,
     calls: &mut SweepCalls,
-) -> Result<(SlackConversation, String), SlackError> {
+    event_kind: &str,
+) -> Result<(SlackConversation, String, bool), SlackError> {
+    let label = |found: &SlackConversation| {
+        found.name.clone().or_else(|| found.user.clone()).unwrap_or_else(|| channel.to_owned())
+    };
+    let cached = host
+        .list_conversations_live(workspace)
+        .and_then(|walk| walk.conversations.into_iter().find(|held| held.id == channel))
+        .or_else(|| host.conversation_class(workspace, channel));
+    if let Some(found) = cached {
+        let label = label(&found);
+        return Ok((found, label, true));
+    }
     let fallback = event_conversation(channel, channel_type);
-    let walk = match host.list_conversations_cached(api, workspace).await {
-        Ok(walk) => walk,
-        // A failed attempt is a spent call. A 429 is propagated so the
-        // workspace's rate-limit window opens; any other failure falls back
-        // to the event's own shape, the way the delivery path always has.
-        Err(error) => {
-            calls.conversations += 1;
-            if matches!(error, SlackError::RateLimited { .. }) {
-                return Err(error);
-            }
-            tracing::debug!(
-                target: "forge_tools::slack::socket",
-                workspace,
-                %error,
-                "the Slack directory walk failed; the event's own shape stands in",
-            );
-            return Ok((fallback, channel.to_owned()));
+    if channel_type.is_some() {
+        // The event states the class itself; nothing to look up.
+        return Ok((fallback, channel.to_owned(), true));
+    }
+    if host.class_lookup_failed_recently(workspace, channel) {
+        // The negative cache: a conversation whose lookup just failed costs
+        // no second call inside the window.
+        return Ok((fallback, channel.to_owned(), false));
+    }
+    calls.conversation_info += 1;
+    let lookup = tokio::time::timeout(CLASS_LOOKUP_TIMEOUT, api.conversation_info(channel)).await;
+    match lookup {
+        Ok(Ok(found)) => {
+            let label = label(&found);
+            host.remember_conversation_class(workspace, found.clone());
+            Ok((found, label, true))
         }
-    };
-    // The walk's pages are Web API calls like any other: the budget record
-    // counts them whether the sweep or the socket asked.
-    calls.conversations += walk.pages;
-    let Some(found) = walk.conversations.into_iter().find(|held| held.id == channel) else {
-        return Ok((fallback, channel.to_owned()));
-    };
-    let label =
-        found.name.clone().or_else(|| found.user.clone()).unwrap_or_else(|| channel.to_owned());
-    Ok((found, label))
+        Ok(Err(error @ SlackError::RateLimited { retry_after, .. })) => {
+            // **A throttle is not a classification failure.** It is not
+            // cached (the workspace's rate-limit window is its backoff), no
+            // fallback is used, and the event is dropped - handed up so the
+            // pump's window opens, as for any other event-path call; the
+            // sweep backfills a message. It gets its own record, so the
+            // classification-failure line keeps meaning what it says.
+            report_class_lookup_throttled(host, workspace, channel, event_kind, retry_after);
+            Err(error)
+        }
+        Ok(Err(error)) => {
+            host.remember_class_lookup_failure(workspace, channel);
+            report_class_lookup_failure(host, workspace, channel, event_kind, &error);
+            Ok((fallback, channel.to_owned(), false))
+        }
+        Err(_) => {
+            let error = SlackError::Transport {
+                method: "conversations.info".to_owned(),
+                detail: "the class lookup timed out".to_owned(),
+            };
+            host.remember_class_lookup_failure(workspace, channel);
+            report_class_lookup_failure(host, workspace, channel, event_kind, &error);
+            Ok((fallback, channel.to_owned(), false))
+        }
+    }
+}
+
+/// **A throttled class lookup is its own record.** The event is dropped (no
+/// fallback ran) and the throttle is not a classification failure, so it
+/// must not read as one: it takes its own once-per-workspace mark and
+/// names the workspace, conversation, event kind and retry-after. A repeat
+/// is debug, not a warning per event.
+fn report_class_lookup_throttled(
+    host: &dyn SlackHost,
+    workspace: &str,
+    conversation: &str,
+    event_kind: &str,
+    retry_after: Duration,
+) {
+    if host.first_sweep_mark_failure(workspace, "socket", "class-lookup-throttle") {
+        tracing::warn!(
+            target: "forge_tools::slack::throttle",
+            event_name = "slack_event_class_lookup_throttled",
+            workspace,
+            conversation,
+            event_kind,
+            retry_after_secs = retry_after.as_secs(),
+            "a classless event's conversation lookup was rate limited; the event is dropped and \
+             the workspace's window is held",
+        );
+    } else {
+        tracing::debug!(
+            target: "forge_tools::slack::throttle",
+            event_name = "slack_event_class_lookup_throttled",
+            workspace,
+            conversation,
+            event_kind,
+            retry_after_secs = retry_after.as_secs(),
+            "a classless event's conversation lookup is still rate limited",
+        );
+    }
+}
+
+/// **A failed class lookup is visible once per workspace.** The notice the
+/// event carried is the news, and the fallback shape may misclassify it; a
+/// debug line is invisible in a default install, so the first failure warns
+/// with the conversation and the event kind, and later ones repeat at debug.
+/// **A throttle is not one of these failures**: it has its own record, the
+/// event is dropped rather than falling back, and it never takes this mark.
+fn report_class_lookup_failure(
+    host: &dyn SlackHost,
+    workspace: &str,
+    conversation: &str,
+    event_kind: &str,
+    error: &SlackError,
+) {
+    if host.first_sweep_mark_failure(workspace, "socket", "class-lookup") {
+        tracing::warn!(
+            target: "forge_tools::slack::socket",
+            event_name = "slack_event_class_lookup_failed",
+            workspace,
+            conversation,
+            event_kind,
+            %error,
+            "a classless event's conversation lookup failed; it is handled with the event's own \
+             shape",
+        );
+    } else {
+        tracing::debug!(
+            target: "forge_tools::slack::socket",
+            event_name = "slack_event_class_lookup_failed",
+            workspace,
+            conversation,
+            event_kind,
+            %error,
+            "a classless event's conversation lookup still fails",
+        );
+    }
 }
 
 /// The destinations an event message goes to: the subscriptions that want
@@ -571,19 +798,31 @@ fn event_targets(
     let mut targets = Vec::new();
     for subscription in &subscriptions {
         if matches(subscription, conversation, &message.text, &message.ts, user_id, &own_post) {
+            // **An event carries one message, not the thread's run.** Its
+            // earlier replies may have been missed while the socket was
+            // down, and the walk is the only path to them; recording this
+            // reply's high-water would hide them for good.
+            let owns = owns_threads(subscription, conversation);
+            let anchors = if owns {
+                vec![super::subscribed_anchor(subscription, ThreadAnchorClass::AllWatch)]
+            } else {
+                Vec::new()
+            };
             push_target(
                 &mut targets,
                 SlackThreadOwner {
                     project: subscription.project.clone(),
                     team_role: subscription.team_role.clone(),
                 },
-                owns_threads(subscription, conversation),
+                DeliveryClass::Single,
+                anchors,
             );
         }
     }
     // A mention event is the search sweep's hit arriving immediately: every
     // mention subscriber gets it, and the thread it names is followed the
-    // same way the mention path follows a search hit.
+    // same way the mention path follows a search hit. It matched because it
+    // named him, so it stamps no thread high-water.
     if mentions(&message.text, user_id) {
         for subscription in &subscriptions {
             if matches!(subscription.target, SlackSubscriptionTarget::Mentions) {
@@ -593,13 +832,16 @@ fn event_targets(
                         project: subscription.project.clone(),
                         team_role: subscription.team_role.clone(),
                     },
-                    true,
+                    DeliveryClass::MentionsOnly,
+                    vec![super::subscribed_anchor(subscription, ThreadAnchorClass::Probe)],
                 );
             }
         }
     }
     // A reply in a followed thread reaches the sessions that own or joined
-    // it, whether or not a subscription still covers the conversation.
+    // it, whether or not a subscription still covers the conversation. The
+    // row's destinations want every reply, but this event carries one: the
+    // walk remains the path to the thread's earlier replies.
     if let Some(parent) = message.thread_ts.as_deref()
         && parent != message.ts
         && let Some(row) = host
@@ -608,7 +850,8 @@ fn event_targets(
             .find(|row| row.parent_ts == parent)
     {
         for owner in row.owners.into_iter().chain(row.participants) {
-            push_target(&mut targets, owner, false);
+            // No anchor: the row already has the anchors that put it here.
+            push_target(&mut targets, owner, DeliveryClass::Single, Vec::new());
         }
     }
     // A session that posted through forge still receives everyone else's
@@ -617,6 +860,56 @@ fn event_targets(
         !host.own_post_by(workspace, &conversation.id, &message.ts, &target.owner)
     });
     targets
+}
+
+/// **His own post in an unwatched channel seeds a followed thread
+/// (#3192.4).** No subscription covers the conversation, so the pass skips
+/// it: the directory names the conversation, but with nothing subscribing
+/// to it there is no reason to read its history, and no followed row to
+/// walk its threads. The event is the one place it is visible, and his
+/// reply carries `thread_ts`; the thread is followed for the sessions that
+/// asked to be told about his involvement (the Mentions class, the same
+/// owners the polling probe follows threads for). A forge post is skipped:
+/// the post path anchors a thread under the seat that posted, and the
+/// polling probe covers the Mentions owners' reach.
+fn seed_own_thread_follow(
+    host: &dyn SlackHost,
+    workspace: &str,
+    conversation: &SlackConversation,
+    message: &SocketMessage,
+    user_id: &str,
+    classified: bool,
+) {
+    let Some(parent) = message.thread_ts.as_deref() else { return };
+    // **Only a positively classified CHANNEL seeds.** A DM thread's delivery
+    // rule is the DM class, not a followed row under the Mentions owners: a
+    // seed there would hand later DM replies to projects that never asked
+    // for them. An unknown class is not a channel either - the event's own
+    // shape is the only authority when the directory has not named it.
+    if !classified || conversation.is_im || conversation.is_mpim {
+        return;
+    }
+    if message.user.as_deref() != Some(user_id)
+        || parent == message.ts
+        || host.own_post_any(workspace, &conversation.id, &message.ts)
+    {
+        return;
+    }
+    let subscriptions = host.subscriptions(workspace);
+    if subscriptions.iter().any(|subscription| covers(subscription, conversation)) {
+        return;
+    }
+    for subscription in &subscriptions {
+        if matches!(subscription.target, SlackSubscriptionTarget::Mentions) {
+            host.follow_thread_anchored(
+                workspace,
+                &conversation.id,
+                parent,
+                super::subscribed_anchor(subscription, ThreadAnchorClass::Seed),
+                &message.ts,
+            );
+        }
+    }
 }
 
 /// Hand one event message to every destination, and follow the thread for
@@ -643,14 +936,16 @@ async fn deliver_event_message(
     }
     // The directory names the conversation's class as well as its label: a
     // `message_changed` event can arrive without a `channel_type`, and a DM
-    // edit must still match the DM class.
-    let (conversation, label) = directory_conversation(
+    // edit must still match the DM class. A classless one costs one lookup.
+    let kind = if message.edited.is_some() { "edit" } else { "message" };
+    let (conversation, label, classified) = directory_conversation(
         host,
         api,
         workspace,
         &message.channel,
         message.channel_type.as_deref(),
         calls,
+        kind,
     )
     .await?;
     // A post addressed by a DM partner is marked under that user id until it
@@ -665,6 +960,12 @@ async fn deliver_event_message(
     }
     let targets = event_targets(host, workspace, &conversation, &message, &user_id);
     if targets.is_empty() {
+        // **The one event with no destination can still leave work behind.**
+        // His own reply in a conversation nothing watches anchors the thread
+        // for the sessions that asked to hear about his involvement, so its
+        // later replies have a row to reach. Nothing is delivered here, so
+        // the count stays zero.
+        seed_own_thread_follow(host, workspace, &conversation, &message, &user_id, classified);
         return Ok(0);
     }
     let history = SlackHistoryMessage {
@@ -680,7 +981,9 @@ async fn deliver_event_message(
         files: message.files.clone(),
     };
     let mut own = own_identity(host, workspace, &user_id);
-    let author = resolve_author(host, api, workspace, &history, &mut own, calls).await?;
+    let author =
+        resolve_event_author(host, api, workspace, &message.channel, &history, &mut own, calls)
+            .await?;
     let slack_message = SlackMessage {
         workspace: workspace.to_owned(),
         conversation: message.channel.clone(),
@@ -704,15 +1007,22 @@ async fn deliver_event_message(
             &target.owner.project,
             target.owner.team_role.as_deref(),
             std::slice::from_ref(&slack_message),
+            target.class,
         );
         if !matches!(handed, SlackDelivery::Committed { .. }) {
             continue;
         }
         delivered += 1;
-        if target.follow
-            && let Some(parent_ts) = parent.as_deref()
-        {
-            host.follow_thread(workspace, &message.channel, parent_ts, target.owner, &message.ts);
+        if let Some(parent_ts) = parent.as_deref() {
+            for anchor in target.anchors {
+                host.follow_thread_anchored(
+                    workspace,
+                    &message.channel,
+                    parent_ts,
+                    anchor,
+                    &message.ts,
+                );
+            }
         }
     }
     // A mention pulls the session into the conversation, exactly as the
@@ -754,9 +1064,16 @@ async fn deliver_event_deleted(
         edited: None,
         bot_name: None,
     };
-    let (conversation, label) =
-        directory_conversation(host, api, workspace, channel, channel_type.as_deref(), calls)
-            .await?;
+    let (conversation, label, _) = directory_conversation(
+        host,
+        api,
+        workspace,
+        channel,
+        channel_type.as_deref(),
+        calls,
+        "delete",
+    )
+    .await?;
     let targets = event_targets(host, workspace, &conversation, &notice, &user_id);
     if targets.is_empty() {
         return Ok(0);
@@ -774,7 +1091,8 @@ async fn deliver_event_deleted(
         files: Vec::new(),
     };
     let mut own = own_identity(host, workspace, &user_id);
-    let author = resolve_author(host, api, workspace, &history, &mut own, calls).await?;
+    let author =
+        resolve_event_author(host, api, workspace, channel, &history, &mut own, calls).await?;
     let slack_message = SlackMessage {
         workspace: workspace.to_owned(),
         conversation: channel.to_owned(),
@@ -798,6 +1116,7 @@ async fn deliver_event_deleted(
                 &target.owner.project,
                 target.owner.team_role.as_deref(),
                 std::slice::from_ref(&slack_message),
+                target.class,
             ),
             SlackDelivery::Committed { .. }
         ) {
@@ -837,9 +1156,9 @@ async fn deliver_event_reaction(
         bot_name: None,
     };
     // A reaction's item names no channel type, so the directory supplies the
-    // DM class the DM subscription matches on.
-    let (conversation, label) =
-        directory_conversation(host, api, workspace, channel, None, calls).await?;
+    // DM class the DM subscription matches on; a miss costs one lookup.
+    let (conversation, label, _) =
+        directory_conversation(host, api, workspace, channel, None, calls, "reaction").await?;
     let targets = event_targets(host, workspace, &conversation, &notice, &user_id);
     if targets.is_empty() {
         return Ok(0);
@@ -857,7 +1176,8 @@ async fn deliver_event_reaction(
         files: Vec::new(),
     };
     let mut own = own_identity(host, workspace, &user_id);
-    let author = resolve_author(host, api, workspace, &history, &mut own, calls).await?;
+    let author =
+        resolve_event_author(host, api, workspace, channel, &history, &mut own, calls).await?;
     let slack_message = SlackMessage {
         workspace: workspace.to_owned(),
         conversation: channel.to_owned(),
@@ -881,6 +1201,7 @@ async fn deliver_event_reaction(
                 &target.owner.project,
                 target.owner.team_role.as_deref(),
                 std::slice::from_ref(&slack_message),
+                target.class,
             ),
             SlackDelivery::Committed { .. }
         ) {
@@ -984,7 +1305,9 @@ const SOCKET_EVENT_QUEUE: usize = 64;
 const SOCKET_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Handle decoded events off the read loop, so an ack or a pong never waits
-/// on a `users.info` call or a delivery.
+/// on a `users.info` call or a delivery. A classless notice pays one
+/// bounded `conversations.info` lookup inside its own handling; nothing
+/// waits here for a listing to fill.
 pub(crate) async fn deliver_events(
     host: Arc<dyn SlackHost>,
     api: Arc<dyn SlackApi>,
@@ -996,8 +1319,11 @@ pub(crate) async fn deliver_events(
         // **The 429 window belongs to the workspace, not to this worker.**
         // It lives in `window`, which the supervisor owns across
         // connections, so a redial cannot spend its first event inside a
-        // window an older connection discovered.
-        if let Some(delay) = window.remaining() {
+        // window an older connection discovered. **The wait re-reads the
+        // window after each sleep**: a second, longer 429 landing while
+        // this worker sleeps must extend the wait, not leave it waking
+        // inside a window Slack is still enforcing.
+        while let Some(delay) = window.remaining() {
             tokio::time::sleep(delay).await;
         }
         let mut calls = SweepCalls::default();
@@ -1312,6 +1638,29 @@ pub async fn run_socket_pump(
 ) {
     let mut shutdown = Shutdown::new(shutdown);
     let mut backoff = SOCKET_BACKOFF_START;
+    // **Warm the directory before the first event.** The listing names the
+    // class of most classless events; the fill runs beside the dial, so the
+    // connection is not delayed by it. **A failed warm is debug, not a
+    // warning**: an event whose listing misses now looks its own
+    // conversation up, so the warm only saves that lookup. The handle is
+    // held in an abort-on-drop guard, so the task never outlives the pump.
+    let _warm = AbortOnDrop(tokio::spawn({
+        let host = Arc::clone(&host);
+        let api = Arc::clone(&api);
+        let workspace = workspace.clone();
+        async move {
+            if let Err(failure) = host.list_conversations_cached(api.as_ref(), &workspace).await {
+                tracing::debug!(
+                    target: "forge_tools::slack::socket",
+                    event_name = "slack_socket_warm_failed",
+                    workspace = %workspace,
+                    error = %failure.error,
+                    "the socket pump's directory warm failed; classless events look their own \
+                     conversation up",
+                );
+            }
+        }
+    }));
     loop {
         // Race the open and the dial against shutdown + a timeout so a stuck
         // call can neither outlive a shutdown signal nor hang the loop.
@@ -1802,6 +2151,62 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(window.remaining(), None, "the window closes on its own");
+    }
+
+    /// **A target keeps every subscription's anchor.** Two subscriptions
+    /// for one owner, both matched by one event, must leave both anchors on
+    /// the row: one anchor per owner would silently drop one, and a later
+    /// prune of the kept subscription would take the row from the other.
+    #[test]
+    fn a_target_keeps_every_subscriptions_anchor() {
+        let owner =
+            SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
+        let first = ThreadOwnerAnchor::subscribed(
+            owner.clone(),
+            uuid::Uuid::new_v4(),
+            ThreadAnchorClass::AllWatch,
+        );
+        let second = ThreadOwnerAnchor::subscribed(
+            owner.clone(),
+            uuid::Uuid::new_v4(),
+            ThreadAnchorClass::AllWatch,
+        );
+
+        let mut targets = Vec::new();
+        push_target(&mut targets, owner.clone(), DeliveryClass::Single, vec![first.clone()]);
+        push_target(&mut targets, owner.clone(), DeliveryClass::Single, vec![second.clone()]);
+
+        assert_eq!(targets.len(), 1, "one destination, one delivery");
+        assert_eq!(
+            targets[0].anchors,
+            vec![first, second],
+            "both subscriptions' anchors ride the one delivery",
+        );
+    }
+
+    /// **A hold keeps the later deadline.** With paused time the assertion
+    /// is exact: the shorter second hold leaves the first deadline standing
+    /// (plain assignment would leave 40 ms), and a longer one is taken.
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_keeps_the_later_deadline() {
+        let window = RateLimitWindow::new();
+        window.hold(Duration::from_millis(200));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(window.remaining(), Some(Duration::from_millis(150)));
+
+        window.hold(Duration::from_millis(40));
+        assert_eq!(
+            window.remaining(),
+            Some(Duration::from_millis(150)),
+            "a shorter second hold does not shorten the window",
+        );
+
+        window.hold(Duration::from_millis(400));
+        assert_eq!(
+            window.remaining(),
+            Some(Duration::from_millis(400)),
+            "a longer second hold extends it",
+        );
     }
 
     /// A connection is idle only past the deadline: a pong or an event just

@@ -30,11 +30,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use forge_primitives::slack::{
-    DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, DEFAULT_STALE_AFTER_HOURS,
+    AnchorOrigin, DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, DEFAULT_STALE_AFTER_HOURS,
     DEFAULT_THREAD_IDLE_DAYS, MIN_DM_POLL_SECONDS, MIN_POLL_SECONDS, SlackConfig,
     SlackConversation, SlackDraft, SlackDraftAnswer, SlackDraftEnding, SlackFollowedThread,
     SlackMessage, SlackSubscription, SlackSubscriptionTarget, SlackThreadOwner, SlackThreadRecord,
-    SlackWatchMode,
+    SlackWatchMode, ThreadAnchorClass, ThreadAnchorRewrite, ThreadOwnerAnchor, ThreadRowDrop,
 };
 use forge_primitives::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind, SessionSlot};
 use parking_lot::Mutex;
@@ -58,9 +58,11 @@ fn next_thread_generation() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+use crate::slack::socket::CLASS_LOOKUP_FAILURE_TTL;
 use crate::slack::{
-    AuthTest, CONVERSATION_TTL, ConversationWalk, MENTION_CURSOR, REQUEST_TIMEOUT, SlackApi,
-    SlackClient, SlackError, SlackHost,
+    AuthTest, CONVERSATION_TTL, CONVERSATION_WALK_TIMEOUT, ConversationWalk,
+    MAX_CONVERSATION_PAGES, MENTION_CURSOR, REQUEST_TIMEOUT, SlackApi, SlackClient, SlackError,
+    SlackHost, WalkFailure, WalkStop,
 };
 
 /// What ended a held draft, as the registry resolves it: the reader's
@@ -121,42 +123,37 @@ fn report_thread_clock_read_failure(
 /// site that removes such a row names it here. `idle_days` is the window
 /// the row aged past, `None` when it lost its last owner and participant
 /// instead.
+/// **A participating row is named when it is dropped.** The only drop left
+/// for one is emptiness - no owner and no participant remain to receive it -
+/// because the idle prune never removes a participating row.
 fn report_participating_thread_drop(
     workspace: &str,
     conversation: &str,
     parent_ts: &str,
     cursor: &str,
-    idle_days: Option<u64>,
 ) {
-    if let Some(window) = idle_days {
-        tracing::info!(
-            target: "forge_tools::slack",
-            event_name = "slack_participating_thread_dropped",
-            workspace,
-            conversation,
-            parent = %parent_ts,
-            cursor = %cursor,
-            idle_window_days = window,
-            "dropping a participating Slack thread past its idle window; its \
-             cursor is the newest reply delivered, so the row saw no news for \
-             the whole window",
-        );
-    } else {
-        tracing::info!(
-            target: "forge_tools::slack",
-            event_name = "slack_participating_thread_dropped",
-            workspace,
-            conversation,
-            parent = %parent_ts,
-            cursor = %cursor,
-            "dropping a participating Slack thread with no owners or participants left",
-        );
-    }
+    tracing::info!(
+        target: "forge_tools::slack",
+        event_name = "slack_participating_thread_dropped",
+        workspace,
+        conversation,
+        parent = %parent_ts,
+        cursor = %cursor,
+        "dropping a participating Slack thread with no owners or participants left",
+    );
 }
 
 /// `(workspace, conversation, parent ts)`, the key every per-thread clock
 /// and cache uses.
 type SlackThreadKey = (String, String, String);
+
+/// The owner pair an anchor's alive-owner rule reconciles against.
+type AliveOwners = HashSet<(String, Option<String>)>;
+
+/// What an anchor prune reconciles against, read fresh per row: the
+/// live ids (when the durable load succeeded, each with whether it records
+/// thread high-water) and the alive owners.
+type AnchorReconciliation = (Option<HashMap<Uuid, bool>>, AliveOwners);
 
 /// What the delivery-claim map remembers about one (destination, message).
 ///
@@ -207,12 +204,15 @@ pub trait SlackEmit: Send + Sync {
     /// Hand one conversation's or thread's matched messages to the
     /// destination session, as the one block they will be read as. The
     /// destination may be a subscriber or a participant holding no
-    /// subscription.
+    /// subscription. `class` is the watch class the pass matched it under,
+    /// snapshotted at the match, so the claim it records cannot see a
+    /// subscription changed after the pass.
     fn deliver(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
+        class: crate::slack::DeliveryClass,
     ) -> crate::slack::SlackDelivery;
 }
 
@@ -265,6 +265,9 @@ pub trait SlackStore: Send + Sync {
     fn set_watermark(&self, workspace: &str, conversation: &str, ts: &str) -> Result<(), String>;
     fn remove_watermark(&self, workspace: &str, conversation: &str) -> Result<bool, String>;
     fn watermark_conversations(&self, workspace: &str) -> Result<Vec<String>, String>;
+    /// One followed thread's row, or `None`. **A healing read**: an
+    /// undecodable row is quarantined and deleted and answers `None`, so the
+    /// caller's guarded update can create the row afresh.
     fn thread(
         &self,
         workspace: &str,
@@ -308,15 +311,41 @@ pub trait SlackStore: Send + Sync {
         update: &mut dyn FnMut(&mut Option<SlackThreadRecord>),
     ) -> Result<(Option<SlackThreadRecord>, bool), String>;
 
+    /// One conversation's followed threads. **A healing read** like
+    /// [`Self::thread`]: undecodable rows are quarantined and deleted, in
+    /// one transaction, before the answer returns.
     fn threads_for(
         &self,
         workspace: &str,
         conversation: &str,
     ) -> Result<Vec<(String, SlackThreadRecord)>, String>;
+    /// Every followed thread of one workspace. **A healing read** like
+    /// [`Self::thread`].
     fn threads_for_workspace(
         &self,
         workspace: &str,
     ) -> Result<Vec<(String, String, SlackThreadRecord)>, String>;
+
+    /// Rewrite one subscription's anchors across the workspace's thread
+    /// rows. Every anchor of `subscription` whose class matches `from`
+    /// (`None` = any class) is dropped; a `Some(to)` anchors the same owner
+    /// under that class in its place. Owners are recomputed from the
+    /// remaining anchors, and a row left with no owners and no participants
+    /// is removed. **Participants survive**: they joined by posting and
+    /// outlive their subscriptions.
+    ///
+    /// **The outcome carries the rows removed even when a row's update
+    /// fails part-way.** A removed row is gone from the store as its
+    /// update lands, so the caller must run the drop contract for the
+    /// outcome's removals before it logs the error: nothing that is
+    /// already removed may be left unsettled.
+    fn rewrite_thread_anchors(
+        &self,
+        workspace: &str,
+        subscription: Uuid,
+        from: Option<ThreadAnchorClass>,
+        to: Option<ThreadAnchorClass>,
+    ) -> ThreadAnchorRewrite;
     fn remove_thread(
         &self,
         workspace: &str,
@@ -416,19 +445,15 @@ pub trait SlackStore: Send + Sync {
         cursor: Option<&str>,
     ) -> Result<(), String>;
 
-    /// The page cursor one thread's reply walk stopped at, or `None` when
-    /// the last walk completed. A thread wider than a pass's slice either
-    /// resumes here or re-reads its first page every pass and never
-    /// completes, pinning every thread behind it.
+    /// The durable half of [`crate::slack::SlackHost::reply_resume`].
     fn reply_resume(
         &self,
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
     ) -> Result<Option<String>, String>;
-    /// Record or clear one thread's reply page cursor, but only on the row
-    /// the caller listed: `generation` is the row's generation as the walk
-    /// read it, and a row pruned and re-created since refuses the write.
+    /// The durable half of [`crate::slack::SlackHost::set_reply_resume`]:
+    /// the generation gate is the store's.
     fn set_reply_resume(
         &self,
         workspace: &str,
@@ -501,12 +526,59 @@ const DELIVERY_REMEMBER: Duration = Duration::from_secs(2 * 60 * 60);
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
-/// How many workspace idle windows a PARTICIPATING thread survives. The
-/// exemption itself is what keeps a thread the user is in swept - nothing
-/// re-anchors a parent outside the newest page - but an unbounded exemption
-/// keeps every such row forever on one reply. Four windows is long enough
-/// that a live conversation is never dropped between replies, and finite.
-const PARTICIPATING_IDLE_FACTOR: u64 = 4;
+/// The room the outer walk bound keeps over the inner budget plus one
+/// request. A page started just before the budget mark can run its own full
+/// request timeout, which lands exactly on the outer bound; without the
+/// margin the outer timer can win a race it should lose, and the pages the
+/// walk collected are thrown away with the future.
+const WALK_TIMEOUT_MARGIN: Duration = Duration::from_secs(5);
+
+/// Add `walked` to `held`, keeping the first row per conversation id: a
+/// resumed slice answers only the pages after its cursor, so the pages an
+/// earlier slice walked are merged in, never replaced.
+fn merge_listing(held: &mut Vec<SlackConversation>, walked: Vec<SlackConversation>) {
+    let mut seen: HashSet<String> = held.iter().map(|held| held.id.clone()).collect();
+    for conversation in walked {
+        if seen.insert(conversation.id.clone()) {
+            held.push(conversation);
+        }
+    }
+}
+
+/// Whether Slack's error says the page cursor itself is unusable. Only then
+/// is resuming futile, and the next walk must start from the head: a 429, a
+/// transport failure or a timeout keeps the cursor, because re-walking up to
+/// the page cap is exactly what starves the tail under throttling.
+fn cursor_rejected(error: &SlackError) -> bool {
+    matches!(error, SlackError::Api { error, .. } if error.contains("cursor"))
+}
+
+/// Whether one owner still owns a conversation's threads through a live
+/// subscription: an all-replies conversation watch, or the DM class on a
+/// conversation whose stored class says it is a DM. A mentions-only watch
+/// and the Mentions search target own no threads, and an unstored class on a
+/// DM-class subscription is kept: the prune never drops an owner it cannot
+/// prove is uncovered.
+fn thread_owner_owns(
+    subscriptions: &[SlackSubscription],
+    workspace: &str,
+    conversation: &str,
+    dm_class: Option<bool>,
+    owner: &SlackThreadOwner,
+) -> bool {
+    subscriptions.iter().any(|subscription| {
+        subscription.workspace == workspace
+            && subscription.project == owner.project
+            && subscription.team_role == owner.team_role
+            && match &subscription.target {
+                SlackSubscriptionTarget::Conversation { id, mode, .. } => {
+                    id == conversation && matches!(mode, SlackWatchMode::All)
+                }
+                SlackSubscriptionTarget::DirectMessages => dm_class != Some(false),
+                SlackSubscriptionTarget::Mentions => false,
+            }
+    })
+}
 
 /// The dedupe key for a delivered Slack message: one destination is
 /// (project, owner, conversation, ts, edited), so an orchestrator and a thread in
@@ -725,6 +797,17 @@ pub struct Slack {
     /// start interleave, and the probe's `try_lock` would succeed.
     #[cfg(test)]
     slack_start_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Fires before each prune row is reconciled, outside the subscription
+    /// guard, so a test can land a subscription between rows - the window
+    /// the held guard exists to close.
+    #[cfg(any(test, feature = "testing"))]
+    slack_prune_row_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// Fires between a follow's class check and its store write, while the
+    /// guard must still be held. Test-only: the second seam beside the
+    /// store's in-write probe, so a release-then-reacquire of the guard is
+    /// caught where the in-write probe alone cannot see it.
+    #[cfg(any(test, feature = "testing"))]
+    slack_follow_check_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
     /// Per-workspace pump liveness for the Inspector's SLACK section.
     /// Keyed by label for the same reason.
     slack_connected: Mutex<BTreeMap<String, bool>>,
@@ -747,6 +830,21 @@ pub struct Slack {
     /// same directory; a walk per call is what the audit measured, so the
     /// listing is shared for [`CONVERSATION_TTL`].
     slack_conversations: Mutex<BTreeMap<String, (Instant, Vec<SlackConversation>)>>,
+    /// The page cursor a directory walk stopped at when its budget ran out,
+    /// per workspace. Process-local on purpose: a pass resumes a walk, while
+    /// a restart starts a fresh one rather than trusting a position whose
+    /// earlier pages it does not hold.
+    slack_conversation_resumes: Mutex<BTreeMap<String, String>>,
+    /// The classes classless events' bounded `conversations.info` lookups
+    /// learned, per workspace and conversation, so a repeated classless
+    /// event in one conversation spends no second lookup. **Successes are
+    /// remembered for good** (a conversation's class does not change);
+    /// failures are the separate negative cache below, and it expires.
+    slack_conversation_classes: Mutex<BTreeMap<(String, String), SlackConversation>>,
+    /// When each conversation's class lookup last failed, per workspace and
+    /// conversation. A failing conversation costs no repeated lookups inside
+    /// [`CLASS_LOOKUP_FAILURE_TTL`]; the entry is pruned as it expires.
+    slack_class_lookup_failures: Mutex<BTreeMap<(String, String), Instant>>,
     /// One in-flight listing walk per workspace. The cache miss is
     /// single-flight: two callers arriving together - the two pumps at
     /// boot, or a tool call overlapping a pass - would both see an empty
@@ -833,6 +931,29 @@ pub struct Slack {
     slack_delivery_releases: std::sync::atomic::AtomicU64,
 }
 
+/// **A refused follow is explained, not guessed at.** The write is dropped
+/// to close a permanent-delivery window; the line names the thread and the
+/// stale subscription on `forge_tools::slack::anchor`, a target the default
+/// directives keep, so the drop stays visible under a default install.
+pub(crate) fn log_stale_anchor_follow(
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    subscription: Uuid,
+    class: ThreadAnchorClass,
+) {
+    tracing::debug!(
+        target: "forge_tools::slack::anchor",
+        event_name = "slack_thread_anchor_stale",
+        workspace,
+        conversation,
+        parent = %parent_ts,
+        subscription = %subscription,
+        class = ?class,
+        "refusing a Slack thread follow: its subscription is gone or has narrowed",
+    );
+}
+
 impl Slack {
     /// Build the subsystem. `subscriptions` is what the workspace loaded from
     /// the store at boot; `load_failed` is whether that read failed, so the
@@ -858,11 +979,18 @@ impl Slack {
             slack_client_builds: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             slack_start_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            slack_prune_row_hook: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            slack_follow_check_hook: Mutex::new(None),
             slack_connected: Mutex::new(BTreeMap::new()),
             slack_inflight: Mutex::new(HashMap::new()),
             slack_user_ids: Mutex::new(BTreeMap::new()),
             slack_user_names: Mutex::new(BTreeMap::new()),
             slack_conversations: Mutex::new(BTreeMap::new()),
+            slack_conversation_resumes: Mutex::new(BTreeMap::new()),
+            slack_conversation_classes: Mutex::new(BTreeMap::new()),
+            slack_class_lookup_failures: Mutex::new(BTreeMap::new()),
             slack_conversation_walks: tokio::sync::Mutex::new(HashMap::new()),
             slack_author_failures: Mutex::new(HashSet::new()),
             slack_draft_user_failures: Mutex::new(HashSet::new()),
@@ -915,7 +1043,7 @@ impl Slack {
         &self,
         api: &dyn SlackApi,
         workspace: &str,
-    ) -> Result<ConversationWalk, SlackError> {
+    ) -> Result<ConversationWalk, Box<WalkFailure>> {
         let walk = {
             let mut walks = self.slack_conversation_walks.lock().await;
             Arc::clone(
@@ -929,52 +1057,216 @@ impl Slack {
         // shared client that carries no timeout, so a stalled
         // `users.conversations` request would otherwise hold this
         // workspace's lock - and both pumps block on it at the head of
-        // every pass - for as long as the stall lasts. The walk is bounded
-        // by [`REQUEST_TIMEOUT`] whatever client asked, and the wait for a
-        // walker one second longer, so a waiter cannot outlast the walk it
-        // waits behind. The wait bound guards a holder outside this method's
-        // contract: on the production path the walk's own timeout drops the
-        // guard first, and a caller that holds the lock itself reaches the
-        // wait arm deterministically (the paused-time test below does).
+        // every pass - for as long as the stall lasts. **The walk gets the
+        // page-derived budget of its own (#3209), not the single-request
+        // timeout**: a legitimate directory of a few thousand conversations
+        // needs more than 30 s for the whole walk, and failing it swept
+        // nothing at all. The walk bound is
+        // [`CONVERSATION_WALK_TIMEOUT`] plus one request's own timeout for
+        // the page in flight plus [`WALK_TIMEOUT_MARGIN`], and the lock wait
+        // one second above that, so a
+        // waiter cannot outlast the walk it waits behind. The wait bound
+        // guards a holder outside this method's contract: on the production
+        // path the walk's own budget drops the guard first, and a caller
+        // that holds the lock itself reaches the wait arm deterministically
+        // (the paused-time test below does).
+        let walk_bound = CONVERSATION_WALK_TIMEOUT + REQUEST_TIMEOUT + WALK_TIMEOUT_MARGIN;
         let Ok(_walk) =
-            tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(1), walk.lock()).await
+            tokio::time::timeout(walk_bound + Duration::from_secs(1), walk.lock()).await
         else {
             tracing::warn!(
                 target: "forge_tools::slack",
                 event_name = "slack_conversation_walk_lock_timeout",
                 workspace,
-                timeout_secs = REQUEST_TIMEOUT.as_secs() + 1,
+                timeout_secs = (walk_bound + Duration::from_secs(1)).as_secs(),
                 "waiting for the shared directory walk timed out",
             );
-            return Err(SlackError::Transport {
-                method: "users.conversations".to_owned(),
-                detail: "timed out waiting for the shared directory walk".to_owned(),
-            });
+            return Err(Box::new(WalkFailure {
+                error: SlackError::Transport {
+                    method: "users.conversations".to_owned(),
+                    detail: "timed out waiting for the shared directory walk".to_owned(),
+                },
+                conversations: Vec::new(),
+                pages: 0,
+                resume: None,
+                // The wait spent no Slack call: the meter must not charge it.
+                attempted: false,
+            }));
         };
         // Re-check inside the lock: the caller this one waited behind may
         // have just filled the cache.
         if let Some((at, conversations)) = self.slack_conversations.lock().get(workspace)
             && at.elapsed() < CONVERSATION_TTL
         {
-            return Ok(ConversationWalk { conversations: conversations.clone(), pages: 0 });
-        }
-        let (conversations, pages) = if let Ok(result) =
-            tokio::time::timeout(REQUEST_TIMEOUT, api.list_conversations()).await
-        {
-            result?
-        } else {
-            tracing::warn!(
-                target: "forge_tools::slack",
-                event_name = "slack_conversation_walk_timeout",
-                workspace,
-                timeout_secs = REQUEST_TIMEOUT.as_secs(),
-                "the shared users.conversations walk timed out",
-            );
-            return Err(SlackError::Transport {
-                method: "users.conversations".to_owned(),
-                detail: "the directory walk timed out".to_owned(),
+            return Ok(ConversationWalk {
+                conversations: conversations.clone(),
+                pages: 0,
+                resume: None,
+                stop: WalkStop::Complete,
             });
+        }
+        // **A walk that ran out of budget resumes at its page cursor.** The
+        // cursor is process-local: the pass is what resumes, and a restart
+        // starts a fresh walk rather than trusting a position whose earlier
+        // pages it does not hold.
+        let start = self.slack_conversation_resumes.lock().get(workspace).cloned();
+        let walk = match tokio::time::timeout(
+            walk_bound,
+            api.walk_conversations(start.as_deref(), CONVERSATION_WALK_TIMEOUT),
+        )
+        .await
+        {
+            Ok(Ok(walk)) => walk,
+            Ok(Err(failure)) => {
+                let WalkFailure { error, conversations: walked, pages, resume, attempted } =
+                    *failure;
+                // **The pages walked before the error are kept.** They are
+                // calls Slack counted and conversations the next attempt
+                // would otherwise re-walk; the failed attempt itself is
+                // charged on top by the caller. A head-started walk also
+                // keeps its progress: its resume cursor names the failed
+                // page, so the next pass carries on from there.
+                //
+                // **A failure that walked no page keeps the previous
+                // listing.** Inserting an empty one served it for the TTL,
+                // so the next pass neither retried nor used the resume; and
+                // the pages a failed walk did complete have their gone
+                // verdicts cleared like a successful walk's.
+                if pages > 0 {
+                    let served = if start.is_some() {
+                        let mut held = self
+                            .slack_conversations
+                            .lock()
+                            .get(workspace)
+                            .map(|(_, conversations)| conversations.clone())
+                            .unwrap_or_default();
+                        merge_listing(&mut held, walked);
+                        held
+                    } else {
+                        walked
+                    };
+                    self.slack_conversations
+                        .lock()
+                        .insert(workspace.to_owned(), (Instant::now(), served.clone()));
+                    self.clear_gone_named(workspace, &served);
+                }
+                // **A cursor is abandoned only when the error says it is
+                // unusable.** A 429, a transport failure or the outer
+                // timeout keeps it: dropping it re-walks from the head (up
+                // to the page cap) exactly when the tail is starving under
+                // throttling.
+                // **A cursor is abandoned only when Slack rejects it**; any
+                // other error keeps the walk's progress, and the failure's
+                // resume names the page after the pages already walked. A
+                // cursor-started failure that walked nothing stores the same
+                // start back; a head-started one stores nothing. The old
+                // rule kept the slice start for a resumed failure, so the
+                // next pass re-read every page the failed slice had walked.
+                if cursor_rejected(&error) {
+                    if let Some(abandoned) =
+                        self.slack_conversation_resumes.lock().remove(workspace)
+                    {
+                        tracing::warn!(
+                            target: "forge_tools::slack",
+                            event_name = "slack_conversation_resume_abandoned",
+                            workspace,
+                            cursor = %abandoned,
+                            error = %error,
+                            "a resumed directory walk was rejected by Slack; its cursor is \
+                             abandoned and the next pass walks from the head",
+                        );
+                    }
+                } else if let Some(resume) = resume {
+                    self.slack_conversation_resumes.lock().insert(workspace.to_owned(), resume);
+                }
+                return Err(Box::new(WalkFailure {
+                    error,
+                    conversations: Vec::new(),
+                    pages,
+                    resume: None,
+                    attempted,
+                }));
+            }
+            Err(_) => {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_conversation_walk_timeout",
+                    workspace,
+                    timeout_secs = walk_bound.as_secs(),
+                    "the shared users.conversations walk timed out",
+                );
+                // The resumed slice's cursor is kept: a hung page says
+                // nothing about the cursor, and a restart from the head under
+                // throttling starves the tail.
+                return Err(Box::new(WalkFailure {
+                    error: SlackError::Transport {
+                        method: "users.conversations".to_owned(),
+                        detail: "the directory walk timed out".to_owned(),
+                    },
+                    conversations: Vec::new(),
+                    // A page was in flight, so the timeout spent an attempt
+                    // Slack may count.
+                    pages: 0,
+                    resume: None,
+                    attempted: true,
+                }));
+            }
         };
+        // **A resumed slice keeps the pages the earlier slices walked.** Its
+        // answer holds only the pages after the cursor, so it is merged into
+        // the listing they built. **A walk from the head replaces the
+        // listing, partial or not**: the cache may hold the previous
+        // generation, whose rows the directory may no longer name, and
+        // merging this generation's pages into it served the stale ones
+        // alongside and cleared a gone verdict for a conversation that had
+        // left. A partial answer keeps the cursor for the next pass, so a
+        // directory wider than one walk's budget completes across passes
+        // instead of failing or restarting.
+        // **The stop is named with the workspace it belongs to.** The walk
+        // itself has no label; the caller holds one, so the cap and a stuck
+        // cursor are reported here, once per episode.
+        match walk.stop {
+            WalkStop::Stuck => tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_conversations_cursor_stuck",
+                workspace,
+                pages = walk.pages,
+                conversations = walk.conversations.len(),
+                "users.conversations repeated a page cursor; the next pass walks from the head",
+            ),
+            WalkStop::PageCap => tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_conversations_page_cap",
+                workspace,
+                pages = walk.pages,
+                conversations = walk.conversations.len(),
+                cap = MAX_CONVERSATION_PAGES,
+                "the directory is wider than one walk's page cap; it resumes from the cursor \
+                 next pass",
+            ),
+            WalkStop::Complete | WalkStop::Budget => {}
+        }
+        let walked = walk.conversations;
+        let (conversations, resume) = if start.is_some() {
+            let mut held = self
+                .slack_conversations
+                .lock()
+                .get(workspace)
+                .map(|(_, conversations)| conversations.clone())
+                .unwrap_or_default();
+            merge_listing(&mut held, walked);
+            (held, walk.resume)
+        } else {
+            (walked, walk.resume)
+        };
+        match &resume {
+            Some(resume) => {
+                self.slack_conversation_resumes.lock().insert(workspace.to_owned(), resume.clone());
+            }
+            None => {
+                self.slack_conversation_resumes.lock().remove(workspace);
+            }
+        }
         self.slack_conversations
             .lock()
             .insert(workspace.to_owned(), (Instant::now(), conversations.clone()));
@@ -983,13 +1275,76 @@ impl Slack {
         // directory too, so keying the clear on the sweep's own page count
         // let continuous tool traffic keep a live conversation skipped
         // forever behind a zero-page cache hit.
-        {
-            let listed: HashSet<&str> = conversations.iter().map(|held| held.id.as_str()).collect();
-            self.slack_gone_conversations.lock().retain(|(held_workspace, conversation)| {
-                held_workspace != workspace || !listed.contains(conversation.as_str())
-            });
+        self.clear_gone_named(workspace, &conversations);
+        Ok(ConversationWalk { conversations, pages: walk.pages, resume, stop: walk.stop })
+    }
+
+    /// Clear the gone verdicts for the conversations a listing names. The
+    /// caller holds the workspace label, which the walk itself does not.
+    fn clear_gone_named(&self, workspace: &str, conversations: &[SlackConversation]) {
+        let listed: HashSet<&str> = conversations.iter().map(|held| held.id.as_str()).collect();
+        self.slack_gone_conversations.lock().retain(|(held_workspace, conversation)| {
+            held_workspace != workspace || !listed.contains(conversation.as_str())
+        });
+    }
+
+    /// The listing a live path may use without walking: the cache whatever
+    /// its age, and `None` when it is empty. See
+    /// [`SlackHost::list_conversations_live`].
+    pub fn list_conversations_live(&self, workspace: &str) -> Option<ConversationWalk> {
+        self.slack_conversations.lock().get(workspace).map(|(_, conversations)| ConversationWalk {
+            conversations: conversations.clone(),
+            pages: 0,
+            resume: None,
+            stop: WalkStop::Complete,
+        })
+    }
+
+    /// The class a conversation's bounded lookup learned, if one did.
+    pub fn conversation_class(
+        &self,
+        workspace: &str,
+        conversation: &str,
+    ) -> Option<SlackConversation> {
+        self.slack_conversation_classes
+            .lock()
+            .get(&(workspace.to_owned(), conversation.to_owned()))
+            .cloned()
+    }
+
+    /// Remember the class a lookup learned. The map is bounded by the
+    /// conversations the events actually named, which is small; nothing
+    /// expires it because a conversation's class does not change.
+    pub fn remember_conversation_class(&self, workspace: &str, conversation: SlackConversation) {
+        self.slack_conversation_classes
+            .lock()
+            .insert((workspace.to_owned(), conversation.id.clone()), conversation);
+    }
+
+    /// Whether this conversation's class lookup failed inside the negative
+    /// cache window. A hit is pruned as it lapses, so the map stays bounded
+    /// by the conversations whose lookups are currently failing.
+    pub fn class_lookup_failed_recently(&self, workspace: &str, conversation: &str) -> bool {
+        let key = (workspace.to_owned(), conversation.to_owned());
+        let mut failures = self.slack_class_lookup_failures.lock();
+        match failures.get(&key) {
+            Some(at) if at.elapsed() < CLASS_LOOKUP_FAILURE_TTL => true,
+            Some(_) => {
+                failures.remove(&key);
+                false
+            }
+            None => false,
         }
-        Ok(ConversationWalk { conversations, pages })
+    }
+
+    /// Record that this conversation's class lookup failed now, so a
+    /// repeated classless event costs no second call until the window
+    /// lapses. The write also prunes lapsed entries: nothing else walks the
+    /// map.
+    pub fn remember_class_lookup_failure(&self, workspace: &str, conversation: &str) {
+        let mut failures = self.slack_class_lookup_failures.lock();
+        failures.retain(|_, at| at.elapsed() < CLASS_LOOKUP_FAILURE_TTL);
+        failures.insert((workspace.to_owned(), conversation.to_owned()), Instant::now());
     }
 
     /// Register a Slack subscription in the active set. Durable ones also
@@ -1296,6 +1651,23 @@ impl Slack {
                     target: "forge_tools::slack",
                     %error,
                     "removing a persisted Slack subscription failed",
+                );
+            }
+            // The dead thread's anchors go with its subscriptions; the
+            // participant strip above already removed its participation.
+            // Removals are settled before the error is logged: a failed
+            // pass still deleted every row it reached.
+            let rewrite = self.store.rewrite_thread_anchors(&sub.workspace, sub.id, None, None);
+            self.settle_removed_thread_rows(&sub.workspace, rewrite.removed);
+            if let Some(error) = rewrite.error {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_thread_anchor_prune_failed",
+                    workspace = %sub.workspace,
+                    subscription = %sub.id,
+                    %error,
+                    "dropping a dead thread's Slack thread anchors failed; a thread it anchored \
+                     may still deliver",
                 );
             }
             let _ = workspaces.insert(sub.workspace.clone());
@@ -1675,9 +2047,42 @@ impl Slack {
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
-        owner: &SlackThreadOwner,
+        anchor: &ThreadOwnerAnchor,
         since: &str,
     ) {
+        // **The subscription guard is held across the class check AND the
+        // anchor write** (subscriptions then store, the order every writer
+        // takes): a narrowing or an unsubscribe that lands between the two
+        // must not leave a stale AllWatch anchor behind. **The one-way rule
+        // is the contract**: the follow refuses an AllWatch anchor whose
+        // live subscription no longer records thread high-water; Mention,
+        // Probe and Seed anchors write as computed; and a narrowing drops
+        // AllWatch anchors rather than converting them. A legacy anchor is
+        // the test-only subscription-less follow, governed by the
+        // alive-owner rule.
+        let subs = self.slack_subs.lock();
+        if let AnchorOrigin::Subscription(subscription) = anchor.origin() {
+            let current = subs.iter().find(|live| live.id == subscription).is_some_and(|live| {
+                live.workspace == workspace
+                    && (anchor.class() != ThreadAnchorClass::AllWatch
+                        || super::records_thread_high_water(live))
+            });
+            if !current {
+                log_stale_anchor_follow(
+                    workspace,
+                    conversation,
+                    parent_ts,
+                    subscription,
+                    anchor.class(),
+                );
+                return;
+            }
+        }
+        // The class check and the write are one critical section: this seam
+        // sits between them, so a test can prove the guard is still held
+        // here (the store's in-write probe alone cannot see a release and
+        // re-acquire around it). A no-op unless a test installs a hook.
+        Self::run_follow_check_hook(self);
         if !self.store.available() {
             return;
         }
@@ -1685,13 +2090,11 @@ impl Slack {
         let mut created = false;
         let mut created_generation: Option<u64> = None;
         // One read-modify-write under the host's guard: a concurrent prune
-        // that read the row first must not write back over the owner this
+        // that read the row first must not write back over the anchor this
         // adds.
         let mut update = |record: &mut Option<SlackThreadRecord>| {
             if let Some(record) = record {
-                if !record.owners.contains(owner) {
-                    record.owners.push(owner.clone());
-                }
+                record.add_anchor(anchor.clone());
                 return;
             }
             // A thread whose newest reply is already older than the idle
@@ -1709,7 +2112,8 @@ impl Slack {
                 generation,
                 dm_class: None,
                 edit_watermark: Some(since.to_owned()),
-                owners: vec![owner.clone()],
+                anchors: vec![anchor.clone()],
+                owners: vec![anchor.owner().clone()],
                 participants: Vec::new(),
                 participating: false,
             });
@@ -1723,8 +2127,8 @@ impl Slack {
                 workspace,
                 conversation,
                 parent = %parent_ts,
-                project = %owner.project,
-                team_role = ?owner.team_role,
+                project = %anchor.owner().project,
+                team_role = ?anchor.owner().team_role,
                 %error,
                 "reading or writing a Slack thread failed; the thread stays unfollowed",
             );
@@ -1790,6 +2194,7 @@ impl Slack {
                     generation: next_thread_generation(),
                     dm_class: None,
                     edit_watermark: None,
+                    anchors: Vec::new(),
                     owners: Vec::new(),
                     participants: vec![owner.clone()],
                     // forge posts as the user, so posting here IS the user
@@ -1838,6 +2243,31 @@ impl Slack {
         // no subscription in it. The pump gates on thread rows too, and a
         // join is the one way a row appears without a sweep already running.
         self.start_slack_subsystem();
+    }
+
+    /// Forget everything a removed thread row leaves behind: its clocks, a
+    /// resume mark naming its conversation, and a participating row's loss
+    /// line. This is **the drop contract**: the rewrite deleted the row
+    /// from the store, and these are the traces outside it, so a row
+    /// deleted without this pass leaves state behind for ever.
+    fn settle_removed_thread_rows(&self, workspace: &str, removed: Vec<ThreadRowDrop>) {
+        for dropped in removed {
+            self.forget_thread_clocks(
+                workspace,
+                &dropped.conversation,
+                &dropped.parent_ts,
+                dropped.generation,
+            );
+            self.clear_thread_resume_naming(workspace, &dropped.conversation);
+            if dropped.participating {
+                report_participating_thread_drop(
+                    workspace,
+                    &dropped.conversation,
+                    &dropped.parent_ts,
+                    &dropped.cursor,
+                );
+            }
+        }
     }
 
     /// Drop a removed thread's in-memory clocks, so a thread re-followed
@@ -2033,9 +2463,13 @@ impl Slack {
     /// The conversations this workspace holds any followed thread in. The
     /// sweep widens its candidate list by this, so a thread that outlived
     /// its subscription is still walked: a thread row names its conversation
-    /// id, which is what both sweep scopes key on. Read-only - the listing
-    /// that prunes is [`Self::slack_followed_threads`], which runs once per
-    /// candidate conversation.
+    /// id, which is what both sweep scopes key on.
+    ///
+    /// **A healing read, not a query-only one**: an undecodable row is
+    /// quarantined and deleted while listed (one transaction, one summary
+    /// warn), so the next follow re-anchors it. The listing that prunes
+    /// owners and idle rows is [`Self::slack_followed_threads`], which runs
+    /// once per candidate conversation.
     pub fn slack_followed_conversations(&self, workspace: &str) -> Vec<String> {
         if !self.store.available() {
             return Vec::new();
@@ -2089,17 +2523,20 @@ impl Slack {
                 return Vec::new();
             }
         };
-        let alive_owners: HashSet<(String, Option<String>)> = self
-            .slack_subs
-            .lock()
-            .iter()
-            .filter(|sub| sub.workspace == workspace)
-            .map(|sub| (sub.project.clone(), sub.team_role.clone()))
-            .collect();
         let idle_days = self.slack_thread_idle_days(workspace);
         let mut out = Vec::new();
         let mut dropped_any = false;
         for (parent_ts, _record) in rows {
+            // **The subscription guard is held across the reconciliation and
+            // the row's store write** (subscriptions then store, the follow
+            // path's order): a subscription added, or a watch widened,
+            // between the two must not have its fresh anchor reconciled as
+            // dead and the row deleted. The guard is released between rows,
+            // so an add landing there is seen by the next row's read; the
+            // hook fires before the guard, which is the window a test drives.
+            Self::run_prune_row_hook(self);
+            let subs = self.slack_subs.lock();
+            let (live, alive_owners) = self.anchor_reconciliation(&subs, workspace);
             // Each row is re-read and re-pruned inside one guarded update:
             // the listing above is only the set of keys, so an owner a
             // concurrent delivery added between the listing and here is
@@ -2115,24 +2552,37 @@ impl Slack {
                 let stale;
                 {
                     let Some(existing) = record.as_mut() else { return };
-                    existing.owners.retain(|owner| {
-                        alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
-                    });
-                    empty = existing.owners.is_empty() && existing.participants.is_empty();
-                    // **A participating row gets a longer idle window, not
-                    // none.** The row is what keeps a thread Ved is in swept;
-                    // dropping it makes a later reply invisible - the parent
-                    // is outside the newest 200, so nothing re-anchors it. An
-                    // unbounded exemption would keep every such row forever
-                    // on one reply, so the window is
-                    // [`PARTICIPATING_IDLE_FACTOR`] times the workspace's -
-                    // long enough to span a live conversation, finite.
-                    let window = if existing.participating {
-                        idle_days.saturating_mul(PARTICIPATING_IDLE_FACTOR)
+                    // **The boundary is the anchors list.** A row with none
+                    // predates anchoring: its owners are that build's, and
+                    // the alive-owner rule governs them. A row with anchors
+                    // derives its owners from them: subscription anchors
+                    // follow the live ids, and subscription-less legacy
+                    // anchors follow the alive owners.
+                    if existing.anchors.is_empty() {
+                        // **A failed durable load keeps the pre-anchor
+                        // owners.** The in-memory set is incomplete, and an
+                        // upgraded install's rows are all legacy: pruning
+                        // them against it would wipe the upgrade path.
+                        if live.is_some() {
+                            existing.owners.retain(|owner| {
+                                alive_owners
+                                    .contains(&(owner.project.clone(), owner.team_role.clone()))
+                            });
+                        }
                     } else {
-                        idle_days
-                    };
-                    stale = !empty && thread_idle_days(&existing.cursor) >= window;
+                        existing.reconcile_anchors(live.as_ref(), &alive_owners);
+                    }
+                    empty = existing.owners.is_empty() && existing.participants.is_empty();
+                    // **A participating row is never idle-pruned (#3192.3).**
+                    // The row is what keeps a thread the user is in swept;
+                    // dropping it makes a later reply invisible - the parent
+                    // is outside the newest 200, so nothing re-anchors it.
+                    // The thread clock bounds the cost instead: the row is
+                    // read once per cycle, not once per pass. Only a row with
+                    // no destination left is dropped here.
+                    stale = !empty
+                        && !existing.participating
+                        && thread_idle_days(&existing.cursor) >= idle_days;
                     if !empty && !stale {
                         kept = Some(SlackFollowedThread {
                             parent_ts: parent_ts.clone(),
@@ -2146,7 +2596,7 @@ impl Slack {
                     }
                     drop_facts = Some((
                         existing.cursor.clone(),
-                        stale.then_some(window),
+                        stale.then_some(idle_days),
                         existing.participating,
                         existing.generation,
                     ));
@@ -2172,13 +2622,7 @@ impl Slack {
                 self.clear_thread_resume_naming(workspace, conversation);
                 dropped_any = true;
                 if *participating {
-                    report_participating_thread_drop(
-                        workspace,
-                        conversation,
-                        &parent_ts,
-                        cursor,
-                        *window_days,
-                    );
+                    report_participating_thread_drop(workspace, conversation, &parent_ts, cursor);
                 } else if window_days.is_some() {
                     tracing::debug!(
                         target: "forge_tools::slack",
@@ -2832,7 +3276,221 @@ impl Slack {
         // DM scope left pointing into it would never be reached again.
         self.clear_thread_resume_naming(workspace, conversation);
         self.clear_gone_verdict_on_watch(workspace, conversation);
+        // **A mode change rewrites the anchors its subscription put on the
+        // conversation.** Narrowing to mentions DROPS the subscription's
+        // AllWatch anchors: the owner leaves the row unless another anchor
+        // or a participant holds it, and a row left with no owners and no
+        // participants is removed there. Widening converts its Mention
+        // anchors back to AllWatch. The class is provenance, not a delivery
+        // filter: a row that stands delivers to its owners under either
+        // class. A brand-new subscription runs the same rewrite and it is a
+        // no-op by construction: its id is fresh, so no anchor can carry it
+        // - only a mode change has anchors to move.
+        if moved {
+            let (from, to) = if matches!(mode, SlackWatchMode::MentionsOnly) {
+                (Some(ThreadAnchorClass::AllWatch), None)
+            } else {
+                (Some(ThreadAnchorClass::Mention), Some(ThreadAnchorClass::AllWatch))
+            };
+            // Removals are settled before the error is logged: a failed
+            // pass still deleted every row it reached.
+            let rewrite = self.store.rewrite_thread_anchors(workspace, sub.id, from, to);
+            self.settle_removed_thread_rows(workspace, rewrite.removed);
+            if let Some(error) = rewrite.error {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_thread_anchor_rewrite_failed",
+                    workspace,
+                    conversation,
+                    subscription = %sub.id,
+                    %error,
+                    "rewriting a changed watch's Slack thread anchors failed; an owner the new \
+                     mode no longer covers may still receive replies",
+                );
+            }
+        }
+        // **A legacy row (no anchors) keeps the old owner rule**: its owners
+        // were the previous build's materialized set, and the alive-owner
+        // check governs them exactly as before the anchors existed.
+        self.prune_thread_owners_for_conversation(workspace, conversation);
         sub
+    }
+
+    /// Install a hook that fires before each prune row is reconciled,
+    /// outside the subscription guard. Test-only: the between-rows window is
+    /// where a subscription can land without deadlocking on the guard, so it
+    /// is how a race test drives the state the guard closes over.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_prune_row_hook(&self, hook: Box<dyn FnMut() + Send>) {
+        *self.slack_prune_row_hook.lock() = Some(hook);
+    }
+
+    /// Run the between-rows hook, if a test installed one.
+    fn run_prune_row_hook(slack: &Self) {
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = slack;
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(hook) = slack.slack_prune_row_hook.lock().as_mut() {
+            hook();
+        }
+    }
+
+    /// Install a hook that fires between a follow's class check and its
+    /// store write, while the guard must still be held. Test-only: the
+    /// second seam a release-then-reacquire of the guard cannot slip past.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_follow_check_hook(&self, hook: Box<dyn FnMut() + Send>) {
+        *self.slack_follow_check_hook.lock() = Some(hook);
+    }
+
+    /// Run the between-check-and-write hook, if a test installed one.
+    fn run_follow_check_hook(slack: &Self) {
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = slack;
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(hook) = slack.slack_follow_check_hook.lock().as_mut() {
+            hook();
+        }
+    }
+
+    /// The live ids (each carrying whether it records thread high-water) and
+    /// the alive owners an anchor prune reconciles against, derived from the
+    /// subscription set the caller has guarded. **The caller holds the
+    /// subscription guard across this derivation AND the row's store
+    /// write**; subscriptions first, then the store, the follow path's
+    /// order. A subscription added or a watch widened between the two would
+    /// have its fresh anchor reconciled as dead, and a row it was the last
+    /// owner of would be deleted with nothing left to re-anchor it.
+    fn anchor_reconciliation(
+        &self,
+        subscriptions: &[SlackSubscription],
+        workspace: &str,
+    ) -> AnchorReconciliation {
+        // A failed durable load skips reconciliation: an empty set would
+        // read as every subscription being dead. The skip lasts for the
+        // process - the read is never retried - and covers the pre-anchor
+        // owners too, whose rows are the whole of an upgraded install's.
+        // Each live id carries whether its subscription records thread
+        // high-water, so an AllWatch anchor a stale snapshot wrote after a
+        // narrowing is reconciled away here.
+        let live: Option<HashMap<Uuid, bool>> =
+            (!self.slack_subscription_load_failed()).then(|| {
+                subscriptions
+                    .iter()
+                    .filter(|subscription| subscription.workspace == workspace)
+                    .map(|subscription| {
+                        (subscription.id, super::records_thread_high_water(subscription))
+                    })
+                    .collect()
+            });
+        let alive = subscriptions
+            .iter()
+            .filter(|subscription| subscription.workspace == workspace)
+            .map(|subscription| (subscription.project.clone(), subscription.team_role.clone()))
+            .collect();
+        (live, alive)
+    }
+
+    /// Drop each thread row's owners that no live subscription of theirs
+    /// still `owns_threads` the conversation, and delete a row left with no
+    /// owner and no participant. A watch-mode change and a subscription
+    /// removal are the two ways an owner stops owning a conversation it
+    /// already anchored; this prune is the mode-change one.
+    fn prune_thread_owners_for_conversation(&self, workspace: &str, conversation: &str) {
+        if !self.store.available() {
+            return;
+        }
+        let rows = match self.store.threads_for_workspace(workspace) {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_threads_for_watch_prune_unreadable",
+                    workspace,
+                    conversation,
+                    %error,
+                    "reading Slack threads at a watch change failed; an owner the new mode no \
+                     longer covers may still receive replies",
+                );
+                return;
+            }
+        };
+        for (held_conversation, parent_ts, _record) in rows {
+            if held_conversation != conversation {
+                continue;
+            }
+            // **The subscription guard is held across the reconciliation and
+            // the row's store write** (subscriptions then store, the follow
+            // path's order): a subscription added, or a watch widened,
+            // between the two must not have its fresh anchor reconciled as
+            // dead and the row deleted. The hook fires before the guard.
+            Self::run_prune_row_hook(self);
+            let subs = self.slack_subs.lock();
+            let (live, alive) = self.anchor_reconciliation(&subs, workspace);
+            let mut dropped: Option<(String, bool, u64)> = None;
+            let mut update = |record: &mut Option<SlackThreadRecord>| {
+                let Some(existing) = record.as_mut() else { return };
+                // **The boundary is the anchors list.** A row with none
+                // predates anchoring and keeps its pre-anchor rule: an owner
+                // whose live subscriptions no longer own the conversation is
+                // dropped. A row with anchors derives its owners from them:
+                // the mode rewrite already dropped the changed subscription's
+                // AllWatch anchor, a dead id is reconciled here, and the
+                // subscription-less legacy anchors follow the alive set.
+                if existing.anchors.is_empty() {
+                    // **A failed durable load keeps the pre-anchor owners**:
+                    // the in-memory set is incomplete, and an upgraded
+                    // install's rows are all legacy.
+                    if live.is_some() {
+                        existing.owners.retain(|owner| {
+                            thread_owner_owns(
+                                subs.as_slice(),
+                                workspace,
+                                &held_conversation,
+                                existing.dm_class,
+                                owner,
+                            )
+                        });
+                    }
+                } else {
+                    existing.reconcile_anchors(live.as_ref(), &alive);
+                }
+                if existing.owners.is_empty() && existing.participants.is_empty() {
+                    dropped = Some((
+                        existing.cursor.clone(),
+                        existing.participating,
+                        existing.generation,
+                    ));
+                    *record = None;
+                }
+            };
+            if let Err(error) =
+                self.store.update_thread(workspace, &held_conversation, &parent_ts, &mut update)
+            {
+                tracing::warn!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_thread_watch_prune_failed",
+                    workspace,
+                    conversation = %held_conversation,
+                    parent = %parent_ts,
+                    %error,
+                    "pruning a Slack thread owner at a watch change failed",
+                );
+                continue;
+            }
+            if let Some((cursor, participating, generation)) = &dropped {
+                self.forget_thread_clocks(workspace, &held_conversation, &parent_ts, *generation);
+                self.clear_thread_resume_naming(workspace, &held_conversation);
+                if *participating {
+                    report_participating_thread_drop(
+                        workspace,
+                        &held_conversation,
+                        &parent_ts,
+                        cursor,
+                    );
+                }
+            }
+        }
     }
 
     /// Every Slack subscription owned in `project`, whichever session
@@ -2869,6 +3527,24 @@ impl Slack {
                 target: "forge_tools::slack",
                 %error,
                 "removing a persisted Slack subscription failed",
+            );
+        }
+        // **The removed subscription's anchors go with it**, across every
+        // thread row in the workspace; a row left with no owners and no
+        // participants is removed, and participants keep theirs. Removals
+        // are settled before the error is logged: a failed pass still
+        // deleted every row it reached.
+        let rewrite = self.store.rewrite_thread_anchors(&removed_sub.workspace, id, None, None);
+        self.settle_removed_thread_rows(&removed_sub.workspace, rewrite.removed);
+        if let Some(error) = rewrite.error {
+            tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_thread_anchor_prune_failed",
+                workspace = %removed_sub.workspace,
+                subscription = %id,
+                %error,
+                "dropping the removed subscription's Slack thread anchors failed; a thread it \
+                 anchored may still deliver",
             );
         }
         self.prune_slack_threads(&removed_sub.workspace);
@@ -3019,13 +3695,7 @@ impl Slack {
                 self.forget_thread_clocks(workspace, &conversation, &parent_ts, *generation);
                 self.clear_thread_resume_naming(workspace, &conversation);
                 if *participating {
-                    report_participating_thread_drop(
-                        workspace,
-                        &conversation,
-                        &parent_ts,
-                        cursor,
-                        None,
-                    );
+                    report_participating_thread_drop(workspace, &conversation, &parent_ts, cursor);
                 }
             }
         }
@@ -3058,15 +3728,18 @@ impl Slack {
                 return;
             }
         };
-        let alive_owners: HashSet<(String, Option<String>)> = self
-            .slack_subs
-            .lock()
-            .iter()
-            .filter(|sub| sub.workspace == workspace)
-            .map(|sub| (sub.project.clone(), sub.team_role.clone()))
-            .collect();
         let idle_days = self.slack_thread_idle_days(workspace);
         for (conversation, parent_ts, _record) in rows {
+            // **The subscription guard is held across the reconciliation and
+            // the row's store write** (subscriptions then store, the follow
+            // path's order): a subscription added, or a watch widened,
+            // between the two must not have its fresh anchor reconciled as
+            // dead and the row deleted. The guard is released between rows,
+            // so an add landing there is seen by the next row's read; the
+            // hook fires before the guard, which is the window a test drives.
+            Self::run_prune_row_hook(self);
+            let subs = self.slack_subs.lock();
+            let (live, alive_owners) = self.anchor_reconciliation(&subs, workspace);
             // The row is re-read and re-pruned inside one guarded update, so
             // an owner a concurrent delivery added between the listing and
             // here survives: the filter runs on the row as it stands.
@@ -3076,20 +3749,33 @@ impl Slack {
             let mut dropped_facts: Option<(String, Option<u64>, bool, u64)> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
-                existing.owners.retain(|owner| {
-                    alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
-                });
-                let empty = existing.owners.is_empty() && existing.participants.is_empty();
-                let window = if existing.participating {
-                    idle_days.saturating_mul(PARTICIPATING_IDLE_FACTOR)
+                // **The boundary is the anchors list**: a row with none
+                // predates anchoring and keeps its alive-owner rule; a row
+                // with anchors follows the live ids, and its
+                // subscription-less legacy anchors follow the alive owners.
+                if existing.anchors.is_empty() {
+                    // **A failed durable load keeps the pre-anchor owners**:
+                    // the in-memory set is incomplete, and an upgraded
+                    // install's rows are all legacy.
+                    if live.is_some() {
+                        existing.owners.retain(|owner| {
+                            alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
+                        });
+                    }
                 } else {
-                    idle_days
-                };
-                let idle = !empty && thread_idle_days(&existing.cursor) >= window;
+                    existing.reconcile_anchors(live.as_ref(), &alive_owners);
+                }
+                let empty = existing.owners.is_empty() && existing.participants.is_empty();
+                // **A participating row is never idle-pruned (#3192.3).** The
+                // thread clock bounds the cost; only a row with no destination
+                // left is dropped.
+                let idle = !empty
+                    && !existing.participating
+                    && thread_idle_days(&existing.cursor) >= idle_days;
                 if empty || idle {
                     dropped_facts = Some((
                         existing.cursor.clone(),
-                        idle.then_some(window),
+                        idle.then_some(idle_days),
                         existing.participating,
                         existing.generation,
                     ));
@@ -3110,15 +3796,9 @@ impl Slack {
                 );
                 continue;
             }
-            if let Some((cursor, window_days, participating, generation)) = &dropped_facts {
+            if let Some((cursor, _, participating, generation)) = &dropped_facts {
                 if *participating {
-                    report_participating_thread_drop(
-                        workspace,
-                        &conversation,
-                        &parent_ts,
-                        cursor,
-                        *window_days,
-                    );
+                    report_participating_thread_drop(workspace, &conversation, &parent_ts, cursor);
                 }
                 self.forget_thread_clocks(workspace, &conversation, &parent_ts, *generation);
                 self.clear_thread_resume_naming(workspace, &conversation);
@@ -3166,6 +3846,12 @@ impl Slack {
     }
 
     /// Whether boot could not read the durable Slack subscriptions.
+    ///
+    /// **The skip is permanent for the process.** The read is never
+    /// retried, so every consumer treats the in-memory set as incomplete
+    /// for as long as this answers true: no reconciliation by id and no
+    /// alive-owner pruning, because an empty or partial set is not the
+    /// truth.
     pub fn slack_subscription_load_failed(&self) -> bool {
         self.slack_load_failed.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -3693,12 +4379,48 @@ impl SlackHost for SlackSubsystemHost {
         &self,
         api: &dyn SlackApi,
         workspace: &str,
-    ) -> Result<ConversationWalk, SlackError> {
-        let slack = self.0.upgrade().ok_or_else(|| SlackError::Transport {
-            method: "users.conversations".to_owned(),
-            detail: "the slack subsystem is gone".to_owned(),
+    ) -> Result<ConversationWalk, Box<WalkFailure>> {
+        let slack = self.0.upgrade().ok_or_else(|| {
+            Box::new(WalkFailure {
+                error: SlackError::Transport {
+                    method: "users.conversations".to_owned(),
+                    detail: "the slack subsystem is gone".to_owned(),
+                },
+                conversations: Vec::new(),
+                pages: 0,
+                resume: None,
+                // Nothing reached Slack: the meter charges neither pages
+                // nor an attempt.
+                attempted: false,
+            })
         })?;
         slack.list_conversations_cached(api, workspace).await
+    }
+
+    fn list_conversations_live(&self, workspace: &str) -> Option<ConversationWalk> {
+        self.0.upgrade().and_then(|slack| slack.list_conversations_live(workspace))
+    }
+
+    fn conversation_class(&self, workspace: &str, conversation: &str) -> Option<SlackConversation> {
+        self.0.upgrade().and_then(|slack| slack.conversation_class(workspace, conversation))
+    }
+
+    fn remember_conversation_class(&self, workspace: &str, conversation: SlackConversation) {
+        if let Some(slack) = self.0.upgrade() {
+            slack.remember_conversation_class(workspace, conversation);
+        }
+    }
+
+    fn class_lookup_failed_recently(&self, workspace: &str, conversation: &str) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|slack| slack.class_lookup_failed_recently(workspace, conversation))
+    }
+
+    fn remember_class_lookup_failure(&self, workspace: &str, conversation: &str) {
+        if let Some(slack) = self.0.upgrade() {
+            slack.remember_class_lookup_failure(workspace, conversation);
+        }
     }
 
     fn thread_watermark(
@@ -3964,16 +4686,16 @@ impl SlackHost for SlackSubsystemHost {
         slack.first_sweep_mark_failure(workspace, scope, kind)
     }
 
-    fn follow_thread(
+    fn follow_thread_anchored(
         &self,
         workspace: &str,
         conversation: &str,
         parent_ts: &str,
-        owner: SlackThreadOwner,
+        anchor: ThreadOwnerAnchor,
         since: &str,
     ) {
         let Some(slack) = self.0.upgrade() else { return };
-        slack.follow_slack_thread(workspace, conversation, parent_ts, &owner, since);
+        slack.follow_slack_thread(workspace, conversation, parent_ts, &anchor, since);
         // **A followed row is work, and work starts its pump.** The pump-side
         // writer runs beside the stop/start handshake, so a stop that judged
         // the workspace idle between this row's write and here must not
@@ -4049,6 +4771,7 @@ impl SlackHost for SlackSubsystemHost {
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
+        class: crate::slack::DeliveryClass,
     ) -> crate::slack::SlackDelivery {
         let Some(slack) = self.0.upgrade() else {
             return crate::slack::SlackDelivery::Failed;
@@ -4057,7 +4780,7 @@ impl SlackHost for SlackSubsystemHost {
         // own outcome, and a bus round-trip reports only that the command
         // was accepted - a mid-delivery failure would read as success and
         // advance the cursor past an undelivered message.
-        slack.emit.deliver(project, team_role, messages)
+        slack.emit.deliver(project, team_role, messages, class)
     }
 }
 
@@ -4066,8 +4789,9 @@ mod tests {
     use super::*;
     use crate::slack::{
         MENTION_OVERLAP, MENTION_POLL_SECONDS, MessagePage, PostedMessage, SearchPage,
-        SlackBookmark, SlackFile, SlackPin, SlackUser,
+        SlackBookmark, SlackFile, SlackPin, SlackUser, SweepScope, sweep_scope,
     };
+    use forge_primitives::slack::DEFAULT_POLL_SECONDS;
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -4117,6 +4841,16 @@ mod tests {
 
     fn owner(project: &str, team_role: Option<&str>) -> SlackThreadOwner {
         SlackThreadOwner { project: project.to_owned(), team_role: team_role.map(str::to_owned) }
+    }
+
+    /// The subscription-less legacy anchor a fixture follows with when only
+    /// the owner matters: the alive-owner rule governs it.
+    fn legacy_anchor(owner: SlackThreadOwner) -> ThreadOwnerAnchor {
+        ThreadOwnerAnchor::legacy(owner)
+    }
+
+    fn anchor(project: &str, team_role: Option<&str>) -> ThreadOwnerAnchor {
+        legacy_anchor(owner(project, team_role))
     }
 
     /// One conversation as a directory walk returns it.
@@ -4234,11 +4968,29 @@ mod tests {
         delay: std::sync::Mutex<Option<Duration>>,
         /// The listing the walk answers with.
         listed: std::sync::Mutex<Vec<SlackConversation>>,
+        /// Scripted bounded slices, handed out in order so a test can drive
+        /// the resume of a walk that ran out of budget. Empty is the one
+        /// whole-list walk the other tests want.
+        walks: std::sync::Mutex<std::collections::VecDeque<ConversationWalk>>,
+        /// Scripted failures, handed out in order before `walks`: a walk that
+        /// died on a page, carrying the pages it kept.
+        walk_failures: std::sync::Mutex<std::collections::VecDeque<Box<WalkFailure>>>,
+        /// The `start` cursor of every walk call, in order.
+        starts: std::sync::Mutex<Vec<Option<String>>>,
+        /// Blocks `users.info` when set, so a test can narrow a watch while
+        /// the event path is inside its author lookup.
+        user_info_gate: std::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+        /// Set once `users.info` has entered the gate.
+        user_info_entered: AtomicBool,
     }
 
     impl CountingApi {
         fn calls(&self) -> usize {
             self.calls.load(Ordering::SeqCst)
+        }
+
+        fn starts(&self) -> Vec<Option<String>> {
+            self.starts.lock().expect("lock").clone()
         }
     }
 
@@ -4255,6 +5007,31 @@ mod tests {
             }
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok((self.listed.lock().expect("lock").clone(), 1))
+        }
+
+        async fn walk_conversations(
+            &self,
+            start: Option<&str>,
+            _budget: Duration,
+        ) -> Result<ConversationWalk, Box<WalkFailure>> {
+            self.starts.lock().expect("lock").push(start.map(str::to_owned));
+            if let Some(failure) = self.walk_failures.lock().expect("lock").pop_front() {
+                return Err(failure);
+            }
+            if let Some(slice) = self.walks.lock().expect("lock").pop_front() {
+                return Ok(slice);
+            }
+            let delay = *self.delay.lock().expect("lock");
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ConversationWalk {
+                conversations: self.listed.lock().expect("lock").clone(),
+                pages: 1,
+                resume: None,
+                stop: WalkStop::Complete,
+            })
         }
 
         async fn history(
@@ -4350,7 +5127,15 @@ mod tests {
         }
 
         async fn user_info(&self, _user: &str) -> Result<SlackUser, SlackError> {
-            unreachable!("the cache test never looks a user up")
+            let gate = self.user_info_gate.lock().expect("lock").clone();
+            let Some(gate) = gate else { unreachable!("the cache test never looks a user up") };
+            self.user_info_entered.store(true, Ordering::SeqCst);
+            let _permit = gate.acquire().await.expect("the test keeps the gate open");
+            Err(SlackError::Api {
+                method: "users.info".to_owned(),
+                error: "user_not_found".to_owned(),
+                needed: None,
+            })
         }
 
         async fn list_users(&self) -> Result<Vec<SlackUser>, SlackError> {
@@ -4416,6 +5201,10 @@ mod tests {
         /// Fails the workspace-wide thread listing, so the prune warn's
         /// error cause can be pinned.
         fail_thread_listing: AtomicBool,
+        /// Fails the anchor rewrite after this many removals (0 = never), so
+        /// a mid-pass store error can be driven after earlier rows already
+        /// went: the caller must settle what came back before it logs.
+        fail_rewrite_after_removals: AtomicUsize,
         /// Runs at the start of the next guarded update, before its clone: a
         /// concurrent change that lands while the seed is being stored.
         before_thread_update: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -4491,10 +5280,10 @@ mod tests {
             if w != workspace {
                 return;
             }
-            if let Some(record) = inner.threads.get_mut(&(w, conversation, parent))
-                && !record.owners.contains(&owner)
-            {
-                record.owners.push(owner);
+            if let Some(record) = inner.threads.get_mut(&(w, conversation, parent)) {
+                // A follow lands as an anchor, the way the real host's does;
+                // the row's owners follow from it.
+                record.add_anchor(ThreadOwnerAnchor::legacy(owner));
             }
         }
 
@@ -4704,6 +5493,62 @@ mod tests {
                 .collect())
         }
 
+        fn rewrite_thread_anchors(
+            &self,
+            workspace: &str,
+            subscription: Uuid,
+            from: Option<ThreadAnchorClass>,
+            to: Option<ThreadAnchorClass>,
+        ) -> ThreadAnchorRewrite {
+            if self.fail_thread_listing.load(Ordering::SeqCst) {
+                return ThreadAnchorRewrite {
+                    removed: Vec::new(),
+                    error: Some("the thread listing cannot be read".to_owned()),
+                };
+            }
+            let mut inner = self.inner.lock();
+            let keys: Vec<(String, String, String)> = inner
+                .threads
+                .keys()
+                .filter(|(held_workspace, _, _)| held_workspace == workspace)
+                .cloned()
+                .collect();
+            let fail_after = self.fail_rewrite_after_removals.load(Ordering::SeqCst);
+            let mut removed = Vec::new();
+            let mut error = None;
+            for key in keys {
+                let mut dropped = None;
+                let empty = match inner.threads.get_mut(&key) {
+                    Some(record) => {
+                        let before = record.clone();
+                        record.rewrite_anchors(subscription, from, to);
+                        if *record != before {
+                            dropped = Some(ThreadRowDrop {
+                                conversation: key.1.clone(),
+                                parent_ts: key.2.clone(),
+                                generation: record.generation,
+                                cursor: record.cursor.clone(),
+                                participating: record.participating,
+                            });
+                        }
+                        record.owners.is_empty() && record.participants.is_empty()
+                    }
+                    None => false,
+                };
+                if empty {
+                    inner.threads.remove(&key);
+                }
+                if let Some(dropped) = dropped.filter(|_| empty) {
+                    removed.push(dropped);
+                    if fail_after != 0 && removed.len() == fail_after {
+                        error = Some("the thread write failed".to_owned());
+                        break;
+                    }
+                }
+            }
+            ThreadAnchorRewrite { removed, error }
+        }
+
         fn threads_for_workspace(
             &self,
             workspace: &str,
@@ -4728,9 +5573,9 @@ mod tests {
             if let Some(((w, conversation, parent), owner)) = follow
                 && w == workspace
                 && let Some(record) = inner.threads.get_mut(&(w, conversation, parent))
-                && !record.owners.contains(&owner)
             {
-                record.owners.push(owner);
+                // A follow lands as an anchor, the way the real host's does.
+                record.add_anchor(ThreadOwnerAnchor::legacy(owner));
             }
             Ok(rows)
         }
@@ -5121,6 +5966,7 @@ mod tests {
             project: &str,
             team_role: Option<&str>,
             messages: &[SlackMessage],
+            _class: crate::slack::DeliveryClass,
         ) -> crate::slack::SlackDelivery {
             self.delivered.lock().push((
                 project.to_owned(),
@@ -5165,6 +6011,17 @@ mod tests {
     }
 
     fn harness_with(config: Vec<SlackConfig>) -> Harness {
+        harness_loading(config, false)
+    }
+
+    /// A harness whose boot could not read the durable subscription set:
+    /// the in-memory set starts empty and reconciliation is skipped for the
+    /// process.
+    fn harness_with_load_failure() -> Harness {
+        harness_loading(vec![cfg("acme", "xoxp-test")], true)
+    }
+
+    fn harness_loading(config: Vec<SlackConfig>, load_failed: bool) -> Harness {
         let clients = Arc::new(
             SlackWorkspaces::from_config(&config, &reqwest::Client::new()).expect("clients"),
         );
@@ -5176,7 +6033,7 @@ mod tests {
             clients,
             config,
             Vec::new(),
-            false,
+            load_failed,
             SlackSeams {
                 store: Arc::clone(&store) as Arc<dyn SlackStore>,
                 emit: Arc::clone(&emit) as Arc<dyn SlackEmit>,
@@ -5702,18 +6559,612 @@ mod tests {
         assert_eq!(first.pages + second.pages, 1, "one caller walks and the other reads the cache");
     }
 
+    /// **A walk that dies on a page keeps the pages it walked and charges
+    /// them.** A slice that dies on its second page used to drop the first
+    /// page uncached and record a single call, so the next pass re-walked it
+    /// for free. The error now carries the completed pages and the failed
+    /// page's cursor: the cache holds what was read, the next pass resumes
+    /// there, and the record charges the page plus the failed attempt.
+    #[tokio::test]
+    async fn a_walk_that_errors_keeps_its_pages_and_charges_them() {
+        let h = harness();
+        h.slack.add_slack_subscription(sub_for_conversation("forge", None, "C1"), true);
+        h.slack.slack_user_ids.lock().insert("acme".to_owned(), "U1".to_owned());
+        let api = Arc::new(CountingApi::default());
+        api.walk_failures.lock().expect("lock").push_back(Box::new(WalkFailure {
+            error: SlackError::RateLimited {
+                method: "users.conversations".to_owned(),
+                retry_after: Duration::from_secs(10),
+            },
+            conversations: vec![listing("C1")],
+            pages: 1,
+            resume: Some("p2".to_owned()),
+            attempted: true,
+        }));
+        let host = SlackSubsystemHost::new(&h.slack);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let outcome = sweep_scope(
+            &host,
+            api.as_ref(),
+            "acme",
+            SweepScope::Conversations,
+            DEFAULT_POLL_SECONDS,
+        )
+        .await;
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+
+        assert_eq!(
+            outcome.expect("the pass answers the throttle").rate_limited,
+            Some(Duration::from_secs(10)),
+            "the 429 still stops the pass",
+        );
+        assert!(
+            log.contains("users_conversations=2"),
+            "the walked page and the failed attempt are both charged: {log}",
+        );
+        let cached = h
+            .slack
+            .slack_conversations
+            .lock()
+            .get("acme")
+            .map(|(_, conversations)| conversations.clone())
+            .unwrap_or_default();
+        assert!(
+            cached.iter().any(|conversation| conversation.id == "C1"),
+            "the page walked before the error is kept: {cached:?}",
+        );
+        assert_eq!(
+            h.slack.slack_conversation_resumes.lock().get("acme"),
+            Some(&"p2".to_owned()),
+            "and the next pass resumes at the failed page",
+        );
+        assert_eq!(api.starts(), vec![None], "the head walk was the one that ran");
+    }
+
+    /// **A live event never waits behind the directory walk.** The walk can
+    /// run its whole budget under the workspace's single-flight lock; an
+    /// event that awaits it sits in the socket's bounded queue, and a delete
+    /// or a reaction dropped from that queue is lost for good. The event
+    /// resolves from the cached listing instead and never walks.
+    #[tokio::test(start_paused = true)]
+    async fn a_live_event_does_not_wait_behind_the_directory_walk() {
+        use crate::slack::socket::{SocketEvent, handle_event};
+
+        let h = harness();
+        let mut dm_sub = sub_for("forge", None);
+        dm_sub.workspace = "acme".to_owned();
+        h.slack.add_slack_subscription(dm_sub, true);
+        h.slack.slack_user_ids.lock().insert("acme".to_owned(), "U-me".to_owned());
+        h.slack
+            .slack_user_names
+            .lock()
+            .insert(("acme".to_owned(), "U-me".to_owned()), "Me".to_owned());
+        h.slack
+            .slack_user_names
+            .lock()
+            .insert(("acme".to_owned(), "U9".to_owned()), "Nine".to_owned());
+        let mut dm = listing("D1");
+        dm.name = None;
+        dm.is_channel = false;
+        dm.is_im = true;
+        dm.user = Some("U9".to_owned());
+        h.slack
+            .slack_conversations
+            .lock()
+            .insert("acme".to_owned(), (std::time::Instant::now(), vec![dm]));
+        // A walk holds the workspace's single-flight lock for its whole
+        // budget, as a large directory's walk does.
+        let walk = {
+            let mut walks = h.slack.slack_conversation_walks.lock().await;
+            Arc::clone(
+                walks
+                    .entry("acme".to_owned())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let held = walk.lock().await;
+
+        let host = SlackSubsystemHost::new(&h.slack);
+        let api = Arc::new(CountingApi::default());
+        let event = SocketEvent::Message(crate::slack::socket::SocketMessage {
+            channel: "D1".to_owned(),
+            channel_type: Some("im".to_owned()),
+            ts: "100.1".to_owned(),
+            thread_ts: None,
+            user: Some("U9".to_owned()),
+            text: "hello".to_owned(),
+            files: Vec::new(),
+            edited: None,
+            bot_name: None,
+        });
+        let delivered = tokio::time::timeout(
+            Duration::from_secs(1),
+            handle_event(&host, api.as_ref(), "acme", event),
+        )
+        .await
+        .expect("the event does not wait behind the held walk")
+        .expect("the event is handled");
+
+        assert_eq!(delivered, 1, "the DM subscriber takes it from the cached listing");
+        let delivered_blocks = h.emit.delivered.lock().len();
+        assert_eq!(delivered_blocks, 1, "the delivery went out without the walk");
+        drop(held);
+    }
+
+    /// **A live listing with no cache answers nothing, and a tool call falls
+    /// back to the request's own address instead of walking.** The next
+    /// sweep fills the cache.
+    #[test]
+    fn a_live_listing_without_a_cache_spends_nothing() {
+        let h = harness();
+        assert!(h.slack.list_conversations_live("acme").is_none(), "no cache, nothing live");
+        let (id, label) = crate::slack::facade::ProdSlackFacade::resolve_conversation(
+            &h.slack, "acme", "#general",
+        );
+        assert_eq!(id, "general", "the request's own address stands in");
+        assert_eq!(label, "#general", "and the label is what the caller sent");
+        assert!(
+            h.slack.slack_conversations.lock().get("acme").is_none(),
+            "and no walk was spent to fill the cache",
+        );
+    }
+
+    /// **A throttled resumed slice keeps its progress, not its start.** A
+    /// 429 says nothing about the cursor's validity, so the cursor is not
+    /// abandoned; but the page it walked is done, and the failure's resume
+    /// names the next one. Keeping the old start re-read every walked page
+    /// on the next pass, exactly when the tail is starving under throttling.
+    #[tokio::test]
+    async fn a_throttled_resumed_slice_advances_its_cursor() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        h.slack.slack_conversation_resumes.lock().insert("acme".to_owned(), "p2".to_owned());
+        api.walk_failures.lock().expect("lock").push_back(Box::new(WalkFailure {
+            error: SlackError::RateLimited {
+                method: "users.conversations".to_owned(),
+                retry_after: Duration::from_secs(10),
+            },
+            conversations: vec![listing("C9")],
+            pages: 1,
+            resume: Some("p3".to_owned()),
+            attempted: true,
+        }));
+
+        let failed = h.slack.list_conversations_cached(api.as_ref(), "acme").await;
+        assert!(failed.is_err(), "the slice fails the pass");
+        assert_eq!(
+            h.slack.slack_conversation_resumes.lock().get("acme"),
+            Some(&"p3".to_owned()),
+            "the cursor advances past the walked page: a throttle is not a rejected cursor",
+        );
+        let cached = h
+            .slack
+            .slack_conversations
+            .lock()
+            .get("acme")
+            .map(|(_, conversations)| conversations.clone())
+            .unwrap_or_default();
+        assert!(
+            cached.iter().any(|conversation| conversation.id == "C9"),
+            "the page walked before the throttle is kept: {cached:?}",
+        );
+    }
+
+    /// **A walk that completed no page keeps the previous listing.** It used
+    /// to cache an empty one for the TTL, so the next pass neither retried
+    /// nor used the resume, and a gone verdict stayed unjudged.
+    #[tokio::test]
+    async fn a_first_page_failure_keeps_the_previous_listing() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        h.slack
+            .slack_conversations
+            .lock()
+            .insert("acme".to_owned(), (std::time::Instant::now(), vec![listing("C-old")]));
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        api.walk_failures.lock().expect("lock").push_back(Box::new(WalkFailure {
+            error: SlackError::Transport {
+                method: "users.conversations".to_owned(),
+                detail: "connection reset".to_owned(),
+            },
+            conversations: Vec::new(),
+            pages: 0,
+            resume: None,
+            attempted: true,
+        }));
+
+        let failed = h.slack.list_conversations_cached(api.as_ref(), "acme").await;
+        assert!(failed.is_err(), "the pass fails");
+        let cached = h
+            .slack
+            .slack_conversations
+            .lock()
+            .get("acme")
+            .map(|(_, conversations)| conversations.clone())
+            .unwrap_or_default();
+        assert!(
+            cached.iter().any(|conversation| conversation.id == "C-old"),
+            "the previous listing is kept, not replaced by an empty one: {cached:?}",
+        );
+    }
+
+    /// **A lock wait that spent no Slack call is charged nothing.** The
+    /// budget counts calls Slack saw; a waiter that timed out before the
+    /// walk started made none.
+    #[tokio::test(start_paused = true)]
+    async fn a_lock_wait_that_spends_nothing_charges_nothing() {
+        let h = harness();
+        h.slack.add_slack_subscription(sub_for_conversation("forge", None, "C1"), true);
+        h.slack.slack_user_ids.lock().insert("acme".to_owned(), "U1".to_owned());
+        let walk = {
+            let mut walks = h.slack.slack_conversation_walks.lock().await;
+            Arc::clone(
+                walks
+                    .entry("acme".to_owned())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let held = walk.lock().await;
+        let api = Arc::new(CountingApi::default());
+        let host = SlackSubsystemHost::new(&h.slack);
+        let waiter = {
+            let api = Arc::clone(&api);
+            tokio::spawn(async move {
+                sweep_scope(
+                    &host,
+                    api.as_ref(),
+                    "acme",
+                    SweepScope::Conversations,
+                    DEFAULT_POLL_SECONDS,
+                )
+                .await
+            })
+        };
+        tokio::task::yield_now().await;
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        tokio::time::advance(
+            CONVERSATION_WALK_TIMEOUT
+                + REQUEST_TIMEOUT
+                + WALK_TIMEOUT_MARGIN
+                + Duration::from_secs(5),
+        )
+        .await;
+        let outcome = waiter.await.expect("the pass ends");
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+
+        assert!(outcome.is_err(), "the pass fails on the lock wait");
+        assert!(
+            log.contains("users_conversations=0"),
+            "no Slack call was spent, so none is charged: {log}",
+        );
+        drop(held);
+    }
+
+    /// **A failing resume cursor is abandoned.** A rejected or aged cursor
+    /// used to be resumed every pass, erroring again and keeping the
+    /// workspace down until a restart. The failure names the abandoned
+    /// cursor, drops it, and the next walk starts from the head.
+    #[tokio::test]
+    async fn a_failing_resume_cursor_is_abandoned() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        h.slack.slack_conversation_resumes.lock().insert("acme".to_owned(), "aged".to_owned());
+        api.walk_failures.lock().expect("lock").push_back(Box::new(WalkFailure {
+            error: SlackError::Api {
+                method: "users.conversations".to_owned(),
+                error: "invalid_cursor".to_owned(),
+                needed: None,
+            },
+            conversations: vec![listing("C1")],
+            pages: 1,
+            resume: Some("p2".to_owned()),
+            attempted: true,
+        }));
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let failed = h.slack.list_conversations_cached(api.as_ref(), "acme").await;
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+
+        assert!(failed.is_err(), "the rejected cursor fails the walk");
+        assert!(
+            h.slack.slack_conversation_resumes.lock().get("acme").is_none(),
+            "the cursor that failed is not kept",
+        );
+        assert!(log.contains("slack_conversation_resume_abandoned"), "the drop is named: {log}");
+        assert!(log.contains("cursor=aged"), "with the abandoned cursor: {log}");
+        assert!(log.contains("workspace=\"acme\""), "and the workspace: {log}");
+
+        // The next pass after the TTL walks from the head, not from the
+        // abandoned cursor.
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the acme entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the next pass walks");
+        assert_eq!(
+            api.starts(),
+            vec![Some("aged".to_owned()), None],
+            "the abandoned cursor is not resumed",
+        );
+    }
+
+    /// **A head walk that stops at its budget does not serve the previous
+    /// generation.** Merging the new pages into the stale cache kept rows the
+    /// directory no longer names and cleared a gone verdict for one that had
+    /// left; a walk from the head replaces the listing, partial or not, and
+    /// only the resumed slices of the same generation merge.
+    #[tokio::test(start_paused = true)]
+    async fn a_partial_head_walk_replaces_the_stale_listing() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        h.slack
+            .slack_conversations
+            .lock()
+            .insert("acme".to_owned(), (std::time::Instant::now(), vec![listing("C-old")]));
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the stale entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        h.slack.slack_gone_conversations.lock().insert(("acme".to_owned(), "C-old".to_owned()));
+        {
+            let mut walks = api.walks.lock().expect("lock");
+            walks.push_back(ConversationWalk {
+                conversations: vec![listing("C1")],
+                pages: 1,
+                resume: Some("p2".to_owned()),
+                stop: WalkStop::Budget,
+            });
+            walks.push_back(ConversationWalk {
+                conversations: vec![listing("C2")],
+                pages: 1,
+                resume: None,
+                stop: WalkStop::Complete,
+            });
+        }
+
+        let first =
+            h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the head slice");
+        let ids: Vec<&str> = first.conversations.iter().map(|held| held.id.as_str()).collect();
+        assert_eq!(ids, vec!["C1"], "the new generation replaces the stale listing");
+        assert!(
+            h.slack
+                .slack_gone_conversations
+                .lock()
+                .contains(&("acme".to_owned(), "C-old".to_owned())),
+            "a conversation the new generation does not name keeps its gone verdict",
+        );
+
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        let second = h
+            .slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the resumed slice");
+        let ids: Vec<&str> = second.conversations.iter().map(|held| held.id.as_str()).collect();
+        assert_eq!(ids, vec!["C1", "C2"], "the resumed slice completes the same generation");
+    }
+
+    /// **A stuck cursor is named with its workspace.** The walk has no label
+    /// of its own; the host reports the stop, so an operator reads which
+    /// workspace repeated a cursor.
+    #[tokio::test]
+    async fn a_stuck_cursor_names_the_workspace() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        api.walks.lock().expect("lock").push_back(ConversationWalk {
+            conversations: vec![listing("C1")],
+            pages: 2,
+            resume: None,
+            stop: WalkStop::Stuck,
+        });
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        h.slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the walk answers its pages");
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+
+        assert!(log.contains("slack_conversations_cursor_stuck"), "the stop is named: {log}");
+        assert!(log.contains("workspace=\"acme\""), "with the workspace: {log}");
+        assert!(log.contains("pages=2"), "and what it walked: {log}");
+        assert!(
+            h.slack.slack_conversation_resumes.lock().get("acme").is_none(),
+            "a stuck cursor leaves nothing to resume",
+        );
+    }
+
+    /// **The page cap keeps its cursor and names the workspace.** A
+    /// directory wider than one walk's cap resumes next pass; the operator
+    /// reads the cap against the workspace it belongs to.
+    #[tokio::test]
+    async fn a_page_cap_keeps_the_cursor_and_names_the_workspace() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        api.walks.lock().expect("lock").push_back(ConversationWalk {
+            conversations: vec![listing("C1")],
+            pages: MAX_CONVERSATION_PAGES,
+            resume: Some("c201".to_owned()),
+            stop: WalkStop::PageCap,
+        });
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let walk = h
+            .slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the capped slice answers");
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+
+        assert!(walk.conversations.iter().any(|held| held.id == "C1"), "the pages are kept");
+        assert_eq!(
+            h.slack.slack_conversation_resumes.lock().get("acme"),
+            Some(&"c201".to_owned()),
+            "the cap's cursor is kept for the next pass",
+        );
+        assert!(log.contains("slack_conversations_page_cap"), "the cap is named: {log}");
+        assert!(log.contains("workspace=\"acme\""), "with the workspace: {log}");
+    }
+
+    /// **A legitimately slow directory walk completes.** The walk's bound is
+    /// derived from the page cap rather than one request's timeout (#3209):
+    /// a listing that spends longer than 30 s but stays inside the walk
+    /// budget finishes, where the old whole-walk timeout failed it and swept
+    /// nothing at all.
+    #[tokio::test(start_paused = true)]
+    async fn a_legitimately_slow_listing_walk_completes() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        *api.delay.lock().expect("lock") = Some(REQUEST_TIMEOUT + Duration::from_secs(10));
+
+        let walk = h
+            .slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the walk finishes inside its own budget");
+        assert_eq!(walk.pages, 1, "and its page is charged");
+    }
+
+    /// **A directory walk that runs out of budget resumes next pass, keeping
+    /// the pages it already walked (#3209).** The first slice answers part
+    /// of the listing with a cursor; the cached listing keeps those pages,
+    /// the next slice starts at the cursor and completes the set, and the
+    /// cursor is cleared once the walk completes.
+    #[tokio::test(start_paused = true)]
+    async fn a_listing_walk_past_its_budget_resumes_next_pass() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        let listed = |id: &str| SlackConversation {
+            id: id.to_owned(),
+            name: Some(id.to_lowercase()),
+            is_channel: true,
+            is_private: false,
+            is_im: false,
+            is_mpim: false,
+            is_archived: false,
+            user: None,
+            purpose: None,
+            topic: None,
+        };
+        {
+            let mut walks = api.walks.lock().expect("lock");
+            walks.push_back(ConversationWalk {
+                conversations: vec![listed("C1")],
+                pages: 1,
+                resume: Some("p2".to_owned()),
+                stop: WalkStop::Budget,
+            });
+            walks.push_back(ConversationWalk {
+                conversations: vec![listed("C2")],
+                pages: 1,
+                resume: None,
+                stop: WalkStop::Complete,
+            });
+        }
+
+        let first =
+            h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the first slice");
+        assert_eq!(
+            first.conversations.iter().map(|held| held.id.as_str()).collect::<Vec<_>>(),
+            vec!["C1"],
+            "the partial listing is served for this pass",
+        );
+        assert_eq!(api.starts(), vec![None], "the first slice starts at the head");
+
+        // The TTL holds the partial listing; the next pass after it resumes.
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the acme entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        let second = h
+            .slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the resumed slice");
+        assert_eq!(
+            second.conversations.iter().map(|held| held.id.as_str()).collect::<Vec<_>>(),
+            vec!["C1", "C2"],
+            "the pages already walked and the tail are one listing",
+        );
+        assert_eq!(
+            api.starts(),
+            vec![None, Some("p2".to_owned())],
+            "the walk resumed at the slice's cursor",
+        );
+        assert_eq!(second.resume, None, "the completed walk leaves no cursor");
+        assert!(
+            h.slack.slack_conversation_resumes.lock().get("acme").is_none(),
+            "and the stored cursor is cleared",
+        );
+
+        // A later walk starts at the head again.
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the acme entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the next fresh walk");
+        assert_eq!(
+            api.starts(),
+            vec![None, Some("p2".to_owned()), None],
+            "a cleared cursor walks from the head",
+        );
+    }
+
     /// **A stalled listing walk cannot hold the pumps.** The facade enters
     /// this method with the shared client that has no timeout, so the
-    /// method bounds the walk itself: the lock is released at the request
-    /// timeout and the next caller proceeds.
+    /// method bounds the walk itself: the lock is released at the walk
+    /// bound (the page-derived budget plus one request's timeout) and the
+    /// next caller proceeds.
     #[tokio::test(start_paused = true)]
     async fn a_stalled_listing_walk_releases_the_lock_at_the_timeout() {
         let h = harness();
         let api = Arc::new(CountingApi::default());
-        *api.delay.lock().expect("lock") = Some(REQUEST_TIMEOUT + Duration::from_secs(60));
+        *api.delay.lock().expect("lock") =
+            Some(CONVERSATION_WALK_TIMEOUT + REQUEST_TIMEOUT + Duration::from_secs(60));
 
         let stalled = h.slack.list_conversations_cached(api.as_ref(), "acme").await;
-        assert!(stalled.is_err(), "the walk is bounded by the request timeout");
+        assert!(
+            stalled.is_err(),
+            "the walk is bounded by the walk budget, one request timeout and the margin",
+        );
 
         *api.delay.lock().expect("lock") = None;
         let walk = h
@@ -6372,7 +7823,7 @@ mod tests {
                         "acme",
                         "C1",
                         &parent,
-                        &owner("forge", Some(&format!("w{index}"))),
+                        &anchor("forge", Some(&format!("w{index}"))),
                         &since,
                     );
                 });
@@ -6399,10 +7850,10 @@ mod tests {
         h.slack.add_slack_subscription(sub_for_conversation("forge", Some("a"), "C1"), true);
         h.slack.add_slack_subscription(sub_for_conversation("forge", Some("b"), "C1"), true);
         let parent = recent_ts();
-        h.slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("a")), &parent);
+        h.slack.follow_slack_thread("acme", "C1", &parent, &anchor("forge", Some("a")), &parent);
         // c is followed but subscribes to nothing, so the prune has a reason
         // to write the row; b's follow lands after the listing is taken.
-        h.slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("c")), &parent);
+        h.slack.follow_slack_thread("acme", "C1", &parent, &anchor("forge", Some("c")), &parent);
         *h.store.follow_during_list.lock() =
             Some((("acme".to_owned(), "C1".to_owned(), parent.clone()), owner("forge", Some("b"))));
 
@@ -6490,6 +7941,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: None,
+                anchors: Vec::new(),
                 owners: vec![owner("forge", Some("a"))],
                 participants: Vec::new(),
                 participating: false,
@@ -6534,6 +7986,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: Some("900.0".to_owned()),
+                anchors: Vec::new(),
                 owners: vec![owner("forge", Some("a"))],
                 participants: Vec::new(),
                 participating: false,
@@ -6603,7 +8056,7 @@ mod tests {
         // The seed must be recent, or the idle window refuses the row before
         // any write is attempted.
         let since = recent_ts();
-        slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
 
         let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
         assert!(log.contains("slack_follow_thread_write_failed"), "the line fires: {log}");
@@ -6675,6 +8128,42 @@ mod tests {
         assert!(log.contains("error="), "the line carries the cause: {log}");
     }
 
+    /// **The lock wait is the whole walk bound, not a request timeout.** The
+    /// walk behind the lock can legitimately page for its budget plus one
+    /// request; a 31 s wait would time out a concurrent caller behind a
+    /// healthy walk. The waiter still ends at the bound.
+    #[tokio::test(start_paused = true)]
+    async fn a_listing_wait_holds_for_the_walk_bound() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        let walk = {
+            let mut walks = h.slack.slack_conversation_walks.lock().await;
+            Arc::clone(
+                walks
+                    .entry("acme".to_owned())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let held = walk.lock().await;
+        let walk_bound = CONVERSATION_WALK_TIMEOUT + REQUEST_TIMEOUT + WALK_TIMEOUT_MARGIN;
+        let waiter = {
+            let slack = Arc::clone(&h.slack);
+            let api = Arc::clone(&api);
+            tokio::spawn(async move { slack.list_conversations_cached(api.as_ref(), "acme").await })
+        };
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(walk_bound).await;
+        assert!(
+            !waiter.is_finished(),
+            "a waiter survives the whole walk bound, where a 31 s wait would have failed it",
+        );
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let outcome = waiter.await.expect("the task ends");
+        assert!(outcome.is_err(), "and it is released at the bound");
+        drop(held);
+    }
+
     /// **A waiter on a held listing lock times out instead of wedging.** The
     /// production path normally sees the walk's own timeout drop the guard
     /// first; this drives the wait arm directly by holding the lock.
@@ -6714,7 +8203,7 @@ mod tests {
         assert!(h.store.thread("acme", "C1", "100.0").is_none(), "no row is created");
 
         let since = recent_ts();
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
         let row = h.store.thread("acme", "C1", "100.0").expect("the row");
         let generation = row.generation;
         assert!(generation > 0, "a freshly followed row's generation is nonzero");
@@ -6746,7 +8235,7 @@ mod tests {
     fn a_failing_class_write_warns_once_and_repeats_at_debug() {
         let h = harness();
         let since = recent_ts();
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
         h.store.fail_thread_writes.store(true, Ordering::SeqCst);
 
         let capture = LogCapture::default();
@@ -6813,7 +8302,7 @@ mod tests {
 
         assert!(h.slack.unclassified_thread_age("acme", "C1", "200.0").is_none(), "first sight");
         let since = recent_ts();
-        h.slack.follow_slack_thread("acme", "C1", "200.0", &owner("forge", None), &since);
+        h.slack.follow_slack_thread("acme", "C1", "200.0", &anchor("forge", None), &since);
         h.slack.mark_slack_thread_dm_class("acme", "C1", "200.0", true);
         assert!(
             h.slack.unclassified_thread_age("acme", "C1", "200.0").is_none(),
@@ -6830,7 +8319,7 @@ mod tests {
         let h = harness();
         assert!(h.slack.unclassified_thread_age("acme", "C1", "100.0").is_none(), "first sight");
         let since = recent_ts();
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
         assert!(
             h.slack.unclassified_thread_age("acme", "C1", "100.0").is_none(),
             "the follow's created row starts its hold fresh",
@@ -6849,7 +8338,7 @@ mod tests {
     fn a_failing_cursor_write_warns_once_and_repeats_at_debug() {
         let h = harness();
         let since = recent_ts();
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
         let row = h.store.thread("acme", "C1", "100.0").expect("the row the follow created");
         let generation = row.generation;
         let destinations = row.owners.clone();
@@ -6889,7 +8378,7 @@ mod tests {
     fn a_failing_clock_row_read_warns_once_and_repeats_at_debug() {
         let (host, slack, store) = host_with_c1_subscriber("forge", Some("tester"));
         let parent = recent_ts();
-        slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("tester")), &parent);
+        slack.follow_slack_thread("acme", "C1", &parent, &anchor("forge", Some("tester")), &parent);
         let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
         // Both clocks must hold an entry before the failing reads, or their
         // lookups answer without ever reaching the store.
@@ -6958,8 +8447,12 @@ mod tests {
             "the repeat is on the target the defaults keep at debug: {repeat_line}",
         );
     }
+    /// **An idle participating row survives, and no drop line fires.** The
+    /// row is kept on the thread clock's budget (#3192.3); the drop line is
+    /// for the two shapes that still remove one - empty, or teardown
+    /// stripping its last participant - and an aged row is not one.
     #[test]
-    fn a_participating_thread_drop_names_itself_at_info() {
+    fn an_idle_participating_row_survives_without_a_drop_line() {
         let h = harness();
         let stale_cursor = format!("{}.000000", now_secs().saturating_sub(60 * 86_400));
         h.store.inner.lock().threads.insert(
@@ -6969,6 +8462,7 @@ mod tests {
                 generation: 0,
                 dm_class: Some(true),
                 edit_watermark: None,
+                anchors: Vec::new(),
                 owners: Vec::new(),
                 participants: vec![owner("forge", Some("tester"))],
                 participating: true,
@@ -6983,20 +8477,17 @@ mod tests {
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let _ = h.slack.slack_followed_threads("acme", "C1");
+        let threads = h.slack.slack_followed_threads("acme", "C1");
 
+        assert!(
+            threads.iter().any(|thread| thread.parent_ts == "100.0"),
+            "the aged participating row is kept: {threads:?}",
+        );
         let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        let line = log
-            .lines()
-            .find(|line| line.contains("slack_participating_thread_dropped"))
-            .unwrap_or_else(|| panic!("the drop line fires at info: {log}"));
-        assert!(line.contains("INFO"), "the line is emitted at info: {line}");
-        assert!(line.contains("forge_tools::slack"), "on the family's target: {line}");
-        assert!(line.contains("workspace=\"acme\""), "the line names the workspace: {line}");
-        assert!(line.contains("conversation=\"C1\""), "the conversation: {line}");
-        assert!(line.contains("parent=100.0"), "the thread: {line}");
-        assert!(line.contains(&format!("cursor={stale_cursor}")), "its cursor: {line}");
-        assert!(line.contains("idle_window_days=56"), "and the window: {line}");
+        assert!(
+            !log.contains("slack_participating_thread_dropped"),
+            "nothing was dropped, so nothing is named: {log}",
+        );
     }
 
     /// **Every site that removes a participating row names the drop.** The
@@ -7033,6 +8524,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: None,
+                anchors: Vec::new(),
                 owners: Vec::new(),
                 participants: Vec::new(),
                 participating: true,
@@ -7068,12 +8560,12 @@ mod tests {
         assert!(listing.contains(&format!("cursor={empty}")), "its cursor: {listing}");
     }
 
-    /// **The prune names both participating drop shapes.** A row that aged
-    /// out names its window; a row that lost its last owner and participant
-    /// names that instead. The two wordings are the operator's only signal
-    /// for why a thread the user is in stopped delivering.
+    /// **The prune names the empty participating drop, and only that.** A
+    /// row that lost its last owner and participant is a permanent loss for
+    /// the user and names itself; a row that merely aged out is kept on the
+    /// thread clock's budget (#3192.3), so no idle shape remains to name.
     #[test]
-    fn the_prune_names_both_participating_drop_shapes() {
+    fn the_prune_names_the_empty_participating_drop() {
         let h = harness();
         let stale_cursor = format!("{}.000000", now_secs().saturating_sub(60 * 86_400));
         h.store.inner.lock().threads.insert(
@@ -7083,6 +8575,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: None,
+                anchors: Vec::new(),
                 owners: Vec::new(),
                 participants: vec![owner("forge", Some("tester"))],
                 participating: true,
@@ -7096,6 +8589,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: None,
+                anchors: Vec::new(),
                 owners: Vec::new(),
                 participants: Vec::new(),
                 participating: true,
@@ -7117,18 +8611,13 @@ mod tests {
             .lines()
             .filter(|line| line.contains("slack_participating_thread_dropped"))
             .collect();
-        assert_eq!(lines.len(), 2, "both drops are named: {log}");
-        let idle = lines
-            .iter()
-            .find(|line| line.contains("parent=100.0"))
-            .unwrap_or_else(|| panic!("the idle drop is named: {log}"));
-        assert!(idle.contains("idle_window_days=56"), "with its window: {idle}");
-        assert!(idle.contains(&format!("cursor={stale_cursor}")), "and its cursor: {idle}");
+        assert_eq!(lines.len(), 1, "only the empty drop is named: {log}");
         let empty = lines
             .iter()
             .find(|line| line.contains("parent=200.0"))
             .unwrap_or_else(|| panic!("the empty drop is named: {log}"));
         assert!(empty.contains("no owners or participants"), "with the empty wording: {empty}");
+        assert!(!log.contains("parent=100.0"), "the aged row survives, so it is not named: {log}");
     }
 
     /// **The thread clocks refuse a replaced row.** A stale walk's backoff
@@ -7138,7 +8627,7 @@ mod tests {
     fn the_thread_clocks_refuse_a_replaced_row() {
         let (host, slack, store) = host_with_c1_subscriber("forge", Some("tester"));
         let parent = recent_ts();
-        slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("tester")), &parent);
+        slack.follow_slack_thread("acme", "C1", &parent, &anchor("forge", Some("tester")), &parent);
         let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
         let key = ("acme".to_owned(), "C1".to_owned(), parent.clone());
 
@@ -7184,7 +8673,7 @@ mod tests {
     fn the_clock_inserts_and_forgets_keep_a_later_generations_entry() {
         let (host, slack, store) = host_with_c1_subscriber("forge", Some("tester"));
         let parent = recent_ts();
-        slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("tester")), &parent);
+        slack.follow_slack_thread("acme", "C1", &parent, &anchor("forge", Some("tester")), &parent);
         let key = ("acme".to_owned(), "C1".to_owned(), parent.clone());
         let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
         let later = generation + 1000;
@@ -7211,7 +8700,7 @@ mod tests {
         // later row's mark.
         let followed = ("acme".to_owned(), "C1".to_owned(), "200.0".to_owned());
         slack.slack_thread_first_walks.lock().insert(followed.clone(), u64::MAX);
-        slack.follow_slack_thread("acme", "C1", "200.0", &owner("forge", None), &recent_ts());
+        slack.follow_slack_thread("acme", "C1", "200.0", &anchor("forge", None), &recent_ts());
         assert_eq!(
             slack.slack_thread_first_walks.lock().get(&followed).copied(),
             Some(u64::MAX),
@@ -7240,7 +8729,7 @@ mod tests {
     fn a_stale_clear_keeps_the_follows_first_walk_mark() {
         let (host, slack, store) = host_with_c1_subscriber("forge", Some("tester"));
         let parent = recent_ts();
-        slack.follow_slack_thread("acme", "C1", &parent, &owner("forge", Some("tester")), &parent);
+        slack.follow_slack_thread("acme", "C1", &parent, &anchor("forge", Some("tester")), &parent);
         let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
         // The row the clear will read is still at `generation`, but the map
         // already holds a later generation: the follow re-created the row
@@ -7269,7 +8758,7 @@ mod tests {
     fn the_edit_and_participation_writes_refuse_a_replaced_row() {
         let h = harness();
         let since = recent_ts();
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
         let generation =
             h.store.thread("acme", "C1", "100.0").expect("the row the follow created").generation;
 
@@ -7314,6 +8803,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: Some(parent.clone()),
+                anchors: Vec::new(),
                 owners: vec![owner("forge", Some("a"))],
                 participants: Vec::new(),
                 participating: false,
@@ -7346,6 +8836,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: None,
+                anchors: Vec::new(),
                 owners: vec![owner("forge", Some("a"))],
                 participants: Vec::new(),
                 participating: false,
@@ -7381,6 +8872,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: None,
+                anchors: Vec::new(),
                 owners: vec![owner("forge", Some("a"))],
                 participants: Vec::new(),
                 participating: false,
@@ -7500,15 +8992,14 @@ mod tests {
         assert_eq!(threads[0].parent_ts, days_ago(13), "and the survivor is the young one");
     }
 
-    /// **A participating thread gets a long idle window, not an unlimited
-    /// one.** The row is what keeps it swept - its parent is outside the
-    /// newest 200, so nothing re-anchors it - and dropping it makes a later
-    /// reply invisible. An unbounded exemption would keep every such row
-    /// forever on one reply; past [`PARTICIPATING_IDLE_FACTOR`] windows it is
-    /// dropped like any other. A thread they are not in is pruned on the
-    /// workspace's own clock.
+    /// **A participating thread is never idle-pruned.** The row is what
+    /// keeps it swept - its parent is outside the newest 200, so nothing
+    /// re-anchors it - and dropping it makes a later reply invisible. The
+    /// thread clock bounds the cost instead: a row is read once per cycle,
+    /// not once per pass, so the follow survives however quiet it goes. A
+    /// thread they are not in is still pruned on the workspace's own clock.
     #[test]
-    fn a_participating_thread_survives_the_idle_prune_until_its_own_window() {
+    fn a_participating_thread_is_never_idle_pruned() {
         let (host, _slack, store) = host_with_c1_subscriber("forge", None);
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -7516,10 +9007,7 @@ mod tests {
             .as_secs();
         let days_ago = |days: u64| format!("{}.{:06}", now - days * 24 * 60 * 60, 0);
         let theirs = days_ago(15);
-        // Just inside and just past four 14-day windows: a 2x or 3x factor
-        // would drop the 55-day row, and a 5x one would keep the 57-day row.
-        let inside = days_ago(55);
-        let ancient = days_ago(57);
+        let ancient = days_ago(570);
         let quiet = days_ago(16);
         // Written straight into the store: `follow_thread` refuses a seed
         // past the window, so a row for the prune to judge can only arrive
@@ -7530,6 +9018,7 @@ mod tests {
             generation: 1,
             dm_class: None,
             edit_watermark: Some(cursor.to_owned()),
+            anchors: Vec::new(),
             owners: vec![owner("forge", None)],
             participants: Vec::new(),
             participating,
@@ -7538,11 +9027,8 @@ mod tests {
             .set_thread("acme", "C1", &theirs, &row(&theirs, true))
             .expect("a participating row idle past the window");
         store
-            .set_thread("acme", "C1", &inside, &row(&inside, true))
-            .expect("a participating row just inside its long window");
-        store
             .set_thread("acme", "C1", &ancient, &row(&ancient, true))
-            .expect("a participating row past its long window");
+            .expect("a participating row idle far past the window");
         store
             .set_thread("acme", "C1", &quiet, &row(&quiet, false))
             .expect("a thread they are not in");
@@ -7554,12 +9040,8 @@ mod tests {
             "a participating row idle past the workspace window survives: {threads:?}",
         );
         assert!(
-            threads.iter().any(|thread| thread.parent_ts == inside),
-            "a row just inside four windows survives, pinning the factor: {threads:?}",
-        );
-        assert!(
-            !threads.iter().any(|thread| thread.parent_ts == ancient),
-            "but the exemption is bounded: four windows drops it: {threads:?}",
+            threads.iter().any(|thread| thread.parent_ts == ancient),
+            "and no amount of idleness drops it: the follow is kept: {threads:?}",
         );
         assert!(
             !threads.iter().any(|thread| thread.parent_ts == quiet),
@@ -7631,6 +9113,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: Some("140.0".to_owned()),
+                anchors: Vec::new(),
                 owners: vec![anchored.clone()],
                 participants: Vec::new(),
                 participating: false,
@@ -7650,6 +9133,1234 @@ mod tests {
         assert!(row.participating, "posting puts the user in the thread");
     }
 
+    /// A Mentions subscription's own mentions.
+    fn mentions_subscription(project: &str, team_role: Option<&str>) -> SlackSubscription {
+        let mut sub = sub_for(project, team_role);
+        sub.target = SlackSubscriptionTarget::Mentions;
+        sub
+    }
+
+    /// **A Mentions-seeded row survives a watch call.** A Probe anchor put
+    /// there by a Mention-class subscription is not a conversation watch's
+    /// to move: a watch call on the conversation leaves it and its owner.
+    #[test]
+    fn a_mentions_anchored_row_survives_a_watch_call() {
+        let h = harness();
+        let mentions = mentions_subscription("forge", Some("m"));
+        h.slack.add_slack_subscription(mentions.clone(), true);
+        let probe = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("m")),
+            mentions.id,
+            ThreadAnchorClass::Probe,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+
+        let row = h.store.thread("acme", "C1", "100.0").expect("the mentions row survives");
+        assert_eq!(row.anchors, vec![probe], "the probe anchor is untouched");
+        assert_eq!(row.owners, vec![owner("forge", Some("m"))], "and its owner stays");
+    }
+
+    /// **Narrowing a watch drops the owner it no longer owns.** An
+    /// all-replies watch anchors thread rows; leaving those rows behind
+    /// would keep delivering replies to a project that asked only for
+    /// mentions. The watch change drops the subscription's AllWatch
+    /// anchors, the owner leaves the row, and a row left with no owners
+    /// and no participants is removed. A participant keeps its row, and a
+    /// widening still converts the subscription's Mention anchors back to
+    /// AllWatch.
+    #[test]
+    fn narrowing_a_watch_drops_the_owner_it_no_longer_owns() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let all = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
+        assert!(h.store.thread("acme", "C1", "100.0").is_some(), "the all watch anchored a row");
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        assert!(
+            h.store.thread("acme", "C1", "100.0").is_none(),
+            "the owner the narrowed watch no longer covers is dropped with its row",
+        );
+
+        // A participant is exempt: it joined by posting and outlives its
+        // subscriptions, so the row stays for the user's thread.
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("b"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        h.slack.join_slack_thread("acme", "C1", "200.0", &owner("forge", Some("b")), &recent_ts());
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("b"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        let row = h.store.thread("acme", "C1", "200.0").expect("the participant keeps the row");
+        assert!(row.owners.is_empty(), "the narrowed owner is gone");
+        assert_eq!(row.participants, vec![owner("forge", Some("b"))], "the participant stays");
+
+        // Widening is the conversion the narrowing is not: the surviving
+        // subscription's Mention anchor becomes AllWatch again.
+        let watch_c = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("c"),
+            "C2",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        let mention = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("c")),
+            watch_c.id,
+            ThreadAnchorClass::Mention,
+        );
+        h.slack.follow_slack_thread("acme", "C2", "300.0", &mention, &recent_ts());
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("c"),
+            "C2",
+            SlackWatchMode::All,
+            true,
+        );
+        let row = h.store.thread("acme", "C2", "300.0").expect("the row survives the widening");
+        assert_eq!(
+            row.anchors,
+            vec![ThreadOwnerAnchor::subscribed(
+                owner("forge", Some("c")),
+                watch_c.id,
+                ThreadAnchorClass::AllWatch,
+            )],
+            "widening turns the Mention anchor into an AllWatch one",
+        );
+    }
+
+    /// **The narrowing is a delivery outcome, not only a row shape.** After
+    /// the narrow, a non-mention reply in the thread reaches the narrowed
+    /// owner nowhere: the row that carried it is gone and its
+    /// mentions-only watch does not match the message.
+    #[tokio::test]
+    async fn a_narrowing_stops_delivering_non_mention_replies_to_the_owner() {
+        use crate::slack::socket::{SocketEvent, SocketMessage, handle_event};
+
+        let h = harness();
+        h.slack.seed_user_id("acme", "U-me");
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let all = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let parent = recent_ts();
+        h.slack.follow_slack_thread("acme", "C1", &parent, &all, &parent);
+        let host = SlackSubsystemHost::new(&h.slack);
+        let api = CountingApi::default();
+        let reply = |ts: &str| {
+            SocketEvent::Message(SocketMessage {
+                channel: "C1".to_owned(),
+                channel_type: Some("channel".to_owned()),
+                ts: ts.to_owned(),
+                thread_ts: Some(parent.clone()),
+                user: Some("U9".to_owned()),
+                text: "a plain reply".to_owned(),
+                files: Vec::new(),
+                edited: None,
+                bot_name: Some("someone".to_owned()),
+            })
+        };
+
+        let delivered = handle_event(&host, &api, "acme", reply("100.1")).await.expect("handled");
+        assert_eq!(delivered, 1, "before the narrowing the thread owner takes the reply");
+        let handed = h.emit.delivered.lock().len();
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+
+        let delivered = handle_event(&host, &api, "acme", reply("101.1")).await.expect("handled");
+        assert_eq!(
+            delivered, 0,
+            "after the narrowing the reply reaches the narrowed owner nowhere"
+        );
+        assert_eq!(
+            h.emit.delivered.lock().len(),
+            handed,
+            "and nothing new was handed to the narrowed owner",
+        );
+    }
+
+    /// **A removal drops only that subscription's anchors.** Another
+    /// subscription's anchor on the same row, and its owner, stay.
+    #[test]
+    fn a_removal_drops_only_that_subscriptions_anchors() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let mentions = mentions_subscription("forge", Some("m"));
+        h.slack.add_slack_subscription(mentions.clone(), true);
+        let all = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let probe = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("m")),
+            mentions.id,
+            ThreadAnchorClass::Probe,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &probe, &recent_ts());
+        // **An anchor whose subscription is not live is reconciled away.**
+        // The pre-anchor prune healed a dead owner; the anchored row gets the
+        // same healing by id on every prune. Seeded through the store: the
+        // follow path refuses a dead id outright, so following here would
+        // leave the clause untested.
+        let dead = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("dead")),
+            Uuid::new_v4(),
+            ThreadAnchorClass::Probe,
+        );
+        {
+            let mut inner = h.store.inner.lock();
+            let record = inner
+                .threads
+                .get_mut(&("acme".to_owned(), "C1".to_owned(), "100.0".to_owned()))
+                .expect("the row the follows created");
+            record.add_anchor(dead.clone());
+        }
+
+        h.slack.remove_slack_subscription_owned_by("forge", watch.id, Some("a"));
+
+        let row = h.store.thread("acme", "C1", "100.0").expect("the mentions anchor keeps the row");
+        assert_eq!(
+            row.anchors,
+            vec![probe],
+            "the removed subscription's anchor and the dead id's anchor are gone",
+        );
+        assert_eq!(row.owners, vec![owner("forge", Some("m"))], "and only their owners");
+    }
+
+    /// **A removal keeps a participant's row.** A participant joined by
+    /// posting and outlives its subscriptions, so the row stays when the
+    /// only subscription's anchor goes.
+    #[test]
+    fn a_removal_keeps_a_participant_row() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let all = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
+        h.slack.join_slack_thread("acme", "C1", "100.0", &owner("forge", Some("b")), &recent_ts());
+
+        h.slack.remove_slack_subscription_owned_by("forge", watch.id, Some("a"));
+
+        let row = h.store.thread("acme", "C1", "100.0").expect("the participant keeps the row");
+        assert!(row.anchors.is_empty(), "the subscription's anchor is gone");
+        assert!(row.owners.is_empty(), "and its owner");
+        assert_eq!(row.participants, vec![owner("forge", Some("b"))], "the participant stays");
+    }
+
+    /// **A stale anchor writes nothing.** The subscription that supplied a
+    /// follow can be gone by the time the write runs; writing its anchor
+    /// would anchor an owner with no subscription left to prune it - the
+    /// permanent delivery the anchor prune exists to prevent. The follow
+    /// checks the anchor's subscription against the live set first, while a
+    /// live subscription's anchor still writes.
+    #[test]
+    fn a_follow_with_a_stale_anchor_writes_nothing() {
+        let h = harness();
+        let stale = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            Uuid::new_v4(),
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &stale, &recent_ts());
+        assert!(
+            h.store.thread("acme", "C1", "100.0").is_none(),
+            "an anchor whose subscription is not live writes no row",
+        );
+
+        let live = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            live.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+        let row = h.store.thread("acme", "C1", "100.0").expect("the live anchor writes");
+        assert_eq!(row.owners, vec![owner("forge", Some("a"))]);
+    }
+
+    /// **A live id does not keep a stale AllWatch anchor.** A sweep or event
+    /// holding a pre-narrowing snapshot can write an AllWatch anchor for a
+    /// subscription that has since narrowed to mentions-only; the id is
+    /// live, so id reconciliation alone would keep the owner delivering
+    /// every reply for ever. The prune drops the anchor whose live
+    /// subscription no longer records thread high-water, while a mentions
+    /// side's own probe anchor stands and an all-replies watch's anchor
+    /// survives.
+    #[test]
+    fn a_stale_all_watch_anchor_on_a_narrowed_subscription_is_pruned() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let mentions = mentions_subscription("forge", Some("m"));
+        h.slack.add_slack_subscription(mentions.clone(), true);
+        let stale = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let probe = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("m")),
+            mentions.id,
+            ThreadAnchorClass::Probe,
+        );
+        // The watch narrows; the stale snapshot's anchor is seeded through
+        // the store because the follow path now refuses a stale-class anchor
+        // outright - the prune is the second line of defence this pins.
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        h.store
+            .set_thread(
+                "acme",
+                "C1",
+                "100.0",
+                &SlackThreadRecord {
+                    cursor: recent_ts(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    anchors: vec![stale.clone(), probe.clone()],
+                    owners: vec![owner("forge", Some("a")), owner("forge", Some("m"))],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            )
+            .expect("seed the stale row");
+        let row = h.store.thread("acme", "C1", "100.0").expect("the seeded row");
+        assert_eq!(
+            row.anchors,
+            vec![stale.clone(), probe.clone()],
+            "precondition: both anchors are on the row",
+        );
+
+        h.slack.prune_slack_threads("acme");
+
+        let row = h.store.thread("acme", "C1", "100.0").expect("the probe anchor keeps the row");
+        assert_eq!(
+            row.anchors,
+            vec![probe.clone()],
+            "the stale all-watch anchor is dropped and the probe anchor stands",
+        );
+        assert_eq!(row.owners, vec![owner("forge", Some("m"))], "its owner leaves with it");
+
+        // The control: an all-replies watch's own AllWatch anchor survives.
+        let kept_watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("k"),
+            "C2",
+            SlackWatchMode::All,
+            true,
+        );
+        let kept = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("k")),
+            kept_watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C2", "200.0", &kept, &recent_ts());
+        h.slack.prune_slack_threads("acme");
+        let row = h.store.thread("acme", "C2", "200.0").expect("an all watch's anchor is live");
+        assert_eq!(
+            row.anchors,
+            vec![kept.clone()],
+            "the recording watch keeps its AllWatch anchor"
+        );
+        assert_eq!(row.owners, vec![owner("forge", Some("k"))]);
+    }
+
+    /// **A rewrite that fails part-way still settles its removals.** Each
+    /// row is deleted as its update lands, so a mid-pass store error hands
+    /// back what was already removed; the caller settles those - the row's
+    /// clocks among them - before it logs the failure, or a deleted row
+    /// leaves state behind for ever.
+    #[test]
+    fn a_rewrite_failure_still_settles_the_rows_it_removed() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let all = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
+        h.slack.follow_slack_thread("acme", "C1", "200.0", &all, &recent_ts());
+        // A clock the drop contract must forget, on the row the pass removes
+        // before it fails.
+        h.slack.slack_thread_edit_watermarks.lock().insert(
+            ("acme".to_owned(), "C1".to_owned(), "100.0".to_owned()),
+            (0, "1700000000.000100".to_owned()),
+        );
+        h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            h.slack.watch_slack_conversation(
+                "acme",
+                "forge",
+                Some("a"),
+                "C1",
+                SlackWatchMode::MentionsOnly,
+                true,
+            );
+        }
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(
+            log.contains("slack_thread_anchor_rewrite_failed"),
+            "premise: the mid-pass failure really fired: {log}",
+        );
+
+        assert!(
+            h.store.thread("acme", "C1", "100.0").is_none(),
+            "the first row was removed before the failure",
+        );
+        // The trailing watch prune settles the row the failed pass never
+        // reached; only the rewrite's own settle can clear the first row's
+        // clock, because that row is already gone from every listing. A
+        // caller that logs the error without settling its partial removals
+        // leaves this watermark behind.
+        assert!(
+            !h.slack.slack_thread_edit_watermarks.lock().contains_key(&(
+                "acme".to_owned(),
+                "C1".to_owned(),
+                "100.0".to_owned()
+            )),
+            "the removed row's clocks are settled before the failure is logged",
+        );
+    }
+
+    /// **The teardown settles a failed rewrite's removals too.** A row the
+    /// failed pass deleted is gone from every listing, so only the settle
+    /// reaches its clocks; the trailing prune clears the row the pass never
+    /// reached. Watermarks on both rows make the settle's absence visible
+    /// whichever row the pass removed.
+    #[test]
+    fn a_teardown_rewrite_failure_still_settles_the_rows_it_removed() {
+        let (_host, slack, store) = host_with_c1_subscriber("forge", Some("a"));
+        let a_sub = slack
+            .slack_subscriptions_for_project("forge")
+            .into_iter()
+            .find(|sub| sub.team_role.as_deref() == Some("a"))
+            .expect("a's subscription");
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            a_sub.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        for parent in ["100.0", "200.0"] {
+            slack.follow_slack_thread("acme", "C1", parent, &anchor, &recent_ts());
+            slack.slack_thread_edit_watermarks.lock().insert(
+                ("acme".to_owned(), "C1".to_owned(), parent.to_owned()),
+                (0, "1700000000.000100".to_owned()),
+            );
+        }
+        store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            slack.remove_slack_subscriptions_for_worker("forge", "a");
+        }
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(
+            log.contains("slack_thread_anchor_prune_failed"),
+            "premise: the failed pass is named: {log}",
+        );
+
+        for parent in ["100.0", "200.0"] {
+            assert!(
+                store.thread("acme", "C1", parent).is_none(),
+                "the row is gone after the call: {parent}",
+            );
+            assert!(
+                !slack.slack_thread_edit_watermarks.lock().contains_key(&(
+                    "acme".to_owned(),
+                    "C1".to_owned(),
+                    parent.to_owned()
+                )),
+                "the settled row's clock is gone: {parent}",
+            );
+        }
+    }
+
+    /// **The unsubscribe settles a failed rewrite's removals too.** Same
+    /// shape as the teardown: a watermark on each row, a mid-pass failure,
+    /// and both clocks gone.
+    #[test]
+    fn an_unsubscribe_rewrite_failure_still_settles_the_rows_it_removed() {
+        let h = harness();
+        let sub = sub_for_conversation("forge", Some("a"), "C1");
+        h.slack.add_slack_subscription(sub.clone(), true);
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            sub.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        for parent in ["100.0", "200.0"] {
+            h.slack.follow_slack_thread("acme", "C1", parent, &anchor, &recent_ts());
+            h.slack.slack_thread_edit_watermarks.lock().insert(
+                ("acme".to_owned(), "C1".to_owned(), parent.to_owned()),
+                (0, "1700000000.000100".to_owned()),
+            );
+        }
+        h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            h.slack.remove_slack_subscription_owned_by("forge", sub.id, Some("a"));
+        }
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(
+            log.contains("slack_thread_anchor_prune_failed"),
+            "premise: the failed pass is named: {log}",
+        );
+
+        for parent in ["100.0", "200.0"] {
+            assert!(
+                h.store.thread("acme", "C1", parent).is_none(),
+                "the row is gone after the call: {parent}",
+            );
+            assert!(
+                !h.slack.slack_thread_edit_watermarks.lock().contains_key(&(
+                    "acme".to_owned(),
+                    "C1".to_owned(),
+                    parent.to_owned()
+                )),
+                "the settled row's clock is gone: {parent}",
+            );
+        }
+    }
+
+    /// **A failed durable load keeps the upgrade path.** On an install
+    /// upgraded from the pre-anchor row shape every thread row is legacy:
+    /// owners and no anchors. A boot whose durable subscription read failed
+    /// starts with an empty in-memory set, and no prune may read that as
+    /// "no subscription owns anything": the legacy owners and their rows
+    /// survive at all three prune sites, while a successfully loaded empty
+    /// set still prunes them.
+    #[test]
+    fn a_failed_load_keeps_legacy_rows_and_their_owners() {
+        let a = owner("forge", Some("a"));
+        let legacy = || SlackThreadRecord {
+            cursor: recent_ts(),
+            generation: 0,
+            dm_class: None,
+            edit_watermark: None,
+            anchors: Vec::new(),
+            owners: vec![a.clone()],
+            participants: Vec::new(),
+            participating: false,
+        };
+
+        // The subscription prune.
+        let h = harness_with_load_failure();
+        let parent = recent_ts();
+        h.store.set_thread("acme", "C1", &parent, &legacy()).expect("seed the legacy row");
+        h.slack.prune_slack_threads("acme");
+        let row = h.store.thread("acme", "C1", &parent).expect("the row survives the prune");
+        assert_eq!(row.owners, vec![a.clone()], "and its owner is not pruned");
+
+        // The sweep listing's prune.
+        let h = harness_with_load_failure();
+        let parent = recent_ts();
+        h.store.set_thread("acme", "C1", &parent, &legacy()).expect("seed the legacy row");
+        let listed = h.slack.slack_followed_threads("acme", "C1");
+        assert_eq!(listed.len(), 1, "the listing keeps the row: {listed:?}");
+        assert_eq!(listed[0].owners, vec![a.clone()], "with its owner");
+
+        // The watch change's prune.
+        let h = harness_with_load_failure();
+        let parent = recent_ts();
+        h.store.set_thread("acme", "C1", &parent, &legacy()).expect("seed the legacy row");
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("b"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let row = h.store.thread("acme", "C1", &parent).expect("the row survives the watch");
+        assert_eq!(row.owners, vec![a.clone()], "and its owner is not pruned");
+
+        // The control: a loaded (empty) set still means no subscription
+        // owns the row, and the prune drops it.
+        let h = harness();
+        let parent = recent_ts();
+        h.store.set_thread("acme", "C1", &parent, &legacy()).expect("seed the legacy row");
+        h.slack.prune_slack_threads("acme");
+        assert!(
+            h.store.thread("acme", "C1", &parent).is_none(),
+            "a successful empty load still prunes a legacy row",
+        );
+    }
+
+    /// **A live id with a stale class writes nothing.** The watch can narrow
+    /// between the pass's snapshot and the follow's write, leaving the id
+    /// live but no longer owning every reply; an AllWatch anchor computed
+    /// under the old mode must not land. The narrowed watch's own Mention
+    /// anchor still writes, and a subscription live in another workspace
+    /// does not validate a follow here.
+    #[test]
+    fn a_follow_with_a_live_but_narrowed_subscription_writes_nothing() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        let stale = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &stale, &recent_ts());
+        assert!(
+            h.store.thread("acme", "C1", "100.0").is_none(),
+            "the stale AllWatch anchor writes nothing",
+        );
+
+        let mention = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::Mention,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "200.0", &mention, &recent_ts());
+        assert!(
+            h.store.thread("acme", "C1", "200.0").is_some(),
+            "the narrowed watch's own Mention anchor still writes",
+        );
+
+        let mut foreign = sub_for_conversation("forge", Some("f"), "C1");
+        foreign.workspace = "other".to_owned();
+        h.slack.add_slack_subscription(foreign.clone(), true);
+        let foreign_anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("f")),
+            foreign.id,
+            ThreadAnchorClass::Probe,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "300.0", &foreign_anchor, &recent_ts());
+        assert!(
+            h.store.thread("acme", "C1", "300.0").is_none(),
+            "a subscription live in another workspace does not validate a follow here",
+        );
+    }
+
+    /// **The event path hits the narrowing race across its author lookup.**
+    /// A message matched under an all-replies watch anchors its thread only
+    /// after `resolve_author` awaits; a narrowing that lands in that await
+    /// leaves the id live but the watch mentioning-only, and the stale
+    /// AllWatch anchor must not land.
+    #[tokio::test]
+    async fn an_event_follow_across_a_narrowing_writes_nothing() {
+        use crate::slack::socket::{SocketEvent, SocketMessage, handle_event};
+
+        let h = harness();
+        h.slack.seed_user_id("acme", "U-me");
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let api = Arc::new(CountingApi::default());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *api.user_info_gate.lock().expect("lock") = Some(Arc::clone(&gate));
+        let host = SlackSubsystemHost::new(&h.slack);
+        let parent = recent_ts();
+        // The message's own ts seeds the row, so it must be recent: an
+        // epoch-era ts would let the idle window skip the write and the
+        // assertion below would pass without the refusal.
+        let ts = recent_ts();
+        let event = SocketEvent::Message(SocketMessage {
+            channel: "C1".to_owned(),
+            channel_type: Some("channel".to_owned()),
+            ts,
+            thread_ts: Some(parent.clone()),
+            user: Some("U9".to_owned()),
+            text: "a plain reply".to_owned(),
+            files: Vec::new(),
+            edited: None,
+            bot_name: None,
+        });
+        let api_side: Arc<dyn SlackApi> = api.clone();
+        let task =
+            tokio::spawn(
+                async move { handle_event(&host, api_side.as_ref(), "acme", event).await },
+            );
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !api.user_info_entered.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the event reached its author lookup");
+        // The watch narrows while the author lookup is in flight.
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        gate.add_permits(1);
+        let delivered = task.await.expect("the handling task").expect("handled");
+        assert_eq!(delivered, 1, "the snapshot's delivery still lands");
+        assert!(
+            h.store.thread("acme", "C1", &parent).is_none(),
+            "the stale AllWatch anchor is refused: the narrowed watch owns no thread",
+        );
+    }
+
+    /// **A refused follow is visible.** The write is dropped to close a
+    /// permanent-delivery window; the line names the thread and the stale
+    /// subscription, so the drop can be explained rather than guessed at.
+    #[test]
+    fn a_refused_follow_is_reported_at_debug() {
+        let h = harness();
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let stale_id = Uuid::new_v4();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            let stale = ThreadOwnerAnchor::subscribed(
+                owner("forge", Some("a")),
+                stale_id,
+                ThreadAnchorClass::AllWatch,
+            );
+            h.slack.follow_slack_thread("acme", "C1", "100.0", &stale, &recent_ts());
+        }
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(log.contains("slack_thread_anchor_stale"), "the refusal is named: {log}");
+        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
+        assert!(log.contains("conversation=\"C1\""), "and the conversation: {log}");
+        assert!(log.contains("parent=100.0"), "and the thread's parent: {log}");
+        assert!(log.contains(&stale_id.to_string()), "and the subscription that went stale: {log}");
+        assert!(
+            log.lines()
+                .any(|line| line.contains("DEBUG") && line.contains("slack_thread_anchor_stale")),
+            "the line is debug, not a warning about forge's health: {log}",
+        );
+    }
+
+    /// **A removed row's clocks go with it.** The narrowing's rewrite drops
+    /// the row and the subsystem settles it; a settle that is a no-op leaves
+    /// stale clocks behind to judge a re-followed row.
+    #[test]
+    fn a_narrowing_that_removes_a_row_forgets_its_clocks() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let parent = recent_ts();
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", &parent, &anchor, &recent_ts());
+        let key = ("acme".to_owned(), "C1".to_owned(), parent.clone());
+        let generation = h.store.thread("acme", "C1", &parent).expect("the row").generation;
+        h.slack.slack_thread_full_reads.lock().insert(key.clone(), (generation, Instant::now()));
+        h.slack
+            .slack_thread_edit_watermarks
+            .lock()
+            .insert(key.clone(), (generation, "150.0".to_owned()));
+        assert!(
+            h.slack.slack_thread_first_walks.lock().contains_key(&key),
+            "premise: the follow set a first-walk mark",
+        );
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+
+        assert!(h.store.thread("acme", "C1", &parent).is_none(), "the row is removed");
+        assert!(
+            !h.slack.slack_thread_full_reads.lock().contains_key(&key),
+            "its whole-read clock is gone with it",
+        );
+        assert!(
+            !h.slack.slack_thread_edit_watermarks.lock().contains_key(&key),
+            "its edit stamp is gone with it",
+        );
+        assert!(
+            !h.slack.slack_thread_first_walks.lock().contains_key(&key),
+            "its first-walk mark is gone with it",
+        );
+    }
+
+    /// Seeds two rows only a not-yet-live subscription anchors. Returns the
+    /// subscription id the rows carry.
+    fn seed_rows_anchored_to_a_late_subscription(h: &Harness) -> Uuid {
+        let fresh = Uuid::new_v4();
+        let race = owner("forge", Some("race"));
+        for key in ["100.0", "200.0"] {
+            h.store.inner.lock().threads.insert(
+                ("acme".to_owned(), "C1".to_owned(), key.to_owned()),
+                SlackThreadRecord {
+                    // The cursor, not the key: the row must not read as idle.
+                    cursor: recent_ts(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    anchors: vec![ThreadOwnerAnchor::subscribed(
+                        race.clone(),
+                        fresh,
+                        ThreadAnchorClass::Probe,
+                    )],
+                    owners: vec![race.clone()],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            );
+        }
+        fresh
+    }
+
+    /// Arms the between-rows hook: the subscription lands before the second
+    /// row's reconciliation, the window the held guard and the per-row read
+    /// exist to close. Arm it immediately before the prune under test.
+    fn arm_late_subscription(h: &Harness, fresh: Uuid) {
+        let slack = Arc::clone(&h.slack);
+        let mut sub = sub_for_conversation("forge", Some("race"), "C1");
+        sub.id = fresh;
+        let mut calls = 0;
+        h.slack.set_prune_row_hook(Box::new(move || {
+            calls += 1;
+            // The second row's read is where the subscription has to be
+            // visible; the first row reconciles before it exists.
+            if calls == 2 {
+                slack.add_slack_subscription(sub.clone(), true);
+            }
+        }));
+    }
+
+    /// **The workspace prune re-reads the live set per row.** A
+    /// subscription added between the rows must keep the anchor its follow
+    /// wrote: a snapshot hoisted above the loop reconciles that fresh id as
+    /// dead and deletes the thread it just anchored.
+    #[test]
+    fn the_prune_keeps_an_anchor_written_after_its_listing() {
+        let h = harness();
+        let fresh = seed_rows_anchored_to_a_late_subscription(&h);
+        arm_late_subscription(&h, fresh);
+
+        h.slack.prune_slack_threads("acme");
+
+        let threads = h.store.inner.lock().threads.clone();
+        assert_eq!(threads.len(), 1, "the row reconciled after the addition survives: {threads:?}");
+        let (_, row) = threads.iter().next().expect("the surviving row");
+        assert_eq!(row.anchors.len(), 1, "its fresh anchor is kept: {row:?}");
+        assert_eq!(row.owners, vec![owner("forge", Some("race"))], "and its owner with it");
+        assert!(
+            row.anchors[0].origin() == AnchorOrigin::Subscription(fresh),
+            "and it names the subscription that landed between rows: {row:?}",
+        );
+    }
+
+    /// **The followed-threads read re-reads the live set per row.** The
+    /// same between-rows add must keep its row in the listing the walk
+    /// reads, even though no rewrite ran.
+    #[test]
+    fn the_followed_threads_read_keeps_an_anchor_added_between_its_rows() {
+        let h = harness();
+        let fresh = seed_rows_anchored_to_a_late_subscription(&h);
+        arm_late_subscription(&h, fresh);
+
+        let threads = h.slack.slack_followed_threads("acme", "C1");
+
+        assert_eq!(threads.len(), 1, "the row reconciled after the addition is listed");
+        assert_eq!(threads[0].owners, vec![owner("forge", Some("race"))]);
+    }
+
+    /// **The watch prune re-reads the live set per row.** A subscription
+    /// added between the rows of a narrow's prune keeps its anchor.
+    #[test]
+    fn the_watch_prune_keeps_an_anchor_added_between_its_rows() {
+        let h = harness();
+        // The setup watch call prunes too; seed after it so the rows exist
+        // only for the narrowing's prune, and arm after it so the hook
+        // counts only that prune's rows.
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("w"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let fresh = seed_rows_anchored_to_a_late_subscription(&h);
+        arm_late_subscription(&h, fresh);
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("w"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+
+        let threads = h.store.inner.lock().threads.clone();
+        assert_eq!(threads.len(), 1, "the row reconciled after the addition survives: {threads:?}");
+        let (_, row) = threads.iter().next().expect("the surviving row");
+        assert_eq!(row.owners, vec![owner("forge", Some("race"))]);
+    }
+
+    /// Arms the store's inside-the-write hook to assert the subscription
+    /// guard is held: `try_lock` is non-blocking, and a lock this thread
+    /// holds answers `None`, so the assertion *is* the guard-spanning-write
+    /// invariant. Returns the flag proving the hook ran.
+    fn arm_guard_probe(h: &Harness) -> Arc<AtomicBool> {
+        let fired = Arc::new(AtomicBool::new(false));
+        let slack = Arc::clone(&h.slack);
+        let seen = Arc::clone(&fired);
+        *h.store.before_thread_update.lock() = Some(Box::new(move || {
+            seen.store(true, Ordering::SeqCst);
+            assert!(
+                slack.slack_subs.try_lock().is_none(),
+                "the store write runs under the subscription guard",
+            );
+        }));
+        fired
+    }
+
+    /// The control half of [`arm_guard_probe`]: outside the write the guard
+    /// is free, so the probe above is not asserting a permanently-held lock.
+    fn assert_guard_released(h: &Harness) {
+        assert!(
+            h.slack.slack_subs.try_lock().is_some(),
+            "the subscription guard is released outside the store write",
+        );
+    }
+
+    /// **The workspace prune holds the subscription guard across its store
+    /// write.** Proven from inside the write: a `try_lock` there answers
+    /// `None` only while the prune still holds the guard.
+    #[test]
+    fn the_workspace_prune_holds_the_subscription_guard_across_its_write() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+        let fired = arm_guard_probe(&h);
+
+        h.slack.prune_slack_threads("acme");
+
+        assert!(fired.load(Ordering::SeqCst), "the prune wrote a row");
+        assert_guard_released(&h);
+    }
+
+    /// **The followed-threads read holds the guard across its store write.**
+    #[test]
+    fn the_followed_threads_read_holds_the_subscription_guard_across_its_write() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+        let fired = arm_guard_probe(&h);
+
+        h.slack.slack_followed_threads("acme", "C1");
+
+        assert!(fired.load(Ordering::SeqCst), "the read wrote a row");
+        assert_guard_released(&h);
+    }
+
+    /// **The watch prune holds the guard across its store write.**
+    #[test]
+    fn the_watch_prune_holds_the_subscription_guard_across_its_write() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+        // A participant keeps the row alive through the narrowing's rewrite,
+        // so the trailing prune still writes it.
+        h.slack.join_slack_thread(
+            "acme",
+            "C1",
+            "100.0",
+            &owner("forge", Some("seat")),
+            &recent_ts(),
+        );
+        let fired = arm_guard_probe(&h);
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+
+        assert!(fired.load(Ordering::SeqCst), "the prune wrote a row");
+        assert_guard_released(&h);
+    }
+
+    /// **A follow holds the guard across its store write.** The class check
+    /// and the write are one critical section; a narrowing cannot land
+    /// between them.
+    #[test]
+    fn a_follow_holds_the_subscription_guard_across_its_write() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let fired = arm_guard_probe(&h);
+
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+
+        assert!(fired.load(Ordering::SeqCst), "the follow wrote a row");
+        assert_guard_released(&h);
+    }
+
+    /// **The follow's class check and its write share one critical
+    /// section.** A probe fired between them catches a release-and-
+    /// reacquire of the guard that the in-write probe alone cannot see.
+    #[test]
+    fn a_follow_holds_the_subscription_guard_between_its_check_and_its_write() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let fired = Arc::new(AtomicBool::new(false));
+        let slack = Arc::clone(&h.slack);
+        let seen = Arc::clone(&fired);
+        h.slack.set_follow_check_hook(Box::new(move || {
+            seen.store(true, Ordering::SeqCst);
+            assert!(
+                slack.slack_subs.try_lock().is_none(),
+                "the follow's check and write share the subscription guard",
+            );
+        }));
+
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+
+        assert!(fired.load(Ordering::SeqCst), "the between-check probe fired");
+        assert_guard_released(&h);
+    }
+
+    /// **The learned class is per workspace.** Two workspaces can hold a
+    /// conversation with the same id and different classes; a class learned
+    /// in one must not classify the other.
+    #[test]
+    fn the_class_cache_is_per_workspace() {
+        let h = harness();
+        let mut dm = listing("D1");
+        dm.is_channel = false;
+        dm.is_im = true;
+        dm.user = Some("U9".to_owned());
+        h.slack.remember_conversation_class("acme", dm.clone());
+
+        let learned = h.slack.conversation_class("acme", "D1").expect("acme learned its class");
+        assert!(learned.is_im, "the learned DM class is kept");
+        assert_eq!(learned.user.as_deref(), Some("U9"));
+        assert!(
+            h.slack.conversation_class("other", "D1").is_none(),
+            "another workspace learned nothing",
+        );
+
+        h.slack.remember_conversation_class("other", listing("D1"));
+        let kept = h.slack.conversation_class("acme", "D1").expect("acme keeps its class");
+        assert!(kept.is_im, "one workspace's class does not overwrite another's");
+    }
+
     /// A participant is not an owner: the subscription prune leaves it on
     /// the row, so quieting the channel keeps the seat in the thread. The
     /// row ends on the idle window, participants included.
@@ -7665,6 +10376,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: None,
+                anchors: Vec::new(),
                 owners: vec![owner("forge", None)],
                 participants: vec![seat.clone()],
                 participating: false,
@@ -7685,6 +10397,7 @@ mod tests {
                 generation: 0,
                 dm_class: None,
                 edit_watermark: None,
+                anchors: Vec::new(),
                 owners: Vec::new(),
                 participants: vec![owner("forge", Some("tester"))],
                 participating: false,
@@ -7795,20 +10508,52 @@ mod tests {
     /// Thread teardown removes that thread's subscriptions - and only
     /// its own - from the active set, and prunes its thread rows in the
     /// same pass, so a delivery for it cannot fall through to the orchestrator.
+    /// **This pins the end-to-end guarantee, not the rewrite alone**: the
+    /// trailing prune would clear a broken rewrite's leftovers, so the
+    /// rewrite's own removal is pinned by the store tests
+    /// (`a_removal_drops_only_that_subscriptions_anchors`) and its partial
+    /// failures by `a_rewrite_failure_still_settles_the_rows_it_removed`.
+    /// The follows are real subscription anchors so the rewrite has a match
+    /// to drop.
     #[test]
     fn worker_teardown_removes_its_subscriptions_and_threads_only() {
-        let (host, slack, _store) = host_with_c1_subscriber("forge", Some("a"));
-        slack.add_slack_subscription(sub_for_conversation("forge", Some("b"), "C1"), true);
-        let parent = recent_ts();
-        host.follow_thread("acme", "C1", &parent, owner("forge", Some("a")), &parent);
-        host.follow_thread("acme", "C1", &parent, owner("forge", Some("b")), &parent);
+        let (host, slack, store) = host_with_c1_subscriber("forge", Some("a"));
+        let b_sub = sub_for_conversation("forge", Some("b"), "C1");
+        slack.add_slack_subscription(b_sub.clone(), true);
+        let a_sub = slack
+            .slack_subscriptions_for_project("forge")
+            .into_iter()
+            .find(|sub| sub.team_role.as_deref() == Some("a"))
+            .expect("a's subscription");
+        let shared = recent_ts();
+        let solitary = recent_ts();
+        let a_anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            a_sub.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let b_anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("b")),
+            b_sub.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        // One row both subscriptions anchored, one a alone anchored.
+        host.follow_thread_anchored("acme", "C1", &shared, a_anchor.clone(), &shared);
+        host.follow_thread_anchored("acme", "C1", &shared, b_anchor, &shared);
+        host.follow_thread_anchored("acme", "C1", &solitary, a_anchor, &solitary);
 
         slack.remove_slack_subscriptions_for_worker("forge", "a");
 
         let left = slack.slack_subscriptions_for_project("forge");
         assert_eq!(left.len(), 1, "a's subscription is gone, b's remains");
         assert_eq!(left[0].team_role.as_deref(), Some("b"));
+        assert!(
+            store.thread("acme", "C1", &solitary).is_none(),
+            "the row a alone anchored is gone with its owner",
+        );
         let threads = host.followed_threads("acme", "C1");
+        assert_eq!(threads.len(), 1, "only the shared row survives: {threads:?}");
+        assert_eq!(threads[0].parent_ts, shared, "the shared row is the survivor");
         assert_eq!(
             threads[0].owners,
             vec![owner("forge", Some("b"))],
@@ -8358,7 +11103,7 @@ mod tests {
                 .expect("the clock is past the epoch")
                 .as_secs()
         );
-        slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("tester")), &since);
+        slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", Some("tester")), &since);
 
         assert!(host.thread_first_walk("acme", "C1", "100.0"), "a new row is a first walk");
         assert!(host.thread_first_walk("acme", "C1", "100.0"), "a peek does not consume the mark");
@@ -8382,7 +11127,7 @@ mod tests {
             "a whole-read attempt is stamped",
         );
 
-        slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", None), &since);
+        slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
         assert!(
             !host.thread_first_walk("acme", "C1", "100.0"),
             "following an existing row again does not re-arm the mark",
@@ -8403,7 +11148,7 @@ mod tests {
                 .expect("the clock is past the epoch")
                 .as_secs()
         );
-        slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("gone")), &since);
+        slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", Some("gone")), &since);
         assert!(host.thread_first_walk("acme", "C1", "100.0"));
         assert!(host.thread_edit_watermark("acme", "C1", "100.0").is_some());
 
@@ -8432,7 +11177,7 @@ mod tests {
                 .expect("the clock is past the epoch")
                 .as_secs()
         );
-        slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("tester")), &since);
+        slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", Some("tester")), &since);
         // The pump hands over a reply's correction and records its stamp; a
         // newer reply then moves the reply cursor past it.
         let row = slack
@@ -8467,7 +11212,7 @@ mod tests {
             since.split('.').next().expect("a seconds prefix").parse().expect("numeric");
         let newer = format!("{}.000000", secs + 120);
         let older = format!("{}.000000", secs + 60);
-        slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("tester")), &since);
+        slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", Some("tester")), &since);
         let generation = slack
             .store
             .thread("acme", "C1", "100.0")
@@ -8583,7 +11328,7 @@ mod tests {
         // Every write, not only the subscription insert: the fake's store
         // refuses each one the way the port's no-store defaults do, so the
         // no-store paths cannot write durably while claiming not to.
-        slack.follow_slack_thread("acme", "C1", "100.0", &owner("forge", Some("a")), "100.0");
+        slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", Some("a")), "100.0");
         slack.set_slack_thread_watermark("acme", "C1", "100.0", "101.0", 1, &[]);
         slack.set_slack_thread_edit_watermark("acme", "C1", "100.0", "101.0", 1);
         slack.mark_slack_thread_participating("acme", "C1", "100.0", 1);
@@ -8610,7 +11355,12 @@ mod tests {
 
         assert!(
             matches!(
-                host.deliver(&sub.project, sub.team_role.as_deref(), &messages),
+                host.deliver(
+                    &sub.project,
+                    sub.team_role.as_deref(),
+                    &messages,
+                    crate::slack::DeliveryClass::EveryReply,
+                ),
                 crate::slack::SlackDelivery::Committed { .. }
             ),
             "a successful delivery reports success",
@@ -8624,7 +11374,12 @@ mod tests {
         h.emit.delivery_ok.store(false, Ordering::SeqCst);
         assert!(
             matches!(
-                host.deliver(&sub.project, sub.team_role.as_deref(), &messages),
+                host.deliver(
+                    &sub.project,
+                    sub.team_role.as_deref(),
+                    &messages,
+                    crate::slack::DeliveryClass::EveryReply,
+                ),
                 crate::slack::SlackDelivery::Failed
             ),
             "a refused delivery reports failure",

@@ -236,12 +236,77 @@ pub fn watermark_conversations(db: &Db, workspace: &str) -> anyhow::Result<Vec<S
 /// cursor; a bare string would lose the owners.
 const THREADS: TableDefinition<&str, &str> = TableDefinition::new("slack_threads");
 
+/// A one-shot pause the listing read runs between its read pass and the
+/// undecodable-row discard, armed only by the compare-and-delete test: the
+/// closure may write to the same store (a follow re-creating the row) and
+/// prove the discard leaves a row that now decodes alone.
+#[cfg(any(test, feature = "testing"))]
+type ThreadDiscardPause = parking_lot::Mutex<Option<Box<dyn FnOnce(&Db) + Send>>>;
+
+#[cfg(any(test, feature = "testing"))]
+static THREAD_DISCARD_PAUSE: std::sync::OnceLock<ThreadDiscardPause> = std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "testing"))]
+fn thread_discard_pause() -> &'static ThreadDiscardPause {
+    THREAD_DISCARD_PAUSE.get_or_init(|| parking_lot::Mutex::new(None))
+}
+
+/// Arm a pause the listing runs once between its read and the discard.
+#[cfg(test)]
+pub(crate) fn pause_thread_discard_for_test(pause: impl FnOnce(&Db) + Send + 'static) {
+    *thread_discard_pause().lock() = Some(Box::new(pause));
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn run_thread_discard_pause(db: &Db) {
+    if let Some(pause) = thread_discard_pause().lock().take() {
+        pause(db);
+    }
+}
+
+/// A one-shot pause the single-row read runs between its read and the
+/// compare-and-delete discard, armed only by the tests that race it: the
+/// closure may write to the same store (re-create the row, or delete it).
+#[cfg(any(test, feature = "testing"))]
+type ThreadSingleDiscardPause = parking_lot::Mutex<Option<Box<dyn FnOnce(&Db) + Send>>>;
+
+#[cfg(any(test, feature = "testing"))]
+static THREAD_SINGLE_DISCARD_PAUSE: std::sync::OnceLock<ThreadSingleDiscardPause> =
+    std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "testing"))]
+fn thread_single_discard_pause() -> &'static ThreadSingleDiscardPause {
+    THREAD_SINGLE_DISCARD_PAUSE.get_or_init(|| parking_lot::Mutex::new(None))
+}
+
+/// Arm a pause the single-row read runs once between its read and the
+/// discard.
+#[cfg(test)]
+pub(crate) fn pause_thread_single_discard_for_test(pause: impl FnOnce(&Db) + Send + 'static) {
+    *thread_single_discard_pause().lock() = Some(Box::new(pause));
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn run_thread_single_discard_pause(db: &Db) {
+    if let Some(pause) = thread_single_discard_pause().lock().take() {
+        pause(db);
+    }
+}
+
 /// `\u{0}` joins the triple; none of its parts can carry one.
 fn thread_key(workspace: &str, conversation: &str, parent_ts: &str) -> String {
     format!("{workspace}\u{0}{conversation}\u{0}{parent_ts}")
 }
 
 /// One thread's record, or `None` when that thread is not followed.
+///
+/// **An undecodable row reads as absent: its bytes are quarantined and the
+/// row deleted.** A row the old dev shape left behind cannot be updated in
+/// place - every writer decodes it first - so a skip would keep it
+/// invisible for ever. Reading `None` lets the caller's guarded update
+/// create the row afresh, the discard takes its high-waters with it so
+/// nothing the broken row held is inherited, and the raw bytes stay
+/// recoverable in the quarantine table.
 pub fn thread(
     db: &Db,
     workspace: &str,
@@ -249,15 +314,28 @@ pub fn thread(
     parent_ts: &str,
 ) -> anyhow::Result<Option<SlackThreadRecord>> {
     let key = thread_key(workspace, conversation, parent_ts);
-    let txn = db.database().begin_read()?;
-    let table = match txn.open_table(THREADS) {
-        Ok(t) => t,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
-        Err(e) => return Err(e.into()),
+    let stored = {
+        let txn = db.database().begin_read()?;
+        let table = match txn.open_table(THREADS) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        table.get(key.as_str())?.map(|value| value.value().to_owned())
     };
-    match table.get(key.as_str())? {
-        Some(value) => Ok(Some(serde_json::from_str(value.value())?)),
-        None => Ok(None),
+    let Some(bytes) = stored else { return Ok(None) };
+    if let Ok(record) = serde_json::from_str::<SlackThreadRecord>(&bytes) {
+        return Ok(Some(record));
+    }
+    #[cfg(any(test, feature = "testing"))]
+    run_thread_single_discard_pause(db);
+    match discard_one_undecodable_thread(db, workspace, conversation, parent_ts)? {
+        UndecodableRead::Discarded => {
+            warn_discarded_threads(workspace, Some(conversation), 1);
+            Ok(None)
+        }
+        UndecodableRead::Healthy(record) => Ok(Some(record)),
+        UndecodableRead::Absent => Ok(None),
     }
 }
 
@@ -281,60 +359,76 @@ pub fn set_thread(
 }
 
 /// Every followed thread of one conversation, as (parent ts, record).
+///
+/// **This is a healing read, not a query-only one.** An undecodable row is
+/// quarantined and deleted in one transaction (never skipped for ever: the
+/// sweep would re-list a row it can never read every pass), one summary
+/// warn names the count, and the next follow re-anchors the thread from its
+/// own history.
 pub fn threads_for(
     db: &Db,
     workspace: &str,
     conversation: &str,
 ) -> anyhow::Result<Vec<(String, SlackThreadRecord)>> {
     let prefix = format!("{workspace}\u{0}{conversation}\u{0}");
-    let txn = db.database().begin_read()?;
-    let table = match txn.open_table(THREADS) {
-        Ok(t) => t,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
     let mut out = Vec::new();
-    for entry in table.iter()? {
-        let (key, value) = entry?;
-        let Some(parent_ts) = key.value().strip_prefix(&prefix) else { continue };
-        match serde_json::from_str::<SlackThreadRecord>(value.value()) {
-            Ok(record) => out.push((parent_ts.to_owned(), record)),
-            Err(err) => tracing::warn!(
-                target: "forge_workspace::store::slack",
-                error = %err,
-                "skipping Slack thread record that failed to decode",
-            ),
+    let mut undecodable: Vec<(String, String)> = Vec::new();
+    {
+        let txn = db.database().begin_read()?;
+        let table = match txn.open_table(THREADS) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Some(parent_ts) = key.value().strip_prefix(&prefix) else { continue };
+            match serde_json::from_str::<SlackThreadRecord>(value.value()) {
+                Ok(record) => out.push((parent_ts.to_owned(), record)),
+                Err(_) => undecodable.push((conversation.to_owned(), parent_ts.to_owned())),
+            }
         }
+    }
+    #[cfg(any(test, feature = "testing"))]
+    run_thread_discard_pause(db);
+    let discarded = discard_undecodable_threads(db, workspace, &undecodable)?;
+    if discarded > 0 {
+        warn_discarded_threads(workspace, Some(conversation), discarded);
     }
     Ok(out)
 }
 
 /// Every followed thread of one workspace, across its conversations, as
-/// (conversation, parent ts, record). Backs removal-time pruning.
+/// (conversation, parent ts, record). Backs removal-time pruning. A healing
+/// read like [`threads_for`]: an undecodable row is quarantined and deleted
+/// here too, in the same single transaction, with one summary warn.
 pub fn threads_for_workspace(
     db: &Db,
     workspace: &str,
 ) -> anyhow::Result<Vec<(String, String, SlackThreadRecord)>> {
     let prefix = format!("{workspace}\u{0}");
-    let txn = db.database().begin_read()?;
-    let table = match txn.open_table(THREADS) {
-        Ok(t) => t,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
     let mut out = Vec::new();
-    for entry in table.iter()? {
-        let (key, value) = entry?;
-        let Some(rest) = key.value().strip_prefix(&prefix) else { continue };
-        let Some((conversation, parent_ts)) = rest.split_once('\u{0}') else { continue };
-        match serde_json::from_str::<SlackThreadRecord>(value.value()) {
-            Ok(record) => out.push((conversation.to_owned(), parent_ts.to_owned(), record)),
-            Err(err) => tracing::warn!(
-                target: "forge_workspace::store::slack",
-                error = %err,
-                "skipping Slack thread record that failed to decode",
-            ),
+    let mut undecodable: Vec<(String, String)> = Vec::new();
+    {
+        let txn = db.database().begin_read()?;
+        let table = match txn.open_table(THREADS) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Some(rest) = key.value().strip_prefix(&prefix) else { continue };
+            let Some((conversation, parent_ts)) = rest.split_once('\u{0}') else { continue };
+            match serde_json::from_str::<SlackThreadRecord>(value.value()) {
+                Ok(record) => out.push((conversation.to_owned(), parent_ts.to_owned(), record)),
+                Err(_) => undecodable.push((conversation.to_owned(), parent_ts.to_owned())),
+            }
         }
+    }
+    let discarded = discard_undecodable_threads(db, workspace, &undecodable)?;
+    if discarded > 0 {
+        warn_discarded_threads(workspace, None, discarded);
     }
     Ok(out)
 }
@@ -350,12 +444,44 @@ pub fn remove_thread(
     parent_ts: &str,
 ) -> anyhow::Result<bool> {
     let key = thread_key(workspace, conversation, parent_ts);
-    let prefix = delivery_prefix(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
     let existed = {
         let mut table = txn.open_table(THREADS)?;
         table.remove(key.as_str())?.is_some()
     };
+    remove_thread_traces(&txn, workspace, conversation, parent_ts)?;
+    txn.commit()?;
+    Ok(existed)
+}
+
+/// Warn, once per read pass, that undecodable thread rows were quarantined
+/// and deleted. **The line names the count, not each row**: a store full of
+/// them would otherwise warn per row on every pass, and the rows' bytes are
+/// kept in the quarantine table under their own thread keys for the reader
+/// who needs them.
+fn warn_discarded_threads(workspace: &str, conversation: Option<&str>, discarded: usize) {
+    tracing::warn!(
+        target: "forge_workspace::store::slack",
+        event_name = "slack_thread_records_quarantined",
+        workspace,
+        ?conversation,
+        discarded,
+        "quarantined undecodable Slack thread records and deleted their rows; the next follow \
+         re-anchors each thread",
+    );
+}
+
+/// Delete the traces a thread row's removal must take with it: the
+/// per-destination high-waters and the reply page mark. Shared by
+/// [`remove_thread`] and the undecodable-row discard, so a re-created row
+/// never inherits a position from the row it replaced.
+fn remove_thread_traces(
+    txn: &redb::WriteTransaction,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+) -> anyhow::Result<()> {
+    let prefix = delivery_prefix(workspace, conversation, parent_ts);
     {
         // **A failed iteration aborts the whole removal.** Taking only the
         // keys that read cleanly and committing anyway would leave the
@@ -384,8 +510,113 @@ pub fn remove_thread(
         let mut marks = txn.open_table(SWEEP_MARKS)?;
         marks.remove(reply_key(workspace, conversation, parent_ts).as_str())?;
     }
+    Ok(())
+}
+
+/// Quarantine one undecodable row inside a caller's transaction, then
+/// delete it with its traces. **The raw bytes go to the quarantine table
+/// first**: the live row must go so the next follow can re-create it, but a
+/// downgrade or a newer-shape row is then recoverable from the quarantine
+/// rather than destroyed with the row. The write paths that meet such a row
+/// cannot call [`remove_thread`] - they already hold the one write
+/// transaction - so this is the same deletion in their transaction.
+fn quarantine_and_remove_thread_in_txn(
+    txn: &redb::WriteTransaction,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+    bytes: &str,
+) -> anyhow::Result<()> {
+    let key = thread_key(workspace, conversation, parent_ts);
+    txn.open_table(THREAD_QUARANTINE)?.insert(key.as_str(), bytes)?;
+    txn.open_table(THREADS)?.remove(key.as_str())?;
+    remove_thread_traces(txn, workspace, conversation, parent_ts)
+}
+
+/// Quarantine and delete the rows a read found undecodable, in ONE write
+/// transaction.
+///
+/// Each row is re-read inside the transaction and acted on only if its
+/// bytes STILL fail to decode: a follow that re-created the row since the
+/// read is left alone, so no future lock narrowing can delete a row a
+/// follow just wrote (a compare-and-delete). One transaction for the batch
+/// keeps the heal to one commit rather than an fsync per row. Returns how
+/// many rows were discarded.
+fn discard_undecodable_threads(
+    db: &Db,
+    workspace: &str,
+    entries: &[(String, String)],
+) -> anyhow::Result<usize> {
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    let txn = db.database().begin_write()?;
+    let mut discarded = 0usize;
+    for (conversation, parent_ts) in entries {
+        let key = thread_key(workspace, conversation, parent_ts);
+        let stored = {
+            let threads = txn.open_table(THREADS)?;
+            threads.get(key.as_str())?.map(|value| value.value().to_owned())
+        };
+        let Some(bytes) = stored else { continue };
+        if serde_json::from_str::<SlackThreadRecord>(&bytes).is_ok() {
+            continue;
+        }
+        quarantine_and_remove_thread_in_txn(&txn, workspace, conversation, parent_ts, &bytes)?;
+        discarded += 1;
+    }
     txn.commit()?;
-    Ok(existed)
+    Ok(discarded)
+}
+
+/// What one single-row read's compare-and-delete found inside its
+/// transaction.
+enum UndecodableRead {
+    /// The bytes still failed to decode: quarantined and deleted.
+    Discarded,
+    /// A writer replaced the row with a decodable one since the read.
+    Healthy(SlackThreadRecord),
+    /// The row was already gone.
+    Absent,
+}
+
+/// Quarantine and delete one row a read found undecodable. Opens its own
+/// transaction and re-reads first: if a follow re-created the row since the
+/// read, the fresh record comes back untouched and nothing is written.
+fn discard_one_undecodable_thread(
+    db: &Db,
+    workspace: &str,
+    conversation: &str,
+    parent_ts: &str,
+) -> anyhow::Result<UndecodableRead> {
+    let key = thread_key(workspace, conversation, parent_ts);
+    let txn = db.database().begin_write()?;
+    let stored = {
+        let threads = txn.open_table(THREADS)?;
+        threads.get(key.as_str())?.map(|value| value.value().to_owned())
+    };
+    let Some(bytes) = stored else { return Ok(UndecodableRead::Absent) };
+    if let Ok(record) = serde_json::from_str::<SlackThreadRecord>(&bytes) {
+        // Lost the race to a follow: nothing is written and the transaction
+        // is dropped uncommitted.
+        return Ok(UndecodableRead::Healthy(record));
+    }
+    quarantine_and_remove_thread_in_txn(&txn, workspace, conversation, parent_ts, &bytes)?;
+    txn.commit()?;
+    Ok(UndecodableRead::Discarded)
+}
+
+/// What one thread write that carries a generation guard did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadWrite {
+    /// The value advanced (or the page cursor landed) and committed.
+    Written,
+    /// Nothing was written: no row, another row's generation, or a value
+    /// that did not move.
+    Unchanged,
+    /// The row no longer decoded: its bytes are quarantined and the row is
+    /// deleted, and that deletion is committed.
+    Discarded,
 }
 
 /// The newest reply each destination was handed, per (thread, owner). The
@@ -396,6 +627,15 @@ pub fn remove_thread(
 /// it. Durable with the thread row, and removed with it.
 const THREAD_DELIVERIES: TableDefinition<&str, &str> =
     TableDefinition::new("slack_thread_deliveries");
+
+/// Thread rows whose stored bytes no longer decode, keyed like the live
+/// row and holding the bytes exactly as they were found. **The live row is
+/// deleted so the next follow re-creates the thread; the quarantine keeps
+/// the old bytes recoverable rather than destroying them with the row** -
+/// an install downgraded to the older shape can read them back out, which a
+/// silent deletion would make impossible.
+const THREAD_QUARANTINE: TableDefinition<&str, &str> =
+    TableDefinition::new("slack_thread_quarantine");
 
 fn delivery_prefix(workspace: &str, conversation: &str, parent_ts: &str) -> String {
     format!("{workspace}\u{0}{conversation}\u{0}{parent_ts}\u{0}")
@@ -433,9 +673,13 @@ pub fn thread_delivery(
 
 /// Record that `owner` was handed the thread's replies through `ts`. The
 /// value only moves forward: an edit handed later can carry an older stamp,
-/// and it must not lower what the destination has seen. Returns whether a
-/// write was actually committed: the no-row and unchanged-high-water arms
-/// commit nothing.
+/// and it must not lower what the destination has seen.
+///
+/// Returns [`ThreadWrite`]: `Written` when the high-water advanced and
+/// committed, `Unchanged` for the no-row, other-generation and
+/// unchanged-high-water arms (which commit nothing), and `Discarded` when
+/// the row no longer decoded - its bytes are quarantined, the row deleted,
+/// and that deletion committed.
 pub fn set_thread_delivery(
     db: &Db,
     workspace: &str,
@@ -444,7 +688,7 @@ pub fn set_thread_delivery(
     owner: &SlackThreadOwner,
     ts: &str,
     generation: u64,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<ThreadWrite> {
     let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
     let thread_key = thread_key(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
@@ -458,25 +702,30 @@ pub fn set_thread_delivery(
         let threads = txn.open_table(THREADS)?;
         let row = threads.get(thread_key.as_str())?.map(|value| value.value().to_owned());
         drop(threads);
-        let same_row = row
-            .as_deref()
-            .and_then(|row| serde_json::from_str::<SlackThreadRecord>(row).ok())
-            .is_some_and(|record| record.generation == generation);
-        if !same_row {
-            return Ok(false);
+        let Some(bytes) = row else { return Ok(ThreadWrite::Unchanged) };
+        if let Ok(record) = serde_json::from_str::<SlackThreadRecord>(&bytes) {
+            if record.generation != generation {
+                return Ok(ThreadWrite::Unchanged);
+            }
+            let mut table = txn.open_table(THREAD_DELIVERIES)?;
+            let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
+            if current.as_deref().is_some_and(|current| ts <= current) {
+                // **An unchanged high-water is not a write.** Every hand-off
+                // re-records the block's newest ts, so a thread delivering
+                // nothing new would pay a redb commit per owner per pass for
+                // a value already stored.
+                return Ok(ThreadWrite::Unchanged);
+            }
+            table.insert(key.as_str(), ts)?;
+            ThreadWrite::Written
+        } else {
+            // **An undecodable row is quarantined and discarded here too**,
+            // not read as "no row" and left to be met by every delivery for
+            // ever: the quarantine keeps the bytes, the deletion commits
+            // below, and the next follow re-creates the thread.
+            quarantine_and_remove_thread_in_txn(&txn, workspace, conversation, parent_ts, &bytes)?;
+            ThreadWrite::Discarded
         }
-        let mut table = txn.open_table(THREAD_DELIVERIES)?;
-        let current = table.get(key.as_str())?.map(|value| value.value().to_owned());
-        if current.as_deref().is_some_and(|current| ts <= current) {
-            // **An unchanged high-water is not a write.** Every hand-off
-            // re-records the block's newest ts, so a thread delivering
-            // nothing new would pay a redb commit per owner per pass for a
-            // value already stored.
-            drop(table);
-            return Ok(false);
-        }
-        table.insert(key.as_str(), ts)?;
-        true
     };
     txn.commit()?;
     Ok(wrote)
@@ -629,6 +878,11 @@ pub fn reply_resume(
 /// read whose thread was just dropped) would otherwise leave an orphan
 /// page cursor behind a thread that no longer exists, and a re-followed
 /// thread would start from a page nobody read.
+///
+/// Returns [`ThreadWrite`]: `Written` when the mark landed and committed,
+/// `Unchanged` for the no-row and other-generation arms (which commit
+/// nothing), and `Discarded` when the row no longer decoded - its bytes are
+/// quarantined, the row deleted, and that deletion committed.
 pub fn set_reply_resume(
     db: &Db,
     workspace: &str,
@@ -636,11 +890,11 @@ pub fn set_reply_resume(
     parent_ts: &str,
     cursor: Option<&str>,
     generation: u64,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ThreadWrite> {
     let key = reply_key(workspace, conversation, parent_ts);
     let thread = thread_key(workspace, conversation, parent_ts);
     let txn = db.database().begin_write()?;
-    {
+    let wrote = {
         // **The write belongs to the row the walk listed.** A row pruned and
         // re-created under the same key is a different thread with a new
         // generation, and the old walk's page would start the new row's
@@ -649,16 +903,31 @@ pub fn set_reply_resume(
         let threads = txn.open_table(THREADS)?;
         let row = threads.get(thread.as_str())?.map(|value| value.value().to_owned());
         drop(threads);
-        let Some(row) = row else { return Ok(()) };
-        let same_row = serde_json::from_str::<SlackThreadRecord>(&row)
-            .is_ok_and(|record| record.generation == generation);
-        if !same_row {
-            return Ok(());
+        let Some(bytes) = row else { return Ok(ThreadWrite::Unchanged) };
+        match serde_json::from_str::<SlackThreadRecord>(&bytes) {
+            Ok(record) if record.generation == generation => {
+                write_mark_txn(&txn, &key, cursor)?;
+                ThreadWrite::Written
+            }
+            Ok(_) => return Ok(ThreadWrite::Unchanged),
+            Err(_) => {
+                // **An undecodable row is quarantined and discarded here
+                // too**, so the walk that met it is the last to see it: the
+                // quarantine keeps the bytes, the deletion commits below,
+                // and the next follow re-creates the thread.
+                quarantine_and_remove_thread_in_txn(
+                    &txn,
+                    workspace,
+                    conversation,
+                    parent_ts,
+                    &bytes,
+                )?;
+                ThreadWrite::Discarded
+            }
         }
-        write_mark_txn(&txn, &key, cursor)?;
-    }
+    };
     txn.commit()?;
-    Ok(())
+    Ok(wrote)
 }
 
 fn reply_key(workspace: &str, conversation: &str, parent_ts: &str) -> String {
@@ -975,6 +1244,7 @@ mod tests {
             edit_watermark: None,
             participating: false,
             participants: Vec::new(),
+            anchors: Vec::new(),
             owners: owners
                 .iter()
                 .map(|(project, role)| SlackThreadOwner {
@@ -1077,10 +1347,10 @@ mod tests {
         );
     }
 
-    /// **An unchanged high-water is not a write.** The return says whether
-    /// the transaction committed, which is the no-commit assertion the
-    /// unchanged-skip needs: a repeated hand-off and an out-of-order older
-    /// one both answer false.
+    /// **An unchanged high-water is not a write.** The `Unchanged` answer is
+    /// the no-commit assertion the unchanged-skip needs: a repeated hand-off
+    /// and an out-of-order older one both answer it, while a moved value
+    /// answers `Written`.
     #[test]
     fn an_unchanged_thread_high_water_is_not_a_write() {
         let dir = tempdir().expect("tempdir");
@@ -1089,24 +1359,28 @@ mod tests {
         set_thread(&db, "acme", "C1", "100.0", &thread_record("100.0", &[("forge", None)]))
             .expect("seed the row");
 
-        assert!(
+        assert_eq!(
             set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
                 .expect("first write"),
+            ThreadWrite::Written,
             "a higher high-water is written",
         );
-        assert!(
-            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
+        assert_eq!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
                 .expect("a repeated hand-off"),
+            ThreadWrite::Unchanged,
             "the same ts writes nothing",
         );
-        assert!(
-            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "140.0", 0)
+        assert_eq!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "140.0", 0)
                 .expect("an out-of-order hand-off"),
+            ThreadWrite::Unchanged,
             "an older ts does not move the high-water and writes nothing",
         );
-        assert!(
+        assert_eq!(
             set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0", 0)
                 .expect("a later ts"),
+            ThreadWrite::Written,
             "a newer ts writes",
         );
     }
@@ -1129,19 +1403,27 @@ mod tests {
         fresh.generation = 7;
         set_thread(&db, "acme", "C1", "100.0", &fresh).expect("re-follow");
 
-        set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 0).expect("the stale walk's write");
+        assert_eq!(
+            set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 0)
+                .expect("the stale walk's write"),
+            ThreadWrite::Unchanged,
+            "the stale generation's page cursor is refused",
+        );
         assert_eq!(
             reply_resume(&db, "acme", "C1", "100.0").expect("the page cursor"),
             None,
-            "the stale generation's page cursor is refused",
+            "and nothing was written",
         );
 
-        set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 7)
-            .expect("the current row's write");
+        assert_eq!(
+            set_reply_resume(&db, "acme", "C1", "100.0", Some("3"), 7)
+                .expect("the current row's write"),
+            ThreadWrite::Written,
+            "the row's own generation writes",
+        );
         assert_eq!(
             reply_resume(&db, "acme", "C1", "100.0").expect("the page cursor"),
             Some("3".to_owned()),
-            "the row's own generation writes",
         );
     }
 
@@ -1161,18 +1443,20 @@ mod tests {
         fresh.generation = 7;
         set_thread(&db, "acme", "C1", "100.0", &fresh).expect("re-follow");
 
-        assert!(
-            !set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
+        assert_eq!(
+            set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "150.0", 0)
                 .expect("the stale walk's write"),
+            ThreadWrite::Unchanged,
             "the stale generation's high-water is refused",
         );
         assert_eq!(
             thread_delivery(&db, "acme", "C1", "100.0", &owner).expect("the high-water"),
             None,
         );
-        assert!(
+        assert_eq!(
             set_thread_delivery(&db, "acme", "C1", "100.0", &owner, "160.0", 7)
                 .expect("the current row's write"),
+            ThreadWrite::Written,
             "the row's own generation writes",
         );
         assert_eq!(
@@ -1277,6 +1561,28 @@ mod tests {
             back.participating,
             "and the verdict survives: losing it would re-read whole threads",
         );
+    }
+
+    /// **A seed anchor round-trips through the real store.** The legacy
+    /// anchor carries no subscription id, which is exactly the variant a
+    /// serde change could lose; the store must hand it back unchanged -
+    /// owner, origin and class - or a reconciled row loses its pre-anchor
+    /// owners on the next restart.
+    #[test]
+    fn a_seed_anchor_round_trips_through_the_store() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        let legacy = forge_primitives::slack::ThreadOwnerAnchor::legacy(SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("tester".to_owned()),
+        });
+        let mut record = thread_record("1700000000.000100", &[]);
+        record.anchors.push(legacy.clone());
+        record.owners.push(legacy.owner().clone());
+        set_thread(&db, "acme", "C1", "100.000001", &record).expect("set");
+        let back = thread(&db, "acme", "C1", "100.000001").expect("get").expect("present");
+        assert_eq!(back.anchors, vec![legacy], "the subscription-less seed anchor survives");
+        assert_eq!(back.owners.len(), 1, "and its owner rides as the delivery set");
     }
 
     #[test]
@@ -1650,6 +1956,364 @@ mod tests {
             thread_resume(&db, "acme", "conversations").expect("read"),
             None,
             "a clean pass clears the mark",
+        );
+    }
+
+    /// Buffer tracing output so a discard's record can be read back.
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("the capture is not poisoned").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn captured(emit: impl FnOnce()) -> String {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, emit);
+        String::from_utf8_lossy(&capture.0.lock().expect("the capture is not poisoned"))
+            .into_owned()
+    }
+
+    /// Write a row's bytes without going through serde: the shape a store
+    /// whose schema drifted leaves behind.
+    fn write_raw_thread(
+        db: &Db,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        bytes: &str,
+    ) {
+        let txn = db.database().begin_write().expect("write txn");
+        {
+            let mut table = txn.open_table(THREADS).expect("the threads table");
+            table
+                .insert(thread_key(workspace, conversation, parent_ts).as_str(), bytes)
+                .expect("insert the raw row");
+        }
+        txn.commit().expect("commit the raw row");
+    }
+
+    fn raw_thread(db: &Db, workspace: &str, conversation: &str, parent_ts: &str) -> Option<String> {
+        let txn = db.database().begin_read().expect("read txn");
+        let table = txn.open_table(THREADS).expect("the threads table");
+        table
+            .get(thread_key(workspace, conversation, parent_ts).as_str())
+            .expect("raw read")
+            .map(|value| value.value().to_owned())
+    }
+
+    /// The quarantined copy of a row, as the store kept it.
+    fn quarantined(
+        db: &Db,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+    ) -> Option<String> {
+        let txn = db.database().begin_read().expect("read txn");
+        let table = match txn.open_table(THREAD_QUARANTINE) {
+            Ok(t) => t,
+            // Nothing quarantined yet: the table is created by its first
+            // write, so its absence is an empty quarantine.
+            Err(redb::TableError::TableDoesNotExist(_)) => return None,
+            Err(error) => panic!("the quarantine table: {error:?}"),
+        };
+        table
+            .get(thread_key(workspace, conversation, parent_ts).as_str())
+            .expect("quarantine read")
+            .map(|value| value.value().to_owned())
+    }
+
+    fn write_raw_delivery(
+        db: &Db,
+        workspace: &str,
+        conversation: &str,
+        parent_ts: &str,
+        owner: &SlackThreadOwner,
+        ts: &str,
+    ) {
+        let key = delivery_key(&delivery_prefix(workspace, conversation, parent_ts), owner);
+        let txn = db.database().begin_write().expect("write txn");
+        {
+            let mut table = txn.open_table(THREAD_DELIVERIES).expect("the deliveries table");
+            table.insert(key.as_str(), ts).expect("insert the raw high-water");
+        }
+        txn.commit().expect("commit the raw high-water");
+    }
+
+    /// **Undecodable rows are quarantined and discarded by the listing, in
+    /// one pass.** The failing shape is a pre-round-4 dev store's row; two
+    /// of them go together. Both rows leave the live table and both sets of
+    /// raw bytes land in the quarantine table (recoverable rather than
+    /// destroyed), the high-water and reply mark that key off one go with
+    /// its row, and ONE summary warn names the count - never one line per
+    /// row on every pass.
+    #[test]
+    fn undecodable_thread_rows_are_quarantined_and_discarded_by_the_conversation_listing() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        set_thread(&db, "acme", "C1", "100.000001", &thread_record("100.0", &[])).expect("seed");
+        write_raw_thread(&db, "acme", "C1", "200.000001", "{\"cursor\":");
+        write_raw_thread(&db, "acme", "C1", "300.000001", "not a record either");
+        let owner =
+            SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
+        write_raw_delivery(&db, "acme", "C1", "200.000001", &owner, "200.0");
+        write_mark(&db, &reply_key("acme", "C1", "200.000001"), Some("3"))
+            .expect("seed a reply mark");
+
+        let log = captured(|| {
+            let rows = threads_for(&db, "acme", "C1").expect("the listing answers");
+            assert_eq!(rows.len(), 1, "only the decodable row is listed");
+            assert_eq!(rows[0].0, "100.000001");
+        });
+
+        for parent in ["200.000001", "300.000001"] {
+            assert!(
+                raw_thread(&db, "acme", "C1", parent).is_none(),
+                "the undecodable row {parent} is discarded, so the next follow re-anchors it",
+            );
+            assert!(
+                quarantined(&db, "acme", "C1", parent).is_some(),
+                "and its raw bytes are kept in quarantine",
+            );
+        }
+        assert_eq!(
+            quarantined(&db, "acme", "C1", "200.000001").as_deref(),
+            Some("{\"cursor\":"),
+            "the quarantined bytes are the row's own, exactly as stored",
+        );
+        assert!(
+            thread_delivery(&db, "acme", "C1", "200.000001", &owner).expect("read").is_none(),
+            "the discarded row's high-water goes with it",
+        );
+        assert!(
+            reply_resume(&db, "acme", "C1", "200.000001").expect("read").is_none(),
+            "and its reply page mark",
+        );
+        assert_eq!(
+            log.matches("slack_thread_records_quarantined").count(),
+            1,
+            "one summary warn for the pass, not one per row: {log}",
+        );
+        assert!(log.contains("discarded=2"), "and it names the count: {log}");
+    }
+
+    /// The workspace-wide listing quarantines and discards the same shape
+    /// across every conversation it reads.
+    #[test]
+    fn an_undecodable_thread_row_is_quarantined_by_the_workspace_listing() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        set_thread(&db, "acme", "C1", "100.000001", &thread_record("100.0", &[])).expect("seed");
+        write_raw_thread(&db, "acme", "C2", "200.000001", "not a record");
+
+        let log = captured(|| {
+            let rows = threads_for_workspace(&db, "acme").expect("the listing answers");
+            assert_eq!(rows.len(), 1, "only the decodable row is listed");
+            assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), ("C1", "100.000001"));
+        });
+
+        assert!(
+            raw_thread(&db, "acme", "C2", "200.000001").is_none(),
+            "the undecodable row is discarded here too",
+        );
+        assert_eq!(
+            quarantined(&db, "acme", "C2", "200.000001").as_deref(),
+            Some("not a record"),
+            "and its raw bytes are quarantined",
+        );
+        assert_eq!(
+            log.matches("slack_thread_records_quarantined").count(),
+            1,
+            "one summary warn for the pass: {log}",
+        );
+        assert!(log.contains("discarded=1"), "and it names the count: {log}");
+    }
+
+    /// **An undecodable row reads as absent, is quarantined and discarded**,
+    /// so the guarded update over it (a follow's create, a prune's judge)
+    /// sees no row and writes fresh instead of failing or no-opping for
+    /// ever - and the bytes are recoverable.
+    #[test]
+    fn an_undecodable_thread_row_reads_as_absent_and_is_quarantined() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+
+        assert!(
+            thread(&db, "acme", "C1", "100.000001").expect("the read answers").is_none(),
+            "the undecodable row reads as absent",
+        );
+        assert!(
+            raw_thread(&db, "acme", "C1", "100.000001").is_none(),
+            "and the row itself is gone",
+        );
+        assert_eq!(
+            quarantined(&db, "acme", "C1", "100.000001").as_deref(),
+            Some("not a record"),
+            "with its raw bytes kept in quarantine",
+        );
+    }
+
+    /// The delivery high-water write quarantines and discards an undecodable
+    /// row instead of reading it as "no row" and returning quietly for ever.
+    #[test]
+    fn the_high_water_write_quarantines_an_undecodable_row() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+        let owner = SlackThreadOwner { project: "forge".to_owned(), team_role: None };
+        write_raw_delivery(&db, "acme", "C1", "100.000001", &owner, "150.0");
+
+        let wrote = set_thread_delivery(&db, "acme", "C1", "100.000001", &owner, "200.0", 0)
+            .expect("the write answers");
+
+        assert_eq!(wrote, ThreadWrite::Discarded, "the answer names the discard");
+        assert!(
+            raw_thread(&db, "acme", "C1", "100.000001").is_none(),
+            "the undecodable row is discarded",
+        );
+        assert_eq!(
+            quarantined(&db, "acme", "C1", "100.000001").as_deref(),
+            Some("not a record"),
+            "and its raw bytes are quarantined",
+        );
+        assert!(
+            thread_delivery(&db, "acme", "C1", "100.000001", &owner).expect("read").is_none(),
+            "and its high-water with it",
+        );
+    }
+
+    /// The reply page-cursor write quarantines and discards an undecodable
+    /// row instead of returning quietly and leaving it to be met by every
+    /// walk.
+    #[test]
+    fn the_reply_resume_write_quarantines_an_undecodable_row() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+
+        let wrote = set_reply_resume(&db, "acme", "C1", "100.000001", Some("3"), 0)
+            .expect("the write answers");
+
+        assert_eq!(wrote, ThreadWrite::Discarded, "the answer names the discard");
+        assert!(
+            raw_thread(&db, "acme", "C1", "100.000001").is_none(),
+            "the undecodable row is discarded",
+        );
+        assert_eq!(
+            quarantined(&db, "acme", "C1", "100.000001").as_deref(),
+            Some("not a record"),
+            "and its raw bytes are quarantined",
+        );
+        assert!(
+            reply_resume(&db, "acme", "C1", "100.000001").expect("read").is_none(),
+            "and no page mark is written for it",
+        );
+    }
+
+    /// **The discard is a compare-and-delete.** The listing read the row as
+    /// undecodable, but a follow may re-create it before the discard lands;
+    /// the discard re-reads inside its transaction and leaves a row that now
+    /// decodes alone - nothing deleted, nothing quarantined.
+    #[test]
+    fn a_discard_leaves_a_row_a_follow_re_created_alone() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+        // Between the read and the discard, a follow re-creates the row.
+        pause_thread_discard_for_test(|db| {
+            set_thread(db, "acme", "C1", "100.000001", &thread_record("250.0", &[("forge", None)]))
+                .expect("the follow's row");
+        });
+
+        let rows = threads_for(&db, "acme", "C1").expect("the listing answers");
+
+        assert!(rows.is_empty(), "the stale read listed no row");
+        let row = thread(&db, "acme", "C1", "100.000001")
+            .expect("read")
+            .expect("the follow's row survives the stale discard");
+        assert_eq!(row.cursor, "250.0", "it is the follow's row, untouched");
+        assert!(
+            quarantined(&db, "acme", "C1", "100.000001").is_none(),
+            "and a healthy row is not quarantined",
+        );
+    }
+
+    /// **The single-row read's discard is a compare-and-delete too.** The
+    /// read found the row undecodable, but a follow may re-create it before
+    /// the discard lands; the discard re-reads inside its transaction and
+    /// leaves a row that now decodes alone - the read answers the fresh
+    /// row, and nothing is deleted or quarantined.
+    #[test]
+    fn a_single_read_discard_leaves_a_row_a_follow_re_created_alone() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+        // Between the read and the discard, a follow re-creates the row.
+        pause_thread_single_discard_for_test(|db| {
+            set_thread(db, "acme", "C1", "100.000001", &thread_record("250.0", &[("forge", None)]))
+                .expect("the follow's row");
+        });
+
+        let read = thread(&db, "acme", "C1", "100.000001").expect("the read answers");
+
+        let record = read.expect("the fresh row survives the stale discard and is answered");
+        assert_eq!(record.cursor, "250.0", "it is the follow's row, untouched");
+        assert!(
+            quarantined(&db, "acme", "C1", "100.000001").is_none(),
+            "and a healthy row is not quarantined",
+        );
+    }
+
+    /// **A single read whose row vanished before the discard answers
+    /// absent.** The pause deletes the raw row in the window; the
+    /// compare-and-delete re-reads, finds nothing, and answers `Ok(None)` -
+    /// with nothing quarantined (there are no bytes left to keep, and none
+    /// to mistake for a corrupt row) and no quarantine warn.
+    #[test]
+    fn a_single_read_discard_of_a_vanished_row_answers_absent() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+        // Between the read and the discard, another hand deletes the row.
+        pause_thread_single_discard_for_test(|db| {
+            assert!(
+                remove_thread(db, "acme", "C1", "100.000001").expect("the delete"),
+                "the raw row is there to delete",
+            );
+        });
+
+        let log = captured(|| {
+            let read = thread(&db, "acme", "C1", "100.000001").expect("the read answers");
+            assert!(read.is_none(), "a vanished row reads as absent");
+        });
+
+        assert!(
+            quarantined(&db, "acme", "C1", "100.000001").is_none(),
+            "nothing is quarantined for a row that was gone",
+        );
+        assert_eq!(
+            log.matches("slack_thread_records_quarantined").count(),
+            0,
+            "and no quarantine warn fires: {log}",
         );
     }
 }

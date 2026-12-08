@@ -114,14 +114,23 @@ impl LoggingRuntime {
 ///
 /// `forge_tools::slack::throttle` carries the sweep's per-pass throttle
 /// detail, which was demoted to `debug` once the warning moved to one per
-/// episode. A workspace Slack throttles is that workspace's own rate limit
-/// rather than forge's health, so the repeated numbers are `debug`; the
-/// dedicated target keeps the module's per-sweep chatter out of the default
-/// filter while these stay readable. `forge_tools::slack::budget` carries
-/// the same per-pass accounting without a throttle - what each Web API
-/// method spent and what the thread slice deferred - which is how the
-/// budget is read against Slack's per-method tiers rather than inferred
-/// from 429s.
+/// episode - and the classless-event throttle record
+/// (`slack_event_class_lookup_throttled`), which names the one event a
+/// rate-limit window dropped. A workspace Slack throttles is that
+/// workspace's own rate limit rather than forge's health, so the repeated
+/// numbers are `debug`; the dedicated target keeps the module's per-sweep
+/// chatter out of the default filter while these stay readable.
+/// `forge_tools::slack::budget` carries the same per-pass accounting
+/// without a throttle - what each Web API method spent and what the thread
+/// slice deferred - under the one event record `slack_sweep_budget`, which
+/// the socket path writes with scope `socket` too; that is how the budget is
+/// read against Slack's per-method tiers rather than inferred from 429s.
+///
+/// `forge_tools::slack::anchor` carries the refused-follow record
+/// (`slack_thread_anchor_stale`): the only trace of a follow the class gate
+/// dropped, and so of a thread that will not deliver. It is `debug` because
+/// the drop is the connector's own race handling rather than forge's
+/// health, and without the directive it lands nowhere.
 ///
 /// `forge_workspace::drive` carries the drive's nudge record, which is a
 /// `debug` and would otherwise land nowhere: without the directive the
@@ -130,6 +139,13 @@ impl LoggingRuntime {
 /// `forge_workspace::handoff` carries one `debug` line per handoff naming
 /// the brief's size and its two part counts, which is how the brief's shape
 /// is observed rather than asserted.
+///
+/// `forge_workspace::slack` carries the Slack delivery records: the class
+/// each delivered block carried - the line that answers why a block stamped
+/// no thread high-water, and so why a reply duplicates after a restart
+/// rather than going missing - and the two unbound declines. They are
+/// `debug` because a delivery is one session's own work, and without the
+/// directive the class record lands nowhere.
 ///
 /// `forge_tools::vault` carries the held vault call's lifecycle records -
 /// parked, resolved, an answer for a call that is no longer waiting, and
@@ -157,6 +173,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_workspace::drive=debug,\
     forge_workspace::voice=debug,\
     forge_workspace::work=debug,\
+    forge_workspace::slack=debug,\
     forge_workspace::browser=debug,\
     forge_browser=debug,\
     forge_supervise=debug,\
@@ -169,6 +186,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_dictate=debug,\
     forge_tools::slack::throttle=debug,\
     forge_tools::slack::budget=debug,\
+    forge_tools::slack::anchor=debug,\
     llama_cpp_2=error,\
     llama-cpp-2=error";
 
@@ -755,6 +773,46 @@ mod tests {
         assert!(
             caught.contains("users_conversations") && caught.contains("conversations_replies"),
             "and carries the per-method counts: {caught}",
+        );
+        assert!(
+            caught.contains("\"conversations_info\":2"),
+            "the classless-event lookup's count renders too: {caught}",
+        );
+    }
+
+    /// **The Slack delivery-class record is the only trace of a block that
+    /// stamped no high-water.** It is a `debug` on `forge_workspace::slack`,
+    /// so without the directive a MixedBlock's record lands nowhere and the
+    /// duplicate-after-restart it explains cannot be read from the log.
+    /// Driven through the delivery path's own emitter, not a target written
+    /// here.
+    #[test]
+    fn the_slack_delivery_class_emits_under_the_default_directives() {
+        let caught = emitted_under_defaults(forge_workspace::testing::emit_a_slack_delivery_class);
+
+        assert!(
+            caught.contains("slack_delivery_class"),
+            "the delivery-class record must land under the default directives: {caught}",
+        );
+        assert!(caught.contains("MixedBlock"), "and it names the class: {caught}");
+        assert!(caught.contains("acme"), "and the workspace label: {caught}");
+    }
+
+    /// **The refused-follow line is the only trace of a dropped follow.** It
+    /// is a `debug` on its own anchor target, so the default directives are
+    /// the only thing that keeps it readable; driven through the production
+    /// site, not a target written here.
+    #[test]
+    fn the_refused_follow_line_emits_under_the_default_directives() {
+        let caught = emitted_under_defaults(forge_tools::slack::testing::emit_a_refused_follow);
+
+        assert!(
+            caught.contains("slack_thread_anchor_stale"),
+            "the refusal record must land under the default directives: {caught}",
+        );
+        assert!(
+            caught.contains("forge_tools::slack::anchor"),
+            "and on the anchor target its directive names: {caught}",
         );
     }
 

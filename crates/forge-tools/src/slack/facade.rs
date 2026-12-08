@@ -608,28 +608,27 @@ impl ProdSlackFacade {
     /// an edit addressed one way lands in the same conversation the sweep
     /// reads. The label is what the approval prompt shows: a channel's name
     /// carries the `#` the card draws, a DM is named after its partner - the
-    /// partner's id when Slack names none. A failed lookup is not a reason to
-    /// refuse the action - but it IS why the prompt would show an id, so it
-    /// says so.
+    /// partner's id when Slack names none.
     ///
-    /// The listing comes from the walk both sweeps and the tool path share,
-    /// so a tool call that names a conversation costs no `users.conversations`
-    /// walk of its own inside the TTL - one walk per post, edit, react and
-    /// upload is what the audit measured.
-    pub async fn resolve_conversation(
+    /// **The read is the cached listing only, never a walk.** A tool call
+    /// that names a conversation must not block behind a directory walk; the
+    /// cache resolves the id when it exists, and without it the request's
+    /// own address stands in, which Slack accepts. The prompt then shows
+    /// what the caller sent, and the next sweep fills the cache.
+    pub fn resolve_conversation(
         slack: &Arc<Slack>,
-        api: &Arc<dyn SlackApi>,
         workspace: &str,
         conversation: &str,
     ) -> (String, String) {
-        match slack.list_conversations_cached(api.as_ref(), workspace).await {
-            Ok(walk) => Self::match_conversation(&walk.conversations, conversation),
-            Err(error) => {
-                Self::list_failed(workspace, conversation, &error);
-                let wanted = conversation.strip_prefix('#').unwrap_or(conversation);
-                (wanted.to_owned(), conversation.to_owned())
-            }
-        }
+        // **A tool call never waits behind a directory walk.** The cached
+        // listing resolves the id when one exists; without it the request's
+        // own address stands in, which Slack accepts, and the next sweep
+        // fills the cache.
+        let Some(walk) = slack.list_conversations_live(workspace) else {
+            let wanted = conversation.strip_prefix('#').unwrap_or(conversation);
+            return (wanted.to_owned(), conversation.to_owned());
+        };
+        Self::match_conversation(&walk.conversations, conversation)
     }
 
     /// The conversation a request addresses, from a listing already read: the
@@ -659,19 +658,6 @@ impl ProdSlackFacade {
             }
             None => (wanted.to_owned(), conversation.to_owned()),
         }
-    }
-
-    /// A failed listing is not a reason to refuse the action, but it IS why
-    /// the prompt would show an id, so it says so.
-    fn list_failed(workspace: &str, conversation: &str, error: &SlackError) {
-        tracing::warn!(
-            target: "forge_tools::slack",
-            event_name = "slack_conversation_list_failed",
-            workspace,
-            conversation,
-            %error,
-            "listing conversations failed; the approval prompt names the id instead",
-        );
     }
 
     /// How much of a thread's parent the card's line quotes.
@@ -858,7 +844,7 @@ impl SlackFacade for ProdSlackFacade {
         let conversations = slack
             .list_conversations_cached(api.as_ref(), &label)
             .await
-            .map_err(|err| SlackReadError::Fetch(err.to_string()))?
+            .map_err(|failure| SlackReadError::Fetch(failure.error.to_string()))?
             .conversations;
         Ok((label, conversations))
     }
@@ -874,7 +860,7 @@ impl SlackFacade for ProdSlackFacade {
         // ledger refuses the echo for this session alone.
         let owner = host.caller(caller).map(forge_primitives::slack::SlackThreadOwner::from);
         let (conversation, conversation_label) =
-            Self::resolve_conversation(&slack, &api, &label, &request.conversation).await;
+            Self::resolve_conversation(&slack, &label, &request.conversation);
         let mut draft = SlackDraft {
             id: Uuid::new_v4(),
             workspace: label,
@@ -1002,7 +988,7 @@ impl SlackFacade for ProdSlackFacade {
         // and unlike a bad edit it cannot be fixed by editing again. Both
         // go through the same gate a post does.
         let (conversation, conversation_label) =
-            Self::resolve_conversation(&slack, &api, &label, &request.conversation).await;
+            Self::resolve_conversation(&slack, &label, &request.conversation);
         let mut draft = SlackDraft {
             id: Uuid::new_v4(),
             workspace: label.clone(),
@@ -1066,7 +1052,7 @@ impl SlackFacade for ProdSlackFacade {
         // through the same gate a post does.
         let verb = if request.add { "react" } else { "unreact" };
         let (conversation, conversation_label) =
-            Self::resolve_conversation(&slack, &api, &label, &request.conversation).await;
+            Self::resolve_conversation(&slack, &label, &request.conversation);
         let mut draft = SlackDraft {
             id: Uuid::new_v4(),
             workspace: label,
@@ -1118,20 +1104,20 @@ impl SlackFacade for ProdSlackFacade {
         // finds nothing. A DM has no name to narrow on, so its hits are
         // filtered locally instead. Either way the id is the filter, so a
         // name that resolves to another conversation cannot leak a foreign
-        // hit.
-        let name = slack
-            .list_conversations_cached(api.as_ref(), &label)
-            .await
-            .map_err(|err| SlackReadError::Fetch(err.to_string()))?
-            .conversations
-            .into_iter()
-            .find(|known| known.id == conversation)
-            // `in:` takes a channel name. A DM has none, and a group DM's
-            // generated name is not one Slack's search understands, so those
-            // stay local-only rather than narrowing to nothing.
-            .filter(|known| !known.is_im && !known.is_mpim)
-            .and_then(|known| known.name)
-            .filter(|name| !name.is_empty());
+        // hit. **A live read takes the cached listing only**, never a walk:
+        // without one the query goes unnarrowed, which is a wider search,
+        // not a wrong one.
+        let name = slack.list_conversations_live(&label).and_then(|walk| {
+            walk.conversations
+                .into_iter()
+                .find(|known| known.id == conversation)
+                // `in:` takes a channel name. A DM has none, and a group
+                // DM's generated name is not one Slack's search understands,
+                // so those stay local-only rather than narrowing to nothing.
+                .filter(|known| !known.is_im && !known.is_mpim)
+                .and_then(|known| known.name)
+                .filter(|name| !name.is_empty())
+        });
         let narrowed = name.map_or_else(|| query.to_owned(), |name| format!("in:{name} {query}"));
 
         let mut matches = Vec::new();
@@ -1314,7 +1300,7 @@ impl SlackFacade for ProdSlackFacade {
         // innocuous, so approving it without the local path would be
         // approving something the user has not seen.
         let (conversation, conversation_label) =
-            Self::resolve_conversation(&slack, &api, &label, &request.conversation).await;
+            Self::resolve_conversation(&slack, &label, &request.conversation);
         let mut draft = SlackDraft {
             id: Uuid::new_v4(),
             workspace: label.clone(),

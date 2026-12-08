@@ -15208,6 +15208,7 @@ provider = "anthropic"
                     team_role: None,
                     messages: claimed,
                     token: None,
+                    thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
             .expect("a held prompt is an accepted prompt");
@@ -15345,6 +15346,7 @@ provider = "anthropic"
                     team_role: None,
                     messages: claimed,
                     token: None,
+                    thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
             .expect("the window holds it");
@@ -16441,6 +16443,7 @@ provider = "anthropic"
                     team_role: Some("labourer".to_owned()),
                     messages: claimed,
                     token: None,
+                    thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
             .expect("the window holds it");
@@ -16497,6 +16500,7 @@ provider = "anthropic"
                     team_role: Some("labourer".to_owned()),
                     messages: second_claim,
                     token: None,
+                    thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
             .expect("the second window holds it");

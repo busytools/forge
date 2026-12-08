@@ -112,6 +112,25 @@ pub mod voice;
 pub mod work;
 mod workspace;
 
+/// Fixtures another crate's tests drive: records emitted through the same
+/// sites production uses, so a log-filter test cannot pass on a target the
+/// site does not carry.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    /// Emit one Slack delivery-class record through the delivery path's own
+    /// emitter, so a log-filter test reads it under the default directives.
+    pub fn emit_a_slack_delivery_class() {
+        crate::spawn::record_slack_delivery_class(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            forge_tools::slack::DeliveryClass::MixedBlock,
+            false,
+        );
+    }
+}
+
 pub use agents::{ShippedAgent, agent_path, agents_dir, install_agents, shipped_agents};
 pub use dictate::{
     DictateAxes, DictateBind, DictateFailure, DictateMode, DictateModel, DictateModelState,
