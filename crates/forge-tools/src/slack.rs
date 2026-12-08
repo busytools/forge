@@ -489,10 +489,11 @@ pub trait SlackHost: Send + Sync {
 
     /// When the DM scope's previous pass started, as a Slack `ts`, or `None`
     /// when it never ran. A first-seen DM is seeded from the later of the
-    /// class subscription's `created_at` and this instant: "now minus the
-    /// poll interval" is not the previous pass, and after a downtime longer
-    /// than the interval it skips everything a DM created during the outage
-    /// opened with.
+    /// class subscription's `created_at` and the instant's earlier edge
+    /// (this start minus the listing TTL, the clock interval and the
+    /// worst-case slice cycle): "now minus the poll interval" is not the
+    /// previous pass, and after a downtime longer than the interval it skips
+    /// everything a DM created during the outage opened with.
     fn sweep_instant(&self, workspace: &str, scope: &str) -> Result<Option<String>, String>;
     fn set_sweep_instant(&self, workspace: &str, scope: &str, instant: &str) -> Result<(), String>;
 
@@ -574,6 +575,15 @@ pub trait SlackHost: Send + Sync {
     /// cache.
     fn list_conversations_live(&self, workspace: &str) -> Option<ConversationWalk>;
 
+    /// The class one conversation's bounded lookup learned, if any. An
+    /// event whose own shape carries no conversation class asks this before
+    /// spending a lookup, so a repeated classless event costs nothing.
+    fn conversation_class(&self, workspace: &str, conversation: &str) -> Option<SlackConversation>;
+
+    /// Remember the class a lookup learned, so the next classless event in
+    /// the same conversation resolves from memory.
+    fn remember_conversation_class(&self, workspace: &str, conversation: SlackConversation);
+
     /// How long the oldest live post call in `conversation` has been in
     /// flight, or `None` when none is. A message can reach history before
     /// the post call returns and its ts is ledgered, so the sweep skips
@@ -600,8 +610,16 @@ pub enum DeliveryClass {
     /// block, the DM class's block, or the thread walk's own delivery.
     EveryReply,
     /// The destination matched only because the message named it: a
-    /// mentions-only watch or the mention sweep.
+    /// mentions-only watch or the mention sweep. Non-recording.
     MentionsOnly,
+    /// **A batch block whose whole-replies claim could not be proved**: an
+    /// all-replies watch's block that also carried a reply whose parent the
+    /// batch did not read through (a broadcast reply, or a parent deferred
+    /// by the slice). It still carries every reply it read, but stamping it
+    /// would sit above replies it never carried, so it records no reply
+    /// high-water. Non-recording like [`Self::MentionsOnly`]; the cost is a
+    /// duplicate after a restart, never a loss.
+    MixedBlock,
     /// One message carried by a push event. The delivery holds no
     /// whole-thread read, so it records no reply high-water.
     Single,
@@ -622,6 +640,21 @@ pub trait SlackApi: Send + Sync {
     /// The token's user's conversations, paged to the end, with the pages
     /// the walk spent - so the sweep's meter counts calls, not reads.
     async fn list_conversations(&self) -> Result<(Vec<SlackConversation>, usize), SlackError>;
+
+    /// **`conversations.info` for one conversation.** A classless event -
+    /// a reaction, a delete whose previous message is gone - has no channel
+    /// type, and the listing is a cache that may not name a conversation it
+    /// has not read yet; this one bounded lookup is how the event learns the
+    /// class. The default refuses: a double that has not modelled the call
+    /// falls back to the event's own shape, and the refusal is reported once
+    /// per workspace.
+    async fn conversation_info(&self, channel: &str) -> Result<SlackConversation, SlackError> {
+        Err(SlackError::Api {
+            method: "conversations.info".to_owned(),
+            error: format!("no conversations.info for `{channel}` on this client"),
+            needed: None,
+        })
+    }
 
     /// **One bounded slice of the directory walk (#3209).** `start` is the
     /// page cursor a previous slice stopped at (or `None` for the head) and
@@ -782,6 +815,10 @@ impl SlackApi for SlackClient {
             Ok((page.conversations, page.next_cursor))
         })
         .await
+    }
+
+    async fn conversation_info(&self, channel: &str) -> Result<SlackConversation, SlackError> {
+        SlackClient::conversation_info(self, channel).await
     }
 
     async fn history(
@@ -1772,14 +1809,14 @@ pub enum WalkStop {
 }
 
 /// **A directory walk that stopped on an error carries what it walked.** The
-/// API-level walk returns this with the completed pages, so a host receiving
-/// it keeps them instead of re-walking them, and charges `pages` plus the
-/// failed attempt when one was actually made (`attempted`), the way the
-/// history walk's `FetchFailure` works. **The host seam re-raises the same
-/// failure with `conversations` empty and `resume` cleared**: those are held
-/// and stored by then, and the caller needs only the error, the spent pages
-/// and the attempt flag for its meter. `resume` names the failed page's
-/// cursor, so a head-started walk's progress survives the error.
+/// API-level walk returns this with the completed pages and the failed
+/// page's cursor (`resume`), so a head-started walk's progress survives the
+/// error, the way the history walk's `FetchFailure` works. **The host holds
+/// those and the caller charges**: the host seam inserts the completed pages
+/// into its listing and stores the resume cursor, then re-raises the same
+/// failure with `conversations` empty and `resume` cleared, while `pages`
+/// and `attempted` stay for the caller's meter (`pages` plus one attempt
+/// when `attempted` is set).
 #[derive(Debug)]
 pub struct WalkFailure {
     pub error: SlackError,
@@ -1910,6 +1947,9 @@ struct SweepCalls {
     /// The `users.info` attempts the author resolution made, counted the
     /// same way: an attempt is a call whether or not it lands.
     users_info: usize,
+    /// The `conversations.info` lookups a classless event needed, counted
+    /// like every other attempt.
+    conversation_info: usize,
     /// Followed threads the window proved quiet, which cost no call.
     window_skips: usize,
     /// Set when the replies slice ran out before the followed set did, so
@@ -1938,6 +1978,7 @@ impl SweepCalls {
             users_conversations = self.conversations,
             conversations_history = self.history,
             conversations_replies = self.replies,
+            conversations_info = self.conversation_info,
             auth_test = self.auth_test,
             users_info = self.users_info,
             replies_budget_per_min = REPLIES_BUDGET_PER_MIN,
@@ -1966,6 +2007,7 @@ impl SweepCalls {
             users_conversations = self.conversations,
             conversations_history = self.history,
             conversations_replies = self.replies,
+            conversations_info = self.conversation_info,
             search = self.search,
             auth_test = self.auth_test,
             users_info = self.users_info,
@@ -1983,6 +2025,7 @@ impl SweepCalls {
             search_messages = self.search,
             auth_test = self.auth_test,
             users_info = self.users_info,
+            conversations_info = self.conversation_info,
             retry_after_secs = rate_limited.map(|delay| delay.as_secs()),
             "slack sweep spent its calls",
         );
@@ -3690,10 +3733,15 @@ async fn sweep_pass(
                     None => true,
                     Some(parent) => parent == message.ts || read_whole.contains(parent),
                 });
-            let class = if records_thread_high_water(subscription) && every_reply_read {
+            // The witness/claim mapping the host applies is `class ==
+            // EveryReply`; the two non-recording degradations are named
+            // apart so the record shows *why* a block stamped nothing.
+            let class = if !records_thread_high_water(subscription) {
+                DeliveryClass::MentionsOnly
+            } else if every_reply_read {
                 DeliveryClass::EveryReply
             } else {
-                DeliveryClass::MentionsOnly
+                DeliveryClass::MixedBlock
             };
             let delivery = host.deliver(
                 &subscription.project,
@@ -6156,6 +6204,17 @@ fn page_from_raw(raw: RawConversationsPage) -> ConversationsPage {
     ConversationsPage { conversations: raw.channels, next_cursor: cursor }
 }
 
+/// One conversation off `conversations.info`, whose payload nests it under
+/// `channel`.
+fn decode_conversation_info(body: &str) -> Result<SlackConversation, SlackError> {
+    #[derive(serde::Deserialize)]
+    struct RawConversationInfo {
+        channel: SlackConversation,
+    }
+    let raw: RawConversationInfo = decode_envelope("conversations.info", body)?;
+    Ok(raw.channel)
+}
+
 /// One message off `conversations.history` or `conversations.replies`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackHistoryMessage {
@@ -6790,6 +6849,14 @@ impl SlackClient {
         let params = vec![("channel_id", channel.to_owned())];
         let body = self.call_text("bookmarks.list", &params).await?;
         decode_bookmarks(&body)
+    }
+
+    /// `conversations.info` for one conversation: what a classless event
+    /// needs when the listing cache does not name its conversation.
+    pub async fn conversation_info(&self, channel: &str) -> Result<SlackConversation, SlackError> {
+        let params = vec![("channel", channel.to_owned())];
+        let body = self.call_text("conversations.info", &params).await?;
+        decode_conversation_info(&body)
     }
 
     /// Every conversation the token's user is a member of, paging to the end,
@@ -7890,6 +7957,9 @@ mod tests {
         /// The directory walk the fake's host hands out, with when it was
         /// taken: the shared-listing TTL the real host keeps.
         conversations_cache: std::sync::Mutex<Option<(std::time::Instant, Vec<SlackConversation>)>>,
+        /// The classes the fake's bounded event lookups learned, keyed
+        /// `workspace/conversation`.
+        conversation_classes: std::sync::Mutex<HashMap<String, SlackConversation>>,
         /// How many `users.conversations` walks the fake made, so a test can
         /// assert both scopes and the tool path share one.
         list_calls: std::sync::atomic::AtomicUsize,
@@ -8962,6 +9032,25 @@ mod tests {
             })
         }
 
+        fn conversation_class(
+            &self,
+            workspace: &str,
+            conversation: &str,
+        ) -> Option<SlackConversation> {
+            self.conversation_classes
+                .lock()
+                .expect("lock")
+                .get(&format!("{workspace}/{conversation}"))
+                .cloned()
+        }
+
+        fn remember_conversation_class(&self, workspace: &str, conversation: SlackConversation) {
+            self.conversation_classes
+                .lock()
+                .expect("lock")
+                .insert(format!("{workspace}/{}", conversation.id), conversation);
+        }
+
         fn thread_watermark(
             &self,
             workspace: &str,
@@ -9366,6 +9455,20 @@ mod tests {
                 });
             }
             Ok((self.conversations.lock().expect("lock").clone(), 1))
+        }
+
+        async fn conversation_info(&self, channel: &str) -> Result<SlackConversation, SlackError> {
+            self.conversations
+                .lock()
+                .expect("lock")
+                .iter()
+                .find(|known| known.id == channel)
+                .cloned()
+                .ok_or_else(|| SlackError::Api {
+                    method: "conversations.info".to_owned(),
+                    error: "channel_not_found".to_owned(),
+                    needed: None,
+                })
         }
 
         async fn history(
@@ -10167,8 +10270,8 @@ mod tests {
     /// saw the conversation, and this pass first-sights it with an
     /// opening older than the previous pass start. Seeding just below
     /// that instant marks the opening read. The seed is the earlier edge
-    /// of the uncertainty: the previous pass start minus the listing TTL
-    /// and the clock interval.
+    /// of the uncertainty: the previous pass start minus the listing TTL,
+    /// the clock interval and the worst-case slice cycle.
     #[tokio::test]
     async fn a_first_sight_dm_behind_a_stale_listing_keeps_its_opening() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
@@ -10202,7 +10305,8 @@ mod tests {
     /// opening.** The DM scope reads its conversations in a slice, so a DM
     /// the listing names can wait a whole cycle of passes for its turn; its
     /// opening is then older than the previous pass start. The seed's reach
-    /// covers the worst-case cycle, not just the listing's staleness.
+    /// is the previous pass start minus the listing TTL, the clock interval
+    /// and the worst-case slice cycle, not just the listing's staleness.
     #[tokio::test]
     async fn a_first_sight_dm_reached_a_full_cycle_later_keeps_its_opening() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
@@ -18880,8 +18984,8 @@ mod tests {
 
         assert_eq!(
             host.delivery_classes(),
-            vec![DeliveryClass::MentionsOnly],
-            "the mixed block records no stamp",
+            vec![DeliveryClass::MixedBlock],
+            "the mixed block records no stamp, and says why",
         );
         assert!(
             !host.replies_parents().is_empty(),
@@ -18895,49 +18999,97 @@ mod tests {
         );
     }
 
-    /// **A classless event waits for the listing instead of being lost.**
-    /// On a cold cache a reaction carries no channel type, the fallback
-    /// looks like a channel, the DM subscription never matches it, and the
-    /// notice has no backfill. The wait gives the pump's warm a short chance
-    /// to fill the directory.
+    /// **A classless event looks its conversation up once, then remembers
+    /// the class.** On a cold cache a reaction carries no channel type, the
+    /// fallback looks like a channel, the DM subscription never matches it,
+    /// and the notice has no backfill. One bounded lookup supplies the class;
+    /// a second classless event resolves from memory even when the lookup
+    /// could not answer again.
     #[tokio::test]
-    async fn a_classless_reaction_waits_for_the_listing_fill() {
+    async fn a_classless_event_looks_its_conversation_up_once() {
         let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
         host.set_user_id(Some("U-me".to_owned()));
-        // The fill lands shortly after the event: the pump's warm in
-        // miniature.
-        let filler = {
-            let host = std::sync::Arc::clone(&host);
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                let mut dm = conversation_for("D1");
-                dm.name = None;
-                dm.user = Some("U9".to_owned());
-                *host.conversations_cache.lock().expect("lock") =
-                    Some((std::time::Instant::now(), vec![dm]));
-            })
-        };
-        let window = super::RateLimitWindow::new();
-        let (tx, rx) = tokio::sync::mpsc::channel(2);
-        tx.send(SocketEvent::Reaction {
+        // The directory knows the DM (the lookup answers) but its cache is
+        // cold (the live listing misses).
+        host.seed_history("D1", Vec::new());
+        let reaction = |ts: &str| SocketEvent::Reaction {
             channel: "D1".to_owned(),
-            ts: "100.1".to_owned(),
+            ts: ts.to_owned(),
             name: "eyes".to_owned(),
             actor: Some("U9".to_owned()),
             added: true,
-        })
-        .await
-        .expect("queue the event");
+        };
+
+        let window = super::RateLimitWindow::new();
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(reaction("100.1")).await.expect("queue the event");
         drop(tx);
         let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
         let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
         super::socket::deliver_events(host_side, api_side, "acme".to_owned(), window, rx).await;
-        filler.await.expect("the fill lands");
+        assert_eq!(host.delivered().len(), 1, "the lookup supplies the class");
 
-        assert_eq!(
-            host.delivered().len(),
-            1,
-            "the notice is delivered once the listing names the DM",
+        // The lookup cannot answer any more; the remembered class must.
+        host.conversations.lock().expect("lock").clear();
+        let window = super::RateLimitWindow::new();
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(reaction("101.1")).await.expect("queue the second event");
+        drop(tx);
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        super::socket::deliver_events(host_side, api_side, "acme".to_owned(), window, rx).await;
+        assert_eq!(host.delivered().len(), 2, "the learned class is remembered, not re-looked-up");
+    }
+
+    /// **A failed lookup warns once per workspace and falls back to the
+    /// event's own shape.** The debug line it replaced was invisible in a
+    /// default install, and the notice it could not classify is the news.
+    #[tokio::test]
+    async fn a_classless_lookup_failure_warns_once_and_falls_back() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let reaction = |ts: &str| SocketEvent::Reaction {
+            channel: "D404".to_owned(),
+            ts: ts.to_owned(),
+            name: "eyes".to_owned(),
+            actor: Some("U9".to_owned()),
+            added: true,
+        };
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        for ts in ["100.1", "101.1"] {
+            let window = super::RateLimitWindow::new();
+            let (tx, rx) = tokio::sync::mpsc::channel(2);
+            tx.send(reaction(ts)).await.expect("queue the event");
+            drop(tx);
+            let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+            let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+            super::socket::deliver_events(host_side, api_side, "acme".to_owned(), window, rx).await;
+        }
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+
+        assert_eq!(host.delivered().len(), 0, "the fallback reaches no DM subscriber");
+        let warns = log
+            .lines()
+            .filter(|line| {
+                line.contains("WARN") && line.contains("slack_event_class_lookup_failed")
+            })
+            .count();
+        assert_eq!(warns, 1, "one warn across two failing lookups: {log}");
+        assert!(log.contains("conversation=\"D404\""), "the line names the conversation: {log}");
+        assert!(log.contains("event_kind=\"reaction\""), "and the event kind: {log}");
+        assert!(log.contains("workspace=\"acme\""), "and the workspace: {log}");
+        assert!(
+            log.lines()
+                .any(|line| line.contains("DEBUG")
+                    && line.contains("slack_event_class_lookup_failed")),
+            "the repeat is reported at debug: {log}",
         );
     }
 

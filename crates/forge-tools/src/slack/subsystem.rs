@@ -790,6 +790,10 @@ pub struct Slack {
     /// a restart starts a fresh one rather than trusting a position whose
     /// earlier pages it does not hold.
     slack_conversation_resumes: Mutex<BTreeMap<String, String>>,
+    /// The classes classless events' bounded `conversations.info` lookups
+    /// learned, per workspace and conversation, so a repeated classless
+    /// event in one conversation spends no second lookup.
+    slack_conversation_classes: Mutex<BTreeMap<(String, String), SlackConversation>>,
     /// One in-flight listing walk per workspace. The cache miss is
     /// single-flight: two callers arriving together - the two pumps at
     /// boot, or a tool call overlapping a pass - would both see an empty
@@ -907,6 +911,7 @@ impl Slack {
             slack_user_names: Mutex::new(BTreeMap::new()),
             slack_conversations: Mutex::new(BTreeMap::new()),
             slack_conversation_resumes: Mutex::new(BTreeMap::new()),
+            slack_conversation_classes: Mutex::new(BTreeMap::new()),
             slack_conversation_walks: tokio::sync::Mutex::new(HashMap::new()),
             slack_author_failures: Mutex::new(HashSet::new()),
             slack_draft_user_failures: Mutex::new(HashSet::new()),
@@ -1071,10 +1076,16 @@ impl Slack {
                 // timeout keeps it: dropping it re-walks from the head (up
                 // to the page cap) exactly when the tail is starving under
                 // throttling.
-                if start.is_some() {
-                    if cursor_rejected(&error)
-                        && let Some(abandoned) =
-                            self.slack_conversation_resumes.lock().remove(workspace)
+                // **A cursor is abandoned only when Slack rejects it**; any
+                // other error keeps the walk's progress, and the failure's
+                // resume names the page after the pages already walked. A
+                // cursor-started failure that walked nothing stores the same
+                // start back; a head-started one stores nothing. The old
+                // rule kept the slice start for a resumed failure, so the
+                // next pass re-read every page the failed slice had walked.
+                if cursor_rejected(&error) {
+                    if let Some(abandoned) =
+                        self.slack_conversation_resumes.lock().remove(workspace)
                     {
                         tracing::warn!(
                             target: "forge_tools::slack",
@@ -1208,6 +1219,27 @@ impl Slack {
             resume: None,
             stop: WalkStop::Complete,
         })
+    }
+
+    /// The class a conversation's bounded lookup learned, if one did.
+    pub fn conversation_class(
+        &self,
+        workspace: &str,
+        conversation: &str,
+    ) -> Option<SlackConversation> {
+        self.slack_conversation_classes
+            .lock()
+            .get(&(workspace.to_owned(), conversation.to_owned()))
+            .cloned()
+    }
+
+    /// Remember the class a lookup learned. The map is bounded by the
+    /// conversations the events actually named, which is small; nothing
+    /// expires it because a conversation's class does not change.
+    pub fn remember_conversation_class(&self, workspace: &str, conversation: SlackConversation) {
+        self.slack_conversation_classes
+            .lock()
+            .insert((workspace.to_owned(), conversation.id.clone()), conversation);
     }
 
     /// Register a Slack subscription in the active set. Durable ones also
@@ -3051,8 +3083,9 @@ impl Slack {
 
     /// Drop each thread row's owners that no live subscription of theirs
     /// still `owns_threads` the conversation, and delete a row left with no
-    /// owner and no participant. Backs a watch-mode change, which is the one
-    /// way an owner stops owning a conversation it already anchored.
+    /// owner and no participant. A watch-mode change and a subscription
+    /// removal are the two ways an owner stops owning a conversation it
+    /// already anchored; this prune is the mode-change one.
     fn prune_thread_owners_for_conversation(&self, workspace: &str, conversation: &str) {
         if !self.store.available() {
             return;
@@ -3996,6 +4029,16 @@ impl SlackHost for SlackSubsystemHost {
 
     fn list_conversations_live(&self, workspace: &str) -> Option<ConversationWalk> {
         self.0.upgrade().and_then(|slack| slack.list_conversations_live(workspace))
+    }
+
+    fn conversation_class(&self, workspace: &str, conversation: &str) -> Option<SlackConversation> {
+        self.0.upgrade().and_then(|slack| slack.conversation_class(workspace, conversation))
+    }
+
+    fn remember_conversation_class(&self, workspace: &str, conversation: SlackConversation) {
+        if let Some(slack) = self.0.upgrade() {
+            slack.remember_conversation_class(workspace, conversation);
+        }
     }
 
     fn thread_watermark(
@@ -6197,11 +6240,13 @@ mod tests {
         );
     }
 
-    /// **A throttled resumed slice keeps its cursor.** A 429 says nothing
-    /// about the cursor's validity; dropping it re-walks from the head, up
-    /// to the page cap, exactly when the tail is starving under throttling.
+    /// **A throttled resumed slice keeps its progress, not its start.** A
+    /// 429 says nothing about the cursor's validity, so the cursor is not
+    /// abandoned; but the page it walked is done, and the failure's resume
+    /// names the next one. Keeping the old start re-read every walked page
+    /// on the next pass, exactly when the tail is starving under throttling.
     #[tokio::test]
-    async fn a_throttled_resumed_slice_keeps_its_cursor() {
+    async fn a_throttled_resumed_slice_advances_its_cursor() {
         let h = harness();
         let api = Arc::new(CountingApi::default());
         h.slack.slack_conversation_resumes.lock().insert("acme".to_owned(), "p2".to_owned());
@@ -6220,8 +6265,8 @@ mod tests {
         assert!(failed.is_err(), "the slice fails the pass");
         assert_eq!(
             h.slack.slack_conversation_resumes.lock().get("acme"),
-            Some(&"p2".to_owned()),
-            "the cursor is kept: a throttle is not a rejected cursor",
+            Some(&"p3".to_owned()),
+            "the cursor advances past the walked page: a throttle is not a rejected cursor",
         );
         let cached = h
             .slack
