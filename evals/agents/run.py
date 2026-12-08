@@ -157,6 +157,19 @@ def validate_case_fields(cases):
                 problems.append(f"{label}: an out-of-scope case carries no finding_class")
             if not isinstance(anchor, str) or not anchor.strip():
                 problems.append(f"{label}: an out-of-scope case needs an anchor")
+        # An anchor the case records must be a token its own expected prose
+        # names, so the field cannot drift from what the case grades.
+        expected = case.get("expected")
+        if (
+            kind in ("known-defect", "out-of-scope")
+            and isinstance(anchor, str)
+            and anchor.strip()
+            and isinstance(expected, str)
+            and anchor not in expected
+        ):
+            problems.append(
+                f"{label}: the anchor {anchor!r} does not occur in the case's expected prose"
+            )
     return problems
 
 
@@ -6961,8 +6974,8 @@ def loop_selftest():
     checks.append("the manifest validation rejects a bad class and a bad anchor")
 
     # The per-kind vocabulary takes each axis the portfolio's specialist
-    # agents name, and still refuses an unknown class and a missing, empty
-    # or wrong anchor.
+    # agents name, and still refuses an unknown class and a missing, blank
+    # or non-matching anchor.
     base_case = {
         "id": "axis-known-defect",
         "agent": "axis",
@@ -6987,6 +7000,21 @@ def loop_selftest():
         for problem in validate_case_fields([dict(base_case, anchor="   ")])
     ):
         raise ValueError("a blank anchor was accepted")
+    matching = dict(
+        base_case, anchor="the defect", expected="a finding names the defect"
+    )
+    if validate_case_fields([matching]):
+        raise ValueError("an anchor the expected prose carries was rejected")
+    wrong_anchor = dict(
+        base_case,
+        anchor="a phrase the expected never names",
+        expected="a finding names the defect",
+    )
+    if not any(
+        "does not occur in the case's expected prose" in problem
+        for problem in validate_case_fields([wrong_anchor])
+    ):
+        raise ValueError("an anchor absent from the case's expected prose was accepted")
     out_of_scope = {
         "id": "axis-out-of-scope",
         "agent": "axis",
@@ -7002,7 +7030,7 @@ def loop_selftest():
         raise ValueError("an out-of-scope case without an anchor was accepted")
     checks.append(
         "the per-kind fields take the four axes and refuse an unknown class "
-        "and a missing or wrong anchor"
+        "and a missing, blank or non-matching anchor"
     )
 
     # The cut row is chosen by its pinned subject, with no first-child
@@ -7402,6 +7430,8 @@ def loop_selftest():
             f"{numwords(passing_sets[0])} passing",
             f"{numwords(rejections[0] - passing_sets[0])} mutations that must red",
             f"{numwords(structural)} structural pins",
+            "42 cases",
+            "30 smoke cases",
         ):
             if needle not in text:
                 raise ValueError(

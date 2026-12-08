@@ -198,12 +198,14 @@ target is a few GB.
 static gate rejects a smoke case that carries none). A `smoke` case names
 the agent, the prompt, the output sections the agent's contract requires,
 whether the agent is read-only, and for the writer the one file it may
-change; this revision's 26 cases are all smoke cases, each proving the agent
-loads, dispatches and returns its contract. Section 16 level 2 adds three
-harvested kinds, each with its per-kind fields: a `known-defect` (a
-`finding_class` and an `anchor`), a `clean-control` (neither), and an
-`out-of-scope` (an `anchor`). They join the same manifest as they are
-harvested; until then `--level2` prints that there is nothing to dispatch.
+change; the manifest carries 42 cases: 30 smoke cases, each proving the
+agent loads, dispatches and returns its contract, and 12 harvested level-2
+cases across four agents. Section 16 level 2 adds three harvested kinds,
+each with its per-kind fields: a `known-defect` (a `finding_class` and an
+`anchor`), a `clean-control` (neither), and an `out-of-scope` (an
+`anchor`). They join the same manifest as they are harvested; when a
+manifest carries none, `--level2` prints that there is nothing to
+dispatch.
 Every real miss from use becomes a case.
 
 `loop-manifest.json` is the loop half's single source of truth: each

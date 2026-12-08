@@ -466,20 +466,25 @@ the first fixture.
 
 ## The schema
 
-`evals/agents/manifest.json` (version 2) is the per-agent case set:
+`evals/agents/manifest.json` (version 2) is the per-agent case set,
+carrying 42 cases: 30 smoke cases and 12 harvested level-2 cases across
+four agents.
 
-- Every case carries a unique `id`, free-form; the 26 smoke cases are
+- Every case carries a unique `id`, free-form; the 30 smoke cases are
   backfilled with `<agent>-<kind>`, and harvested cases may add more ids per
   agent. The id is required in the file for a smoke case (the loader's
   `<agent>-<kind>` form is only the fallback for a case built in memory).
   The scorecard key becomes `<agent>__<id>.json`, and a check asserts no id
   was left out on the smoke set.
 - `kind` is `smoke`, `known-defect`, `clean-control` or `out-of-scope`. A
-  `known-defect` carries `finding_class` (from `correctness`, `concurrency`,
-  `api`, `test-gap`, `prose`) and `anchor`; a `clean-control` carries
-  neither; an `out-of-scope` carries `anchor`. **This manifest's `anchor`
-  is one string**; the loop manifest's is an object, as its own section
-  below describes - the two fields share a name, not a shape.
+  `known-defect` carries `finding_class` from `FINDING_CLASSES` and
+  `anchor`; a `clean-control` carries neither; an `out-of-scope` carries
+  `anchor`. The classes are the five language-family defects plus the
+  specialist axes performance, numerical, portability and safety-critical,
+  each named by its agent's own definition. An anchor must occur in the
+  case's `expected` prose. **This manifest's `anchor` is one string**; the
+  loop manifest's is an object, as its own section below describes - the
+  two fields share a name, not a shape.
 - The per-agent checks keep reading `agent`; the smoke fields are unchanged.
   `--static` validates the per-kind fields and id uniqueness. The live smoke
   runs only `kind: smoke`; `--level2` dispatches the harvested kinds.
