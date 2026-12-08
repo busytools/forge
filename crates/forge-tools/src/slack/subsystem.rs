@@ -59,8 +59,9 @@ fn next_thread_generation() -> u64 {
 }
 
 use crate::slack::{
-    AuthTest, CONVERSATION_TTL, CONVERSATION_WALK_TIMEOUT, ConversationWalk, MENTION_CURSOR,
-    REQUEST_TIMEOUT, SlackApi, SlackClient, SlackError, SlackHost,
+    AuthTest, CONVERSATION_TTL, CONVERSATION_WALK_TIMEOUT, ConversationWalk,
+    MAX_CONVERSATION_PAGES, MENTION_CURSOR, REQUEST_TIMEOUT, SlackApi, SlackClient, SlackError,
+    SlackHost, WalkFailure, WalkStop,
 };
 
 /// What ended a held draft, as the registry resolves it: the reader's
@@ -121,37 +122,24 @@ fn report_thread_clock_read_failure(
 /// site that removes such a row names it here. `idle_days` is the window
 /// the row aged past, `None` when it lost its last owner and participant
 /// instead.
+/// **A participating row is named when it is dropped.** The only drop left
+/// for one is emptiness - no owner and no participant remain to receive it -
+/// because the idle prune never removes a participating row.
 fn report_participating_thread_drop(
     workspace: &str,
     conversation: &str,
     parent_ts: &str,
     cursor: &str,
-    idle_days: Option<u64>,
 ) {
-    if let Some(window) = idle_days {
-        tracing::info!(
-            target: "forge_tools::slack",
-            event_name = "slack_participating_thread_dropped",
-            workspace,
-            conversation,
-            parent = %parent_ts,
-            cursor = %cursor,
-            idle_window_days = window,
-            "dropping a participating Slack thread past its idle window; its \
-             cursor is the newest reply delivered, so the row saw no news for \
-             the whole window",
-        );
-    } else {
-        tracing::info!(
-            target: "forge_tools::slack",
-            event_name = "slack_participating_thread_dropped",
-            workspace,
-            conversation,
-            parent = %parent_ts,
-            cursor = %cursor,
-            "dropping a participating Slack thread with no owners or participants left",
-        );
-    }
+    tracing::info!(
+        target: "forge_tools::slack",
+        event_name = "slack_participating_thread_dropped",
+        workspace,
+        conversation,
+        parent = %parent_ts,
+        cursor = %cursor,
+        "dropping a participating Slack thread with no owners or participants left",
+    );
 }
 
 /// `(workspace, conversation, parent ts)`, the key every per-thread clock
@@ -207,12 +195,15 @@ pub trait SlackEmit: Send + Sync {
     /// Hand one conversation's or thread's matched messages to the
     /// destination session, as the one block they will be read as. The
     /// destination may be a subscriber or a participant holding no
-    /// subscription.
+    /// subscription. `class` is the watch class the pass matched it under,
+    /// snapshotted at the match, so the claim it records cannot see a
+    /// subscription changed after the pass.
     fn deliver(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
+        class: crate::slack::DeliveryClass,
     ) -> crate::slack::SlackDelivery;
 }
 
@@ -500,6 +491,25 @@ pub struct SlackSeams {
 const DELIVERY_REMEMBER: Duration = Duration::from_secs(2 * 60 * 60);
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+
+/// The room the outer walk bound keeps over the inner budget plus one
+/// request. A page started just before the budget mark can run its own full
+/// request timeout, which lands exactly on the outer bound; without the
+/// margin the outer timer can win a race it should lose, and the pages the
+/// walk collected are thrown away with the future.
+const WALK_TIMEOUT_MARGIN: Duration = Duration::from_secs(5);
+
+/// Add `walked` to `held`, keeping the first row per conversation id: a
+/// resumed slice answers only the pages after its cursor, so the pages an
+/// earlier slice walked are merged in, never replaced.
+fn merge_listing(held: &mut Vec<SlackConversation>, walked: Vec<SlackConversation>) {
+    let mut seen: HashSet<String> = held.iter().map(|held| held.id.clone()).collect();
+    for conversation in walked {
+        if seen.insert(conversation.id.clone()) {
+            held.push(conversation);
+        }
+    }
+}
 
 /// The dedupe key for a delivered Slack message: one destination is
 /// (project, owner, conversation, ts, edited), so an orchestrator and a thread in
@@ -914,7 +924,7 @@ impl Slack {
         &self,
         api: &dyn SlackApi,
         workspace: &str,
-    ) -> Result<ConversationWalk, SlackError> {
+    ) -> Result<ConversationWalk, Box<WalkFailure>> {
         let walk = {
             let mut walks = self.slack_conversation_walks.lock().await;
             Arc::clone(
@@ -940,7 +950,7 @@ impl Slack {
         // path the walk's own budget drops the guard first, and a caller
         // that holds the lock itself reaches the wait arm deterministically
         // (the paused-time test below does).
-        let walk_bound = CONVERSATION_WALK_TIMEOUT + REQUEST_TIMEOUT;
+        let walk_bound = CONVERSATION_WALK_TIMEOUT + REQUEST_TIMEOUT + WALK_TIMEOUT_MARGIN;
         let Ok(_walk) =
             tokio::time::timeout(walk_bound + Duration::from_secs(1), walk.lock()).await
         else {
@@ -951,10 +961,15 @@ impl Slack {
                 timeout_secs = (walk_bound + Duration::from_secs(1)).as_secs(),
                 "waiting for the shared directory walk timed out",
             );
-            return Err(SlackError::Transport {
-                method: "users.conversations".to_owned(),
-                detail: "timed out waiting for the shared directory walk".to_owned(),
-            });
+            return Err(Box::new(WalkFailure {
+                error: SlackError::Transport {
+                    method: "users.conversations".to_owned(),
+                    detail: "timed out waiting for the shared directory walk".to_owned(),
+                },
+                conversations: Vec::new(),
+                pages: 0,
+                resume: None,
+            }));
         };
         // Re-check inside the lock: the caller this one waited behind may
         // have just filled the cache.
@@ -965,6 +980,7 @@ impl Slack {
                 conversations: conversations.clone(),
                 pages: 0,
                 resume: None,
+                stop: WalkStop::Complete,
             });
         }
         // **A walk that ran out of budget resumes at its page cursor.** The
@@ -979,7 +995,57 @@ impl Slack {
         .await
         {
             Ok(Ok(walk)) => walk,
-            Ok(Err(error)) => return Err(error),
+            Ok(Err(failure)) => {
+                // **The pages walked before the error are kept.** They are
+                // calls Slack counted and conversations the next attempt
+                // would otherwise re-walk; the failed attempt itself is
+                // charged on top by the caller. A head-started walk also
+                // keeps its progress: its resume cursor names the failed
+                // page, so the next pass carries on from there.
+                let WalkFailure { error, conversations: walked, pages, resume } = *failure;
+                let served = if start.is_some() {
+                    let mut held = self
+                        .slack_conversations
+                        .lock()
+                        .get(workspace)
+                        .map(|(_, conversations)| conversations.clone())
+                        .unwrap_or_default();
+                    merge_listing(&mut held, walked);
+                    held
+                } else {
+                    walked
+                };
+                self.slack_conversations
+                    .lock()
+                    .insert(workspace.to_owned(), (Instant::now(), served));
+                if start.is_some() {
+                    // **A cursor that fails is abandoned.** A rejected or
+                    // aged cursor otherwise resumes the same walk every pass
+                    // and errors again, keeping the workspace down until a
+                    // restart; the next pass walks from the head instead.
+                    if let Some(abandoned) =
+                        self.slack_conversation_resumes.lock().remove(workspace)
+                    {
+                        tracing::warn!(
+                            target: "forge_tools::slack",
+                            event_name = "slack_conversation_resume_abandoned",
+                            workspace,
+                            cursor = %abandoned,
+                            error = %error,
+                            "a resumed directory walk failed; its cursor is abandoned and the \
+                             next pass walks from the head",
+                        );
+                    }
+                } else if let Some(resume) = resume {
+                    self.slack_conversation_resumes.lock().insert(workspace.to_owned(), resume);
+                }
+                return Err(Box::new(WalkFailure {
+                    error,
+                    conversations: Vec::new(),
+                    pages,
+                    resume: None,
+                }));
+            }
             Err(_) => {
                 tracing::warn!(
                     target: "forge_tools::slack",
@@ -988,35 +1054,76 @@ impl Slack {
                     timeout_secs = walk_bound.as_secs(),
                     "the shared users.conversations walk timed out",
                 );
-                return Err(SlackError::Transport {
-                    method: "users.conversations".to_owned(),
-                    detail: "the directory walk timed out".to_owned(),
-                });
+                if start.is_some()
+                    && let Some(abandoned) =
+                        self.slack_conversation_resumes.lock().remove(workspace)
+                {
+                    tracing::warn!(
+                        target: "forge_tools::slack",
+                        event_name = "slack_conversation_resume_abandoned",
+                        workspace,
+                        cursor = %abandoned,
+                        "a resumed directory walk timed out; its cursor is abandoned and the \
+                         next pass walks from the head",
+                    );
+                }
+                return Err(Box::new(WalkFailure {
+                    error: SlackError::Transport {
+                        method: "users.conversations".to_owned(),
+                        detail: "the directory walk timed out".to_owned(),
+                    },
+                    conversations: Vec::new(),
+                    pages: 0,
+                    resume: None,
+                }));
             }
         };
         // **A resumed slice keeps the pages the earlier slices walked.** Its
-        // answer holds only the pages after the cursor, so a completed
-        // resumed walk is merged into the listing they built; only a walk
-        // from the head replaces it. A partial answer keeps the cursor for
-        // the next pass, so a directory wider than one walk's budget
-        // completes across passes instead of failing or restarting.
+        // answer holds only the pages after the cursor, so it is merged into
+        // the listing they built. **A walk from the head replaces the
+        // listing, partial or not**: the cache may hold the previous
+        // generation, whose rows the directory may no longer name, and
+        // merging this generation's pages into it served the stale ones
+        // alongside and cleared a gone verdict for a conversation that had
+        // left. A partial answer keeps the cursor for the next pass, so a
+        // directory wider than one walk's budget completes across passes
+        // instead of failing or restarting.
+        // **The stop is named with the workspace it belongs to.** The walk
+        // itself has no label; the caller holds one, so the cap and a stuck
+        // cursor are reported here, once per episode.
+        match walk.stop {
+            WalkStop::Stuck => tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_conversations_cursor_stuck",
+                workspace,
+                pages = walk.pages,
+                conversations = walk.conversations.len(),
+                "users.conversations repeated a page cursor; the next pass walks from the head",
+            ),
+            WalkStop::PageCap => tracing::warn!(
+                target: "forge_tools::slack",
+                event_name = "slack_conversations_page_cap",
+                workspace,
+                pages = walk.pages,
+                conversations = walk.conversations.len(),
+                cap = MAX_CONVERSATION_PAGES,
+                "the directory is wider than one walk's page cap; it resumes from the cursor \
+                 next pass",
+            ),
+            WalkStop::Complete | WalkStop::Budget => {}
+        }
         let walked = walk.conversations;
-        let (conversations, resume) = if start.is_some() || walk.resume.is_some() {
+        let (conversations, resume) = if start.is_some() {
             let mut held = self
                 .slack_conversations
                 .lock()
                 .get(workspace)
                 .map(|(_, conversations)| conversations.clone())
                 .unwrap_or_default();
-            let mut seen: HashSet<String> = held.iter().map(|held| held.id.clone()).collect();
-            for conversation in walked {
-                if seen.insert(conversation.id.clone()) {
-                    held.push(conversation);
-                }
-            }
+            merge_listing(&mut held, walked);
             (held, walk.resume)
         } else {
-            (walked, None)
+            (walked, walk.resume)
         };
         match &resume {
             Some(resume) => {
@@ -1040,7 +1147,19 @@ impl Slack {
                 held_workspace != workspace || !listed.contains(conversation.as_str())
             });
         }
-        Ok(ConversationWalk { conversations, pages: walk.pages, resume })
+        Ok(ConversationWalk { conversations, pages: walk.pages, resume, stop: walk.stop })
+    }
+
+    /// The listing a live path may use without walking: the cache whatever
+    /// its age, and `None` when it is empty. See
+    /// [`SlackHost::list_conversations_live`].
+    pub fn list_conversations_live(&self, workspace: &str) -> Option<ConversationWalk> {
+        self.slack_conversations.lock().get(workspace).map(|(_, conversations)| ConversationWalk {
+            conversations: conversations.clone(),
+            pages: 0,
+            resume: None,
+            stop: WalkStop::Complete,
+        })
     }
 
     /// Register a Slack subscription in the active set. Durable ones also
@@ -2219,13 +2338,7 @@ impl Slack {
                 self.clear_thread_resume_naming(workspace, conversation);
                 dropped_any = true;
                 if *participating {
-                    report_participating_thread_drop(
-                        workspace,
-                        conversation,
-                        &parent_ts,
-                        cursor,
-                        *window_days,
-                    );
+                    report_participating_thread_drop(workspace, conversation, &parent_ts, cursor);
                 } else if window_days.is_some() {
                     tracing::debug!(
                         target: "forge_tools::slack",
@@ -3066,13 +3179,7 @@ impl Slack {
                 self.forget_thread_clocks(workspace, &conversation, &parent_ts, *generation);
                 self.clear_thread_resume_naming(workspace, &conversation);
                 if *participating {
-                    report_participating_thread_drop(
-                        workspace,
-                        &conversation,
-                        &parent_ts,
-                        cursor,
-                        None,
-                    );
+                    report_participating_thread_drop(workspace, &conversation, &parent_ts, cursor);
                 }
             }
         }
@@ -3157,15 +3264,9 @@ impl Slack {
                 );
                 continue;
             }
-            if let Some((cursor, window_days, participating, generation)) = &dropped_facts {
+            if let Some((cursor, _, participating, generation)) = &dropped_facts {
                 if *participating {
-                    report_participating_thread_drop(
-                        workspace,
-                        &conversation,
-                        &parent_ts,
-                        cursor,
-                        *window_days,
-                    );
+                    report_participating_thread_drop(workspace, &conversation, &parent_ts, cursor);
                 }
                 self.forget_thread_clocks(workspace, &conversation, &parent_ts, *generation);
                 self.clear_thread_resume_naming(workspace, &conversation);
@@ -3740,12 +3841,23 @@ impl SlackHost for SlackSubsystemHost {
         &self,
         api: &dyn SlackApi,
         workspace: &str,
-    ) -> Result<ConversationWalk, SlackError> {
-        let slack = self.0.upgrade().ok_or_else(|| SlackError::Transport {
-            method: "users.conversations".to_owned(),
-            detail: "the slack subsystem is gone".to_owned(),
+    ) -> Result<ConversationWalk, Box<WalkFailure>> {
+        let slack = self.0.upgrade().ok_or_else(|| {
+            Box::new(WalkFailure {
+                error: SlackError::Transport {
+                    method: "users.conversations".to_owned(),
+                    detail: "the slack subsystem is gone".to_owned(),
+                },
+                conversations: Vec::new(),
+                pages: 0,
+                resume: None,
+            })
         })?;
         slack.list_conversations_cached(api, workspace).await
+    }
+
+    fn list_conversations_live(&self, workspace: &str) -> Option<ConversationWalk> {
+        self.0.upgrade().and_then(|slack| slack.list_conversations_live(workspace))
     }
 
     fn thread_watermark(
@@ -4096,6 +4208,7 @@ impl SlackHost for SlackSubsystemHost {
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
+        class: crate::slack::DeliveryClass,
     ) -> crate::slack::SlackDelivery {
         let Some(slack) = self.0.upgrade() else {
             return crate::slack::SlackDelivery::Failed;
@@ -4104,7 +4217,7 @@ impl SlackHost for SlackSubsystemHost {
         // own outcome, and a bus round-trip reports only that the command
         // was accepted - a mid-delivery failure would read as success and
         // advance the cursor past an undelivered message.
-        slack.emit.deliver(project, team_role, messages)
+        slack.emit.deliver(project, team_role, messages, class)
     }
 }
 
@@ -4113,8 +4226,9 @@ mod tests {
     use super::*;
     use crate::slack::{
         MENTION_OVERLAP, MENTION_POLL_SECONDS, MessagePage, PostedMessage, SearchPage,
-        SlackBookmark, SlackFile, SlackPin, SlackUser,
+        SlackBookmark, SlackFile, SlackPin, SlackUser, SweepScope, sweep_scope,
     };
+    use forge_primitives::slack::DEFAULT_POLL_SECONDS;
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -4285,6 +4399,9 @@ mod tests {
         /// the resume of a walk that ran out of budget. Empty is the one
         /// whole-list walk the other tests want.
         walks: std::sync::Mutex<std::collections::VecDeque<ConversationWalk>>,
+        /// Scripted failures, handed out in order before `walks`: a walk that
+        /// died on a page, carrying the pages it kept.
+        walk_failures: std::sync::Mutex<std::collections::VecDeque<Box<WalkFailure>>>,
         /// The `start` cursor of every walk call, in order.
         starts: std::sync::Mutex<Vec<Option<String>>>,
     }
@@ -4318,8 +4435,11 @@ mod tests {
             &self,
             start: Option<&str>,
             _budget: Duration,
-        ) -> Result<ConversationWalk, SlackError> {
+        ) -> Result<ConversationWalk, Box<WalkFailure>> {
             self.starts.lock().expect("lock").push(start.map(str::to_owned));
+            if let Some(failure) = self.walk_failures.lock().expect("lock").pop_front() {
+                return Err(failure);
+            }
             if let Some(slice) = self.walks.lock().expect("lock").pop_front() {
                 return Ok(slice);
             }
@@ -4332,6 +4452,7 @@ mod tests {
                 conversations: self.listed.lock().expect("lock").clone(),
                 pages: 1,
                 resume: None,
+                stop: WalkStop::Complete,
             })
         }
 
@@ -5199,6 +5320,7 @@ mod tests {
             project: &str,
             team_role: Option<&str>,
             messages: &[SlackMessage],
+            _class: crate::slack::DeliveryClass,
         ) -> crate::slack::SlackDelivery {
             self.delivered.lock().push((
                 project.to_owned(),
@@ -5780,6 +5902,344 @@ mod tests {
         assert_eq!(first.pages + second.pages, 1, "one caller walks and the other reads the cache");
     }
 
+    /// **A walk that dies on a page keeps the pages it walked and charges
+    /// them.** A three-page slice whose second page 429s used to drop page
+    /// one uncached and record a single call, so the next pass re-walked it
+    /// for free. The error now carries the completed pages and the failed
+    /// page's cursor: the cache holds what was read, the next pass resumes
+    /// there, and the record charges the page plus the failed attempt.
+    #[tokio::test]
+    async fn a_walk_that_errors_keeps_its_pages_and_charges_them() {
+        let h = harness();
+        h.slack.add_slack_subscription(sub_for_conversation("forge", None, "C1"), true);
+        h.slack.slack_user_ids.lock().insert("acme".to_owned(), "U1".to_owned());
+        let api = Arc::new(CountingApi::default());
+        api.walk_failures.lock().expect("lock").push_back(Box::new(WalkFailure {
+            error: SlackError::RateLimited {
+                method: "users.conversations".to_owned(),
+                retry_after: Duration::from_secs(10),
+            },
+            conversations: vec![listing("C1")],
+            pages: 1,
+            resume: Some("p2".to_owned()),
+        }));
+        let host = SlackSubsystemHost::new(&h.slack);
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let outcome = sweep_scope(
+            &host,
+            api.as_ref(),
+            "acme",
+            SweepScope::Conversations,
+            DEFAULT_POLL_SECONDS,
+        )
+        .await;
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+
+        assert_eq!(
+            outcome.expect("the pass answers the throttle").rate_limited,
+            Some(Duration::from_secs(10)),
+            "the 429 still stops the pass",
+        );
+        assert!(
+            log.contains("users_conversations=2"),
+            "the walked page and the failed attempt are both charged: {log}",
+        );
+        let cached = h
+            .slack
+            .slack_conversations
+            .lock()
+            .get("acme")
+            .map(|(_, conversations)| conversations.clone())
+            .unwrap_or_default();
+        assert!(
+            cached.iter().any(|conversation| conversation.id == "C1"),
+            "the page walked before the error is kept: {cached:?}",
+        );
+        assert_eq!(
+            h.slack.slack_conversation_resumes.lock().get("acme"),
+            Some(&"p2".to_owned()),
+            "and the next pass resumes at the failed page",
+        );
+        assert_eq!(api.starts(), vec![None], "the head walk was the one that ran");
+    }
+
+    /// **A live event never waits behind the directory walk.** The walk can
+    /// run its whole budget under the workspace's single-flight lock; an
+    /// event that awaits it sits in the socket's bounded queue, and a delete
+    /// or a reaction dropped from that queue is lost for good. The event
+    /// resolves from the cached listing instead and never walks.
+    #[tokio::test(start_paused = true)]
+    async fn a_live_event_does_not_wait_behind_the_directory_walk() {
+        use crate::slack::socket::{SocketEvent, handle_event};
+
+        let h = harness();
+        let mut dm_sub = sub_for("forge", None);
+        dm_sub.workspace = "acme".to_owned();
+        h.slack.add_slack_subscription(dm_sub, true);
+        h.slack.slack_user_ids.lock().insert("acme".to_owned(), "U-me".to_owned());
+        h.slack
+            .slack_user_names
+            .lock()
+            .insert(("acme".to_owned(), "U-me".to_owned()), "Me".to_owned());
+        h.slack
+            .slack_user_names
+            .lock()
+            .insert(("acme".to_owned(), "U9".to_owned()), "Nine".to_owned());
+        let mut dm = listing("D1");
+        dm.name = None;
+        dm.is_channel = false;
+        dm.is_im = true;
+        dm.user = Some("U9".to_owned());
+        h.slack
+            .slack_conversations
+            .lock()
+            .insert("acme".to_owned(), (std::time::Instant::now(), vec![dm]));
+        // A walk holds the workspace's single-flight lock for its whole
+        // budget, as a large directory's walk does.
+        let walk = {
+            let mut walks = h.slack.slack_conversation_walks.lock().await;
+            Arc::clone(
+                walks
+                    .entry("acme".to_owned())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let held = walk.lock().await;
+
+        let host = SlackSubsystemHost::new(&h.slack);
+        let api = Arc::new(CountingApi::default());
+        let event = SocketEvent::Message(crate::slack::socket::SocketMessage {
+            channel: "D1".to_owned(),
+            channel_type: Some("im".to_owned()),
+            ts: "100.1".to_owned(),
+            thread_ts: None,
+            user: Some("U9".to_owned()),
+            text: "hello".to_owned(),
+            files: Vec::new(),
+            edited: None,
+            bot_name: None,
+        });
+        let delivered = tokio::time::timeout(
+            Duration::from_secs(1),
+            handle_event(&host, api.as_ref(), "acme", event),
+        )
+        .await
+        .expect("the event does not wait behind the held walk")
+        .expect("the event is handled");
+
+        assert_eq!(delivered, 1, "the DM subscriber takes it from the cached listing");
+        let delivered_blocks = h.emit.delivered.lock().len();
+        assert_eq!(delivered_blocks, 1, "the delivery went out without the walk");
+        drop(held);
+    }
+
+    /// **A live listing with no cache answers nothing, and a tool call falls
+    /// back to the request's own address instead of walking.** The next
+    /// sweep fills the cache.
+    #[test]
+    fn a_live_listing_without_a_cache_spends_nothing() {
+        let h = harness();
+        assert!(h.slack.list_conversations_live("acme").is_none(), "no cache, nothing live");
+        let (id, label) = crate::slack::facade::ProdSlackFacade::resolve_conversation(
+            &h.slack, "acme", "#general",
+        );
+        assert_eq!(id, "general", "the request's own address stands in");
+        assert_eq!(label, "#general", "and the label is what the caller sent");
+    }
+
+    /// **A failing resume cursor is abandoned.** A rejected or aged cursor
+    /// used to be resumed every pass, erroring again and keeping the
+    /// workspace down until a restart. The failure names the abandoned
+    /// cursor, drops it, and the next walk starts from the head.
+    #[tokio::test]
+    async fn a_failing_resume_cursor_is_abandoned() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        h.slack.slack_conversation_resumes.lock().insert("acme".to_owned(), "aged".to_owned());
+        api.walk_failures.lock().expect("lock").push_back(Box::new(WalkFailure {
+            error: SlackError::Api {
+                method: "users.conversations".to_owned(),
+                error: "invalid_cursor".to_owned(),
+                needed: None,
+            },
+            conversations: vec![listing("C1")],
+            pages: 1,
+            resume: Some("p2".to_owned()),
+        }));
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let failed = h.slack.list_conversations_cached(api.as_ref(), "acme").await;
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+
+        assert!(failed.is_err(), "the rejected cursor fails the walk");
+        assert!(
+            h.slack.slack_conversation_resumes.lock().get("acme").is_none(),
+            "the cursor that failed is not kept",
+        );
+        assert!(log.contains("slack_conversation_resume_abandoned"), "the drop is named: {log}");
+        assert!(log.contains("cursor=aged"), "with the abandoned cursor: {log}");
+        assert!(log.contains("workspace=\"acme\""), "and the workspace: {log}");
+
+        // The next pass after the TTL walks from the head, not from the
+        // abandoned cursor.
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the acme entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the next pass walks");
+        assert_eq!(
+            api.starts(),
+            vec![Some("aged".to_owned()), None],
+            "the abandoned cursor is not resumed",
+        );
+    }
+
+    /// **A head walk that stops at its budget does not serve the previous
+    /// generation.** Merging the new pages into the stale cache kept rows the
+    /// directory no longer names and cleared a gone verdict for one that had
+    /// left; a walk from the head replaces the listing, partial or not, and
+    /// only the resumed slices of the same generation merge.
+    #[tokio::test(start_paused = true)]
+    async fn a_partial_head_walk_replaces_the_stale_listing() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        h.slack
+            .slack_conversations
+            .lock()
+            .insert("acme".to_owned(), (std::time::Instant::now(), vec![listing("C-old")]));
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the stale entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        h.slack.slack_gone_conversations.lock().insert(("acme".to_owned(), "C-old".to_owned()));
+        {
+            let mut walks = api.walks.lock().expect("lock");
+            walks.push_back(ConversationWalk {
+                conversations: vec![listing("C1")],
+                pages: 1,
+                resume: Some("p2".to_owned()),
+                stop: WalkStop::Budget,
+            });
+            walks.push_back(ConversationWalk {
+                conversations: vec![listing("C2")],
+                pages: 1,
+                resume: None,
+                stop: WalkStop::Complete,
+            });
+        }
+
+        let first =
+            h.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the head slice");
+        let ids: Vec<&str> = first.conversations.iter().map(|held| held.id.as_str()).collect();
+        assert_eq!(ids, vec!["C1"], "the new generation replaces the stale listing");
+        assert!(
+            h.slack
+                .slack_gone_conversations
+                .lock()
+                .contains(&("acme".to_owned(), "C-old".to_owned())),
+            "a conversation the new generation does not name keeps its gone verdict",
+        );
+
+        h.slack.slack_conversations.lock().get_mut("acme").expect("the entry").0 =
+            std::time::Instant::now()
+                .checked_sub(CONVERSATION_TTL + Duration::from_secs(1))
+                .expect("the clock outlives the TTL");
+        let second = h
+            .slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the resumed slice");
+        let ids: Vec<&str> = second.conversations.iter().map(|held| held.id.as_str()).collect();
+        assert_eq!(ids, vec!["C1", "C2"], "the resumed slice completes the same generation");
+    }
+
+    /// **A stuck cursor is named with its workspace.** The walk has no label
+    /// of its own; the host reports the stop, so an operator reads which
+    /// workspace repeated a cursor.
+    #[tokio::test]
+    async fn a_stuck_cursor_names_the_workspace() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        api.walks.lock().expect("lock").push_back(ConversationWalk {
+            conversations: vec![listing("C1")],
+            pages: 2,
+            resume: None,
+            stop: WalkStop::Stuck,
+        });
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        h.slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the walk answers its pages");
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+
+        assert!(log.contains("slack_conversations_cursor_stuck"), "the stop is named: {log}");
+        assert!(log.contains("workspace=\"acme\""), "with the workspace: {log}");
+        assert!(log.contains("pages=2"), "and what it walked: {log}");
+        assert!(
+            h.slack.slack_conversation_resumes.lock().get("acme").is_none(),
+            "a stuck cursor leaves nothing to resume",
+        );
+    }
+
+    /// **The page cap keeps its cursor and names the workspace.** A
+    /// directory wider than one walk's cap resumes next pass; the operator
+    /// reads the cap against the workspace it belongs to.
+    #[tokio::test]
+    async fn a_page_cap_keeps_the_cursor_and_names_the_workspace() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        api.walks.lock().expect("lock").push_back(ConversationWalk {
+            conversations: vec![listing("C1")],
+            pages: MAX_CONVERSATION_PAGES,
+            resume: Some("c201".to_owned()),
+            stop: WalkStop::PageCap,
+        });
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let walk = h
+            .slack
+            .list_conversations_cached(api.as_ref(), "acme")
+            .await
+            .expect("the capped slice answers");
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+
+        assert!(walk.conversations.iter().any(|held| held.id == "C1"), "the pages are kept");
+        assert_eq!(
+            h.slack.slack_conversation_resumes.lock().get("acme"),
+            Some(&"c201".to_owned()),
+            "the cap's cursor is kept for the next pass",
+        );
+        assert!(log.contains("slack_conversations_page_cap"), "the cap is named: {log}");
+        assert!(log.contains("workspace=\"acme\""), "with the workspace: {log}");
+    }
+
     /// **A legitimately slow directory walk completes.** The walk's bound is
     /// derived from the page cap rather than one request's timeout (#3209):
     /// a listing that spends longer than 30 s but stays inside the walk
@@ -5826,11 +6286,13 @@ mod tests {
                 conversations: vec![listed("C1")],
                 pages: 1,
                 resume: Some("p2".to_owned()),
+                stop: WalkStop::Budget,
             });
             walks.push_back(ConversationWalk {
                 conversations: vec![listed("C2")],
                 pages: 1,
                 resume: None,
+                stop: WalkStop::Complete,
             });
         }
 
@@ -5895,7 +6357,10 @@ mod tests {
             Some(CONVERSATION_WALK_TIMEOUT + REQUEST_TIMEOUT + Duration::from_secs(60));
 
         let stalled = h.slack.list_conversations_cached(api.as_ref(), "acme").await;
-        assert!(stalled.is_err(), "the walk is bounded by the request timeout");
+        assert!(
+            stalled.is_err(),
+            "the walk is bounded by the walk budget plus one request timeout",
+        );
 
         *api.delay.lock().expect("lock") = None;
         let walk = h
@@ -6855,6 +7320,42 @@ mod tests {
         let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
         assert!(log.contains("slack_threads_for_prune_unreadable"), "the line fires: {log}");
         assert!(log.contains("error="), "the line carries the cause: {log}");
+    }
+
+    /// **The lock wait is the whole walk bound, not a request timeout.** The
+    /// walk behind the lock can legitimately page for its budget plus one
+    /// request; a 31 s wait would time out a concurrent caller behind a
+    /// healthy walk. The waiter still ends at the bound (#finding 13).
+    #[tokio::test(start_paused = true)]
+    async fn a_listing_wait_holds_for_the_walk_bound() {
+        let h = harness();
+        let api = Arc::new(CountingApi::default());
+        let walk = {
+            let mut walks = h.slack.slack_conversation_walks.lock().await;
+            Arc::clone(
+                walks
+                    .entry("acme".to_owned())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let held = walk.lock().await;
+        let walk_bound = CONVERSATION_WALK_TIMEOUT + REQUEST_TIMEOUT + WALK_TIMEOUT_MARGIN;
+        let waiter = {
+            let slack = Arc::clone(&h.slack);
+            let api = Arc::clone(&api);
+            tokio::spawn(async move { slack.list_conversations_cached(api.as_ref(), "acme").await })
+        };
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(walk_bound).await;
+        assert!(
+            !waiter.is_finished(),
+            "a waiter survives the whole walk bound, where a 31 s wait would have failed it",
+        );
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let outcome = waiter.await.expect("the task ends");
+        assert!(outcome.is_err(), "and it is released at the bound");
+        drop(held);
     }
 
     /// **A waiter on a held listing lock times out instead of wedging.** The
@@ -8777,7 +9278,12 @@ mod tests {
 
         assert!(
             matches!(
-                host.deliver(&sub.project, sub.team_role.as_deref(), &messages),
+                host.deliver(
+                    &sub.project,
+                    sub.team_role.as_deref(),
+                    &messages,
+                    crate::slack::DeliveryClass::EveryReply,
+                ),
                 crate::slack::SlackDelivery::Committed { .. }
             ),
             "a successful delivery reports success",
@@ -8791,7 +9297,12 @@ mod tests {
         h.emit.delivery_ok.store(false, Ordering::SeqCst);
         assert!(
             matches!(
-                host.deliver(&sub.project, sub.team_role.as_deref(), &messages),
+                host.deliver(
+                    &sub.project,
+                    sub.team_role.as_deref(),
+                    &messages,
+                    crate::slack::DeliveryClass::EveryReply,
+                ),
                 crate::slack::SlackDelivery::Failed
             ),
             "a refused delivery reports failure",
