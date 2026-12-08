@@ -236,6 +236,34 @@ pub fn watermark_conversations(db: &Db, workspace: &str) -> anyhow::Result<Vec<S
 /// cursor; a bare string would lose the owners.
 const THREADS: TableDefinition<&str, &str> = TableDefinition::new("slack_threads");
 
+/// A one-shot pause the listing read runs between its read pass and the
+/// undecodable-row discard, armed only by the compare-and-delete test: the
+/// closure may write to the same store (a follow re-creating the row) and
+/// prove the discard leaves a row that now decodes alone.
+#[cfg(any(test, feature = "testing"))]
+type ThreadDiscardPause = parking_lot::Mutex<Option<Box<dyn FnOnce(&Db) + Send>>>;
+
+#[cfg(any(test, feature = "testing"))]
+static THREAD_DISCARD_PAUSE: std::sync::OnceLock<ThreadDiscardPause> = std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "testing"))]
+fn thread_discard_pause() -> &'static ThreadDiscardPause {
+    THREAD_DISCARD_PAUSE.get_or_init(|| parking_lot::Mutex::new(None))
+}
+
+/// Arm a pause the listing runs once between its read and the discard.
+#[cfg(test)]
+pub(crate) fn pause_thread_discard_for_test(pause: impl FnOnce(&Db) + Send + 'static) {
+    *thread_discard_pause().lock() = Some(Box::new(pause));
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn run_thread_discard_pause(db: &Db) {
+    if let Some(pause) = thread_discard_pause().lock().take() {
+        pause(db);
+    }
+}
+
 /// `\u{0}` joins the triple; none of its parts can carry one.
 fn thread_key(workspace: &str, conversation: &str, parent_ts: &str) -> String {
     format!("{workspace}\u{0}{conversation}\u{0}{parent_ts}")
@@ -330,6 +358,8 @@ pub fn threads_for(
             }
         }
     }
+    #[cfg(any(test, feature = "testing"))]
+    run_thread_discard_pause(db);
     let discarded = discard_undecodable_threads(db, workspace, &undecodable)?;
     if discarded > 0 {
         warn_discarded_threads(workspace, Some(conversation), discarded);
@@ -475,8 +505,12 @@ fn quarantine_and_remove_thread_in_txn(
 /// Quarantine and delete the rows a read found undecodable, in ONE write
 /// transaction.
 ///
-/// One transaction for the batch keeps the heal to one commit rather than an
-/// fsync per row. Returns how many rows were discarded.
+/// Each row is re-read inside the transaction and acted on only if its
+/// bytes STILL fail to decode: a follow that re-created the row since the
+/// read is left alone, so no future lock narrowing can delete a row a
+/// follow just wrote (a compare-and-delete). One transaction for the batch
+/// keeps the heal to one commit rather than an fsync per row. Returns how
+/// many rows were discarded.
 fn discard_undecodable_threads(
     db: &Db,
     workspace: &str,
@@ -494,6 +528,9 @@ fn discard_undecodable_threads(
             threads.get(key.as_str())?.map(|value| value.value().to_owned())
         };
         let Some(bytes) = stored else { continue };
+        if serde_json::from_str::<SlackThreadRecord>(&bytes).is_ok() {
+            continue;
+        }
         quarantine_and_remove_thread_in_txn(&txn, workspace, conversation, parent_ts, &bytes)?;
         discarded += 1;
     }
@@ -2123,6 +2160,34 @@ mod tests {
         assert!(
             reply_resume(&db, "acme", "C1", "100.000001").expect("read").is_none(),
             "and no page mark is written for it",
+        );
+    }
+
+    /// **The discard is a compare-and-delete.** The listing read the row as
+    /// undecodable, but a follow may re-create it before the discard lands;
+    /// the discard re-reads inside its transaction and leaves a row that now
+    /// decodes alone - nothing deleted, nothing quarantined.
+    #[test]
+    fn a_discard_leaves_a_row_a_follow_re_created_alone() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        write_raw_thread(&db, "acme", "C1", "100.000001", "not a record");
+        // Between the read and the discard, a follow re-creates the row.
+        pause_thread_discard_for_test(|db| {
+            set_thread(db, "acme", "C1", "100.000001", &thread_record("250.0", &[("forge", None)]))
+                .expect("the follow's row");
+        });
+
+        let rows = threads_for(&db, "acme", "C1").expect("the listing answers");
+
+        assert!(rows.is_empty(), "the stale read listed no row");
+        let row = thread(&db, "acme", "C1", "100.000001")
+            .expect("read")
+            .expect("the follow's row survives the stale discard");
+        assert_eq!(row.cursor, "250.0", "it is the follow's row, untouched");
+        assert!(
+            quarantined(&db, "acme", "C1", "100.000001").is_none(),
+            "and a healthy row is not quarantined",
         );
     }
 }
