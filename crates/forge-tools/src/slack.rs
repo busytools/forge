@@ -5698,7 +5698,7 @@ pub mod testing {
             search: 0,
             auth_test: 0,
             users_info: 0,
-            conversation_info: 0,
+            conversation_info: 2,
             window_skips: 3,
             deferred: true,
             replies_share_per_min: 36,
@@ -7190,6 +7190,30 @@ mod tests {
         assert!(found.is_im, "the DM class is what the lookup exists for");
         assert!(found.is_private);
         assert_eq!(found.user.as_deref(), Some("U9"), "a DM keeps its partner");
+    }
+
+    /// **A directory walk that dies mid-walk keeps its pages and resumes at
+    /// the failed page's cursor.** Dropping them would re-walk every
+    /// completed page, uncounted, on the next pass.
+    #[tokio::test(start_paused = true)]
+    async fn a_directory_walk_error_keeps_its_pages_and_resumes_at_its_cursor() {
+        let walk = walk_directory(None, Duration::from_secs(60), |cursor| async move {
+            match cursor.as_deref() {
+                None => Ok((vec![conversation_channel("C1", "one")], Some("p2".to_owned()))),
+                _ => Err(SlackError::Transport {
+                    method: "users.conversations".to_owned(),
+                    detail: "the connection reset".to_owned(),
+                }),
+            }
+        })
+        .await
+        .err()
+        .expect("the failed page is an error");
+
+        assert_eq!(walk.conversations.len(), 1, "the completed page is kept");
+        assert_eq!(walk.pages, 1, "and charged");
+        assert_eq!(walk.resume.as_deref(), Some("p2"), "the failed page's cursor resumes the walk");
+        assert!(walk.attempted, "the failed attempt is charged by the caller");
     }
 
     #[test]

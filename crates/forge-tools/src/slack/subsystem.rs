@@ -9168,6 +9168,31 @@ mod tests {
         assert_eq!(row.owners, vec![owner("forge", Some("a"))]);
     }
 
+    /// **The learned class is per workspace.** Two workspaces can hold a
+    /// conversation with the same id and different classes; a class learned
+    /// in one must not classify the other.
+    #[test]
+    fn the_class_cache_is_per_workspace() {
+        let h = harness();
+        let mut dm = listing("D1");
+        dm.is_channel = false;
+        dm.is_im = true;
+        dm.user = Some("U9".to_owned());
+        h.slack.remember_conversation_class("acme", dm.clone());
+
+        let learned = h.slack.conversation_class("acme", "D1").expect("acme learned its class");
+        assert!(learned.is_im, "the learned DM class is kept");
+        assert_eq!(learned.user.as_deref(), Some("U9"));
+        assert!(
+            h.slack.conversation_class("other", "D1").is_none(),
+            "another workspace learned nothing",
+        );
+
+        h.slack.remember_conversation_class("other", listing("D1"));
+        let kept = h.slack.conversation_class("acme", "D1").expect("acme keeps its class");
+        assert!(kept.is_im, "one workspace's class does not overwrite another's");
+    }
+
     /// A participant is not an owner: the subscription prune leaves it on
     /// the row, so quieting the channel keeps the seat in the thread. The
     /// row ends on the idle window, participants included.
