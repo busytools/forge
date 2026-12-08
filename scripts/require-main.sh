@@ -110,10 +110,12 @@ fi
 # new child appears, the root is signalled last, and the walk runs again
 # after it for anything still reachable; every pid seen while the root was
 # alive is KILLed by pid afterwards, so a helper whose parent died is still
-# ended. A helper that detaches itself through a double fork, or any
-# reparenting such as an intermediate parent exiting, before the take-down
-# leaves the tree entirely and is the known residual. The watchdog's own
-# streams are detached so it never holds them either.
+# ended. A helper that leaves the tree before a walk sees it - through a
+# double fork, any reparenting such as an intermediate parent exiting, or a
+# fork during the take-down that outlives its parent - is the known
+# residual, as is a pid seen earlier and reaped and reused before the KILL
+# pass. The watchdog's own streams are detached so it never holds them
+# either.
 fetch_pid=""
 watchdog_pid=""
 if ! fetch_stop_marker=$(mktemp "${TMPDIR:-/tmp}/forge-fetch-stop.XXXXXX" 2>/dev/null); then
@@ -122,7 +124,9 @@ if ! fetch_stop_marker=$(mktemp "${TMPDIR:-/tmp}/forge-fetch-stop.XXXXXX" 2>/dev
         exit 1
     }
 fi
-rm -f "$fetch_stop_marker"
+# The marker exists from here on and stays empty until the watchdog fires;
+# creating it at fire time would let a vanishing TMPDIR end the watchdog
+# silently with the bound unenforced.
 child_pids() {
     # pgrep where it exists; ps otherwise, because a PATH without pgrep
     # would otherwise degrade the walk to the root alone and let the helper
@@ -155,8 +159,27 @@ take_down() {
         for pid in $pids; do
             kill -"$signal" "$pid" 2>/dev/null || true
         done
-        sleep 0.05
+        sleep 0.04
     done
+}
+kill_subtree() {
+    # KILL everything under one pid, children first, then the pid itself.
+    # A pid seen while the root was alive can still fork (its own TERM
+    # handling, for instance) after the last tree walk; walking under it
+    # before it dies is what reaches that child.
+    local root=$1 pids pid last="" rounds=0
+    while [ "$rounds" -lt 50 ]; do
+        rounds=$((rounds + 1))
+        pids=$(fetch_tree_children "$root")
+        [ -n "$pids" ] || break
+        [ "$pids" = "$last" ] && break
+        last=$pids
+        for pid in $pids; do
+            kill -KILL "$pid" 2>/dev/null || true
+        done
+        sleep 0.02
+    done
+    kill -KILL "$root" 2>/dev/null || true
 }
 stop_fetch() {
     [ -n "$fetch_pid" ] || return 0
@@ -172,15 +195,14 @@ stop_fetch() {
     sleep 0.05
     take_down TERM
     sleep 0.25
-    # Every pid seen while the root was alive is KILLed by pid: once the
-    # root dies, its children reparent and leave the tree the walks are
-    # rooted at, but their pids are still known.
+    # Every pid seen while the root was alive is KILLed with anything still
+    # under it: once the root dies, its children reparent and leave the tree
+    # the walks are rooted at, but their pids are still known, and a child
+    # one of them forks in its own TERM handling is under it until it dies.
     for pid in $fetch_seen; do
-        kill -KILL "$pid" 2>/dev/null || true
+        kill_subtree "$pid"
     done
-    take_down KILL
-    kill -KILL "$fetch_pid" 2>/dev/null || true
-    take_down KILL
+    kill_subtree "$fetch_pid"
 }
 stop_watchdog() {
     # Wait rather than kill: the watchdog's poll ends it once the fetch is
@@ -207,7 +229,10 @@ fetch_pid=$!
     watchdog_deadline=$((SECONDS + fetch_bound))
     while kill -0 "$fetch_pid" 2>/dev/null; do
         if [ "$SECONDS" -ge "$watchdog_deadline" ]; then
-            : >"$fetch_stop_marker"
+            if ! printf x >"$fetch_stop_marker" 2>/dev/null; then
+                stop_fetch
+                exit 2
+            fi
             stop_fetch
             exit 0
         fi
@@ -218,12 +243,14 @@ watchdog_pid=$!
 fetch_stopped=0
 fetch_status=0
 wait "$fetch_pid" 2>/dev/null || fetch_status=$?
-if [ -e "$fetch_stop_marker" ]; then
-    fetch_stopped=1
-    # The watchdog is inside (or just past) its kill sequence; wait for it so
-    # a helper that ignored TERM still gets its KILL.
-    wait "$watchdog_pid" 2>/dev/null || true
-fi
+# The watchdog writes a byte to the marker when it fires; a marker whose
+# directory vanished mid-run cannot be written, and the exit status 2 it
+# leaves then says the stop happened anyway.
+fetch_stopped=0
+[ -s "$fetch_stop_marker" ] && fetch_stopped=1
+watchdog_status=0
+wait "$watchdog_pid" 2>/dev/null || watchdog_status=$?
+[ "$watchdog_status" -eq 2 ] && fetch_stopped=1
 watchdog_pid=""
 fetch_pid=""
 trap - INT TERM HUP EXIT

@@ -9,10 +9,10 @@ happened on 2026-11-07, when five merged fixes were "installed" from the
 release commit because local main was five commits stale.
 
 `require-main.sh` fast-forwards a clean main and refuses everything else. Each
-case runs the guard in a real clone created from a real repository; most
-repoint origin at a test server or a fake ssh host, the ssh cases stub the
-helper, and some wrap `git`, because the guard's own handling is what is
-being proven.
+case that runs the guard does so in a real clone created from a real
+repository; most repoint origin at a test server or a fake ssh host, the ssh
+cases stub the helper, and some wrap `git`, because the guard's own handling
+is what is being proven.
 
 Stdlib only, like the other script tests.
 """
@@ -516,11 +516,7 @@ class RequireMain(unittest.TestCase):
             "origin",
             "ssh://example.invalid/repo.git",
         )
-        bashes: list[str] = []
-        for candidate in (shutil.which("bash"), "/bin/bash"):
-            if candidate and Path(candidate).exists() and candidate not in bashes:
-                bashes.append(candidate)
-        for bash in bashes:
+        for bash in self.bashes():
             with self.subTest(bash=bash):
                 env = self.env_clean(
                     os.pathsep.join(
@@ -550,10 +546,10 @@ class RequireMain(unittest.TestCase):
         # A helper that prompts on the terminal must run in the foreground
         # group; when the fetch sat in a background group it stopped with
         # SIGTTIN and the guard reported a transfer problem. Run under a pty
-        # on both bashes: the one on PATH and the system 3.2.
+        # on every bash bashes() yields.
         for index, bash in enumerate(self.bashes()):
             with self.subTest(bash=bash):
-                # Unique per iteration: both bashes are named "bash", so a
+                # Unique per iteration: the bashes share the name bash, so a
                 # shared log would let one bash's answer satisfy the other's
                 # assertion. The log starts empty for the same reason.
                 log = self.root / f"tty-{index}.log"
@@ -715,53 +711,117 @@ class RequireMain(unittest.TestCase):
             GIT_SSH_COMMAND=str(stub),
             FORGE_FETCH_BOUND="2",
         )
-        started = time.monotonic()
-        result = self.guard(env=env, timeout=20)
-        elapsed = time.monotonic() - started
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("did not finish within 2s", result.stderr)
-        self.assertLessEqual(
-            elapsed, 10, f"the caller waited past the bound ({elapsed:.1f}s)"
-        )
-        helper = int(pidfile.read_text().strip())
-        for _ in range(40):
-            try:
-                os.kill(helper, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.05)
-        else:
-            os.kill(helper, signal.SIGKILL)
-            self.fail(f"the helper outlived the dead root ({helper})")
+        # The guard's stderr goes to a file, so a regression fails on the named
+        # assertion rather than on a pipe a surviving helper holds open.
+        for index, bash in enumerate(self.bashes()):
+            with self.subTest(bash=bash):
+                pidfile.unlink(missing_ok=True)
+                errfile = self.root / f"guard-{index}.err"
+                started = time.monotonic()
+                with errfile.open("w") as err:
+                    proc = subprocess.Popen(
+                        [bash, str(SCRIPT)],
+                        cwd=self.work,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=err,
+                        env=env,
+                    )
+                    try:
+                        rc = proc.wait(timeout=20)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait()
+                elapsed = time.monotonic() - started
+                stderr_text = errfile.read_text()
+                helper = (
+                    int(pidfile.read_text().strip()) if pidfile.exists() else -1
+                )
+                try:
+                    self.assertEqual(rc, 1, stderr_text)
+                    self.assertIn("did not finish within 2s", stderr_text)
+                    self.assertLessEqual(
+                        elapsed,
+                        10,
+                        f"the caller waited past the bound ({elapsed:.1f}s)",
+                    )
+                    self.assertTrue(pidfile.exists(), "the ssh helper never started")
+                    for _ in range(40):
+                        try:
+                            os.kill(helper, 0)
+                        except ProcessLookupError:
+                            break
+                        time.sleep(0.05)
+                    else:
+                        self.fail(f"the helper outlived the dead root ({helper})")
+                finally:
+                    if helper > 0:
+                        try:
+                            os.kill(helper, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
 
-    def test_a_helper_forked_on_the_root_signal_is_taken_down(self) -> None:
-        # The take-down walks the tree, then signals the root. A helper
-        # forked in that window (here, on the root's own TERM) must be
-        # TERMed by the re-walk: the helper records the TERM, and the KILL
-        # pass ends it afterwards.
+    def test_a_fork_during_the_take_down_is_the_known_residual(self) -> None:
+        # A helper the root forks on its TERM and then outlives the root
+        # leaves the tree before any walk sees it and survives: the limit the
+        # guard's comment states, pinned so a claim that the take-down cannot
+        # miss anything is contradicted by a case.
         real_git = shutil.which("git")
         self.assertIsNotNone(real_git)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        helper_file = self.root / "helper.pid"
-        term_marker = self.root / "term.marker"
+        helper_pidfile = self.root / "helper.pid"
+        child_pidfile = self.root / "child.pid"
+        ready = self.root / "ready"
+        helper_fifo = self.root / "helper.fifo"
+        root_fifo = self.root / "root.fifo"
+        os.mkfifo(helper_fifo)
+        os.mkfifo(root_fifo)
+        # The guard settles for 0.05 s after the root's TERM; hold that
+        # settle until the just-forked helper has installed its trap and
+        # said so, so the re-walk cannot race its startup.
+        sleep_shim = bin_dir / "sleep"
+        sleep_shim.write_text(
+            "#!/bin/bash\n"
+            'if [ "$1" = "0.05" ] && [ -n "$FORGE_TEST_READY" ]; then\n'
+            "    i=0\n"
+            '    while [ ! -e "$FORGE_TEST_READY" ] && [ "$i" -lt 500 ]; do\n'
+            "        /bin/sleep 0.01\n"
+            "        i=$((i + 1))\n"
+            "    done\n"
+            "    exit 0\n"
+            "fi\n"
+            'exec /bin/sleep "$@"\n'
+        )
+        sleep_shim.chmod(0o755)
+        helper = self.root / "helper.sh"
+        helper.write_text(
+            "#!/bin/bash\n"
+            f"exec 3<> {shlex.quote(str(helper_fifo))}\n"
+            # The delay puts the fork after the re-walk's last pass.
+            "trap 'sleep 0.2; ( trap \"\" TERM; echo $$ > "
+            + str(child_pidfile)
+            + "; sleep 45 ) </dev/null >/dev/null 2>&1 &' TERM\n"
+            f"touch {shlex.quote(str(ready))}\n"
+            "echo $$ > " + str(helper_pidfile) + "\n"
+            "while :; do read -r x <&3; done\n"
+        )
+        helper.chmod(0o755)
         wrapper = bin_dir / "git"
         wrapper.write_text(
             "#!/bin/bash\n"
             'for arg in "$@"; do\n'
             '    if [ "$arg" = "fetch" ]; then\n'
-            # The helper is a fork of this shell running a compound command,
-            # so it installs its TERM trap within microseconds of the fork
-            # rather than after an exec; the marker then proves the re-walk
-            # TERMed it, and the KILL pass ends it afterwards.
+            f"        exec 3<> {shlex.quote(str(root_fifo))}\n"
+            # The root forks the helper on its own TERM and outlives the
+            # re-walk a moment, then exits.
             "        trap 'if [ ! -s "
-            + str(helper_file)
-            + ' ]; then ( trap "echo term >> '
-            + str(term_marker)
-            + '" TERM; while :; do sleep 0.1; done ) </dev/null >/dev/null 2>&1 & echo $! > '
-            + str(helper_file)
-            + "; fi' TERM\n"
-            "        while :; do sleep 0.1; done\n"
+            + str(helper_pidfile)
+            + " ]; then "
+            + shlex.quote(str(helper))
+            + " </dev/null >/dev/null 2>&1 & fi; exit 1' TERM\n"
+            "        while :; do read -r x <&3; done\n"
             "    fi\n"
             "done\n"
             f'exec {shlex.quote(str(real_git))} "$@"\n'
@@ -779,26 +839,134 @@ class RequireMain(unittest.TestCase):
                 [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
             ),
             FORGE_FETCH_BOUND="2",
+            FORGE_TEST_READY=str(ready),
+        )
+
+        def kill_file(path: Path) -> None:
+            if path.exists():
+                try:
+                    os.kill(int(path.read_text().strip()), signal.SIGKILL)
+                except (ProcessLookupError, ValueError):
+                    pass
+
+        result = self.guard(env=env, timeout=60)
+        try:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertTrue(
+                helper_pidfile.exists(), "the fetch root never forked the helper"
+            )
+            helper = int(helper_pidfile.read_text().strip())
+            self.assertTrue(
+                alive_pid(helper),
+                "the fork during the take-down died: if the guard now reaches "
+                "it, the residual note and this case must be updated",
+            )
+        finally:
+            kill_file(child_pidfile)
+            kill_file(helper_pidfile)
+
+    def test_a_helper_forked_on_the_root_signal_is_taken_down(self) -> None:
+        # The take-down walks the tree, then signals the root. A helper
+        # forked in that window (here, on the root's own TERM) must be
+        # TERMed by the re-walk: the helper records the TERM, and the KILL
+        # pass ends it afterwards.
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git)
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        helper_file = self.root / "helper.pid"
+        term_marker = self.root / "term.marker"
+        ready = self.root / "ready"
+        fifo = self.root / "hold.fifo"
+        os.mkfifo(fifo)
+        # The guard settles for 0.05 s after the root's TERM; hold that
+        # settle until the just-forked helper has installed its trap and
+        # said so, so the re-walk cannot race its startup.
+        sleep_shim = bin_dir / "sleep"
+        sleep_shim.write_text(
+            "#!/bin/bash\n"
+            'if [ "$1" = "0.05" ] && [ -n "$FORGE_TEST_READY" ]; then\n'
+            "    i=0\n"
+            '    while [ ! -e "$FORGE_TEST_READY" ] && [ "$i" -lt 500 ]; do\n'
+            "        /bin/sleep 0.01\n"
+            "        i=$((i + 1))\n"
+            "    done\n"
+            "    exit 0\n"
+            "fi\n"
+            'exec /bin/sleep "$@"\n'
+        )
+        sleep_shim.chmod(0o755)
+        wrapper = bin_dir / "git"
+        wrapper.write_text(
+            "#!/bin/bash\n"
+            'for arg in "$@"; do\n'
+            '    if [ "$arg" = "fetch" ]; then\n'
+            f"        exec 3<> {shlex.quote(str(fifo))}\n"
+            # The helper is a fork of this shell running a compound command,
+            # so it installs its TERM trap within microseconds of the fork
+            # rather than after an exec; it says ready once the trap is in,
+            # and holds on a fifo read so its pid set never churns.
+            "        trap 'if [ ! -s "
+            + str(helper_file)
+            + ' ]; then ( trap "echo term >> '
+            + str(term_marker)
+            + '" TERM; exec 4<> '
+            + shlex.quote(str(fifo))
+            + "; touch "
+            + shlex.quote(str(ready))
+            + " ; while :; do read -r x <&4; done ) </dev/null >/dev/null 2>&1 & echo $! > "
+            + str(helper_file)
+            + "; fi' TERM\n"
+            "        while :; do read -r x <&3; done\n"
+            "    fi\n"
+            "done\n"
+            f'exec {shlex.quote(str(real_git))} "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        run(
+            self.work,
+            "remote",
+            "set-url",
+            "origin",
+            "ssh://example.invalid/repo.git",
+        )
+        env = self.env_clean(
+            os.pathsep.join(
+                [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
+            ),
+            FORGE_FETCH_BOUND="2",
+            FORGE_TEST_READY=str(ready),
         )
         # The take-down's re-walks are bounded but stretch under load, so the
-        # case gets generous room; it normally ends in about thirty seconds.
+        # case gets generous room; it normally ends in about three seconds.
         result = self.guard(env=env, timeout=60)
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertTrue(helper_file.exists(), "the fetch root never forked on TERM")
-        self.assertTrue(
-            term_marker.exists(),
-            "the forked helper was never TERMed by the re-walk",
-        )
-        helper = int(helper_file.read_text().strip())
-        for _ in range(40):
-            try:
-                os.kill(helper, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.05)
-        else:
-            os.kill(helper, signal.SIGKILL)
-            self.fail(f"the helper forked on the root's TERM survived ({helper})")
+        helper = None
+        try:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertTrue(
+                helper_file.exists(), "the fetch root never forked on TERM"
+            )
+            self.assertTrue(
+                term_marker.exists(),
+                "the forked helper was never TERMed by the re-walk",
+            )
+            helper = int(helper_file.read_text().strip())
+            for _ in range(40):
+                try:
+                    os.kill(helper, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail(
+                    f"the helper forked on the root's TERM survived ({helper})"
+                )
+        finally:
+            if helper is not None:
+                try:
+                    os.kill(helper, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     def test_an_unusable_tmpdir_falls_back_for_the_marker(self) -> None:
         # A bad TMPDIR must not block the fetch with mktemp's own message;
@@ -835,22 +1003,7 @@ class RequireMain(unittest.TestCase):
     def test_a_path_without_pgrep_or_awk_is_named(self) -> None:
         # With neither lookup the walk cannot see children at all; the guard
         # says so instead of silently degrading to killing the root alone.
-        bin_dir = self.root / "limited-bin"
-        bin_dir.mkdir()
-        for tool in ("git", "mktemp", "rm", "sleep", "ps", "bash"):
-            target = shutil.which(tool)
-            self.assertIsNotNone(target, tool)
-            os.symlink(str(target), bin_dir / tool)
-        stub = self.root / "ssh"
-        stub.write_text(
-            "#!/bin/bash\n"
-            # Stderr detached, so the caller's pipes close with the guard;
-            # stdout is git's protocol channel and stays open.
-            "exec 2>/dev/null\n"
-            "sleep 45\n"
-            "exit 255\n"
-        )
-        stub.chmod(0o755)
+        # Both halves count: no ps, and no awk.
         run(
             self.work,
             "remote",
@@ -858,18 +1011,55 @@ class RequireMain(unittest.TestCase):
             "origin",
             "ssh://example.invalid/repo.git",
         )
-        env = {
-            "PATH": str(bin_dir),
-            "HOME": str(self.home),
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_SSH_COMMAND": str(stub),
-            "FORGE_FETCH_BOUND": "2",
-        }
-        result = self.guard(env=env, timeout=20, bash=str(bin_dir / "bash"))
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("cannot walk its children", result.stderr)
-        self.assertIn("did not finish within 2s", result.stderr)
+        for index, tools in enumerate(
+            (
+                ("git", "mktemp", "rm", "sleep", "ps", "bash"),
+                ("git", "mktemp", "rm", "sleep", "awk", "bash"),
+            )
+        ):
+            with self.subTest(tools=tools):
+                bin_dir = self.root / f"limited-bin-{index}"
+                bin_dir.mkdir()
+                for tool in tools:
+                    target = shutil.which(tool)
+                    self.assertIsNotNone(target, tool)
+                    os.symlink(str(target), bin_dir / tool)
+                stub = self.root / f"ssh-{index}"
+                stub_pid = self.root / f"stub-{index}.pid"
+                stub.write_text(
+                    "#!/bin/bash\n"
+                    # Stderr detached, so the caller's pipes close with the
+                    # guard; stdout is git's protocol channel and stays open.
+                    # The sleep is exec'd so the recorded pid is the only
+                    # process to clean up.
+                    "exec 2>/dev/null\n"
+                    f"echo $$ > {shlex.quote(str(stub_pid))}\n"
+                    "exec sleep 45\n"
+                )
+                stub.chmod(0o755)
+                env = {
+                    "PATH": str(bin_dir),
+                    "HOME": str(self.home),
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_SSH_COMMAND": str(stub),
+                    "FORGE_FETCH_BOUND": "2",
+                }
+                try:
+                    result = self.guard(
+                        env=env, timeout=20, bash=str(bin_dir / "bash")
+                    )
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("cannot walk its children", result.stderr)
+                    self.assertIn("did not finish within 2s", result.stderr)
+                finally:
+                    if stub_pid.exists():
+                        try:
+                            os.kill(
+                                int(stub_pid.read_text().strip()), signal.SIGKILL
+                            )
+                        except (ProcessLookupError, ValueError):
+                            pass
 
     def test_the_tree_kill_survives_a_path_without_pgrep(self) -> None:
         # A PATH without pgrep used to degrade the walk to the root alone,
@@ -1279,9 +1469,8 @@ class RequireMain(unittest.TestCase):
         self.assertIn(f"http.lowSpeedLimit={low_speed_limit}", shell)
         low_speed_time = rust_value(r"http\.lowSpeedTime=(\d+)")
         self.assertIn(f"http.lowSpeedTime={low_speed_time}", shell)
-        # The backstop's own default: eight cases override it to run in
-        # seconds and the slow-fetch case runs under it, so this is the only
-        # place 300 is pinned.
+        # The backstop's own default: ten cases override it and the slow-fetch
+        # case runs under it, so this is the only place 300 is pinned.
         self.assertIn("${FORGE_FETCH_BOUND:-300}", shell)
         self.assertIn("BatchMode=yes", rust)
         self.assertIn("BatchMode=yes", shell)
