@@ -1863,6 +1863,19 @@ fn slack_ts_ago(secs: u64) -> String {
     format!("{}.{:06}", now.as_secs().saturating_sub(secs), now.subsec_micros())
 }
 
+/// `ts` moved back by `back`, as a Slack `ts`: the earlier edge of a
+/// window that a stored instant alone cannot vouch for. The subtraction
+/// saturates at the epoch, which reads as "everything is news" rather
+/// than as a wrap.
+fn ts_before(ts: &str, back: Duration) -> String {
+    let (seconds, micros) = ts.split_once('.').unwrap_or((ts, "0"));
+    let seconds: i128 = seconds.parse().unwrap_or(0);
+    let micros: i128 = micros.parse().unwrap_or(0);
+    let back = i128::from(back.as_secs()) * 1_000_000 + i128::from(back.subsec_micros());
+    let moved = (seconds * 1_000_000 + micros - back).max(0);
+    format!("{}.{:06}", moved / 1_000_000, moved % 1_000_000)
+}
+
 fn just_below(ts: &str) -> String {
     let (seconds, micros) = ts.split_once('.').unwrap_or((ts, "0"));
     let seconds: u64 = seconds.parse().unwrap_or(0);
@@ -2842,6 +2855,16 @@ async fn sweep_pass(
             // latter read from the durable sweep mark rather than derived
             // from the poll interval: a subscription older than the last pass
             // has no backlog worth replaying, and a fresh one's messages are.
+            // **The pass start is the sum of what the listing cannot say
+            // (#3232).** The directory is a shared cache, so the pass before
+            // this one may have used a listing filled up to
+            // [`CONVERSATION_TTL`] earlier; a DM created between that fill
+            // and that pass is not named by it, is first-sighted now, and
+            // its opening is older than the pass start. Seeding just below
+            // the start marks the opening read, so the seed moves to the
+            // earlier edge of that uncertainty: the pass start minus the
+            // listing TTL and the clock interval. The window read bounds the
+            // replay, and the own-post ledger absorbs the overlap.
             // The named-path seed keeps the newest message, because a named
             // backlog is not news.
             let named_here = subscriptions.iter().any(|subscription| {
@@ -2858,9 +2881,11 @@ async fn sweep_pass(
                     })
                     .map(|subscription| slack_ts(subscription.created_at))
                     .min();
+                let reach =
+                    ts_before(&pass_start, CONVERSATION_TTL + Duration::from_secs(poll_seconds));
                 let seed = match created {
-                    Some(created) if is_newer(&created, Some(&pass_start)) => just_below(&created),
-                    _ => just_below(&pass_start),
+                    Some(created) if is_newer(&created, Some(&reach)) => just_below(&created),
+                    _ => just_below(&reach),
                 };
                 (seed, true)
             } else {
@@ -9494,17 +9519,20 @@ mod tests {
         );
     }
 
-    /// **First sight baselines at the previous pass's own instant, not at
-    /// "now minus the interval".** The stored instant is what separates a
-    /// message that predates the last pass (no backlog worth replaying)
-    /// from one that arrived since (news). Deriving it from the poll
-    /// interval lands inside a downtime, and a DM created during the outage
-    /// then has its opening skipped - the exact case the durable mark
-    /// prevents.
+    /// **First sight baselines at the earlier edge of the previous pass's
+    /// uncertainty, not at "now minus the interval".** The stored instant is
+    /// what separates a message that predates the last pass (no backlog
+    /// worth replaying) from one that arrived since (news). Deriving it from
+    /// the poll interval lands inside a downtime, and a DM created during
+    /// the outage then has its opening skipped - the exact case the durable
+    /// mark prevents. The edge moves back by the listing TTL and the clock
+    /// interval because the pass's own listing may have been filled that
+    /// long before it started (#3232).
     #[tokio::test]
-    async fn a_first_sight_dm_baselines_at_the_previous_passes_instant() {
+    async fn a_first_sight_dm_baselines_at_the_previous_passes_earlier_edge() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
-        // The last pass ran an hour ago; both messages predate it.
+        // The last pass ran an hour ago; both messages predate even the
+        // earlier edge of its uncertainty.
         let last_pass = slack_ts_ago(3_600);
         host.set_sweep_instant("acme", "dms", &last_pass).expect("seed the instant");
         // Ten-digit timestamps, because a ts is compared as a string.
@@ -9530,17 +9558,24 @@ mod tests {
             newest.as_str(),
             "the seed is not the newest message: a new DM's opening is news",
         );
+        let edge = ts_before(
+            &last_pass,
+            CONVERSATION_TTL
+                + Duration::from_secs(forge_primitives::slack::DEFAULT_DM_POLL_SECONDS),
+        );
         assert_eq!(
             mark,
-            just_below(&last_pass),
-            "the seed is the stored previous-pass instant, not now minus the poll interval",
+            just_below(&edge),
+            "the seed is the stored pass instant's earlier edge, not now minus the interval",
         );
     }
 
     /// **A first sight with no stored pass instant falls back to the poll
-    /// interval.** The seed is the previous pass derived from the clock, so
-    /// everything older than the interval is backlog and is not replayed;
-    /// baselining at the newest message instead would mark it read.
+    /// interval, then to that instant's earlier edge.** The seed is the
+    /// previous pass derived from the clock, moved back by the listing TTL
+    /// and the interval, so everything older than the window is backlog and
+    /// is not replayed; baselining at the newest message instead would mark
+    /// it read.
     #[tokio::test]
     async fn a_first_sight_without_an_instant_bounds_at_the_poll_interval() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
@@ -9556,17 +9591,19 @@ mod tests {
 
         sweep(&host, &host, "acme").await.expect("the sweep");
 
-        assert_eq!(host.delivered().len(), 0, "both predate the poll interval");
+        assert_eq!(host.delivered().len(), 0, "both predate the fallback window");
         let mark = host.watermark("acme", "D1").expect("watermark").expect("a seed");
-        // The seed is now minus the DM scope's own clock, tightly: "now"
-        // would sit above the upper bound and the newest message below the
-        // lower one.
+        // The seed is now minus the DM scope's own clock, the listing TTL
+        // and the clock again, tightly: "now" would sit above the upper
+        // bound and the newest message below the lower one.
         let poll = forge_primitives::slack::DEFAULT_DM_POLL_SECONDS;
-        let lower = slack_ts_ago(poll + 2);
-        let upper = slack_ts_ago(poll.saturating_sub(1));
+        let back = poll + CONVERSATION_TTL.as_secs() + poll;
+        let lower = slack_ts_ago(back + 2);
+        let upper = slack_ts_ago(back.saturating_sub(1));
         assert!(
             mark > lower && mark < upper,
-            "the seed is the interval's start, not the newest message or now: {mark}",
+            "the seed is the fallback interval's earlier edge, not the newest message or now: \
+             {mark}",
         );
     }
 
@@ -9597,6 +9634,42 @@ mod tests {
             texts,
             vec!["opening two".to_owned(), "opening one".to_owned()],
             "the opening messages arrived during the outage and are news: {texts:?}",
+        );
+    }
+
+    /// **A DM first sighted behind a stale listing keeps its opening
+    /// (#3232).** The shared directory is a 60 s cache, so a DM created
+    /// after the listing the previous pass used was filled - but before
+    /// that pass started - is not named by it; the previous pass never
+    /// saw the conversation, and this pass first-sights it with an
+    /// opening older than the previous pass start. Seeding just below
+    /// that instant marks the opening read. The seed is the earlier edge
+    /// of the uncertainty: the previous pass start minus the listing TTL
+    /// and the clock interval.
+    #[tokio::test]
+    async fn a_first_sight_dm_behind_a_stale_listing_keeps_its_opening() {
+        let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
+        let poll = forge_primitives::slack::DEFAULT_DM_POLL_SECONDS;
+        // The previous pass started ten seconds ago; its listing may have
+        // been filled up to CONVERSATION_TTL before that.
+        host.set_sweep_instant("acme", "dms", &slack_ts_ago(10)).expect("seed the instant");
+        // The DM opened 90 s ago: after the listing the previous pass used
+        // was filled, before that pass started. It is inside the earlier
+        // edge (10 + 60 + poll seconds ago) and behind the old seed.
+        let opening = slack_ts_ago(90);
+        assert!(
+            90 < 10 + CONVERSATION_TTL.as_secs() + poll,
+            "the fixture must sit inside the uncertainty window",
+        );
+        host.seed_history("D1", vec![history_message(&opening, "U9", "opening")]);
+
+        sweep(&host, &host, "acme").await.expect("sweep");
+
+        let texts: Vec<String> = host.delivered().into_iter().map(|message| message.text).collect();
+        assert_eq!(
+            texts,
+            vec!["opening".to_owned()],
+            "a stale listing cannot hide the DM's opening: {texts:?}",
         );
     }
 
@@ -9783,6 +9856,16 @@ mod tests {
         }
         assert_eq!(just_below("1790186555.000000"), "1790186554.999999");
         assert_eq!(just_below("1790186555.957249"), "1790186555.957248");
+    }
+
+    /// The earlier edge of a window anchored on a stored instant: the
+    /// fraction carries, and a subtraction past the epoch saturates there
+    /// rather than wrapping to a ts above the window.
+    #[test]
+    fn ts_before_moves_a_stored_instant_back() {
+        assert_eq!(ts_before("1790186555.957249", Duration::from_secs(210)), "1790186345.957249");
+        assert_eq!(ts_before("100.0", Duration::from_secs(60)), "40.000000");
+        assert_eq!(ts_before("100.0", Duration::from_secs(10_000)), "0.000000");
     }
 
     /// Two clocks, because two things are watched: the handful of
