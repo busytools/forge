@@ -2363,8 +2363,9 @@ impl Workspace {
         // **The follow-up pass runs right after the first, still above
         // every durable load.** The first pass skipped a `lead` glued to a
         // path segment, and the verb rule read a backticked or bare label
-        // as the verb in `lead with`; its stamp blocks a re-run, so a kick
-        // loaded before this pass would still name the dead seat.
+        // as the verb in `lead with`; its stamp blocks a re-run, so
+        // without this pass a kick read by the loads below would still
+        // name the dead seat.
         //
         // A failure here is not the first pass's failure: v1 has already
         // committed and this pass is text-only, so a transient write error
