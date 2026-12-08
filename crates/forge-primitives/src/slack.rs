@@ -347,6 +347,41 @@ pub struct SlackThreadOwner {
     pub team_role: Option<String>,
 }
 
+/// What put an owner on a followed thread's row, and what may take it off.
+///
+/// **An owner's presence is its anchors.** A watch that narrows or goes
+/// away drops only its own anchors, so a mentions watch no longer removes
+/// an owner an all-replies watch or a mention anchored - the round-2 prune's
+/// defect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThreadAnchorClass {
+    /// An all-replies conversation watch (or the DM class): every reply
+    /// reaches the owner.
+    AllWatch,
+    /// A mentions-only conversation watch: the owner is anchored because
+    /// the watch exists, not because every reply is delivered.
+    Mention,
+    /// The mention search or the thread probe anchored the thread.
+    Probe,
+    /// The own-post event seed anchored it, or the row predates anchors and
+    /// this anchor was synthesized from its owners.
+    Seed,
+}
+
+/// One reason an owner sits on a followed thread's row: the subscription
+/// and the class that anchored it there.
+///
+/// `subscription` is `None` for an anchor synthesized from a row written
+/// before anchors existed (the row's owners, class [`ThreadAnchorClass::Seed`]);
+/// such an anchor follows the pre-anchor rule - kept while a live
+/// subscription of its owner exists - and no subscription rewrite matches it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadOwnerAnchor {
+    pub owner: SlackThreadOwner,
+    pub subscription: Option<Uuid>,
+    pub class: ThreadAnchorClass,
+}
+
 /// What the store keeps about one followed thread: how far its replies have
 /// been read, the newest edit already handed over, the sessions whose
 /// subscriptions put the thread on their radar, and the sessions that joined
@@ -376,6 +411,14 @@ pub struct SlackThreadRecord {
     /// which drops an unjudged edit below that cursor and can re-offer an
     /// already-handed one above it.
     pub edit_watermark: Option<String>,
+    /// The reasons this row delivers to an owner. **The delivery set
+    /// (`owners`) is derived from these**: a watch that narrows or goes away
+    /// rewrites only its own anchors, and the owners are recomputed from
+    /// what remains. A row written before this field existed has none, and
+    /// its owners are the pre-anchor build's.
+    #[serde(default)]
+    pub anchors: Vec<ThreadOwnerAnchor>,
+    /// The delivery set, materialized from `anchors` on every anchor write.
     pub owners: Vec<SlackThreadOwner>,
     /// The sessions that posted into this thread, which keeps them in its
     /// delivery set without a subscription. Not `owners`: an owner is the
@@ -398,6 +441,102 @@ pub struct SlackThreadRecord {
     /// once walked as a channel and its replies skipped.
     #[serde(default)]
     pub dm_class: Option<bool>,
+}
+
+impl SlackThreadRecord {
+    /// Record an owner's anchor and recompute the delivery set.
+    ///
+    /// **A row written before anchors existed keeps its owners.** On the
+    /// first anchor such a row gains, its pre-anchor owners become
+    /// subscription-less [`ThreadAnchorClass::Seed`] anchors first, so the
+    /// recompute cannot drop them; the prune's alive-owner rule governs
+    /// those from then on.
+    pub fn add_anchor(&mut self, anchor: ThreadOwnerAnchor) {
+        if self.anchors.is_empty() && !self.owners.is_empty() {
+            for owner in &self.owners {
+                let legacy = ThreadOwnerAnchor {
+                    owner: owner.clone(),
+                    subscription: None,
+                    class: ThreadAnchorClass::Seed,
+                };
+                if !self.anchors.contains(&legacy) {
+                    self.anchors.push(legacy);
+                }
+            }
+        }
+        if !self.anchors.contains(&anchor) {
+            self.anchors.push(anchor);
+        }
+        self.refresh_owners();
+    }
+
+    /// Rewrite one subscription's anchors: drop every anchor of
+    /// `subscription` whose class matches `from` (`None` = every class) and,
+    /// when `to` is `Some`, anchor the same owner under that class instead.
+    /// The delivery set is recomputed; participants are untouched.
+    ///
+    /// **A row with no anchors is left alone**: its owners are the
+    /// pre-anchor build's, and no subscription can claim or rewrite them.
+    pub fn rewrite_anchors(
+        &mut self,
+        subscription: Uuid,
+        from: Option<ThreadAnchorClass>,
+        to: Option<ThreadAnchorClass>,
+    ) {
+        if self.anchors.is_empty() {
+            return;
+        }
+        let mut next: Vec<ThreadOwnerAnchor> = Vec::with_capacity(self.anchors.len());
+        for anchor in &self.anchors {
+            let matched = anchor.subscription == Some(subscription)
+                && from.is_none_or(|class| anchor.class == class);
+            if matched {
+                if let Some(class) = to {
+                    let replaced = ThreadOwnerAnchor {
+                        owner: anchor.owner.clone(),
+                        subscription: Some(subscription),
+                        class,
+                    };
+                    if !next.contains(&replaced) {
+                        next.push(replaced);
+                    }
+                }
+            } else if !next.contains(anchor) {
+                next.push(anchor.clone());
+            }
+        }
+        self.anchors = next;
+        self.refresh_owners();
+    }
+
+    /// Keep only the subscription-less anchors whose owner still has a live
+    /// subscription. **A row with no anchors at all is untouched** - its
+    /// owners are the pre-anchor build's, and the caller's alive-owner rule
+    /// governs them. A row left with no owners and no participants is the
+    /// caller's to delete.
+    pub fn prune_subscriptionless_anchors(
+        &mut self,
+        alive: &std::collections::HashSet<(String, Option<String>)>,
+    ) {
+        if self.anchors.is_empty() {
+            return;
+        }
+        self.anchors.retain(|anchor| {
+            anchor.subscription.is_some()
+                || alive.contains(&(anchor.owner.project.clone(), anchor.owner.team_role.clone()))
+        });
+        self.refresh_owners();
+    }
+
+    /// Recompute the delivery set from the anchors, in anchor order.
+    pub fn refresh_owners(&mut self) {
+        self.owners.clear();
+        for anchor in &self.anchors {
+            if !self.owners.contains(&anchor.owner) {
+                self.owners.push(anchor.owner.clone());
+            }
+        }
+    }
 }
 
 /// One followed thread as the pump sees it, minus the cursor it reads
@@ -720,5 +859,177 @@ mod tests {
             serde_json::to_value(SlackDraftEnding::SentBack).expect("an ending serialises"),
             serde_json::json!("sent_back"),
         );
+    }
+
+    fn owner(project: &str, role: Option<&str>) -> SlackThreadOwner {
+        SlackThreadOwner { project: project.to_owned(), team_role: role.map(str::to_owned) }
+    }
+
+    fn anchor(
+        owner: SlackThreadOwner,
+        subscription: Uuid,
+        class: ThreadAnchorClass,
+    ) -> ThreadOwnerAnchor {
+        ThreadOwnerAnchor { owner, subscription: Some(subscription), class }
+    }
+
+    fn record(anchors: Vec<ThreadOwnerAnchor>, owners: Vec<SlackThreadOwner>) -> SlackThreadRecord {
+        SlackThreadRecord {
+            cursor: "100.0".to_owned(),
+            generation: 0,
+            edit_watermark: None,
+            anchors,
+            owners,
+            participants: Vec::new(),
+            participating: false,
+            dm_class: None,
+        }
+    }
+
+    /// The delivery set is the anchors' owners, recomputed on every write;
+    /// an exact duplicate anchor is one anchor.
+    #[test]
+    fn anchors_derive_the_delivery_set() {
+        let watch = Uuid::new_v4();
+        let probe = Uuid::new_v4();
+        let a = owner("forge", Some("a"));
+        let b = owner("forge", Some("b"));
+        let mut row = record(Vec::new(), Vec::new());
+        row.add_anchor(anchor(a.clone(), watch, ThreadAnchorClass::AllWatch));
+        row.add_anchor(anchor(b.clone(), probe, ThreadAnchorClass::Probe));
+        assert_eq!(row.owners, vec![a.clone(), b.clone()], "both anchors' owners");
+        row.add_anchor(anchor(a.clone(), watch, ThreadAnchorClass::AllWatch));
+        assert_eq!(row.anchors.len(), 2, "the same anchor is not written twice");
+        assert_eq!(row.owners, vec![a, b], "and the set is unchanged");
+    }
+
+    /// **A narrowing rewrites only that subscription's class.** Its
+    /// all-watch anchors become mention anchors (one per owner), other
+    /// subscriptions' anchors and the owners stay.
+    #[test]
+    fn a_narrowing_rewrites_only_that_subscriptions_class() {
+        let narrowing = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let a = owner("forge", Some("a"));
+        let b = owner("forge", None);
+        let mut row = record(
+            vec![
+                anchor(a.clone(), narrowing, ThreadAnchorClass::AllWatch),
+                anchor(b.clone(), narrowing, ThreadAnchorClass::AllWatch),
+                anchor(a.clone(), other, ThreadAnchorClass::AllWatch),
+            ],
+            vec![a.clone(), b.clone()],
+        );
+        row.rewrite_anchors(
+            narrowing,
+            Some(ThreadAnchorClass::AllWatch),
+            Some(ThreadAnchorClass::Mention),
+        );
+        assert_eq!(
+            row.anchors,
+            vec![
+                anchor(a.clone(), narrowing, ThreadAnchorClass::Mention),
+                anchor(b.clone(), narrowing, ThreadAnchorClass::Mention),
+                anchor(a.clone(), other, ThreadAnchorClass::AllWatch),
+            ],
+            "the narrowed subscription keeps both owners, under the mention class",
+        );
+        assert_eq!(row.owners, vec![a, b], "and the delivery set is unchanged");
+    }
+
+    /// **A removal drops only that subscription's anchors, every class.**
+    /// An owner another subscription still anchors stays; an owner it alone
+    /// anchored drops out of the delivery set; participants are untouched.
+    #[test]
+    fn a_removal_drops_only_that_subscriptions_anchors() {
+        let removed = Uuid::new_v4();
+        let kept = Uuid::new_v4();
+        let a = owner("forge", Some("a"));
+        let b = owner("forge", None);
+        let mut row = record(
+            vec![
+                anchor(a.clone(), removed, ThreadAnchorClass::Mention),
+                anchor(a.clone(), kept, ThreadAnchorClass::AllWatch),
+                anchor(b.clone(), removed, ThreadAnchorClass::Probe),
+            ],
+            vec![a.clone(), b],
+        );
+        row.participants.push(owner("forge", Some("joined")));
+        row.rewrite_anchors(removed, None, None);
+        assert_eq!(
+            row.anchors,
+            vec![anchor(a.clone(), kept, ThreadAnchorClass::AllWatch)],
+            "only the kept subscription's anchor remains",
+        );
+        assert_eq!(row.owners, vec![a], "the owner it alone anchored left the set");
+        assert_eq!(row.participants.len(), 1, "participants are not anchors and survive");
+    }
+
+    /// **A row written before anchors keeps its owners until a resolver
+    /// decides.** A rewrite on such a row changes nothing; the first anchor
+    /// it gains turns its owners into subscription-less seed anchors so the
+    /// recompute cannot drop them.
+    #[test]
+    fn a_legacy_row_keeps_its_owners() {
+        let sub = Uuid::new_v4();
+        let legacy = owner("forge", Some("old"));
+        let fresh = owner("forge", None);
+        let mut row = record(Vec::new(), vec![legacy.clone()]);
+        row.rewrite_anchors(sub, None, None);
+        assert_eq!(row.owners, vec![legacy.clone()], "no anchors, nothing rewritten");
+        row.add_anchor(anchor(fresh.clone(), sub, ThreadAnchorClass::AllWatch));
+        assert_eq!(row.owners, vec![legacy.clone(), fresh], "the legacy owner is kept");
+        assert!(
+            row.anchors.iter().any(|held| held.subscription.is_none()
+                && held.class == ThreadAnchorClass::Seed
+                && held.owner == legacy),
+            "and represented by a subscription-less seed anchor: {:?}",
+            row.anchors,
+        );
+    }
+
+    /// **A subscription-less anchor follows the alive-owner rule.** Once a
+    /// live subscription is gone, its owner's legacy anchor is dropped; a
+    /// row with no anchors at all is not this call's to rewrite.
+    #[test]
+    fn subscriptionless_anchors_follow_the_alive_owner_rule() {
+        let sub = Uuid::new_v4();
+        let legacy = owner("forge", Some("old"));
+        let live = owner("forge", Some("live"));
+        let mut row = record(
+            vec![
+                ThreadOwnerAnchor {
+                    owner: legacy.clone(),
+                    subscription: None,
+                    class: ThreadAnchorClass::Seed,
+                },
+                anchor(live.clone(), sub, ThreadAnchorClass::AllWatch),
+            ],
+            vec![legacy.clone(), live.clone()],
+        );
+        let alive: std::collections::HashSet<(String, Option<String>)> =
+            [(live.project.clone(), live.team_role.clone())].into_iter().collect();
+        row.prune_subscriptionless_anchors(&alive);
+        assert_eq!(row.owners, vec![live.clone()], "the dead owner's legacy anchor is gone");
+        let mut untouched = record(Vec::new(), vec![legacy]);
+        untouched.prune_subscriptionless_anchors(&alive);
+        assert_eq!(untouched.owners.len(), 1, "a no-anchor row is left to the caller's rule");
+    }
+
+    /// A row recorded before anchors existed decodes with none; its owners
+    /// are the pre-anchor build's and are not dropped at decode.
+    #[test]
+    fn a_record_without_anchors_decodes_as_legacy() {
+        let json = serde_json::json!({
+            "cursor": "100.0",
+            "edit_watermark": null,
+            "owners": [{"project": "forge", "team_role": "tester"}],
+            "participants": [],
+            "participating": false,
+        });
+        let row: SlackThreadRecord =
+            serde_json::from_value(json).expect("the pre-anchor shape decodes");
+        assert!(row.anchors.is_empty(), "no anchors on a pre-anchor row");
+        assert_eq!(row.owners.len(), 1, "and its owners survive the decode");
     }
 }

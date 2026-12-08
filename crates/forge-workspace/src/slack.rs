@@ -936,6 +936,7 @@ mod tests {
             generation: 0,
             dm_class: None,
             edit_watermark: None,
+            anchors: Vec::new(),
             owners: Vec::new(),
             participants: vec![forge_primitives::slack::SlackThreadOwner {
                 project: "forge".to_owned(),
@@ -1079,6 +1080,7 @@ mod tests {
             generation: 0,
             dm_class: None,
             edit_watermark: None,
+            anchors: Vec::new(),
             owners: vec![forge_primitives::slack::SlackThreadOwner {
                 project: "forge".to_owned(),
                 team_role: None,
@@ -1444,6 +1446,7 @@ mod tests {
             generation: 0,
             dm_class: None,
             edit_watermark: None,
+            anchors: Vec::new(),
             owners: Vec::new(),
             participants: Vec::new(),
             participating: false,
