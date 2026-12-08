@@ -4,9 +4,12 @@ import type { ServerMessage, Subject } from '../protocol';
 import { PROTOCOL_VERSION } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
 import { Stores } from '../stores';
-import type { Task } from '../wire/home';
+import type { AgentRow, FleetRow, HomeWire, ProjectWire, Task } from '../wire/home';
+import type { BoardWire } from '../wire/board';
+import { applyPatchFor } from '../wire/patch';
 import type { SessionSlot } from '../wire/types';
-import { railFooter } from '../session/view';
+import { railFooter, railGroups, seatConnectorRows, seatState, seatTree } from '../session/view';
+import { projectRows } from './view';
 import { homeWire } from '../dev/fixture.data';
 import { watchHome, type HomeRead } from './live';
 import { homeView } from './view';
@@ -98,10 +101,10 @@ const POOL_HOME_OLD = { ...POOL_HOME, accounts: POOL_OLD };
  * `stateOf` promotes a pending ask and a background task over the lifecycle,
  * so the cases that move the lifecycle clear both.
  */
-const IDLE_AGENT = {
+const IDLE_AGENT: AgentRow = {
   slot: ORCHESTRATOR,
   label: 'orchestrator',
-  lifecycle: 'Idle',
+  lifecycle: 'Idle' as const,
   heal_attempt: null,
   heal_attempts: null,
   has_background_work: false,
@@ -112,14 +115,370 @@ const IDLE_AGENT = {
   reason: null,
   failed_turn: null,
   died: false,
+  engine: null,
   tree: null,
   work: { branch: null, changed: null, gate: 'gone' },
 };
 
 /** A home whose one seat is idle, for the folds that move its mark. */
-function idleHome() {
+function idleHome(): HomeWire {
   return { ...homeWire, agents: [{ ...IDLE_AGENT }] };
 }
+
+/** The same record with its one seat rewritten. */
+function withAgent(record: HomeWire, patch: (agent: AgentRow) => AgentRow): HomeWire {
+  return { ...record, agents: record.agents.map((agent, at) => (at === 0 ? patch(agent) : agent)) };
+}
+
+/** A seat mid-heal, whose row draws the attempt count. */
+const RESTARTING_HOME: HomeWire = withAgent(idleHome(), (agent) => ({
+  ...agent,
+  lifecycle: 'Restarting',
+  heal_attempt: 1,
+  heal_attempts: 3,
+}));
+
+/** A project nobody has started, whose row draws when it last ran. */
+const NO_SEAT_HOME: HomeWire = {
+  ...idleHome(),
+  agents: [],
+  projects: homeWire.projects.map((row, at) =>
+    at === 0 ? { ...row, project: { ...row.project, sessions: [{ last_activity: null }] } } : row,
+  ),
+};
+
+/** A second seat, for the identity cases: a patch moves one and not the other. */
+const SECOND: SessionSlot = { org: 'TestOrg', project: 'other', label: 'lead' };
+
+/** Two seats, two projects and two fleet rows, so one patch has neighbours to
+ *  leave alone. */
+function twoSeatHome(): HomeWire {
+  const project = homeWire.projects[0] as ProjectWire;
+  const fleet = homeWire.fleet[0] as FleetRow;
+  return {
+    ...homeWire,
+    agents: [{ ...IDLE_AGENT }, { ...IDLE_AGENT, slot: SECOND, label: 'lead' }],
+    projects: [project, { ...project, project: { ...project.project, key: 'k2', name: 'other' } }],
+    fleet: [fleet, { ...fleet, project: 'other' }],
+  };
+}
+
+/** The seat `twoSeatHome` adds, as a patch names it. */
+function secondAgent(): AgentRow {
+  return { ...IDLE_AGENT, slot: SECOND, label: 'lead' };
+}
+
+/** A board whose one project carries a Gotify subscription, for the
+ *  connector row's liveness suffix. */
+const GOTIFY_BOARD = {
+  projects: [
+    {
+      project: { org: 'TestOrg', name: 'proj' },
+      rows: [],
+      crons: [],
+      connectors: {
+        gotify: [{ id: 'g1', team_role: null, min_priority: null, applications: ['any'] }],
+        slack: [],
+      },
+    },
+  ],
+};
+
+/**
+ * Every value the session page draws, with the record after a patch that
+ * moves it and the value the page draws from it.
+ *
+ * **The drawn value is the point, not the wire field**: a case that only
+ * asserted the record moved would pass for a field nothing on the page reads.
+ * A field of the home that this page does not read is not a case here -
+ * `dictate` and `biometric` are the home band's and the settings page's, and
+ * `service_status` is the report line - because the store publishes on the
+ * whole record, so their news reaches the page wherever it is drawn.
+ */
+const DRAWN_FIELDS: {
+  field: string;
+  base?: () => unknown;
+  next: (record: HomeWire) => HomeWire;
+  drawn: (wire: HomeWire) => unknown;
+}[] = [
+  {
+    field: 'agents[].lifecycle',
+    next: (record) => withAgent(record, (agent) => ({ ...agent, lifecycle: 'Running' })),
+    drawn: (wire) => seatState(wire, ORCHESTRATOR).lifecycle,
+  },
+  {
+    field: 'agents[].pending',
+    next: (record) => withAgent(record, (agent) => ({ ...agent, pending: 'permission' })),
+    drawn: (wire) => seatState(wire, ORCHESTRATOR).mark,
+  },
+  {
+    field: 'agents[].has_background_work',
+    next: (record) => withAgent(record, (agent) => ({ ...agent, has_background_work: true })),
+    drawn: (wire) => seatState(wire, ORCHESTRATOR).mark,
+  },
+  {
+    field: 'agents[].failed_turn',
+    next: (record) =>
+      withAgent(record, (agent) => ({
+        ...agent,
+        failed_turn: { secs_since_epoch: 1_700_000_000, nanos_since_epoch: 0 },
+      })),
+    drawn: (wire) => seatState(wire, ORCHESTRATOR).mark,
+  },
+  {
+    field: 'agents[].died',
+    next: (record) => withAgent(record, (agent) => ({ ...agent, died: true })),
+    drawn: (wire) => seatState(wire, ORCHESTRATOR).mark,
+  },
+  {
+    field: 'agents[].reason',
+    next: (record) => withAgent(record, (agent) => ({ ...agent, reason: 'the launch failed' })),
+    drawn: (wire) => seatState(wire, ORCHESTRATOR).reason,
+  },
+  {
+    field: 'agents[].pending_depth',
+    next: (record) => withAgent(record, (agent) => ({ ...agent, pending_depth: 3 })),
+    drawn: (wire) => seatState(wire, ORCHESTRATOR).pendingDepth,
+  },
+  {
+    field: 'agents[].tree',
+    next: (record) => withAgent(record, (agent) => ({ ...agent, tree: '~/Projects/modelworks' })),
+    drawn: (wire) => seatTree(wire, ORCHESTRATOR),
+  },
+  {
+    field: 'agents[].engine',
+    next: (record) => withAgent(record, (agent) => ({ ...agent, engine: 'cli' })),
+    drawn: (wire) => projectRows(wire, wire.projects[0] as ProjectWire, null).orchestrator.engine,
+  },
+  {
+    field: 'agents[].heal_attempts',
+    base: () => RESTARTING_HOME,
+    next: (record) => withAgent(record, (agent) => ({ ...agent, heal_attempts: 5 })),
+    drawn: (wire) =>
+      railGroups(wire, null, ORCHESTRATOR)
+        .flatMap((group) => group.projects)
+        .find((project) => project.name === 'proj')?.why?.line ?? null,
+  },
+  {
+    field: 'agents[].last_activity',
+    next: (record) =>
+      withAgent(record, (agent) => ({
+        ...agent,
+        last_activity: { secs_since_epoch: 1_700_000_000, nanos_since_epoch: 0 },
+      })),
+    drawn: (wire) =>
+      projectRows(wire, wire.projects[0] as ProjectWire, null).orchestrator.lastActivity,
+  },
+  {
+    field: 'unseen',
+    next: (record) => ({ ...record, unseen: record.agents.map((agent) => agent.slot) }),
+    drawn: (wire) => seatState(wire, ORCHESTRATOR).mark,
+  },
+  {
+    field: 'projects[].project.name',
+    next: (record) => ({
+      ...record,
+      projects: record.projects.map((row, at) =>
+        at === 0 ? { ...row, project: { ...row.project, name: 'renamed' } } : row,
+      ),
+    }),
+    drawn: (wire) => projectRows(wire, wire.projects[0] as ProjectWire, null).orchestrator.name,
+  },
+  {
+    field: 'projects[].project.org',
+    next: (record) => ({
+      ...record,
+      projects: record.projects.map((row, at) =>
+        at === 0 ? { ...row, project: { ...row.project, org: 'OtherOrg' } } : row,
+      ),
+    }),
+    drawn: (wire) =>
+      railGroups(wire, null, ORCHESTRATOR)
+        .flatMap((group) => group.projects)
+        .map((project) => project.org)
+        .join(','),
+  },
+  {
+    field: 'projects[].project.sessions[].last_activity',
+    base: () => NO_SEAT_HOME,
+    next: (record) => ({
+      ...record,
+      projects: record.projects.map((row, at) =>
+        at === 0
+          ? {
+              ...row,
+              project: {
+                ...row.project,
+                sessions: [
+                  { last_activity: { secs_since_epoch: 1_700_000_000, nanos_since_epoch: 0 } },
+                ],
+              },
+            }
+          : row,
+      ),
+    }),
+    drawn: (wire) =>
+      projectRows(wire, wire.projects[0] as ProjectWire, null).orchestrator.state.kind,
+  },
+  {
+    field: 'fleet[].attention',
+    next: (record) => ({
+      ...record,
+      fleet: record.fleet.map((row, at) =>
+        at === 0
+          ? {
+              ...row,
+              attention: [
+                {
+                  task: 't1',
+                  owner: 'orchestrator',
+                  subject: 'a row',
+                  words: 'answer me',
+                  at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
+                },
+              ],
+            }
+          : row,
+      ),
+    }),
+    drawn: (wire) => projectRows(wire, wire.projects[0] as ProjectWire, null).waits.length,
+  },
+  {
+    field: 'connectors',
+    next: (record) => ({
+      ...record,
+      connectors: { gotify: { connected: true } },
+    }),
+    drawn: (wire) =>
+      seatConnectorRows(wire, GOTIFY_BOARD as unknown as BoardWire, ORCHESTRATOR)
+        .map((row) => row.value)
+        .join(','),
+  },
+  {
+    field: 'voice.enabled',
+    next: (record) => ({ ...record, voice: { ...record.voice, enabled: true } }),
+    drawn: (wire) => wire.voice.enabled,
+  },
+  {
+    field: 'forge_version_short',
+    next: (record) => ({ ...record, forge_version_short: 'next' }),
+    drawn: (wire) => railFooter(wire, ORCHESTRATOR).versions.serverForge,
+  },
+  {
+    field: 'cli_version',
+    next: (record) => ({
+      ...record,
+      cli_version: { installed: '9.9.9', latest: record.cli_version?.latest ?? null },
+    }),
+    drawn: (wire) => railFooter(wire, ORCHESTRATOR).versions.claude,
+  },
+  {
+    field: 'cli_version.latest',
+    next: (record) => ({ ...record, cli_version: { installed: '1.0.0', latest: '9.9.9' } }),
+    drawn: (wire) => railFooter(wire, ORCHESTRATOR).versions.update,
+  },
+  {
+    field: 'projects[].chip',
+    base: () => POOL_HOME,
+    next: (record) => ({
+      ...record,
+      projects: record.projects.map((row, at) =>
+        at === 0 ? { ...row, chip: { account_name: POOL_ACCOUNT, state: 'rate_limited' } } : row,
+      ),
+    }),
+    drawn: (wire) => railFooter(wire, ORCHESTRATOR).account.state,
+  },
+  {
+    field: 'accounts.loading[].display_name',
+    base: () => POOL_HOME,
+    next: (record) => ({
+      ...record,
+      accounts: {
+        ...record.accounts,
+        loading: record.accounts.loading.map((row, at) =>
+          at === 0 ? { ...row, display_name: 'Other' } : row,
+        ),
+      },
+    }),
+    drawn: (wire) => railFooter(wire, ORCHESTRATOR).account.tone,
+  },
+  {
+    field: 'accounts.loading[].state',
+    base: () => POOL_HOME,
+    next: (record) => ({
+      ...record,
+      accounts: {
+        ...record.accounts,
+        loading: record.accounts.loading.map((row, at) =>
+          at === 0 ? { ...row, state: 'bailed' } : row,
+        ),
+      },
+    }),
+    drawn: (wire) => railFooter(wire, ORCHESTRATOR).account.tone,
+  },
+  {
+    field: 'accounts.usage[].snapshot',
+    base: () => POOL_HOME,
+    next: (record) => ({
+      ...record,
+      accounts: {
+        ...record.accounts,
+        usage: record.accounts.usage.map((row, at) =>
+          at === 0
+            ? {
+                ...row,
+                snapshot: {
+                  ...(row.snapshot as Record<string, unknown>),
+                  // A window-billed source, so the footer draws the windows
+                  // rather than the spend figures a key bills.
+                  source: 'OAuth',
+                  five_hour: { utilization: 42, resets_at: null, status: null },
+                },
+              }
+            : row,
+        ),
+      },
+    }),
+    drawn: (wire) =>
+      railFooter(wire, ORCHESTRATOR)
+        .windows.map((window) => window.text)
+        .join(','),
+  },
+  {
+    field: 'accounts.usage[].snapshot.balance',
+    base: () => POOL_HOME,
+    next: (record) => ({
+      ...record,
+      accounts: {
+        ...record.accounts,
+        usage: record.accounts.usage.map((row, at) =>
+          at === 0
+            ? {
+                ...row,
+                snapshot: {
+                  ...(row.snapshot as Record<string, unknown>),
+                  balance: 123.45,
+                },
+              }
+            : row,
+        ),
+      },
+    }),
+    drawn: (wire) =>
+      railFooter(wire, ORCHESTRATOR).figures.find((figure) => figure.label === 'balance')?.value,
+  },
+  {
+    field: 'projects[].chip.account_name',
+    base: () => POOL_HOME,
+    next: (record) => ({
+      ...record,
+      projects: record.projects.map((row, at) =>
+        at === 0 ? { ...row, chip: { account_name: 'Other', state: 'normal' } } : row,
+      ),
+    }),
+    drawn: (wire) => railFooter(wire, ORCHESTRATOR).account.name,
+  },
+];
 
 /**
  * One prompt-lifecycle frame for the fixture's seat, spelled the way these
@@ -308,6 +667,259 @@ describe('the home over a connection', () => {
     ).toMatchObject({ balance: 7.25 });
     expect(forge.refreshed, 'a read was asked for').toEqual([]);
     stop();
+  });
+
+  /**
+   * **A patch that draws the same home publishes nothing.** A patch's JSON is
+   * fresh objects even where every value is the record's - a reconnect
+   * re-read, a whole field re-sent with one fact the page does not draw - and
+   * a record narrowed back to the drawn one is no news. Publishing it would
+   * invalidate every derived value the page holds and re-lay-out the document
+   * for a record it already draws.
+   */
+  it('does not republish a patch that draws the same home', async () => {
+    const forge = fakeConnection();
+    const seen: HomeRead[] = [];
+    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+    answer(forge, idleHome(), 1);
+    const drew = seen.length;
+    const before = seen.at(-1);
+
+    patched(forge, JSON.parse(JSON.stringify(idleHome())) as unknown, 2);
+    await settle();
+    expect(seen.length, 'an unchanged record republished the home').toBe(drew);
+    expect(seen.at(-1), 'the drawn record was replaced').toBe(before);
+
+    // **A value this build narrows away is no draw either.** The builder
+    // knows nine lifecycles, and two it cannot name are both the Idle row it
+    // does know - so the second is not news.
+    patched(
+      forge,
+      withAgent(idleHome(), (agent) => ({
+        ...agent,
+        lifecycle: 'Paused' as unknown as AgentRow['lifecycle'],
+      })),
+      3,
+    );
+    await settle();
+    expect(seen.length, 'a value this build narrows away republished').toBe(drew);
+    stop();
+  });
+
+  /**
+   * **The server's refusal is a draw of its own.** The socket refuses a
+   * subject after the store has already published the empty draw, so a gate
+   * that compared only the wire would suppress the refusal and leave the
+   * page empty with no reason on it.
+   */
+  it('draws the refusal the server sent, over the empty draw', () => {
+    const forge = fakeConnection();
+    const seen: HomeRead[] = [];
+    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+    expect(seen.at(-1)?.refused, 'the empty draw was not published first').toBeNull();
+    expect(seen.at(-1)?.wire).toBeNull();
+
+    forge.stores.get(HOME)?.refuse('forge holds no home for this client');
+    expect(seen.at(-1)?.refused, 'the refusal was not drawn').toBe(
+      'forge holds no home for this client',
+    );
+    expect(seen.at(-1)?.wire, 'the refusal drew a record').toBeNull();
+    stop();
+  });
+
+  /**
+   * **A Restarting row that states no attempt draws no restart line.** A
+   * server older than the heal states neither count, and an `undefined` that
+   * reached the line would draw "undefined of 3" on the rail.
+   */
+  it('draws no restart line for a Restarting row that states no attempt', () => {
+    const forge = fakeConnection();
+    const seen: HomeRead[] = [];
+    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+    answer(
+      forge,
+      withAgent(idleHome(), (agent) => ({
+        ...agent,
+        lifecycle: 'Restarting',
+        heal_attempt: undefined as unknown as number | null,
+        heal_attempts: 3,
+      })),
+      1,
+    );
+    const wire = seen.at(-1)?.wire ?? null;
+    if (wire === null) throw new Error('the record did not draw');
+    const project = railGroups(wire, null, ORCHESTRATOR)
+      .flatMap((group) => group.projects)
+      .find((row) => row.name === 'proj');
+    expect(wire.agents[0]?.heal_attempt, 'the absent attempt did not narrow to null').toBeNull();
+    expect(project?.why?.line, 'an absent attempt drew a counted restart line').toBe('restarting');
+    expect(project?.why?.line ?? '', 'an absent attempt drew an undefined count').not.toContain(
+      'undefined',
+    );
+    stop();
+  });
+
+  /**
+   * **A whole read that draws the same home publishes nothing.** The store
+   * installs a fresh held-patch list on every `set`, so a gate that compared
+   * that list by identity would republish a reconnect's answer for a record
+   * the page already holds; the drawn fact is how many patches it holds.
+   */
+  it('does not republish a whole read that draws the same home', async () => {
+    const forge = fakeConnection();
+    const seen: HomeRead[] = [];
+    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+    answer(forge, idleHome(), 1);
+    const drew = seen.length;
+    const before = seen.at(-1);
+
+    answer(forge, JSON.parse(JSON.stringify(idleHome())) as unknown, 2);
+    await settle();
+    expect(seen.length, 'a content-equal whole read republished the home').toBe(drew);
+    expect(seen.at(-1), 'the content-equal read replaced the drawn record').toBe(before);
+    stop();
+  });
+
+  /**
+   * **Every row a patch did not carry keeps its identity.** The server sends
+   * only the entries that moved; a narrowing that rebuilt the rest would hand
+   * every derived value on the page a new object for a record that did not
+   * change. This applies a real `home` patch, as the socket does.
+   */
+  it('keeps every row a patch did not carry, through a real patch', () => {
+    const forge = fakeConnection();
+    const seen: HomeRead[] = [];
+    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+    const store = forge.stores.get(HOME);
+    if (store === undefined) throw new Error('the home store is not held');
+    answer(forge, twoSeatHome(), 1);
+    const first = seen.at(-1)?.wire ?? null;
+    if (first === null) throw new Error('the base record did not draw');
+
+    const applied = applyPatchFor('home', store.snapshot(), {
+      agents: [{ op: 'set', id: SECOND, record: { ...secondAgent(), lifecycle: 'Running' } }],
+    });
+    if (applied === null) throw new Error('the patch did not apply');
+    store.applied(2, applied);
+    const second = seen.at(-1)?.wire ?? null;
+    if (second === null) throw new Error('the patch drew no record');
+
+    expect(second.agents[0], 'a seat the patch did not carry was rebuilt').toBe(first.agents[0]);
+    expect(second.projects[0], 'a project the patch did not carry was rebuilt').toBe(
+      first.projects[0],
+    );
+    expect(second.projects[1], 'the second project was rebuilt').toBe(first.projects[1]);
+    expect(second.fleet[0], 'a fleet row the patch did not carry was rebuilt').toBe(first.fleet[0]);
+    expect(second.fleet[1], 'the second fleet row was rebuilt').toBe(first.fleet[1]);
+    expect(second.agents[1], 'the seat the patch carried kept its record').not.toBe(
+      first.agents[1],
+    );
+    stop();
+  });
+
+  /**
+   * **A content-equal read must leave the narrowing pointed at the drawn
+   * tree.** Otherwise the next patch's untouched entries narrow into the
+   * fresh tree the equal read built, and the page pays a rebuild for rows
+   * that did not move.
+   */
+  it('keeps the drawn objects for the next patch after a content-equal read', async () => {
+    const forge = fakeConnection();
+    const seen: HomeRead[] = [];
+    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+    const store = forge.stores.get(HOME);
+    if (store === undefined) throw new Error('the home store is not held');
+    answer(forge, twoSeatHome(), 1);
+    const drawn = seen.at(-1)?.wire ?? null;
+    if (drawn === null) throw new Error('the base record did not draw');
+
+    answer(forge, JSON.parse(JSON.stringify(twoSeatHome())) as unknown, 2);
+    await settle();
+    expect(seen.at(-1)?.wire, 'the content-equal read replaced the drawn record').toBe(drawn);
+
+    const applied = applyPatchFor('home', store.snapshot(), {
+      agents: [{ op: 'set', id: SECOND, record: { ...secondAgent(), lifecycle: 'Running' } }],
+    });
+    if (applied === null) throw new Error('the patch did not apply');
+    store.applied(3, applied);
+    const after = seen.at(-1)?.wire ?? null;
+    if (after === null) throw new Error('the patch drew no record');
+
+    expect(after.agents[0], 'the untouched seat was rebuilt').toBe(drawn.agents[0]);
+    expect(after.projects[0], 'the untouched project was rebuilt').toBe(drawn.projects[0]);
+    expect(after.fleet[0], 'the untouched fleet row was rebuilt').toBe(drawn.fleet[0]);
+    stop();
+  });
+
+  /**
+   * **The catching-up line is a drawn fact of its own.** A gap must stand
+   * until an answer lands, and an answer that draws the same record must
+   * still clear it - a content gate that skipped that publish would leave
+   * "Catching up with the server..." on screen forever.
+   */
+  it('draws the catching-up line for a gap and clears it on an identical answer', async () => {
+    const forge = fakeConnection();
+    const seen: HomeRead[] = [];
+    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+    answer(forge, idleHome(), 1);
+    const drawn = seen.at(-1)?.wire ?? null;
+
+    forge.stores.get(HOME)?.gap('a skipped version');
+    expect(seen.at(-1)?.catchingUp, 'the gap was not drawn').toBe(true);
+
+    answer(forge, idleHome(), 2);
+    await settle();
+    expect(seen.at(-1)?.catchingUp, 'the identical answer did not settle the line').toBe(false);
+    expect(seen.at(-1)?.wire, 'the identical answer replaced the drawn record').toBe(drawn);
+    stop();
+  });
+
+  /** **A home that states no voice section draws voice off**, not a failed
+   *  read: a section is optional, and `null` is a server saying none. */
+  it('reads a null voice section as the off default', () => {
+    const forge = fakeConnection();
+    const seen: HomeRead[] = [];
+    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+    answer(forge, { ...idleHome(), voice: null }, 1);
+    expect(seen.at(-1)?.failed, 'a null voice section failed the read').toBeNull();
+    expect(seen.at(-1)?.wire?.voice, 'a null voice section did not draw voice off').toEqual({
+      enabled: false,
+      models_dir: null,
+    });
+    stop();
+  });
+
+  /**
+   * **Every field the session page draws publishes when it moves.** The rail,
+   * the header and the footer read one record, so a patch that moved a drawn
+   * field and published nothing would leave the old value on screen with
+   * nothing to notice it. Each case names the field, the record after the
+   * patch, and the value the page draws from it: a field added to that page
+   * without a case here is the gap this table exists to catch.
+   */
+  it('republishes each field the session page draws', async () => {
+    for (const drawn of DRAWN_FIELDS) {
+      const forge = fakeConnection();
+      const seen: HomeRead[] = [];
+      const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+      const base = drawn.base !== undefined ? drawn.base() : idleHome();
+      answer(forge, base, 1);
+      const before = seen.at(-1)?.wire ?? null;
+      if (before === null) throw new Error(`${drawn.field}: the base record did not draw`);
+      const drew = seen.length;
+
+      patched(forge, drawn.next(base as HomeWire), 2);
+      await settle();
+      expect(seen.length, `${drawn.field}: a moved drawn field did not republish`).toBeGreaterThan(
+        drew,
+      );
+      const after = seen.at(-1)?.wire ?? null;
+      if (after === null) throw new Error(`${drawn.field}: the patch drew no record`);
+      expect(drawn.drawn(after), `${drawn.field}: the page still draws the old value`).not.toEqual(
+        drawn.drawn(before),
+      );
+      stop();
+    }
   });
 
   /** **An update that lands mid-record is not dropped (#1885).** The task

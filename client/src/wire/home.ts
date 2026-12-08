@@ -15,6 +15,7 @@ import {
   type LifecycleOrigin,
   type PromptState,
 } from './lifecycle';
+import { bind, stable } from './stable';
 import {
   modelStateFrom,
   narrow,
@@ -629,31 +630,33 @@ export interface AccountsWire {
  * exactly as the snapshot path has always read it.
  */
 function accountsFrom(value: unknown): AccountsWire {
-  const data = (value ?? {}) as {
-    all_loaded?: unknown;
-    gateway?: unknown;
-    usage?: unknown;
-    loading?: unknown;
-  };
-  const gateway = (data.gateway ?? {}) as Record<string, unknown>;
-  return {
-    all_loaded: data.all_loaded === true,
-    gateway: {
-      ready: gateway['ready'] === true,
-      port: typeof gateway['port'] === 'number' ? gateway['port'] : 0,
-      bind_error: typeof gateway['bind_error'] === 'string' ? gateway['bind_error'] : null,
-    },
-    usage: Array.isArray(data.usage) ? (data.usage as AccountsWire['usage']) : [],
-    loading: (Array.isArray(data.loading) ? data.loading : []).map((row) => {
-      const held = row as { state?: unknown; at_cap?: unknown; cooling?: unknown };
-      return {
-        ...(row as AccountLoadingRow),
-        state: narrow(typeof held.state === 'string' ? held.state : '', LOADING, 'loading'),
-        at_cap: held.at_cap === true,
-        cooling: held.cooling === true,
-      };
-    }),
-  };
+  return stable(value, () => {
+    const data = (value ?? {}) as {
+      all_loaded?: unknown;
+      gateway?: unknown;
+      usage?: unknown;
+      loading?: unknown;
+    };
+    const gateway = (data.gateway ?? {}) as Record<string, unknown>;
+    return {
+      all_loaded: data.all_loaded === true,
+      gateway: {
+        ready: gateway['ready'] === true,
+        port: typeof gateway['port'] === 'number' ? gateway['port'] : 0,
+        bind_error: typeof gateway['bind_error'] === 'string' ? gateway['bind_error'] : null,
+      },
+      usage: Array.isArray(data.usage) ? (data.usage as AccountsWire['usage']) : [],
+      loading: (Array.isArray(data.loading) ? data.loading : []).map((row) => {
+        const held = row as { state?: unknown; at_cap?: unknown; cooling?: unknown };
+        return {
+          ...(row as AccountLoadingRow),
+          state: narrow(typeof held.state === 'string' ? held.state : '', LOADING, 'loading'),
+          at_cap: held.at_cap === true,
+          cooling: held.cooling === true,
+        };
+      }),
+    };
+  });
 }
 
 /**
@@ -896,6 +899,11 @@ const NO_MARKS: Marks = {
  * value the board draws rather than as `undefined` reaching its arithmetic.
  */
 export function rowFrom(entry: unknown): BoardRow {
+  return stable(entry, () => rowBuilt(entry));
+}
+
+/** One raw row as the board draws it, with no reuse of its own. */
+function rowBuilt(entry: unknown): BoardRow {
   const raw = (entry ?? {}) as Record<string, unknown>;
   const task = (raw['task'] as Record<string, unknown> | undefined) ?? {};
   const history = historyFrom(raw['history']);
@@ -1227,65 +1235,92 @@ function engineFrom(engine: unknown): EngineName | null {
  * unknown lifecycle is a client older than its server, and a row that says
  * `idle` is drawn without claiming a state the session may not be in.
  */
-export function homeFrom(data: HomeWire): HomeWire {
-  return {
-    ...data,
-    // A server older than the epoch states none: an empty scope, which no
-    // real boot id can equal, so its asks read as news only after the first
-    // read seeds them.
-    boot_id: typeof data.boot_id === 'string' ? data.boot_id : '',
-    // Absent, or carrying nothing wordable, reads as no report: the banner
-    // must not draw a line it cannot word, and a severity outside the two is
-    // the warning every producer defaults to.
-    service_status: reportFrom(data.service_status),
-    // Absent, or carrying nothing wordable, reads as no fatal: a page must not
-    // draw a stopped line it cannot word.
-    fatal_error:
-      typeof data.fatal_error === 'string' && data.fatal_error !== '' ? data.fatal_error : null,
-    agents: (Array.isArray(data.agents) ? data.agents : []).map((agent) => ({
-      ...agent,
-      lifecycle: narrow(agent.lifecycle, LIFECYCLES, 'Idle'),
-      // A server that predates the heal states neither, and a count the row
-      // reads must never arrive as `undefined`.
-      heal_attempt: typeof agent.heal_attempt === 'number' ? agent.heal_attempt : null,
-      heal_attempts: typeof agent.heal_attempts === 'number' ? agent.heal_attempts : null,
-      pending: agent.pending === null ? null : narrow(agent.pending, PENDING, 'permission'),
-      pending_seq: typeof agent['pending_seq'] === 'number' ? agent['pending_seq'] : 0,
-      // A server old enough not to state the failure leaves the field out,
-      // and it must read as `null` rather than as a failure.
-      failed_turn: agent.failed_turn ?? null,
-      // Same shape: a server that never states the death must read as no
-      // death, not as one nobody has been shown.
-      died: agent.died === true,
-      // Unstated reads as no engine, which draws no chip - the row a seat
-      // with no launch record already gets.
-      engine: engineFrom(agent.engine),
-      // And the tree: unstated or blank reads as no tree, never as a name.
-      tree: typeof agent.tree === 'string' && agent.tree !== '' ? agent.tree : null,
-      // The gate inside the seat's tree, which is the one member of it that is
-      // a union of literals: `WorkState` is a struct, so there is nothing else
-      // in it to narrow and a shape test over the object would discriminate
-      // nothing. The gate is what a row's `what` cell falls back on.
-      work:
-        agent.work === null
-          ? null
-          : { ...agent.work, gate: narrow(agent.work.gate, GATES, 'in_repo') },
-    })),
-    projects: (Array.isArray(data.projects) ? data.projects : []).map((row) => ({
-      ...row,
-      work: { ...row.work, gate: narrow(row.work?.gate, GATES, 'in_repo') },
-      chip: chipFrom(row.chip),
-    })),
-    // The renderer calls `some` on this one, so a page handed no list reads
-    // as no unseen marks rather than throwing inside a draw.
-    unseen: Array.isArray(data.unseen) ? data.unseen : [],
-    // A server that could not read the task store states why, and its words
-    // are what the page draws in the fleet's place. Absent is a fleet that
-    // was read, which is what every server before the field meant.
-    fleet_refused:
-      typeof data.fleet_refused === 'string' && data.fleet_refused !== ''
-        ? data.fleet_refused
-        : null,
+/** The rows a home that states no voice, seats or fleet draws. **Shared**,
+ *  so the narrowed record's empty lists keep one identity. */
+const NO_AGENTS: AgentRow[] = [];
+const NO_PROJECTS: ProjectWire[] = [];
+const NO_FLEET: FleetRow[] = [];
+const NO_UNSEEN: SessionSlot[] = [];
+const NO_WAITS: AttentionRow[] = [];
+/** A server that predates the voice section sends none, which reads as off:
+ *  nothing this client can do turns on a role the core does not offer. */
+const NO_VOICE: VoiceWire = { enabled: false, models_dir: null };
+/** A server that predates dictation states none, which draws the empty
+ *  snapshot its models section already draws. */
+const NO_DICTATE: DictateWire = {
+  enabled: false,
+  snapshot: { models: [], failure: null },
+  models_dir: null,
+};
+/** A server older than the enrolment list states none, which reads as no
+ *  device enrolled. */
+const NO_BIOMETRIC: HomeWire['biometric'] = { outcome: 'read', value: [] };
+
+/** One seat as the home draws it, narrowed once and reused while it is the
+ *  same record. */
+function agentRow(agent: AgentRow): AgentRow {
+  return stable(agent, () => ({
+    ...agent,
+    lifecycle: narrow(agent.lifecycle, LIFECYCLES, 'Idle'),
+    // A server that predates the heal states neither, and a count the row
+    // reads must never arrive as `undefined`.
+    heal_attempt: typeof agent.heal_attempt === 'number' ? agent.heal_attempt : null,
+    heal_attempts: typeof agent.heal_attempts === 'number' ? agent.heal_attempts : null,
+    pending: agent.pending === null ? null : narrow(agent.pending, PENDING, 'permission'),
+    pending_seq: typeof agent['pending_seq'] === 'number' ? agent['pending_seq'] : 0,
+    // A server old enough not to state the failure leaves the field out,
+    // and it must read as `null` rather than as a failure.
+    failed_turn: agent.failed_turn ?? null,
+    // Same shape: a server that never states the death must read as no
+    // death, not as one nobody has been shown.
+    died: agent.died === true,
+    // Unstated reads as no engine, which draws no chip - the row a seat
+    // with no launch record already gets.
+    engine: engineFrom(agent.engine),
+    // And the tree: unstated or blank reads as no tree, never as a name.
+    tree: typeof agent.tree === 'string' && agent.tree !== '' ? agent.tree : null,
+    // The gate inside the seat's tree, which is the one member of it that is
+    // a union of literals: `WorkState` is a struct, so there is nothing else
+    // in it to narrow and a shape test over the object would discriminate
+    // nothing. The gate is what a row's `what` cell falls back on.
+    work:
+      agent.work === null
+        ? null
+        : { ...agent.work, gate: narrow(agent.work.gate, GATES, 'in_repo') },
+  }));
+}
+
+/** One project as the home draws it, narrowed once and reused while it is
+ *  the same record. */
+function projectRow(row: ProjectWire): ProjectWire {
+  return stable(row, () => ({
+    ...row,
+    work: { ...row.work, gate: narrow(row.work?.gate, GATES, 'in_repo') },
+    chip: chipFrom(row.chip),
+  }));
+}
+
+/** One decision wait, dropped when it is a shape this client cannot read. */
+function attentionRow(item: unknown): AttentionRow | null {
+  return stable(item, () => {
+    // **One unreadable wait is dropped, not the home.** A bad item would
+    // otherwise fail the whole snapshot and leave every page on a read it
+    // never recovers from; the rest of the fleet is still true.
+    try {
+      return attentionFrom(item);
+    } catch (why) {
+      console.warn('a decision wait this page cannot read was dropped', why);
+      return null;
+    }
+  });
+}
+
+/** One fleet row as the home draws it, narrowed once and reused while it is
+ *  the same record. */
+function fleetRow(row: FleetRow): FleetRow {
+  return stable(row, () => ({
+    ...row,
+    rows: typeof row.rows === 'number' ? row.rows : 0,
     // The misses are the one member here that is a union of shapes rather
     // than a union of literals, so they are narrowed by `missFrom` rather
     // than by `narrow` - and a shape this client is older than survives as
@@ -1294,46 +1329,138 @@ export function homeFrom(data: HomeWire): HomeWire {
     // whole read. **A row's `rows` may be absent** - a v8 server answers a v9
     // client's home without it - and a header that summed `undefined` would
     // draw `NaN tasks`, so it reads as none.
-    fleet: (Array.isArray(data.fleet) ? data.fleet : []).map((row) => ({
-      ...row,
-      rows: typeof row.rows === 'number' ? row.rows : 0,
-      // **One unreadable wait is dropped, not the home.** A bad item would
-      // otherwise fail the whole snapshot and leave every page on a read it
-      // never recovers from; the rest of the fleet is still true.
-      attention: (Array.isArray(row.attention) ? row.attention : []).flatMap((item) => {
-        try {
-          return [attentionFrom(item)];
-        } catch (why) {
-          console.warn('a decision wait this page cannot read was dropped', why);
-          return [];
-        }
-      }),
-      misses: (Array.isArray(row.misses) ? row.misses : []).map(missFrom),
-    })),
-    accounts: accountsFrom(data.accounts),
-    // A server that predates the section sends none, which reads as off:
-    // nothing this client can do turns on a role the core does not offer.
-    voice: {
-      enabled: data.voice?.enabled === true,
-      models_dir: data.voice?.models_dir ?? null,
-    },
-    dictate: {
-      ...data.dictate,
-      snapshot: {
-        ...data.dictate?.snapshot,
-        failure: data.dictate?.snapshot?.failure ?? null,
-        models: (Array.isArray(data.dictate?.snapshot?.models)
-          ? data.dictate.snapshot.models
-          : []
-        ).map((model) => ({
+    attention: Array.isArray(row.attention)
+      ? stable(row.attention, () =>
+          row.attention.flatMap((item) => {
+            const wait = attentionRow(item);
+            return wait === null ? [] : [wait];
+          }),
+        )
+      : NO_WAITS,
+    misses: (Array.isArray(row.misses) ? row.misses : []).map(missFrom),
+  }));
+}
+
+function voiceOf(voice: VoiceWire | null | undefined): VoiceWire {
+  if (voice === null || voice === undefined) return NO_VOICE;
+  return stable(voice, () => ({
+    enabled: voice.enabled === true,
+    models_dir: voice.models_dir ?? null,
+  }));
+}
+
+function dictateOf(dictate: DictateWire | null | undefined): DictateWire {
+  if (dictate === null || dictate === undefined) return NO_DICTATE;
+  return stable(dictate, () => ({
+    ...dictate,
+    snapshot: {
+      ...dictate.snapshot,
+      failure: dictate.snapshot?.failure ?? null,
+      models: (Array.isArray(dictate.snapshot?.models) ? dictate.snapshot.models : []).map(
+        (model) => ({
           ...model,
           state: modelStateFrom(model.state),
-        })),
-      },
+        }),
+      ),
     },
-    biometric: biometricFrom(data.biometric),
+  }));
+}
+
+function biometricOf(value: unknown): HomeWire['biometric'] {
+  if (value === null || value === undefined) return NO_BIOMETRIC;
+  return stable(value, () => biometricFrom(value));
+}
+
+/**
+ * Point the narrowing at the draw a page kept.
+ *
+ * **A content-equal read keeps the drawn wire, but the narrowing has just
+ * built a fresh tree from the read's own objects.** Rebound here, the next
+ * patch's untouched entries narrow back into the drawn tree instead of into
+ * that fresh one, so the identity check holds and the page draws nothing it
+ * already draws. The walk pairs the raw record with the drawn one entry for
+ * entry, which equal content makes the same shape and order; a list whose
+ * length differs was narrowed by more than a copy (an unreadable wait is
+ * dropped) and is left alone.
+ */
+export function rebindHome(raw: unknown, wire: HomeWire): void {
+  if (typeof raw !== 'object' || raw === null) return;
+  const held = raw as Record<string, unknown>;
+  bind(held, wire);
+  bindEntries(held['agents'], wire.agents);
+  bindEntries(held['projects'], wire.projects);
+  bindEntries<FleetRow>(held['fleet'], wire.fleet, (entry, drawn) => {
+    const source = (entry as { attention?: unknown } | null)?.attention;
+    bindEntries(source, drawn.attention);
+  });
+  bind(held['accounts'], wire.accounts);
+  bind(held['voice'], wire.voice);
+  bind(held['dictate'], wire.dictate);
+  bind(held['biometric'], wire.biometric);
+  bind(held['service_status'], wire.service_status);
+}
+
+/** Bind each raw entry to the drawn one it narrowed into, when the two lists
+ *  are the same length. */
+function bindEntries<T>(
+  raw: unknown,
+  drawn: readonly T[],
+  also?: (entry: unknown, drawn: T) => void,
+): void {
+  if (!Array.isArray(raw) || raw.length !== drawn.length) return;
+  // `Array.isArray` narrows to `any[]`; the list crossing here is JSON, so it
+  // is re-typed once rather than leaking `any`.
+  const list: unknown[] = raw;
+  bind(list, drawn);
+  for (let at = 0; at < list.length; at += 1) {
+    const entry = list[at];
+    const narrowed = drawn[at];
+    if (narrowed === undefined) continue;
+    bind(entry, narrowed);
+    also?.(entry, narrowed);
+  }
+}
+
+export function homeFrom(data: HomeWire): HomeWire {
+  return stable(data, () => ({
+    ...data,
+    // A server older than the epoch states none: an empty scope, which no
+    // real boot id can equal, so its asks read as news only after the first
+    // read seeds them.
+    boot_id: typeof data.boot_id === 'string' ? data.boot_id : '',
+    // Absent, or carrying nothing wordable, reads as no report: the banner
+    // must not draw a line it cannot word, and a severity outside the two is
+    // the warning every producer defaults to.
+    service_status: stable(data.service_status, () => reportFrom(data.service_status)),
+    // Absent, or carrying nothing wordable, reads as no fatal: a page must not
+    // draw a stopped line it cannot word.
+    fatal_error:
+      typeof data.fatal_error === 'string' && data.fatal_error !== '' ? data.fatal_error : null,
+    agents: Array.isArray(data.agents)
+      ? stable(data.agents, () => data.agents.map(agentRow))
+      : NO_AGENTS,
+    projects: Array.isArray(data.projects)
+      ? stable(data.projects, () => data.projects.map(projectRow))
+      : NO_PROJECTS,
+    // The renderer calls `some` on this one, so a page handed no list reads
+    // as no unseen marks rather than throwing inside a draw.
+    unseen: Array.isArray(data.unseen) ? data.unseen : NO_UNSEEN,
+    // A server that could not read the task store states why, and its words
+    // are what the page draws in the fleet's place. Absent is a fleet that
+    // was read, which is what every server before the field meant.
+    fleet_refused:
+      typeof data.fleet_refused === 'string' && data.fleet_refused !== ''
+        ? data.fleet_refused
+        : null,
+    fleet: Array.isArray(data.fleet)
+      ? stable(data.fleet, () => data.fleet.map(fleetRow))
+      : NO_FLEET,
+    accounts: accountsFrom(data.accounts),
+    voice: voiceOf(data.voice),
+    dictate: dictateOf(data.dictate),
+    biometric: biometricOf(data.biometric),
     vault: vaultFrom(data.vault),
-  };
+  }));
 }
 
 /** The vault state, narrowed where it enters: unstated reads as no vault. */

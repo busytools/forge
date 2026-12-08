@@ -10,6 +10,12 @@
 
 import type { SessionUpdate } from '../protocol';
 import { rowFrom, type BoardRow, type CronEntry } from './home';
+import { stable } from './stable';
+
+/** A value that is an object and not an array: a record, as JSON writes one. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 /**
  * One project's identity, which is all a board row needs to place it. The
@@ -146,15 +152,30 @@ export function boardFrom(data: BoardWire): BoardWire | null {
   // **A record missing its list cannot be drawn as an empty one**: an absent
   // list is a shape this build cannot read, and the page says so.
   if (!Array.isArray(data.projects)) return null;
-  return {
-    projects: data.projects.map((row) => ({
-      ...row,
-      rows: (row.rows ?? []).map(rowFrom),
-      detail: (row.detail ?? []).map(rowFrom),
-      crons: row.crons ?? [],
-      attention: row.attention ?? null,
-    })),
-  };
+  // **An entry that is not a record is the same failure**, not a throw: a
+  // narrowing that threw would leave the page drawing the board it had,
+  // with nothing said (rule 22). An array is no record here (`typeof []` is
+  // `object`), and an entry without a `project` object has no identity for
+  // the page to place - drawing either would throw at the first `project.org`.
+  const entries: unknown[] = data.projects;
+  if (entries.some((row) => !isRecord(row) || !isRecord((row as { project?: unknown }).project))) {
+    return null;
+  }
+  return stable(data, () => ({
+    projects: stable(data.projects, () => data.projects.map(projectBoardRow)),
+  }));
+}
+
+/** One project as the board draws it, narrowed once and reused while it is
+ *  the same record. */
+function projectBoardRow(row: ProjectBoardWire): ProjectBoardWire {
+  return stable(row, () => ({
+    ...row,
+    rows: (row.rows ?? []).map(rowFrom),
+    detail: (row.detail ?? []).map(rowFrom),
+    crons: row.crons ?? [],
+    attention: row.attention ?? null,
+  }));
 }
 
 /**

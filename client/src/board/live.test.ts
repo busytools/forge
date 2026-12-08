@@ -218,6 +218,282 @@ describe('the board over a connection', () => {
     stop();
   });
 
+  /**
+   * **A patch re-anchors the project it carried and nothing else.** The
+   * server sends the rows that moved and the project's own lists; every
+   * other project was not read again and must keep the objects the page
+   * already draws, or one project's write rebuilds the whole board and
+   * every derived value over it.
+   */
+  it('re-anchors only the project a patch carried', () => {
+    const row = (id: string, subject: string) => ({
+      task: { id, subject },
+      worked_secs: 10,
+      updated_secs_ago: 100,
+      owner_live: true,
+      wait_secs: null,
+      marks: { ready: false, in_review: false, overdue: false, stale: false, to_close: false },
+      rollup: null,
+      parent_subject: null,
+    });
+    const record = {
+      projects: [
+        {
+          project: { org: 'TestOrg', name: 'proj' },
+          rows: [row('t1', 'one'), row('t2', 'two')],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+        {
+          project: { org: 'TestOrg', name: 'other' },
+          rows: [row('o1', 'other')],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    };
+    const forge = fakeConnection();
+    const seen: BoardRead[] = [];
+    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const store = forge.stores.get(BOARD);
+    if (store === undefined) throw new Error('the board store is not held');
+    store.set(record, 1);
+    const first = seen.at(-1)?.wire;
+    if (first === undefined || first === null) throw new Error('the record did not draw');
+
+    vi.advanceTimersByTime(10_000);
+    const patch = {
+      projects: [
+        {
+          op: 'set',
+          identity: { org: 'TestOrg', name: 'proj' },
+          board: { rows: [{ op: 'set', id: 't1', record: row('t1', 'renamed') }] },
+        },
+      ],
+    };
+    const applied = applyPatchFor('board', store.snapshot(), patch);
+    if (applied === null) throw new Error('the patch did not apply');
+    store.applied(2, applied);
+    const second = seen.at(-1)?.wire;
+    if (second === undefined || second === null) throw new Error('the patch did not draw');
+
+    expect(second.projects[1], "an untouched project's object was rebuilt").toBe(first.projects[1]);
+    expect(second.projects[1]?.rows, "an untouched project's rows were rebuilt").toBe(
+      first.projects[1]?.rows,
+    );
+    expect(second.projects[0], 'the patched project kept the record it had').not.toBe(
+      first.projects[0],
+    );
+    expect(second.projects[0]?.rows[1], 'a row the patch did not carry was rebuilt').toBe(
+      first.projects[0]?.rows[1],
+    );
+    expect(second.projects[0]?.rows[0]?.task.subject, 'the moved row did not land').toBe('renamed');
+    stop();
+  });
+
+  /**
+   * **A whole read that draws the same board publishes nothing either.** A
+   * reconnect's answer carries a fresh record for the same rows: the read
+   * must recognise it by content, re-anchor nothing, and keep the instant
+   * the drawn figures were taken at - republishing would move every drawn
+   * age for a board the page already holds.
+   */
+  it('does not publish a whole read that draws the same board', () => {
+    const row = (id: string, subject: string) => ({
+      task: { id, subject },
+      worked_secs: 10,
+      updated_secs_ago: 100,
+      owner_live: true,
+      wait_secs: null,
+      marks: { ready: false, in_review: false, overdue: false, stale: false, to_close: false },
+      rollup: null,
+      parent_subject: null,
+    });
+    const record = {
+      projects: [
+        {
+          project: { org: 'TestOrg', name: 'proj' },
+          rows: [row('t1', 'one')],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    };
+    const forge = fakeConnection();
+    const seen: BoardRead[] = [];
+    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const store = forge.stores.get(BOARD);
+    if (store === undefined) throw new Error('the board store is not held');
+    store.set(record, 1);
+    const drew = seen.length;
+    const before = seen.at(-1);
+
+    vi.advanceTimersByTime(10_000);
+    store.set(JSON.parse(JSON.stringify(record)) as unknown, 2);
+    expect(seen.length, 'a content-equal whole read republished the board').toBe(drew);
+    expect(seen.at(-1)?.readAt, 'the clock moved for a record that did not').toBe(before?.readAt);
+    stop();
+  });
+
+  /** **A record this build cannot read draws its failure**, not a stale
+   *  board: a project entry that is not an object is the malformed read the
+   *  page exists to say out loud (rule 22). */
+  it('draws a malformed record as failed, not as the record it had', () => {
+    const forge = fakeConnection();
+    const seen: BoardRead[] = [];
+    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const store = forge.stores.get(BOARD);
+    if (store === undefined) throw new Error('the board store is not held');
+    store.set(boardWire(), 1);
+    expect(seen.at(-1)?.wire, 'the good record did not draw').not.toBeNull();
+
+    store.set({ projects: [null] }, 2);
+    expect(seen.at(-1)?.failed, 'the malformed record did not draw a failure').toBe(
+      'the board record could not be read',
+    );
+    expect(seen.at(-1)?.wire, 'the malformed record kept the board drawn').toBeNull();
+    stop();
+  });
+
+  /**
+   * **A patch that draws the same board publishes nothing.** A patch's JSON
+   * is fresh objects even where every value is the record's, and `read()`
+   * re-stamps the clock on every record; re-drawing for either would move the
+   * page's figures for a board it already holds.
+   */
+  it('does not publish a patch that draws the same board', () => {
+    const row = (id: string, subject: string) => ({
+      task: { id, subject },
+      worked_secs: 10,
+      updated_secs_ago: 100,
+      owner_live: true,
+      wait_secs: null,
+      marks: { ready: false, in_review: false, overdue: false, stale: false, to_close: false },
+      rollup: null,
+      parent_subject: null,
+    });
+    const record = {
+      projects: [
+        {
+          project: { org: 'TestOrg', name: 'proj' },
+          rows: [row('t1', 'one')],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    };
+    const patch = () => ({
+      projects: [
+        {
+          op: 'set',
+          identity: { org: 'TestOrg', name: 'proj' },
+          board: { rows: [{ op: 'set', id: 't1', record: row('t1', 'one') }] },
+        },
+      ],
+    });
+    const forge = fakeConnection();
+    const seen: BoardRead[] = [];
+    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const store = forge.stores.get(BOARD);
+    if (store === undefined) throw new Error('the board store is not held');
+    store.set(record, 1);
+    const drew = seen.length;
+    const before = seen.at(-1);
+
+    vi.advanceTimersByTime(10_000);
+    const first = applyPatchFor('board', store.snapshot(), patch());
+    if (first === null) throw new Error('the patch did not apply');
+    store.applied(2, first);
+    expect(seen.length, 'a content-equal patch published').toBe(drew);
+    expect(seen.at(-1)?.readAt, 'the clock moved for a record that did not').toBe(before?.readAt);
+
+    // And again with the clock frozen: the same non-event.
+    const second = applyPatchFor('board', store.snapshot(), patch());
+    if (second === null) throw new Error('the second patch did not apply');
+    store.applied(3, second);
+    expect(seen.length, 'a second content-equal patch published').toBe(drew);
+    stop();
+  });
+
+  /**
+   * **An attention-only patch moves no row.** The board's attention block is
+   * the page window's read - the lanes draw none of it - so a patch that
+   * carries it re-sends no row list and every project keeps the rows the page
+   * already anchors.
+   */
+  it("keeps every project's rows across an attention-only patch", () => {
+    const row = (id: string, subject: string) => ({
+      task: { id, subject },
+      worked_secs: 10,
+      updated_secs_ago: 100,
+      owner_live: true,
+      wait_secs: null,
+      marks: { ready: false, in_review: false, overdue: false, stale: false, to_close: false },
+      rollup: null,
+      parent_subject: null,
+    });
+    const record = {
+      projects: [
+        {
+          project: { org: 'TestOrg', name: 'proj' },
+          rows: [row('t1', 'one')],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+        {
+          project: { org: 'TestOrg', name: 'other' },
+          rows: [row('o1', 'other')],
+          crons: [],
+          connectors: { gotify: [], slack: [] },
+        },
+      ],
+    };
+    const attendance = {
+      last_look: null,
+      checked_at: null,
+      agents: 1,
+      delta: { moved: 1, landed: 0, expired: 0, merged: 0 },
+      sample: { rows: [], sampled: 0, total: 0 },
+    };
+    const forge = fakeConnection();
+    const seen: BoardRead[] = [];
+    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const store = forge.stores.get(BOARD);
+    if (store === undefined) throw new Error('the board store is not held');
+    store.set(record, 1);
+    const first = seen.at(-1)?.wire;
+    if (first === undefined || first === null) throw new Error('the record did not draw');
+
+    vi.advanceTimersByTime(10_000);
+    const patch = {
+      projects: [
+        {
+          op: 'set',
+          identity: { org: 'TestOrg', name: 'proj' },
+          board: { attention: attendance },
+        },
+        {
+          op: 'set',
+          identity: { org: 'TestOrg', name: 'other' },
+          board: { attention: attendance },
+        },
+      ],
+    };
+    const applied = applyPatchFor('board', store.snapshot(), patch);
+    if (applied === null) throw new Error('the patch did not apply');
+    store.applied(2, applied);
+    const second = seen.at(-1)?.wire;
+    if (second === undefined || second === null) throw new Error('the patch did not draw');
+
+    expect(second.projects[0]?.rows, "a carried project's rows were rebuilt").toBe(
+      first.projects[0]?.rows,
+    );
+    expect(second.projects[1]?.rows, "an untouched project's rows were rebuilt").toBe(
+      first.projects[1]?.rows,
+    );
+    stop();
+  });
+
   it('applies a task write into the drawn board without a read', () => {
     const forge = fakeConnection();
     const seen: unknown[] = [];
