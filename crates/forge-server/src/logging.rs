@@ -89,11 +89,15 @@ impl LoggingRuntime {
 /// work.)
 ///
 /// `forge_dictate` is there for the same reason again: a take that
-/// reaches its capture cap, a normalizer that runs out of token budget and
-/// a take whose recognition failed are one session's own work, not forge's
-/// health. They were demoted out of `WARN` for it, so the crate is named
-/// here to stay readable. Its records moved there with the subsystem; the
-/// old `forge_workspace::dictate` target no longer exists.
+/// reaches its capture cap and a take whose recognition failed are one
+/// session's own work, not forge's health, so they are `debug` and the
+/// crate is named here to keep them readable. One exception is the
+/// chunked cleanup's own degradation (`normalization_chunk_fell_back`),
+/// which is a `WARN` because a stage of forge's rewrite loop could not
+/// trust a chunk and fell back to its raw text: the debug ceiling here
+/// still admits it, and the level says the failure is forge's cleanup
+/// rather than the session's agent work. Its records moved there with the
+/// subsystem; the old `forge_workspace::dictate` target no longer exists.
 ///
 /// `forge_browser` carries the browser service's own records of a viewer
 /// attaching and of a controller role being let go. Each is that session's
@@ -621,12 +625,13 @@ mod tests {
         // lines land nowhere at all.
         assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_workspace::mcp=debug"));
         assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_agent::mcp=debug"));
-        // Dictation's own records were demoted out of WARN for the same
-        // reason: a take reaching its capture cap, a normalizer hitting
-        // its token budget and a take whose recognition failed are one
-        // session's work, not forge's health. Without this the records
-        // land nowhere at all, which is the state the levels moved away
-        // from. `forge_dictate` covers every site by module-path prefix.
+        // Dictation's capture and recognition records are debug because
+        // they are one session's own work, not forge's health; without
+        // this directive they land nowhere at all. The chunked cleanup's
+        // degradation is a WARN under this target (as are
+        // normalization_failed and the diagnostics write failures), and
+        // the debug ceiling still admits every one. `forge_dictate` covers
+        // every site by module-path prefix.
         assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_dictate=debug"));
         // The `[server] enabled = false` record is a `debug` on
         // `app.lifecycle` because a config choice is not a problem, so

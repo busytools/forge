@@ -16,7 +16,7 @@ use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 
-use super::{NormalizeError, Session, decode_piece};
+use super::{Generated, NormalizeError, Session, decode_piece};
 
 /// Match width. Two beats one decisively; three gains nothing.
 pub const NGRAM: usize = 2;
@@ -55,14 +55,16 @@ pub fn draft<'a>(
 /// Greedy generation, speculating from `source`.
 ///
 /// `ctx` must already hold the decoded prompt, and `start` is the position
-/// the next token occupies.
+/// the next token occupies. The returned [`Generated::hit_budget`] says
+/// whether the ceiling stopped generation, so the caller can tell a cut
+/// output from a finished one rather than inferring it from a log line.
 pub fn generate(
     model: &LlamaModel,
     session: &mut Session<'_>,
     source: &[LlamaToken],
     ngram: usize,
     k: usize,
-) -> Result<String, NormalizeError> {
+) -> Result<Generated, NormalizeError> {
     let Session { ctx, batch, start, budget } = session;
     let (start, budget) = (*start, *budget);
     let mut sampler = LlamaSampler::greedy();
@@ -127,16 +129,21 @@ pub fn generate(
     }
 
     // Stopping here rather than on an end-of-generation token means the text
-    // is cut off mid-sentence, and nothing downstream can tell.
-    if emitted.len() >= budget {
-        tracing::debug!(
-            event_name = "normalization_token_budget_reached",
-            budget,
-            "normalization hit its token ceiling; output is truncated"
-        );
-    }
+    // is cut off mid-sentence. The fact travels to the caller, which decides
+    // what a cut chunk means for the take.
+    Ok(Generated {
+        text: out,
+        hit_budget: stopped_at_budget(emitted.len(), budget, vocab.is_eog(current)),
+    })
+}
 
-    Ok(out)
+/// Whether the output budget, not the model, ended generation.
+///
+/// Reaching the ceiling together with an end-of-generation token is a
+/// natural finish: the loop would have stopped there anyway. Only a
+/// ceiling without that token cut the text.
+fn stopped_at_budget(emitted: usize, budget: usize, next_is_eog: bool) -> bool {
+    emitted >= budget && !next_is_eog
 }
 
 #[cfg(test)]
@@ -186,6 +193,23 @@ mod tests {
         );
     }
 
+    /// The ceiling and a natural finish are different outcomes even when
+    /// they coincide. A generation that reaches the ceiling with an
+    /// end-of-generation token next finished naturally, and calling it cut
+    /// would put its raw text back for no reason.
+    #[test]
+    fn an_end_of_generation_token_at_the_ceiling_is_not_a_budget_cut() {
+        assert!(
+            !stopped_at_budget(10, 10, true),
+            "reaching the ceiling with an end token is a natural finish"
+        );
+        assert!(
+            stopped_at_budget(10, 10, false),
+            "reaching the ceiling with something else next is a cut"
+        );
+        assert!(!stopped_at_budget(9, 10, false), "under the ceiling is never a budget stop");
+    }
+
     /// Both are documented as public ways to turn speculation off, so both
     /// need to actually return nothing.
     ///
@@ -202,5 +226,53 @@ mod tests {
         assert!(by_ngram.is_empty(), "ngram = 0 drafted {by_ngram:?}");
         let by_k = draft(&source, &generated, 2, 0);
         assert!(by_k.is_empty(), "k = 0 drafted {by_k:?}");
+    }
+}
+
+/// The budget flag through the real generation loop, not only the pure
+/// predicate: a shrunk session budget forces the ceiling, and an
+/// untouched one finishes on the model's own token.
+#[cfg(test)]
+mod tests_against_the_model {
+    use super::*;
+    use crate::ModelSpec;
+    use crate::normalize::{NormalizeOptions, Normalizer, prompt};
+
+    const TRANSCRIPT: &str = "so um i was looking at the the gg uf loader and like i think it needs \
+                              the file to be fully written before we read it";
+
+    fn normalizer() -> Normalizer {
+        let path = dirs::cache_dir()
+            .map(|dir| dir.join("forge-dictate").join(ModelSpec::s1_mini_f16().file))
+            .expect("a cache directory is required to locate the weights");
+        Normalizer::load(&path).expect("weights must load; run prepare() first")
+    }
+
+    fn session(normalizer: &Normalizer) -> Session<'_> {
+        let prompt = prompt::for_options(TRANSCRIPT, NormalizeOptions::default());
+        normalizer.session(&prompt, K).expect("the prompt decodes")
+    }
+
+    #[test]
+    #[ignore = "needs the S1-mini weights on disk"]
+    fn a_budget_under_the_answer_sets_hit_budget() {
+        let normalizer = normalizer();
+        let mut session = session(&normalizer);
+        session.budget = 2;
+        let source = normalizer.model.vocab().tokenize(TRANSCRIPT.as_bytes(), false, true);
+        let out = generate(&normalizer.model, &mut session, &source, NGRAM, K)
+            .expect("generation must answer");
+        assert!(out.hit_budget, "a two-token budget stopped this generation, got {:?}", out.text);
+    }
+
+    #[test]
+    #[ignore = "needs the S1-mini weights on disk"]
+    fn a_natural_finish_does_not_set_hit_budget() {
+        let normalizer = normalizer();
+        let mut session = session(&normalizer);
+        let source = normalizer.model.vocab().tokenize(TRANSCRIPT.as_bytes(), false, true);
+        let out = generate(&normalizer.model, &mut session, &source, NGRAM, K)
+            .expect("generation must answer");
+        assert!(!out.hit_budget, "the model ended on its own token, not the ceiling");
     }
 }
