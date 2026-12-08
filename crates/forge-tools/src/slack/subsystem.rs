@@ -157,36 +157,26 @@ type AnchorReconciliation = (Option<HashMap<Uuid, bool>>, AliveOwners);
 
 /// What the delivery-claim map remembers about one (destination, message).
 ///
-/// **Every mark carries the token of the hand-off that recorded it.** A
-/// release names the token its own commit was given and removes a mark only
-/// while that token still matches, so a batch dropped late cannot remove a
-/// mark a later hand-off recorded for the same message (#3225, M1).
+/// **A mark is presence, not identity.** A claim records its hold and a
+/// commit records the delivery; a release gives back whatever mark the
+/// message carries. That is the contract for a delivery claim, which is
+/// never committed before its prompt starts: every production claim is
+/// either in flight or settled with its prompt, so a release cannot race a
+/// live claim of the same message.
 enum DeliveryMark {
     /// Claimed by a hand-off in flight; its outcome is not known yet.
-    InFlight(Instant, DeliveryToken),
-    /// Handed over by a completed (or parked) hand-off.
-    Delivered(Instant, DeliveryToken),
+    InFlight(Instant),
+    /// Handed over by a completed hand-off.
+    Delivered(Instant),
 }
 
 impl DeliveryMark {
     fn at(&self) -> Instant {
         match self {
-            Self::InFlight(at, _) | Self::Delivered(at, _) => *at,
-        }
-    }
-
-    fn token(&self) -> DeliveryToken {
-        match self {
-            Self::InFlight(_, token) | Self::Delivered(_, token) => *token,
+            Self::InFlight(at) | Self::Delivered(at) => *at,
         }
     }
 }
-
-/// The identity a claimed or committed delivery batch carries, so its release
-/// can tell its own marks from one a later hand-off recorded for the same
-/// message. Minted monotonically per subsystem; never reused within a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeliveryToken(u64);
 
 /// Where the subsystem emits its updates and reaches the two host actions
 /// that are not a wire frame of its own.
@@ -786,10 +776,18 @@ pub struct Slack {
     /// A prune or follow snapshots the set and its generation, releases the
     /// guard before the store's synchronous commit - a fsync that under disk
     /// pressure stalls every subscription read with no timeout (#3289) - and
-    /// re-checks the generation inside the store's own guard. A change that
-    /// lands in the window makes the write a no-op and the caller re-derives
-    /// from the new set, so a stale reconciliation can never delete a fresh
-    /// anchor.
+    /// re-checks the generation inside the store's own guarded update.
+    ///
+    /// **The re-check refuses a completed mutation, not a racing one.** A
+    /// mutation that bumped before the check turns the write into a no-op
+    /// and the caller re-derives from the new set. A mutation still inside
+    /// its own critical section when the check runs can land after it: a
+    /// watch change edits the set before its durable insert takes the
+    /// database lock this write holds, so its bump waits but its edit does
+    /// not. The residues are #3293 (that insert under the guard), the two
+    /// unsubscribes and the conversation-name heal (which bump with no store
+    /// write to order them), and a rewrite that failed part-way (it cannot
+    /// create a row a prune deleted).
     slack_subs_generation: std::sync::atomic::AtomicU64,
     /// The running Slack pumps, one per workspace label, each with the
     /// signal that stops it and its task. Slack has a pump per `[[slack]]`
@@ -942,10 +940,6 @@ pub struct Slack {
     /// Set the first time [`Slack::start_slack_verification`] runs.
     /// Subsequent calls early-return to avoid spawning duplicate probes.
     slack_verification_started: std::sync::atomic::AtomicBool,
-    /// The counter that mints a delivery batch's token. A claim and a commit
-    /// each stamp the marks they record with one, and a release carries the
-    /// token its commit was given so it removes only its own marks.
-    slack_delivery_tokens: std::sync::atomic::AtomicU64,
     /// How many release calls this subsystem has made, so a host test can
     /// assert a batch is handed back exactly once.
     #[cfg(any(test, feature = "testing"))]
@@ -1032,7 +1026,6 @@ impl Slack {
             slack_load_failed: std::sync::atomic::AtomicBool::new(load_failed),
             slack_user_id_retries: Mutex::new(BTreeMap::new()),
             slack_verification_started: std::sync::atomic::AtomicBool::new(false),
-            slack_delivery_tokens: std::sync::atomic::AtomicU64::new(0),
             #[cfg(any(test, feature = "testing"))]
             slack_delivery_releases: std::sync::atomic::AtomicU64::new(0),
         }
@@ -1442,14 +1435,13 @@ impl Slack {
         messages: Vec<SlackMessage>,
     ) -> (Vec<SlackMessage>, Vec<String>) {
         let mut seen = self.slack_recently_delivered.lock();
-        let token = self.next_delivery_token();
         let mut claimed = Vec::new();
         let mut held = Vec::new();
         for message in messages {
             let key = Self::slack_delivery_key(project, team_role, &message);
             match seen.entry(key) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(DeliveryMark::InFlight(Instant::now(), token));
+                    entry.insert(DeliveryMark::InFlight(Instant::now()));
                     claimed.push(message);
                 }
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
@@ -1463,7 +1455,7 @@ impl Slack {
                     // keeps it, and no sweep re-claims what a successor is
                     // still going to run (#3225, M1).
                     if matches!(entry.get(), DeliveryMark::InFlight(..)) {
-                        entry.insert(DeliveryMark::InFlight(Instant::now(), token));
+                        entry.insert(DeliveryMark::InFlight(Instant::now()));
                         held.push(message.ts);
                     }
                 }
@@ -1478,15 +1470,6 @@ impl Slack {
         (claimed, held)
     }
 
-    /// Mint the token the next claim or commit stamps its marks with.
-    fn next_delivery_token(&self) -> DeliveryToken {
-        DeliveryToken(
-            self.slack_delivery_tokens
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                .wrapping_add(1),
-        )
-    }
-
     /// Age every delivery mark by `age`, so a test can cross
     /// `DELIVERY_REMEMBER` without sleeping.
     #[cfg(test)]
@@ -1494,67 +1477,50 @@ impl Slack {
         let mut seen = self.slack_recently_delivered.lock();
         for mark in seen.values_mut() {
             let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
-            let token = mark.token();
             *mark = match mark {
-                DeliveryMark::InFlight(..) => DeliveryMark::InFlight(at, token),
-                DeliveryMark::Delivered(..) => DeliveryMark::Delivered(at, token),
+                DeliveryMark::InFlight(..) => DeliveryMark::InFlight(at),
+                DeliveryMark::Delivered(..) => DeliveryMark::Delivered(at),
             };
         }
     }
 
     /// Record that a claimed batch was handed over: its marks become
     /// delivered, so a later sweep's re-run is a repeat rather than a fresh
-    /// delivery. The answer is the token those marks now carry, which the
-    /// park stores so a release of this batch can never remove a mark a later
-    /// hand-off recorded for the same message (#3225, M1).
+    /// delivery. What commits is the prompt's own start: a parked or routed
+    /// delivery commits when its words run, never at hand-off time (#3284).
     pub fn slack_delivery_commit(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
-    ) -> DeliveryToken {
-        let token = self.next_delivery_token();
+    ) {
         let mut seen = self.slack_recently_delivered.lock();
         for message in messages {
             seen.insert(
                 Self::slack_delivery_key(project, team_role, message),
-                DeliveryMark::Delivered(Instant::now(), token),
+                DeliveryMark::Delivered(Instant::now()),
             );
         }
-        token
     }
 
     /// Give back a claim whose hand-off failed, so a later sweep retries it.
     ///
-    /// `None` gives back whatever mark is present, for a claim that never
-    /// committed: no token identifies "this claim's" hold, because a sweep's
-    /// re-ask of an in-flight mark re-stamps it with the asking sweep's
-    /// token, and the prompt not having run is what makes the removal right.
-    /// A caller releasing a *committed* batch passes the token its commit
-    /// returned, and a mark a later hand-off recorded for the same message is
-    /// then left alone (#3225, M1).
+    /// **The release is by presence.** A delivery claim is never committed
+    /// before its prompt starts - parked and routed blocks alike wait for
+    /// it - so no token names "this claim's" hold: a sweep's re-ask of an
+    /// in-flight mark refreshes it, and the prompt not having run is what
+    /// makes removing whatever mark the message carries right.
     pub fn slack_delivery_release(
         &self,
         project: &str,
         team_role: Option<&str>,
         messages: &[SlackMessage],
-        token: Option<DeliveryToken>,
     ) {
         #[cfg(any(test, feature = "testing"))]
         self.slack_delivery_releases.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut seen = self.slack_recently_delivered.lock();
         for message in messages {
-            let key = Self::slack_delivery_key(project, team_role, message);
-            match token {
-                None => {
-                    seen.remove(&key);
-                }
-                Some(token) => {
-                    if seen.get(&key).is_some_and(|mark| mark.token() == token) {
-                        seen.remove(&key);
-                    }
-                }
-            }
+            seen.remove(&Self::slack_delivery_key(project, team_role, message));
         }
     }
 
@@ -2084,21 +2050,24 @@ impl Slack {
         anchor: &ThreadOwnerAnchor,
         since: &str,
     ) {
-        // **The class check runs under the subscription guard; the write
-        // does not.** The guard is not held across the store's commit - a
-        // fsync that under disk pressure stalls every subscription read
-        // with no timeout (#3289) - so a narrowing or an unsubscribe can
-        // land between the check and the write. The set's generation, bumped
+        // **The class check judges a snapshot of the set, not a held
+        // guard.** The guard is not held across the store's commit - a fsync
+        // that under disk pressure stalls every subscription read with no
+        // timeout (#3289) - so a narrowing or an unsubscribe can land
+        // between the check and the write. The set's generation, bumped
         // under the guard on every mutation, is re-checked inside the
-        // store's own guard: a change in the window makes the write a no-op
-        // and the follow re-derives from the new set, so a stale AllWatch
-        // anchor is still never written. **The one-way rule is the
-        // contract**: the follow refuses an AllWatch anchor whose live
-        // subscription no longer records thread high-water; Mention, Probe
-        // and Seed anchors write as computed; and a narrowing drops
-        // AllWatch anchors rather than converting them. A legacy anchor is
-        // the test-only subscription-less follow, governed by the
-        // alive-owner rule.
+        // store's own guarded update: a mutation that completed before the
+        // check makes the write a no-op and the follow re-derives from the
+        // new set. **It is not a lock**: a mutation whose own critical
+        // section is still open when the check runs can land after it, so a
+        // stale AllWatch anchor is refused against every completed change
+        // but not against a racing one - the residues the generation field
+        // names (#3293 among them). **The one-way rule is the contract**:
+        // the follow refuses an AllWatch anchor whose live subscription no
+        // longer records thread high-water; Mention, Probe and Seed anchors
+        // write as computed; and a narrowing drops AllWatch anchors rather
+        // than converting them. A legacy anchor is the test-only
+        // subscription-less follow, governed by the alive-owner rule.
         if !self.store.available() {
             return;
         }
@@ -2111,7 +2080,7 @@ impl Slack {
             // Each attempt judges the row from its own snapshot; a retry
             // carries nothing forward from the stale one.
             created = None;
-            let (subs, generation) = self.subscription_snapshot(workspace);
+            let (subs, subs_generation) = self.subscription_snapshot(workspace);
             if let AnchorOrigin::Subscription(subscription) = anchor.origin() {
                 let current =
                     subs.iter().find(|live| live.id == subscription).is_some_and(|live| {
@@ -2146,7 +2115,7 @@ impl Slack {
                 // **A set that moved since the snapshot is not this write's
                 // to judge.** Re-derive instead of writing a decision the
                 // live subscriptions no longer stand behind.
-                if self.subscriptions_changed_since(generation) {
+                if self.subscriptions_changed_since(subs_generation) {
                     stale = true;
                     return;
                 }
@@ -2161,11 +2130,11 @@ impl Slack {
                 if thread_idle_days(since) >= idle_days {
                     return;
                 }
-                let generation = next_thread_generation();
-                created = Some(generation);
+                let row_generation = next_thread_generation();
+                created = Some(row_generation);
                 *record = Some(SlackThreadRecord {
                     cursor: since.to_owned(),
-                    generation,
+                    generation: row_generation,
                     dm_class: None,
                     edit_watermark: Some(since.to_owned()),
                     anchors: vec![anchor.clone()],
@@ -2606,9 +2575,11 @@ impl Slack {
             // is released before the row's store write**: a fsync under the
             // subscription guard stalls every subscription read with no
             // timeout (#3289). A subscription added, or a watch widened,
-            // between the snapshot and the write bumps the generation; the
-            // write refuses rather than reconciling the fresh anchor as dead,
-            // and the retry re-derives from the set that now holds it. The
+            // that completed before the store-side re-check bumps the
+            // generation; the write refuses rather than reconciling the
+            // fresh anchor as dead, and the retry re-derives from the set
+            // that now holds it. The mutations the check cannot catch are
+            // the generation field's residues. The
             // hook fires before the snapshot, which is the window a test
             // drives.
             Self::run_prune_row_hook(self);
@@ -3414,10 +3385,12 @@ impl Slack {
             // subscription ended all-replies with no anchor, and thread
             // replies stopped until a sweep re-anchored the parent (#3290).
             // Under the guard the late rewrite sees the live mode and
-            // becomes a no-op against the widening's work. **This is the one
-            // store write that keeps the guard**: it is a mode change's
-            // cost, a user action, not the sweep's - the prune and follow
-            // paths run often and release it (#3289).
+            // becomes a no-op against the widening's work. **This thread-row
+            // rewrite is the one store write that keeps the guard**: a mode
+            // change's cost, a user action, not the sweep's - the prune and
+            // follow paths run often and release it (#3289). The watch's own
+            // durable subscription insert also runs under the guard, which is
+            // #3293's pre-existing site, not a pattern this rewrite follows.
             let rewrite = {
                 let subs = self.slack_subs.lock();
                 let live_mode = subs.iter().find(|live| live.id == sub.id).and_then(|live| {
@@ -3559,13 +3532,16 @@ impl Slack {
     }
 
     /// The live ids (each carrying whether it records thread high-water) and
-    /// the alive owners an anchor prune reconciles against, derived from the
-    /// subscription set the caller has guarded. **The caller holds the
-    /// subscription guard across this derivation AND the row's store
-    /// write**; subscriptions first, then the store, the follow path's
-    /// order. A subscription added or a watch widened between the two would
-    /// have its fresh anchor reconciled as dead, and a row it was the last
-    /// owner of would be deleted with nothing left to re-anchor it.
+    /// the alive owners an anchor prune reconciles against, derived from a
+    /// set snapshot the caller took under the subscription guard. **No caller
+    /// holds the guard across this derivation and the row's store write**:
+    /// the snapshot is taken under the guard, the guard is released, and the
+    /// store-side generation re-check refuses a reconciliation a completed
+    /// change has overtaken (a subscription added or a watch widened between
+    /// the two would otherwise have its fresh anchor reconciled as dead, and
+    /// a row it was the last owner of deleted with nothing left to re-anchor
+    /// it). A mutation racing inside the re-check's own window is the
+    /// residue the generation field's doc names.
     fn anchor_reconciliation(
         &self,
         subscriptions: &[SlackSubscription],
@@ -3628,9 +3604,11 @@ impl Slack {
             // released before the row's store write**: a fsync under the
             // subscription guard stalls every subscription read with no
             // timeout (#3289). A subscription added, or a watch widened,
-            // between the snapshot and the write bumps the generation; the
-            // write refuses rather than reconciling the fresh anchor as dead,
-            // and the retry re-derives from the set that now holds it. The
+            // that completed before the store-side re-check bumps the
+            // generation; the write refuses rather than reconciling the
+            // fresh anchor as dead, and the retry re-derives from the set
+            // that now holds it. The mutations the check cannot catch are
+            // the generation field's residues. The
             // hook fires before the snapshot.
             Self::run_prune_row_hook(self);
             let mut attempts = 0;
@@ -3817,16 +3795,17 @@ impl Slack {
         if !self.store.available() {
             return;
         }
-        // **The set is snapshotted and the guard released before any cursor
-        // write**: each drop is a redb commit, and holding the subscription
-        // guard across them stalls every subscription read (#3289). The
-        // removed subscription already left the set before this call, so the
-        // check was never atomic with its removal; a watcher that lands after
-        // the snapshot seeds its own cursor fresh, the outcome a fresh
-        // subscribe has anyway.
-        let (remaining, _generation) = self.subscription_snapshot(&removed.workspace);
-        let covered = |conversation: &str| {
-            remaining.iter().any(|sub| {
+        // **The coverage re-check and the cursor drop share the subscription
+        // guard.** The check and the write must be one critical section: a
+        // watcher that lands between them would have baselined from the old
+        // cursor (`slack_has_cursor` saw it) and then have its cursor
+        // removed under it, losing the socket-down span when the mention or
+        // socket walk resumes. The drop is a redb commit under the guard,
+        // which is the trade #3289 accepts for this path: an unsubscribe is
+        // a user action, unlike the per-pass prune and follow writes (#3284,
+        // judge L4; #3293's class).
+        let covered = |subs: &[SlackSubscription], conversation: &str| {
+            subs.iter().any(|sub| {
                 sub.workspace == removed.workspace
                     && match &sub.target {
                         SlackSubscriptionTarget::Conversation { id, .. } => id == conversation,
@@ -3836,6 +3815,10 @@ impl Slack {
             })
         };
         let drop_cursor = |conversation: &str| {
+            let subs = self.slack_subs.lock();
+            if covered(&subs, conversation) {
+                return;
+            }
             match self.store.remove_watermark(&removed.workspace, conversation) {
                 Ok(true) => tracing::debug!(
                     target: "forge_tools::slack",
@@ -3859,18 +3842,18 @@ impl Slack {
         };
         match &removed.target {
             SlackSubscriptionTarget::Conversation { id, .. } => {
-                if !covered(id) {
-                    drop_cursor(id);
-                }
+                drop_cursor(id);
             }
             SlackSubscriptionTarget::Mentions => {
-                if !covered(MENTION_CURSOR) {
-                    drop_cursor(MENTION_CURSOR);
-                }
+                drop_cursor(MENTION_CURSOR);
             }
             SlackSubscriptionTarget::DirectMessages => {
                 // The class covered every DM cursor the sweep baselined;
                 // the ones no remaining subscription names are stale now.
+                // **Known residue, out of this cut:** this branch clears
+                // every DM cursor regardless of another DM subscriber; the
+                // class has no per-conversation coverage check (reported for
+                // filing).
                 let cursors = match self.store.watermark_conversations(&removed.workspace) {
                     Ok(cursors) => cursors,
                     Err(error) => {
@@ -3885,9 +3868,7 @@ impl Slack {
                     }
                 };
                 for conversation in cursors {
-                    if !covered(&conversation) {
-                        drop_cursor(&conversation);
-                    }
+                    drop_cursor(&conversation);
                 }
             }
         }
@@ -3990,9 +3971,11 @@ impl Slack {
             // is released before the row's store write**: a fsync under the
             // subscription guard stalls every subscription read with no
             // timeout (#3289). A subscription added, or a watch widened,
-            // between the snapshot and the write bumps the generation; the
-            // write refuses rather than reconciling the fresh anchor as dead,
-            // and the retry re-derives from the set that now holds it. The
+            // that completed before the store-side re-check bumps the
+            // generation; the write refuses rather than reconciling the
+            // fresh anchor as dead, and the retry re-derives from the set
+            // that now holds it. The mutations the check cannot catch are
+            // the generation field's residues. The
             // hook fires before the snapshot, which is the window a test
             // drives.
             Self::run_prune_row_hook(self);
@@ -5490,6 +5473,10 @@ mod tests {
         /// a witness can prove a concurrent subscription read does not wait
         /// on a subscription guard spanning the write (#3289).
         block_thread_update: Mutex<Option<BlockingThreadUpdate>>,
+        /// Fires at the top of the next anchor rewrite, so a witness can
+        /// prove the watch-change rewrite runs under the subscription guard
+        /// (#3290).
+        before_anchor_rewrite: Mutex<Option<Box<dyn FnMut() + Send>>>,
         /// Fails every thread-delivery read, so the host's error arm is
         /// exercised: a store that cannot answer must read as "not
         /// delivered", once per process.
@@ -5811,6 +5798,9 @@ mod tests {
             from: Option<ThreadAnchorClass>,
             to: Option<ThreadAnchorClass>,
         ) -> ThreadAnchorRewrite {
+            if let Some(mut probe) = self.before_anchor_rewrite.lock().take() {
+                probe();
+            }
             if self.fail_thread_listing.load(Ordering::SeqCst) {
                 return ThreadAnchorRewrite {
                     removed: Vec::new(),
@@ -10655,6 +10645,20 @@ mod tests {
         };
         entered_rx.recv_timeout(Duration::from_secs(5)).expect("the narrowing reached its rewrite");
 
+        // **The rewrite runs under the set's guard.** Proven from inside the
+        // widening's anchor rewrite: `try_lock` there answers `None` while
+        // the rewrite holds the guard.
+        let probe = Arc::new(AtomicBool::new(false));
+        let probe_slack = Arc::clone(&h.slack);
+        let probe_seen = Arc::clone(&probe);
+        *h.store.before_anchor_rewrite.lock() = Some(Box::new(move || {
+            probe_seen.store(true, Ordering::SeqCst);
+            assert!(
+                probe_slack.slack_subs.try_lock().is_none(),
+                "the watch rewrite runs under the subscription guard",
+            );
+        }));
+
         // The widening lands while the narrowing is parked; its rewrite
         // converts the Mention anchor to AllWatch.
         h.slack.watch_slack_conversation(
@@ -10665,6 +10669,7 @@ mod tests {
             SlackWatchMode::All,
             true,
         );
+        assert!(probe.load(Ordering::SeqCst), "the widening's rewrite wrote a row");
         let _ = release_tx.send(());
         narrowing.join().expect("the narrowing finishes");
 
@@ -10679,8 +10684,9 @@ mod tests {
     }
 
     /// **A follow releases the guard across its store write.** The class
-    /// check runs under it; the write does not, and the generation re-check
-    /// is what refuses a decision a landing change has overtaken.
+    /// check judges a snapshot taken under it; the write does not hold it,
+    /// and the generation re-check is what refuses a decision a completed
+    /// change has overtaken.
     #[test]
     fn a_follow_releases_the_subscription_guard_across_its_write() {
         let h = harness();
@@ -10708,9 +10714,10 @@ mod tests {
     /// **A subscription change between the follow's check and its write
     /// refuses the stale write.** The guard is released before the store's
     /// commit (#3289), so the class decision can be overtaken in the window;
-    /// the generation re-check is what keeps the one-way rule honest. The
-    /// hook lands a narrowing there, and the AllWatch anchor must not be
-    /// written.
+    /// the generation re-check refuses a change that completed there. (A
+    /// mutation racing inside the re-check's own critical section is the
+    /// residue the generation field's doc names.) The hook lands a narrowing
+    /// there, and the AllWatch anchor must not be written.
     #[test]
     fn a_subscription_change_between_the_check_and_the_write_refuses_the_stale_write() {
         let h = harness();
@@ -10753,6 +10760,98 @@ mod tests {
             "a narrowing in the window refuses the stale AllWatch anchor: {row:?}",
         );
         assert_guard_released(&h);
+    }
+
+    /// **A stale write retries against the re-derived set and lands.** The
+    /// first attempt is refused by a completed change between the check and
+    /// the write; the retry takes a fresh snapshot and writes the anchor, so
+    /// a busy set delays a follow rather than dropping it (#3289).
+    #[test]
+    fn a_stale_follow_write_retries_against_the_re_derived_set() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let fired = Arc::new(AtomicBool::new(false));
+        let first = Arc::new(AtomicBool::new(true));
+        let slack = Arc::clone(&h.slack);
+        let seen = Arc::clone(&fired);
+        let seen_first = Arc::clone(&first);
+        h.slack.set_follow_check_hook(Box::new(move || {
+            if seen_first.swap(false, Ordering::SeqCst) {
+                seen.store(true, Ordering::SeqCst);
+                // An unrelated watch lands in the window: the set moves
+                // without touching this anchor's subscription.
+                slack.add_slack_subscription(
+                    sub_for_conversation("forge", Some("other"), "C2"),
+                    false,
+                );
+            }
+        }));
+
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+
+        assert!(fired.load(Ordering::SeqCst), "the between-check probe fired");
+        let row = h.store.thread("acme", "C1", "100.0").expect("the retry writes the anchor");
+        assert!(
+            row.anchors.iter().any(|held| {
+                matches!(held.origin(), AnchorOrigin::Subscription(id) if id == watch.id)
+            }),
+            "the re-derived attempt lands the anchor: {row:?}",
+        );
+    }
+
+    /// **A removal between the check and the write refuses the follow.** The
+    /// two unsubscribes bump without a store write to order them against a
+    /// follow's database lock, so the re-check is what stops the anchor: a
+    /// subscription removed in the window must not keep an AllWatch anchor
+    /// (#3289).
+    #[test]
+    fn a_removal_between_the_check_and_the_write_refuses_the_follow() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let fired = Arc::new(AtomicBool::new(false));
+        let first = Arc::new(AtomicBool::new(true));
+        let slack = Arc::clone(&h.slack);
+        let seen = Arc::clone(&fired);
+        let seen_first = Arc::clone(&first);
+        let id = watch.id;
+        h.slack.set_follow_check_hook(Box::new(move || {
+            if seen_first.swap(false, Ordering::SeqCst) {
+                seen.store(true, Ordering::SeqCst);
+                slack.remove_slack_subscription_owned_by("forge", id, Some("a"));
+            }
+        }));
+
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+
+        assert!(fired.load(Ordering::SeqCst), "the between-check probe fired");
+        assert!(
+            h.store.thread("acme", "C1", "100.0").is_none(),
+            "the removal refuses the stale AllWatch anchor",
+        );
     }
 
     /// **A slow store write does not block a subscription read.** The
@@ -11200,7 +11299,7 @@ mod tests {
         assert!(held.is_empty(), "which is delivered, not held");
 
         // A failed hand-off gives the claim back, so the sweep retries it.
-        h.slack.slack_delivery_release("forge", None, &batch(), None);
+        h.slack.slack_delivery_release("forge", None, &batch());
         assert_eq!(
             h.slack.slack_delivery_claim("forge", None, batch()).0.len(),
             1,
@@ -11208,37 +11307,32 @@ mod tests {
         );
     }
 
-    /// **A stale release cannot remove a mark a later hand-off recorded.** A
-    /// parked batch committed under one token is dropped late, after a sweep
-    /// has re-claimed the same message and committed it under a new token;
-    /// the stale release names its own token and must leave the newer mark
-    /// alone (#3225, M1).
+    /// **A release gives back whatever mark the message carries.** A claim is
+    /// never committed before its prompt starts, so a release cannot name its
+    /// own mark: it removes the current one, including a mark a later
+    /// hand-off recorded after a sweep refreshed the hold. That is the
+    /// never-committed contract, and it is what makes a failed park re-offer
+    /// (#3284, L6).
     #[test]
-    fn a_stale_release_leaves_a_newer_mark_alone() {
+    fn a_release_gives_back_the_mark_the_message_carries() {
         let h = harness();
         let message = message("C1", "210.1");
         let batch = || vec![message.clone()];
 
-        let first = h.slack.slack_delivery_commit("forge", None, &batch());
-        // The batch is dropped, and a sweep re-claims and commits it anew.
-        h.slack.slack_delivery_release("forge", None, &batch(), Some(first));
+        // A sweep re-asks a held message, refreshing its in-flight mark, and
+        // a later hand-off commits it.
         assert_eq!(h.slack.slack_delivery_claim("forge", None, batch()).0.len(), 1);
-        let second = h.slack.slack_delivery_commit("forge", None, &batch());
-        assert_ne!(first, second, "each commit mints its own token");
+        let (pending, held) = h.slack.slack_delivery_claim("forge", None, batch());
+        assert!(pending.is_empty(), "the re-ask is held, not claimed");
+        assert_eq!(held, vec!["210.1".to_owned()], "and the sweep waits on it");
+        h.slack.slack_delivery_commit("forge", None, &batch());
 
-        // The dropped batch's late release names the old token.
-        h.slack.slack_delivery_release("forge", None, &batch(), Some(first));
-        assert!(
-            h.slack.slack_delivery_claim("forge", None, batch()).0.is_empty(),
-            "the newer mark survives the stale release",
-        );
-
-        // The newer batch's own release still gives the mark back.
-        h.slack.slack_delivery_release("forge", None, &batch(), Some(second));
+        // The original claim is released late; the mark goes back.
+        h.slack.slack_delivery_release("forge", None, &batch());
         assert_eq!(
             h.slack.slack_delivery_claim("forge", None, batch()).0.len(),
             1,
-            "and its own token releases it",
+            "the release gives back the mark whichever hand-off recorded it",
         );
     }
 
@@ -11283,8 +11377,7 @@ mod tests {
         let age = MENTION_OVERLAP + Duration::from_secs(MENTION_POLL_SECONDS);
         let at = std::time::Instant::now().checked_sub(age).expect("the clock is past the span");
         for mark in h.slack.slack_recently_delivered.lock().values_mut() {
-            let token = mark.token();
-            *mark = DeliveryMark::Delivered(at, token);
+            *mark = DeliveryMark::Delivered(at);
         }
 
         assert!(
@@ -11314,8 +11407,7 @@ mod tests {
             .checked_sub(Duration::from_secs(35 * 60))
             .expect("the clock is past the span");
         for mark in h.slack.slack_recently_delivered.lock().values_mut() {
-            let token = mark.token();
-            *mark = DeliveryMark::Delivered(at, token);
+            *mark = DeliveryMark::Delivered(at);
         }
 
         assert!(

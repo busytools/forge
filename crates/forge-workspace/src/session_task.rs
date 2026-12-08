@@ -3753,7 +3753,7 @@ impl SessionTask {
     }
 
     /// Deliver the Slack batches parked for this session's slot. Each batch
-    /// carries the identity its commit used; each conversation's group keeps
+    /// carries the identity its claim was taken under; each conversation's group keeps
     /// its typed update and is re-dispatched through the claiming door so the
     /// claim is recorded on the domain and every later ending settles it,
     /// landing as an ordinary user turn whose row draws at the CLI's
@@ -3799,7 +3799,6 @@ impl SessionTask {
                     project: batch.project.clone(),
                     team_role: batch.team_role.clone(),
                     messages,
-                    token: None,
                     // **The park carried the pump's thread stamp.** The pump
                     // decided it from the class the pass matched, but could
                     // not write it for a delivery that may never run; the
@@ -6201,7 +6200,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-carry".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -6286,7 +6284,6 @@ mod tests {
                         project: "forge".to_owned(),
                         team_role: Some("double-route".to_owned()),
                         messages: claimed,
-                        token: None,
                         thread_stamp: crate::handoff::ThreadStamp::recording(),
                     }),
                 },
@@ -6342,7 +6339,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("cancel-claim".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -6402,7 +6398,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("routed-held".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -6500,7 +6495,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("thread-stamp".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -6588,7 +6582,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("mentions-flip".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::none(),
             },
         );
@@ -6679,7 +6672,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("all-flip".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -6774,7 +6766,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("read-not-carried".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -6919,7 +6910,6 @@ mod tests {
             "forge",
             Some("floor-test"),
             std::slice::from_ref(&held_reply),
-            None,
         );
         let (reoffer, _) =
             workspace.slack.slack_delivery_claim("forge", Some("floor-test"), vec![held_reply]);
@@ -6958,7 +6948,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-route-teardown".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -7017,7 +7006,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("carry-no-frames".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -7110,7 +7098,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-abort-handback".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             },
@@ -7157,7 +7144,7 @@ mod tests {
         );
     }
 
-    /// **A parked delivery's failed drain withdraws the park's commit, once.**
+    /// **A parked delivery's failed drain withdraws the park's claim, once.**
     /// The drain dispatches through the claiming door, so the dispatcher
     /// records the park's claim and releases it on its own Err; the removed
     /// local release would have been a second one (#3225, B, W2, M1). The
@@ -7255,14 +7242,15 @@ mod tests {
         assert!(held.is_empty(), "and nothing is left in flight");
     }
 
-    /// **A drained park carries the pump's thread stamp, and the parked
-    /// prompt's start settles it.** The pump cannot write a high-water for a
-    /// delivery that may never run (#3284): the class and the held floors
-    /// ride the park, the drain puts them on the claim, and a drain that
-    /// dropped them would leave the reply re-offered by the thread walk after
-    /// a restart (#3229).
+    /// **A park carries the pump's stamp and held floors, and its drain
+    /// settles exactly that.** The stamp is decided by the pass that parked
+    /// the block - the class it matched and the replies another hand-off
+    /// holds - and a drain that rebuilt it (or forgot the floors) would
+    /// stamp replies the block never carried (#3284, judge L7 test 2). The
+    /// edited reply's correction rides the same stamp and settles with it
+    /// (judge L2).
     #[tokio::test]
-    async fn a_drained_parks_stamp_settles_the_thread_high_water_when_it_starts() {
+    async fn a_drained_park_settles_the_stamp_its_park_carried() {
         use forge_tools::slack::SlackStore as _;
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -7271,8 +7259,16 @@ mod tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
+        workspace.seed_test_project("forge", "/tmp/slack-park-stamp");
+        let project_key = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("seeded project")
+            .key;
         let slot = SessionSlot::thread("TestOrg", "forge", "park-stamp");
-        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        workspace.insert_live_thread(&project_key, cron_thread_entry("park-stamp", slot.clone()));
+        workspace.register_domain_session(slot.clone(), None);
         let owner = forge_primitives::slack::SlackThreadOwner {
             project: "forge".to_owned(),
             team_role: Some("park-stamp".to_owned()),
@@ -7300,20 +7296,51 @@ mod tests {
             .set_watermark("acme", "D1", "1700000000.000000")
             .expect("seed the conversation cursor");
 
-        let mut message = slack_message("1700000102.000000", "a reply");
-        message.thread_ts = Some("1700000100.000000".to_owned());
-        let (claimed, _) =
-            workspace.slack.slack_delivery_claim("forge", Some("park-stamp"), vec![message]);
-        task.deliver_parked_slack(
-            &workspace,
-            vec![crate::parked::ParkedSlack {
-                project: "forge".to_owned(),
-                team_role: Some("park-stamp".to_owned()),
-                messages: claimed,
-                // The pump's stamp for a block whose class records one.
-                thread_stamp: crate::handoff::ThreadStamp::recording(),
-            }],
+        // Another hand-off holds the reply at 105: the stamp must stop below
+        // it. A corrected reply at 106 rides the block too.
+        let mut held_elsewhere = slack_message("1700000105.000000", "a held reply");
+        held_elsewhere.thread_ts = Some("1700000100.000000".to_owned());
+        let (claimed_elsewhere, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("park-stamp"),
+            vec![held_elsewhere.clone()],
         );
+        assert_eq!(claimed_elsewhere.len(), 1, "premise: the other hand-off holds the reply");
+        let mut delivered = slack_message("1700000102.000000", "a reply");
+        delivered.thread_ts = Some("1700000100.000000".to_owned());
+        let mut corrected = slack_message("1700000106.000000", "a corrected reply");
+        corrected.thread_ts = Some("1700000100.000000".to_owned());
+        corrected.edited = Some("1700000180.000000".to_owned());
+
+        // The production park: a spawning thread's block answers Held and
+        // carries the pass's stamp.
+        match crate::spawn::deliver_slack_block(
+            &workspace,
+            "forge",
+            Some("park-stamp"),
+            vec![delivered, corrected, held_elsewhere],
+            forge_tools::slack::DeliveryClass::EveryReply,
+        ) {
+            forge_tools::slack::SlackDelivery::Held { .. } => {}
+            _ => panic!("the spawning thread's block is parked"),
+        }
+        let parked = workspace.take_parked_for_slot(&slot);
+        let batch = parked.slack.into_iter().next().expect("the park");
+        assert!(batch.thread_stamp.records, "the EveryReply class records a high-water");
+        assert_eq!(
+            batch.thread_stamp.held_floors.len(),
+            1,
+            "the held reply's floor rides the park"
+        );
+        assert_eq!(
+            batch.thread_stamp.held_floors[0].floor_ts, "1700000105.000000",
+            "the floor is the reply another hand-off holds",
+        );
+        assert_eq!(batch.thread_stamp.corrections.len(), 1, "the correction rides the park");
+        assert_eq!(batch.thread_stamp.corrections[0].reply_ts, "1700000106.000000");
+
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.deliver_parked_slack(&workspace, vec![batch]);
         let uuid = workspace
             .drain_test_dispatch_buffer()
             .into_iter()
@@ -7325,16 +7352,7 @@ mod tests {
                 }
                 _ => None,
             })
-            .expect("the drain dispatched the parked reply");
-
-        // The park's claim is still in flight; the start is what commits it
-        // and settles the stamp.
-        let (pending, _) = workspace.slack.slack_delivery_claim(
-            "forge",
-            Some("park-stamp"),
-            vec![slack_message("1700000102.000000", "a reply")],
-        );
-        assert!(pending.is_empty(), "premise: the drain holds the parked claim");
+            .expect("the drain dispatched the parked replies");
         task.translate_event(command_lifecycle_event(&uuid, "started"));
 
         let high_water = workspace
@@ -7344,7 +7362,113 @@ mod tests {
         assert_eq!(
             high_water.as_deref(),
             Some("1700000102.000000"),
-            "the started park settles the stamp it carried",
+            "the stamp settles below the reply another hand-off holds",
+        );
+        let edit = workspace.slack.slack_thread_edit_watermark("acme", "D1", "1700000100.000000");
+        assert_eq!(
+            edit.as_deref(),
+            Some("1700000180.000000"),
+            "the carried correction settles with the start",
+        );
+    }
+
+    /// **A carried correction holds the shared edit mark for another
+    /// destination.** The mark may pass only when every in-scope destination
+    /// holds the correction; a participant who has not posted it keeps the
+    /// mark where it was, and the thread walk settles it when they receive
+    /// it (#3230, #3284).
+    #[tokio::test]
+    async fn a_carried_correction_holds_the_mark_for_a_participant() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        workspace.seed_test_project("forge", "/tmp/slack-park-participant");
+        let project_key = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("seeded project")
+            .key;
+        let slot = SessionSlot::thread("TestOrg", "forge", "park-participant");
+        workspace
+            .insert_live_thread(&project_key, cron_thread_entry("park-participant", slot.clone()));
+        workspace.register_domain_session(slot.clone(), None);
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("park-participant".to_owned()),
+        };
+        workspace
+            .slack_ports
+            .set_thread(
+                "acme",
+                "D1",
+                "1700000100.000000",
+                &forge_primitives::slack::SlackThreadRecord {
+                    cursor: "1700000100.000000".to_owned(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    anchors: Vec::new(),
+                    owners: vec![owner],
+                    // A participant who has not posted the correction.
+                    participants: vec![forge_primitives::slack::SlackThreadOwner {
+                        project: "forge".to_owned(),
+                        team_role: Some("seat".to_owned()),
+                    }],
+                    participating: true,
+                },
+            )
+            .expect("seed the followed thread");
+        workspace
+            .slack_ports
+            .set_watermark("acme", "D1", "1700000000.000000")
+            .expect("seed the conversation cursor");
+
+        let mut corrected = slack_message("1700000106.000000", "a corrected reply");
+        corrected.thread_ts = Some("1700000100.000000".to_owned());
+        corrected.edited = Some("1700000180.000000".to_owned());
+        match crate::spawn::deliver_slack_block(
+            &workspace,
+            "forge",
+            Some("park-participant"),
+            vec![corrected],
+            forge_tools::slack::DeliveryClass::EveryReply,
+        ) {
+            forge_tools::slack::SlackDelivery::Held { .. } => {}
+            _ => panic!("the spawning thread's block is parked"),
+        }
+        let parked = workspace.take_parked_for_slot(&slot);
+        let batch = parked.slack.into_iter().next().expect("the park");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.deliver_parked_slack(&workspace, vec![batch]);
+        let uuid = workspace
+            .drain_test_dispatch_buffer()
+            .into_iter()
+            .find_map(|command| match command {
+                crate::protocol::Command::PromptUnder { uuid, text, .. }
+                    if text.contains("a corrected reply") =>
+                {
+                    Some(uuid)
+                }
+                _ => None,
+            })
+            .expect("the drain dispatched the parked reply");
+        task.translate_event(command_lifecycle_event(&uuid, "started"));
+
+        // The row predates the field, so the read seeds the mark at its
+        // cursor; what matters is that the correction (180) did not pass it.
+        assert_eq!(
+            workspace
+                .slack
+                .slack_thread_edit_watermark("acme", "D1", "1700000100.000000")
+                .as_deref(),
+            Some("1700000100.000000"),
+            "the shared mark waits for the participant who has not received the correction",
         );
     }
 
@@ -7472,7 +7596,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("route-fail-settle".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -7545,7 +7668,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("w3-claim".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -7601,7 +7723,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-release".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -7882,7 +8003,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("adopted-close".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -7949,7 +8069,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: None,
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -8376,7 +8495,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("fresh-id-close".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -8445,7 +8563,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-teardown".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -8750,7 +8867,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("resumed-window".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -9364,7 +9480,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("r6-claim".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -9560,7 +9675,6 @@ mod tests {
                         project: "forge".to_owned(),
                         team_role: Some("dead-abort".to_owned()),
                         messages: claimed,
-                        token: None,
                         thread_stamp: crate::handoff::ThreadStamp::recording(),
                     }),
                 },

@@ -884,6 +884,11 @@ pub struct Workspace {
     /// forge UI level; their JSONLs persist on disk). Mutated via
     /// `insert_live_thread` / `remove_latest_thread` / `drain_live_threads`.
     live_threads: Mutex<HashMap<ProjectKey, Vec<crate::mcp::threads::types::ThreadEntry>>>,
+    /// Fires between a Slack delivery's thread lookup and its park, so a
+    /// test can close the thread in that window and prove a park with no
+    /// drainer is refused (#3284, judge L3).
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) slack_park_gate: Mutex<Option<Box<dyn FnMut() + Send>>>,
     /// The per-orchestrator clock of the injected board sweep, keyed by the
     /// orchestrator's slot. In memory only, so a restart re-arms every orchestrator:
     /// the sweep is a moment, not a schedule the store should own.
@@ -2818,6 +2823,8 @@ impl Workspace {
             command_senders: Mutex::new(HashMap::new()),
             session_teardowns: Mutex::new(HashMap::new()),
             live_threads: Mutex::new(HashMap::new()),
+            #[cfg(any(test, feature = "testing"))]
+            slack_park_gate: Mutex::new(None),
             drive_clocks: Mutex::new(HashMap::new()),
             worktree_claims: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             despawn_cleanups: Mutex::new(HashSet::new()),
@@ -11141,6 +11148,32 @@ impl Workspace {
         None
     }
 
+    /// **Park a Slack batch only while the slot's live-thread entry still
+    /// stands**, checked and inserted under the registry's lock. A close's
+    /// teardown removes that entry under the same lock and expires the
+    /// slot's bucket after it, so the park either lands before the removal -
+    /// and the teardown's expiry reaches it - or it is refused here, where
+    /// the caller hands the claim back to the sweep. Without the shared lock
+    /// a delivery that looked the thread up before a close could park after
+    /// the close's expiry, leaving a bucket nothing drains, its marks in
+    /// flight and the sweep's cursor pinned (#3284, judge L3). A refused
+    /// batch comes back for the release.
+    pub(crate) fn park_slack_for_live_thread(
+        &self,
+        slot: &SessionSlot,
+        batch: crate::parked::ParkedSlack,
+    ) -> Option<crate::parked::ParkedSlack> {
+        let threads = self.live_threads.lock();
+        let present = threads.values().flatten().any(|entry| {
+            entry.slot == *slot && !matches!(entry.status, forge_primitives::ThreadLiveness::Failed)
+        });
+        if !present {
+            return Some(batch);
+        }
+        self.parked_by_slot.lock().entry(slot.clone()).or_default().slack.push(batch);
+        None
+    }
+
     /// Drain every thread entry for `project_key` and return them in
     /// insertion order.
     pub fn drain_live_threads(
@@ -15207,7 +15240,6 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: None,
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -15345,7 +15377,6 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: None,
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -16442,7 +16473,6 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: Some("labourer".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -16499,7 +16529,6 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: Some("labourer".to_owned()),
                     messages: second_claim,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )

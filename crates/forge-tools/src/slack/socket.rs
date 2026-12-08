@@ -1009,11 +1009,16 @@ async fn deliver_event_message(
             std::slice::from_ref(&slack_message),
             target.class,
         );
-        if !matches!(handed, SlackDelivery::Committed { .. }) {
-            continue;
-        }
-        delivered += 1;
-        if let Some(parent_ts) = parent.as_deref() {
+        // **The anchor is written for every answer but a failure.** It
+        // records that the subscription follows the thread, not that this
+        // message was handed over: a parked or routed block holds the
+        // message in flight and the sweep re-offers it, while a reply to a
+        // parent outside the newest history page has no other path into the
+        // walk (#3284, judge L1). The count stays the destinations this
+        // event was handed to now.
+        if !matches!(handed, SlackDelivery::Failed)
+            && let Some(parent_ts) = parent.as_deref()
+        {
             for anchor in target.anchors {
                 host.follow_thread_anchored(
                     workspace,
@@ -1023,6 +1028,9 @@ async fn deliver_event_message(
                     &message.ts,
                 );
             }
+        }
+        if matches!(handed, SlackDelivery::Committed { .. }) {
+            delivered += 1;
         }
     }
     // A mention pulls the session into the conversation, exactly as the

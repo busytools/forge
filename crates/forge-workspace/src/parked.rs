@@ -147,9 +147,30 @@ impl crate::Workspace {
         self.parked_by_slot.lock().entry(slot.clone()).or_default().gotify.push(notification);
     }
 
-    /// Park a Slack batch for `slot`, carrying the identity its commit used.
+    /// Park a Slack batch for `slot`, carrying the identity its claim was
+    /// taken under.
     pub(crate) fn park_slack(&self, slot: &SessionSlot, batch: ParkedSlack) {
         self.parked_by_slot.lock().entry(slot.clone()).or_default().slack.push(batch);
+    }
+
+    /// Fire the park gate, if a test installed one. It runs before the
+    /// conditional park takes the live registry's lock, so a test can close
+    /// the thread in exactly the window between the delivery's lookup and
+    /// the park (#3284, judge L3).
+    pub(crate) fn run_slack_park_gate(&self) {
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = self;
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(gate) = self.slack_park_gate.lock().as_mut() {
+            gate();
+        }
+    }
+
+    /// Install the park gate. Unit-test-only: see
+    /// [`Self::run_slack_park_gate`].
+    #[cfg(test)]
+    pub(crate) fn set_slack_park_gate(&self, gate: Box<dyn FnMut() + Send>) {
+        *self.slack_park_gate.lock() = Some(gate);
     }
 
     /// Park a Slack batch in a test, claiming the marks the way a spawn
@@ -212,17 +233,17 @@ impl crate::Workspace {
             // **The park's in-flight claim is withdrawn with the drop**,
             // under the identity it was taken under - never a key recomputed
             // from the parking slot, which is the lead's for a fall-through
-            // delivery committed under a team role (#3225, C, M1). The
-            // delivery was never committed: the prompt it waited for will
-            // never run, so its marks go back (`None` releases by presence,
-            // the contract for a never-committed claim) and the next sweep -
-            // whose cursor the park's `Held` answer held below the messages -
-            // re-offers them instead of passing over them (#3284).
+            // delivery taken under a team role (#3225, C). The delivery was
+            // never committed - the prompt it waited for will never run - so
+            // its marks go back (a release gives back whatever mark the
+            // message carries, the contract for a never-committed claim) and
+            // the next sweep - whose cursor the park's `Held` answer held
+            // below the messages - re-offers them instead of passing over
+            // them (#3284).
             self.slack.slack_delivery_release(
                 &batch.project,
                 batch.team_role.as_deref(),
                 &batch.messages,
-                None,
             );
             for message in &batch.messages {
                 tracing::warn!(
@@ -232,7 +253,7 @@ impl crate::Workspace {
                     label = %slot.label(),
                     conversation = %message.conversation,
                     ts = %message.ts,
-                    "slack message dropped: the spawn it was parked for failed",
+                    "slack message released for re-offer: the spawn it was parked for failed",
                 );
             }
         }

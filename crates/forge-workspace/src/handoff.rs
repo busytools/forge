@@ -1571,17 +1571,16 @@ pub(crate) struct HeldPrompt {
 /// The Slack delivery a held prompt carries: the batch one hand-off claimed,
 /// and the destination that claim was taken under, so whichever way the
 /// window closes can settle the claim instead of leaving it in flight.
+///
+/// **A claim is never committed before its prompt starts**, so it carries
+/// no token: its release gives back whatever mark the message has, which is
+/// the documented contract for a never-committed claim
+/// (`slack_delivery_release`).
 #[derive(Debug, Clone)]
 pub(crate) struct SlackHeldDelivery {
     pub project: String,
     pub team_role: Option<String>,
     pub messages: Vec<forge_primitives::slack::SlackMessage>,
-    /// The token a parked batch was committed under, when this delivery is
-    /// the drain of that park. A release then removes only marks still
-    /// carrying it, so a mark a later hand-off recorded for the same message
-    /// survives (#3225, M1). `None` for a delivery built from a fresh claim,
-    /// whose marks cannot have been replaced while it held them.
-    pub token: Option<forge_tools::slack::DeliveryToken>,
     /// What this claim may write for its followed threads' reply high-water,
     /// recorded when the claim is taken: the class the pass matched the
     /// delivery under - never the live subscription set at settlement - and
@@ -1607,6 +1606,13 @@ pub(crate) struct ThreadStamp {
     /// high-water above it filters it out of every later walk if the holding
     /// hand-off releases it (#3229).
     pub held_floors: Vec<HeldReplyFloor>,
+    /// **The edit corrections this delivery carries.** The pump cannot
+    /// advance a thread's shared edit watermark at hand-off time any more: a
+    /// parked or routed block may never run, and a mark over a correction it
+    /// never delivered hides the correction from every later walk. The claim
+    /// settles them when its prompt starts, under the coverage proof
+    /// (#3284, judge L2).
+    pub corrections: Vec<forge_tools::slack::SlackEditCorrection>,
 }
 
 /// One thread's in-flight floor, carried on a claim.
@@ -1625,7 +1631,7 @@ impl ThreadStamp {
     /// the stamp from the class the pump passed.
     #[cfg(test)]
     pub(crate) fn recording() -> Self {
-        Self { records: true, held_floors: Vec::new() }
+        Self { records: true, held_floors: Vec::new(), corrections: Vec::new() }
     }
 
     /// A claim whose settlement writes no high-water: a mentions-only or
@@ -1651,6 +1657,7 @@ impl SlackHeldDelivery {
             &self.messages,
         );
         self.settle_thread_high_water(workspace);
+        self.settle_thread_edits(workspace);
     }
 
     /// Advance each carried reply's thread to the newest reply this delivery
@@ -1846,6 +1853,99 @@ impl SlackHeldDelivery {
         }
     }
 
+    /// **Advance each carried correction's thread edit watermark, under the
+    /// coverage proof.** A correction is news to every destination of its
+    /// thread until the shared mark passes it, and the mark may only pass
+    /// when every in-scope destination holds it. This delivery accounts for
+    /// its own destination; every other destination must have posted the
+    /// replied message itself (its own post is never delivered to it), or
+    /// the mark holds and the thread walk settles it when the others receive
+    /// the correction. The proof is read from the row as it stands, so a
+    /// participant who joined since is covered too; the generation binds the
+    /// write to that row (#3284, judge L2; #3230).
+    fn settle_thread_edits(&self, workspace: &crate::Workspace) {
+        use forge_tools::slack::SlackStore as _;
+
+        if self.thread_stamp.corrections.is_empty() {
+            return;
+        }
+        let me = forge_primitives::slack::SlackThreadOwner {
+            project: self.project.clone(),
+            team_role: self.team_role.clone(),
+        };
+        for correction in &self.thread_stamp.corrections {
+            let Ok(Some(row)) = workspace.slack_ports.thread(
+                &correction.workspace,
+                &correction.conversation,
+                &correction.parent_ts,
+            ) else {
+                // A missing row is not a followed thread: nothing walks it
+                // to re-offer the correction either. A read that fails is
+                // skipped too; its retry is a duplicate at worst.
+                continue;
+            };
+            if row.edit_watermark.as_deref().is_some_and(|mark| correction.edit_ts.as_str() <= mark)
+            {
+                continue;
+            }
+            let mut in_scope: Vec<forge_primitives::slack::SlackThreadOwner> = row.owners.clone();
+            for participant in &row.participants {
+                if !in_scope.contains(participant) {
+                    in_scope.push(participant.clone());
+                }
+            }
+            // **The walk's class, as far as the row knows it.** A row stored
+            // as a DM takes the DM class's subscribers as destinations; one
+            // stored as a channel does not. An unknown class counts the DM
+            // subscribers in, the conservative side of the proof.
+            if row.dm_class != Some(false) {
+                for subscription in workspace.slack.slack_subscriptions_for_project(&self.project) {
+                    if matches!(
+                        subscription.target,
+                        forge_primitives::slack::SlackSubscriptionTarget::DirectMessages
+                    ) {
+                        let owner = forge_primitives::slack::SlackThreadOwner {
+                            project: subscription.project.clone(),
+                            team_role: subscription.team_role.clone(),
+                        };
+                        if !in_scope.contains(&owner) {
+                            in_scope.push(owner);
+                        }
+                    }
+                }
+            }
+            let mut covered = true;
+            for destination in &in_scope {
+                if *destination == me {
+                    continue;
+                }
+                let own = workspace
+                    .slack_ports
+                    .own_post_by(
+                        &correction.workspace,
+                        &correction.conversation,
+                        &correction.reply_ts,
+                        Some(destination),
+                    )
+                    .unwrap_or(false);
+                if !own {
+                    covered = false;
+                    break;
+                }
+            }
+            if !covered {
+                continue;
+            }
+            workspace.slack.set_slack_thread_edit_watermark(
+                &correction.workspace,
+                &correction.conversation,
+                &correction.parent_ts,
+                &correction.edit_ts,
+                row.generation,
+            );
+        }
+    }
+
     /// The prompt will never run: give the claim back so the next sweep
     /// re-offers the message rather than counting it delivered.
     pub(crate) fn release(&self, workspace: &crate::Workspace) {
@@ -1853,7 +1953,6 @@ impl SlackHeldDelivery {
             &self.project,
             self.team_role.as_deref(),
             &self.messages,
-            self.token,
         );
     }
 }
@@ -3926,7 +4025,6 @@ fix the parser, then the client row.";
                     project: "forge".to_owned(),
                     team_role: Some("r5-domain".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: ThreadStamp::recording(),
                 },
             );
@@ -3951,7 +4049,6 @@ fix the parser, then the client row.";
             project: "forge".to_owned(),
             team_role: Some("r5-hold".to_owned()),
             messages: claimed,
-            token: None,
             thread_stamp: ThreadStamp::recording(),
         };
         workspace.settle_held_prompt(&slot, "slack-1", Some(&hold_claim));

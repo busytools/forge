@@ -37,32 +37,32 @@ pub use socket::{RateLimitWindow, SlackSocketClient, SocketApi, run_socket_pump}
 /// claim, or this call's own routed delivery waiting for its prompt to
 /// start, holds the shared cursor rather than advancing over it.
 pub enum SlackDelivery {
-    /// This call handed the block to a running session, or every message in
-    /// it had already been delivered by an earlier hand-off. The caller may
-    /// advance. **A buffered delivery is not this**: a parked block's
-    /// destination may never start it, so its park answers [`Self::Held`]
-    /// and commits only when a prompt runs it (#3284).
+    /// Every message in the block had already been delivered by an earlier
+    /// hand-off. The caller may advance. **A block handed to a destination
+    /// now is not this**: a routed prompt and a parked block both wait for
+    /// their start, so they answer [`Self::Held`] and commit only when a
+    /// prompt runs them (#3284).
     Committed {
-        /// The `ts` values this call itself handed over to a destination
-        /// that will read them; empty when the whole block was already
-        /// delivered.
+        /// The `ts` values a synchronous consumer took at hand-off; empty
+        /// for every answer the production host gives, whose deliveries are
+        /// routed or parked and never taken synchronously.
         dispatched: Vec<String>,
     },
     /// The caller must hold its shared cursor over part of the block: a
     /// message is claimed by another hand-off in flight, was routed by this
-    /// call and awaits its prompt's start, or was parked for a destination
-    /// that has not started it yet.
+    /// call and awaits its prompt's start, or was parked (buffered for a
+    /// spawning thread or a sleeping project) and awaits the drain's start.
     Held {
-        /// The `ts` values this call handed over to a destination that will
-        /// read them - buffered, never a routed prompt waiting to start and
-        /// never one it only found claimed.
+        /// The `ts` values a synchronous consumer buffered at hand-off;
+        /// empty for every answer the production host gives.
         dispatched: Vec<String>,
         /// The `ts` values whose outcome is still in flight - another
-        /// hand-off's claim, or this call's own routed delivery waiting to
-        /// start. A caller that records per-destination delivery may only
-        /// record through the newest reply below the lowest of these: a
-        /// high-water above one would filter that reply out of every later
-        /// pass if the holding hand-off failed.
+        /// hand-off's claim, this call's own routed delivery waiting to
+        /// start, or its own parked block waiting for a drain. A caller that
+        /// records per-destination delivery may only record through the
+        /// newest reply below the lowest of these: a high-water above one
+        /// would filter that reply out of every later pass if the holding
+        /// hand-off failed.
         held: Vec<String>,
     },
     /// The destination refused the block; the claims were released.
@@ -72,8 +72,8 @@ pub enum SlackDelivery {
 pub use tools::SlackTools;
 
 pub use subsystem::{
-    DeliveryToken, DraftResolution, PumpHttp, Slack, SlackEmit, SlackSeams, SlackStore,
-    SlackSubsystemHost, SlackUpdate, SlackWorkspaces, validate_configs,
+    DraftResolution, PumpHttp, Slack, SlackEmit, SlackSeams, SlackStore, SlackSubsystemHost,
+    SlackUpdate, SlackWorkspaces, validate_configs,
 };
 
 /// What a pump needs from the subsystem that owns its state. The clients,
@@ -678,6 +678,49 @@ pub enum DeliveryClass {
     /// One message carried by a push event. The delivery holds no
     /// whole-thread read, so it records no reply high-water.
     Single,
+}
+
+/// One edit correction a delivery carries to settle on its thread's shared
+/// edit watermark when its prompt starts: the reply whose text changed and
+/// the edit stamp that changed it.
+///
+/// **The pump cannot settle a correction at hand-off time any more.** A
+/// parked or routed block may never run, and a mark advanced over a
+/// correction its block never delivered hides the correction from every
+/// later walk. So the corrections ride the delivery claim (the workspace's
+/// `ThreadStamp`) and settle with its start, under the same coverage proof
+/// the sweep applies in-pass (#3284, judge L2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackEditCorrection {
+    pub workspace: String,
+    pub conversation: String,
+    pub parent_ts: String,
+    pub reply_ts: String,
+    pub edit_ts: String,
+}
+
+/// The edit corrections a block carries: every reply it hands over whose
+/// text was edited. The parent repeated as its thread's own first row is not
+/// a reply, and a parent's own edit is judged by the thread walk, not by a
+/// correction.
+pub fn edit_corrections(messages: &[SlackMessage]) -> Vec<SlackEditCorrection> {
+    messages
+        .iter()
+        .filter_map(|message| {
+            let parent_ts = message.thread_ts.as_deref()?;
+            if parent_ts == message.ts {
+                return None;
+            }
+            let edit_ts = message.edited.as_deref()?;
+            Some(SlackEditCorrection {
+                workspace: message.workspace.clone(),
+                conversation: message.conversation.clone(),
+                parent_ts: parent_ts.to_owned(),
+                reply_ts: message.ts.clone(),
+                edit_ts: edit_ts.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// The Web API calls this connector makes, behind a trait so a sweep or
@@ -1330,12 +1373,13 @@ type HandedEdits =
     HashMap<String, Vec<(SlackThreadOwner, std::collections::BTreeMap<String, String>)>>;
 
 /// Record one message a conversation block handed to a subscription: the
-/// per-pass dedupe set, the thread's edit stamp per destination, and the
-/// thread row the delivery anchors. Kept out of the delivery loop so the
-/// per-thread delivery high-water bookkeeping beside it stays readable.
+/// per-pass dedupe set and the thread's edit stamp per destination. Kept out
+/// of the delivery loop so the per-thread delivery high-water bookkeeping
+/// beside it stays readable. **The thread anchor is not recorded here**: it
+/// is written for every matched reply whatever the delivery answered (a
+/// parked or routed block holds its messages in flight but still follows
+/// their threads), so the loop writes it before this call (#3284, L1).
 fn hand_over_message(
-    host: &dyn SlackHost,
-    workspace: &str,
     conversation: &str,
     subscription: &SlackSubscription,
     message: &SlackHistoryMessage,
@@ -1377,13 +1421,6 @@ fn hand_over_message(
             }
         }
     }
-    host.follow_thread_anchored(
-        workspace,
-        conversation,
-        &parent_ts,
-        thread_anchor(subscription),
-        &message.ts,
-    );
 }
 
 /// Whether a message is a thread's parent, which is what decides whose
@@ -3862,6 +3899,24 @@ async fn sweep_pass(
             let mut thread_delivered: HashMap<String, Vec<String>> = HashMap::new();
             let mut held_replies: HashMap<String, Vec<String>> = HashMap::new();
             for message in &wanted {
+                // **The thread is anchored whichever way the delivery
+                // answered.** An anchor says the subscription follows the
+                // thread; it is not a record of the hand-off. A parked or
+                // routed block holds its messages in flight and the sweep
+                // re-offers them, but a reply to a parent outside the newest
+                // history page has no other path into the walk - gating this
+                // on `dispatched` (empty for every production answer) wrote
+                // no row at all, and later replies were never delivered
+                // (#3284, judge L1).
+                if let Some(parent_ts) = followed_parent_of(message) {
+                    host.follow_thread_anchored(
+                        workspace,
+                        &conversation.id,
+                        &parent_ts,
+                        thread_anchor(subscription),
+                        &message.ts,
+                    );
+                }
                 // A held message is not this call's to hand over or stamp;
                 // it is kept only to cap its thread's high-water below it.
                 if held.contains(message.ts.as_str()) {
@@ -3877,8 +3932,6 @@ async fn sweep_pass(
                     continue;
                 }
                 hand_over_message(
-                    host,
-                    workspace,
                     &conversation.id,
                     subscription,
                     message,
@@ -16499,6 +16552,32 @@ mod tests {
         assert!(line.contains("conversation=D9"), "the line names the conversation: {line}");
         assert!(line.contains("parent=1700000200.0"), "and the thread: {line}");
         assert!(line.contains("hold_secs=60"), "and states the hold's bound: {line}");
+    }
+
+    /// **A held block still anchors its thread.** The anchor used to be
+    /// gated on `dispatched`, which is empty for every production answer (a
+    /// park, or a routed prompt waiting to start), so a reply whose parent
+    /// sits outside the newest history page wrote no thread row - and later
+    /// replies in that thread were never walked (#3284, judge L1).
+    #[tokio::test]
+    async fn a_held_block_anchors_a_parent_outside_the_history_page() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        host.set_watermark("acme", "C1", "300.0");
+        host.seed_history("C1", vec![reply("400.0", "100.0", "U8", "a reply")]);
+        host.delivery_held.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        sweep(&host, &host, "acme").await.expect("the held pass");
+
+        assert!(
+            host.threads.lock().expect("lock").contains_key("acme/C1/100.0"),
+            "the held reply's thread is followed even though its parent is not in the page",
+        );
+        assert!(host.delivered().is_empty(), "and nothing was handed over yet");
     }
 
     /// **A message another hand-off holds in flight is not a delivery.** The
