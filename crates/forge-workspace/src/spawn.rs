@@ -1043,10 +1043,13 @@ pub(crate) fn deliver_slack_message(
 ///
 /// **The record answers why a block stamped nothing**: the class is the
 /// pump's pass snapshot; a MixedBlock or Single delivery records no
-/// high-water, and this line names the class the block carried. Its target
-/// is one the default log directives keep, because the question is asked
-/// from a log a user reads without configuring anything.
+/// high-water, and this line names the class the block carried. It carries
+/// the workspace label too, so a reader can tell which Slack workspace the
+/// block came from. Its target is one the default log directives keep,
+/// because the question is asked from a log a user reads without
+/// configuring anything.
 pub(crate) fn record_slack_delivery_class(
+    workspace: &str,
     project: &str,
     team_role: Option<&str>,
     conversation: &str,
@@ -1056,6 +1059,7 @@ pub(crate) fn record_slack_delivery_class(
     tracing::debug!(
         target: "forge_workspace::slack",
         event_name = "slack_delivery_class",
+        %workspace,
         %project,
         ?team_role,
         %conversation,
@@ -1148,7 +1152,14 @@ pub(crate) fn deliver_slack_block(
     // **The record can answer why a block stamped nothing.** The class is
     // the pump's pass snapshot; a MixedBlock or Single delivery records no
     // high-water, and this line names the class the block carried.
-    record_slack_delivery_class(project, team_role, &conversation, class, thread_stamp.records);
+    record_slack_delivery_class(
+        &workspace_label,
+        project,
+        team_role,
+        &conversation,
+        class,
+        thread_stamp.records,
+    );
 
     if let Some(role) = team_role
         && let Some(thread_key) = team_thread_key(workspace, project, role)
@@ -3958,6 +3969,27 @@ provider = "anthropic"
 
     use forge_primitives::slack::{SlackFile, SlackFileShares};
 
+    /// Buffer tracing output so the delivery path's record can be read back.
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("the capture is not poisoned").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
     fn slack_msg(text: &str) -> SlackMessage {
         SlackMessage {
             workspace: "acme".to_owned(),
@@ -4127,6 +4159,46 @@ provider = "anthropic"
             SlackDelivery::Committed { .. } => panic!("an in-flight claim must answer Held"),
             SlackDelivery::Failed => panic!("an in-flight claim is not a failure"),
         }
+    }
+
+    /// **The delivery path emits its class record.** The line is the only
+    /// trace of a block that stamped no thread high-water - the duplicate
+    /// after a restart it explains - and the emitter's own logging test
+    /// drives the lib.rs fixture, not a delivery, so deleting the call from
+    /// the path left every suite green.
+    #[test]
+    fn the_delivery_path_records_the_blocks_class() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-class-record");
+        ws.enable_test_dispatch_intercept();
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let delivery = deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![slack_msg("the class record")],
+            forge_tools::slack::DeliveryClass::MixedBlock,
+        );
+        assert!(
+            matches!(delivery, SlackDelivery::Committed { .. } | SlackDelivery::Held { .. }),
+            "the block is handed over rather than failed",
+        );
+
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("the capture")).into_owned();
+        let line = log
+            .lines()
+            .find(|line| line.contains("slack_delivery_class"))
+            .expect("the delivery path records the block's class");
+        assert!(line.contains("MixedBlock"), "and the class the block carried: {line}");
+        assert!(line.contains("acme"), "and the workspace the block came from: {line}");
     }
 
     /// **A partially held block holds both sets in flight.** A claim
