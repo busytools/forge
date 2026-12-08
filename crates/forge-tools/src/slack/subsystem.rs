@@ -10081,6 +10081,156 @@ mod tests {
         assert_eq!(row.owners, vec![owner("forge", Some("race"))]);
     }
 
+    /// Arms the store's inside-the-write hook to assert the subscription
+    /// guard is held: `try_lock` is non-blocking, and a lock this thread
+    /// holds answers `None`, so the assertion *is* the guard-spanning-write
+    /// invariant. Returns the flag proving the hook ran.
+    fn arm_guard_probe(h: &Harness) -> Arc<AtomicBool> {
+        let fired = Arc::new(AtomicBool::new(false));
+        let slack = Arc::clone(&h.slack);
+        let seen = Arc::clone(&fired);
+        *h.store.before_thread_update.lock() = Some(Box::new(move || {
+            seen.store(true, Ordering::SeqCst);
+            assert!(
+                slack.slack_subs.try_lock().is_none(),
+                "the store write runs under the subscription guard",
+            );
+        }));
+        fired
+    }
+
+    /// The control half of [`arm_guard_probe`]: outside the write the guard
+    /// is free, so the probe above is not asserting a permanently-held lock.
+    fn assert_guard_released(h: &Harness) {
+        assert!(
+            h.slack.slack_subs.try_lock().is_some(),
+            "the subscription guard is released outside the store write",
+        );
+    }
+
+    /// **The workspace prune holds the subscription guard across its store
+    /// write.** Proven from inside the write: a `try_lock` there answers
+    /// `None` only while the prune still holds the guard.
+    #[test]
+    fn the_workspace_prune_holds_the_subscription_guard_across_its_write() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+        let fired = arm_guard_probe(&h);
+
+        h.slack.prune_slack_threads("acme");
+
+        assert!(fired.load(Ordering::SeqCst), "the prune wrote a row");
+        assert_guard_released(&h);
+    }
+
+    /// **The followed-threads read holds the guard across its store write.**
+    #[test]
+    fn the_followed_threads_read_holds_the_subscription_guard_across_its_write() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+        let fired = arm_guard_probe(&h);
+
+        h.slack.slack_followed_threads("acme", "C1");
+
+        assert!(fired.load(Ordering::SeqCst), "the read wrote a row");
+        assert_guard_released(&h);
+    }
+
+    /// **The watch prune holds the guard across its store write.**
+    #[test]
+    fn the_watch_prune_holds_the_subscription_guard_across_its_write() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+        // A participant keeps the row alive through the narrowing's rewrite,
+        // so the trailing prune still writes it.
+        h.slack.join_slack_thread(
+            "acme",
+            "C1",
+            "100.0",
+            &owner("forge", Some("seat")),
+            &recent_ts(),
+        );
+        let fired = arm_guard_probe(&h);
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+
+        assert!(fired.load(Ordering::SeqCst), "the prune wrote a row");
+        assert_guard_released(&h);
+    }
+
+    /// **A follow holds the guard across its store write.** The class check
+    /// and the write are one critical section; a narrowing cannot land
+    /// between them.
+    #[test]
+    fn a_follow_holds_the_subscription_guard_across_its_write() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        let fired = arm_guard_probe(&h);
+
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+
+        assert!(fired.load(Ordering::SeqCst), "the follow wrote a row");
+        assert_guard_released(&h);
+    }
+
     /// **The learned class is per workspace.** Two workspaces can hold a
     /// conversation with the same id and different classes; a class learned
     /// in one must not classify the other.
