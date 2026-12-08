@@ -2007,6 +2007,19 @@ impl Slack {
                 })
             };
             if !current {
+                // **The drop is explained, not guessed at.** A refused
+                // follow leaves no row, so without this line the only trace
+                // of the race is a thread that never delivers.
+                tracing::debug!(
+                    target: "forge_tools::slack",
+                    event_name = "slack_thread_anchor_stale",
+                    workspace,
+                    conversation,
+                    parent = %parent_ts,
+                    subscription = %subscription,
+                    class = ?anchor.class,
+                    "refusing a Slack thread follow: its subscription is gone or has narrowed",
+                );
                 return;
             }
         }
@@ -9393,6 +9406,42 @@ mod tests {
         assert!(
             h.store.thread("acme", "C1", &parent).is_none(),
             "the stale AllWatch anchor is refused: the narrowed watch owns no thread",
+        );
+    }
+
+    /// **A refused follow is visible.** The write is dropped to close a
+    /// permanent-delivery window; the line names the thread and the stale
+    /// subscription, so the drop can be explained rather than guessed at.
+    #[test]
+    fn a_refused_follow_is_reported_at_debug() {
+        let h = harness();
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        let stale_id = Uuid::new_v4();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            let stale = ThreadOwnerAnchor {
+                owner: owner("forge", Some("a")),
+                origin: AnchorOrigin::Subscription(stale_id),
+                class: ThreadAnchorClass::AllWatch,
+            };
+            h.slack.follow_slack_thread("acme", "C1", "100.0", &stale, &recent_ts());
+        }
+
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(log.contains("slack_thread_anchor_stale"), "the refusal is named: {log}");
+        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
+        assert!(log.contains("conversation=\"C1\""), "and the conversation: {log}");
+        assert!(log.contains("parent=100.0"), "and the thread's parent: {log}");
+        assert!(log.contains(&stale_id.to_string()), "and the subscription that went stale: {log}");
+        assert!(
+            log.lines()
+                .any(|line| line.contains("DEBUG") && line.contains("slack_thread_anchor_stale")),
+            "the line is debug, not a warning about forge's health: {log}",
         );
     }
 
