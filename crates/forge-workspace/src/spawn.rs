@@ -1080,6 +1080,11 @@ pub(crate) fn deliver_slack_block(
     // hold the same message at the same moment; a check here and a record
     // after the dispatch would let both pass and both deliver. A failed
     // hand-off below releases its claim.
+    //
+    // **The whole batch is kept for the floors**: the messages another
+    // hand-off holds are not in `pending`, and their reply positions are what
+    // this delivery's thread stamp must stop below (#3229).
+    let batch = messages.clone();
     let (pending, held) = workspace.slack.slack_delivery_claim(project, team_role, messages);
     if pending.is_empty() {
         tracing::debug!(
@@ -1101,9 +1106,12 @@ pub(crate) fn deliver_slack_block(
     // watch-mode change while a swap window holds it, and its settlement
     // stamps by this record, never by the subscription set it then reads
     // (#3229).
-    let thread_high_water = crate::handoff::destination_records_thread_high_water(
-        workspace, project, team_role, &pending,
-    );
+    let thread_stamp = crate::handoff::ThreadStamp {
+        records: crate::handoff::destination_records_thread_high_water(
+            workspace, project, team_role, &pending,
+        ),
+        held_floors: crate::handoff::held_reply_floors(&batch, &held),
+    };
 
     if let Some(role) = team_role
         && let Some(thread_key) = team_thread_key(workspace, project, role)
@@ -1118,7 +1126,7 @@ pub(crate) fn deliver_slack_block(
                 team_role: team_role.map(str::to_owned),
                 messages: pending.clone(),
                 token: None,
-                thread_high_water,
+                thread_stamp,
             };
             match workspace.dispatch_workspace_prompt_claiming(
                 &thread_key,
@@ -1206,7 +1214,7 @@ pub(crate) fn deliver_slack_block(
             team_role: team_role.map(str::to_owned),
             messages: pending.clone(),
             token: None,
-            thread_high_water,
+            thread_stamp,
         };
         match workspace.dispatch_workspace_prompt_claiming(
             &target_key,
@@ -4278,7 +4286,7 @@ provider = "anthropic"
             team_role: Some("tester".to_owned()),
             messages: claimed,
             token: None,
-            thread_high_water: true,
+            thread_stamp: crate::handoff::ThreadStamp::recording(),
         };
         let result = ws.dispatch_workspace_prompt_claiming(
             &thread_key,
@@ -4325,7 +4333,7 @@ provider = "anthropic"
         assert_eq!(held[0].source, crate::protocol::PromptSource::Slack, "and keeps its source");
         assert!(held[0].text.contains("hello"), "and its words: {held:?}");
         assert!(
-            held[0].slack_delivery.as_ref().is_some_and(|claim| claim.thread_high_water),
+            held[0].slack_delivery.as_ref().is_some_and(|claim| claim.thread_stamp.records),
             "the held prompt carries its claim, with the class the delivery records",
         );
         // The release-on-failure half is driven through the real settle in

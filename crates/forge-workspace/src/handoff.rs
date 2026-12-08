@@ -1582,16 +1582,54 @@ pub(crate) struct SlackHeldDelivery {
     /// survives (#3225, M1). `None` for a delivery built from a fresh claim,
     /// whose marks cannot have been replaced while it held them.
     pub token: Option<forge_tools::slack::DeliveryToken>,
-    /// Whether this delivery may record its followed threads' reply
-    /// high-water: true for a destination whose class **at claim time** was
-    /// an all-replies watch or the DM class (and for the walk's own delivery
-    /// to a participant that outlived its subscription), false for a
-    /// mentions-only watch or a search-driven mention. **Recorded when the
-    /// claim is taken, never read from the subscription set at settlement**:
-    /// a claim outlives a watch-mode change, and the class that decides is
-    /// the delivery's - a mention's stamp would hide every non-mention reply
-    /// below it from the thread walk (#3229).
-    pub thread_high_water: bool,
+    /// What this claim may write for its followed threads' reply high-water,
+    /// recorded when the claim is taken: the class of the subscription that
+    /// matched the delivery - never the live set at settlement - and the
+    /// replies another hand-off holds in flight, below which the stamp must
+    /// stop (#3229).
+    pub thread_stamp: ThreadStamp,
+}
+
+/// What a claim records for its followed threads' reply high-water.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ThreadStamp {
+    /// Whether the delivery's class records a high-water at all: true for an
+    /// all-replies watch, the DM class, or the thread walk's own delivery;
+    /// false for a mentions-only watch or a search-driven mention, whose
+    /// stamp would hide every reply it never carried.
+    pub records: bool,
+    /// **Each thread's oldest reply another hand-off holds in flight.** The
+    /// stamp stops below it: that reply's outcome is unknown, and a
+    /// high-water above it filters it out of every later walk if the holding
+    /// hand-off releases it (#3229).
+    pub held_floors: Vec<HeldReplyFloor>,
+}
+
+/// One thread's in-flight floor, carried on a claim.
+#[derive(Debug, Clone)]
+pub(crate) struct HeldReplyFloor {
+    pub workspace: String,
+    pub conversation: String,
+    pub parent_ts: String,
+    /// The oldest reply held in flight for this thread.
+    pub floor_ts: String,
+}
+
+impl ThreadStamp {
+    /// A delivery whose class records a high-water: an all-replies watch, the
+    /// DM class, or the walk's own delivery. Fixtures only: production builds
+    /// the stamp from the class the pump passed.
+    #[cfg(test)]
+    pub(crate) fn recording() -> Self {
+        Self { records: true, held_floors: Vec::new() }
+    }
+
+    /// A claim whose settlement writes no high-water: a mentions-only or
+    /// search-driven delivery, or a park's drain, whose thread stamp the pump
+    /// already settled.
+    pub(crate) fn none() -> Self {
+        Self::default()
+    }
 }
 
 impl SlackHeldDelivery {
@@ -1622,14 +1660,34 @@ impl SlackHeldDelivery {
     /// a reply is only above the thread's cursor when that cursor was at or
     /// above the watermark - only then is every reply between the two one
     /// this delivery carried, and a high-water above them cannot hide one.
+    /// **The stamp stops below every reply another hand-off holds in
+    /// flight**: its outcome is unknown, and a high-water above it filters it
+    /// out of every later walk if the holder releases it - the walk being the
+    /// only path to a parent outside the newest history page.
     /// **A missing row is not a followed thread**, so nothing walks it to
     /// re-offer the reply; a read error is not a missing row, and its retry
     /// is a duplicate rather than a loss.
     fn settle_thread_high_water(&self, workspace: &crate::Workspace) {
         use forge_tools::slack::SlackStore as _;
 
-        if !self.thread_high_water {
+        if !self.thread_stamp.records {
             return;
+        }
+        let mut floors: std::collections::BTreeMap<(&str, &str, &str), &str> =
+            std::collections::BTreeMap::new();
+        for floor in &self.thread_stamp.held_floors {
+            floors
+                .entry((
+                    floor.workspace.as_str(),
+                    floor.conversation.as_str(),
+                    floor.parent_ts.as_str(),
+                ))
+                .and_modify(|oldest| {
+                    if floor.floor_ts.as_str() < *oldest {
+                        *oldest = floor.floor_ts.as_str();
+                    }
+                })
+                .or_insert(floor.floor_ts.as_str());
         }
         let mut newest: std::collections::BTreeMap<(&str, &str, &str), &str> =
             std::collections::BTreeMap::new();
@@ -1640,8 +1698,12 @@ impl SlackHeldDelivery {
             if parent == message.ts {
                 continue;
             }
+            let key = (message.workspace.as_str(), message.conversation.as_str(), parent);
+            if floors.get(&key).is_some_and(|floor| message.ts.as_str() >= *floor) {
+                continue;
+            }
             newest
-                .entry((message.workspace.as_str(), message.conversation.as_str(), parent))
+                .entry(key)
                 .and_modify(|held| {
                     if message.ts.as_str() > *held {
                         *held = message.ts.as_str();
@@ -1721,6 +1783,45 @@ impl SlackHeldDelivery {
             self.token,
         );
     }
+}
+
+/// The oldest reply another hand-off holds in flight, per thread, out of the
+/// batch this delivery claimed only part of: the floors its stamp must stop
+/// below.
+pub(crate) fn held_reply_floors(
+    batch: &[forge_primitives::slack::SlackMessage],
+    held: &[String],
+) -> Vec<HeldReplyFloor> {
+    let held: std::collections::HashSet<&str> = held.iter().map(String::as_str).collect();
+    let mut floors: std::collections::BTreeMap<(&str, &str, &str), &str> =
+        std::collections::BTreeMap::new();
+    for message in batch {
+        if !held.contains(message.ts.as_str()) {
+            continue;
+        }
+        let Some(parent) = message.thread_ts.as_deref() else { continue };
+        // The parent repeated as its thread's own first row is not a reply.
+        if parent == message.ts {
+            continue;
+        }
+        floors
+            .entry((message.workspace.as_str(), message.conversation.as_str(), parent))
+            .and_modify(|oldest| {
+                if message.ts.as_str() < *oldest {
+                    *oldest = message.ts.as_str();
+                }
+            })
+            .or_insert(message.ts.as_str());
+    }
+    floors
+        .into_iter()
+        .map(|((workspace, conversation, parent), floor_ts)| HeldReplyFloor {
+            workspace: workspace.to_owned(),
+            conversation: conversation.to_owned(),
+            parent_ts: parent.to_owned(),
+            floor_ts: floor_ts.to_owned(),
+        })
+        .collect()
 }
 
 /// Whether a delivery's destination keeps a thread high-water at all: the
@@ -3812,7 +3913,7 @@ fix the parser, then the client row.";
                     team_role: Some("r5-domain".to_owned()),
                     messages: claimed,
                     token: None,
-                    thread_high_water: true,
+                    thread_stamp: ThreadStamp::recording(),
                 },
             );
         workspace.settle_held_prompt(&slot, "slack-1", None);
@@ -3837,7 +3938,7 @@ fix the parser, then the client row.";
             team_role: Some("r5-hold".to_owned()),
             messages: claimed,
             token: None,
-            thread_high_water: true,
+            thread_stamp: ThreadStamp::recording(),
         };
         workspace.settle_held_prompt(&slot, "slack-1", Some(&hold_claim));
 
