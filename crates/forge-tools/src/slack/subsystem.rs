@@ -1991,12 +1991,24 @@ impl Slack {
         // nothing.** The event or pass that supplied it can race an
         // unsubscribe; writing it would anchor the owner with no live
         // subscription left to prune it - the permanent delivery the anchor
-        // reconciliation exists to close. A legacy anchor is the test-only
-        // subscription-less follow, governed by the alive-owner rule.
-        if let AnchorOrigin::Subscription(subscription) = anchor.origin
-            && !self.slack_subs.lock().iter().any(|live| live.id == subscription)
-        {
-            return;
+        // reconciliation exists to close. **A live id is not enough**: the
+        // watch can have narrowed since the anchor was computed, and an
+        // AllWatch anchor from that stale snapshot would re-anchor an owner
+        // the narrowing dropped, so the class is re-derived from the live
+        // subscription. A legacy anchor is the test-only subscription-less
+        // follow, governed by the alive-owner rule.
+        if let AnchorOrigin::Subscription(subscription) = anchor.origin {
+            let current = {
+                let subs = self.slack_subs.lock();
+                subs.iter().find(|live| live.id == subscription).is_some_and(|live| {
+                    live.workspace == workspace
+                        && (anchor.class != ThreadAnchorClass::AllWatch
+                            || super::records_thread_high_water(live))
+                })
+            };
+            if !current {
+                return;
+            }
         }
         if !self.store.available() {
             return;
@@ -4799,6 +4811,11 @@ mod tests {
         walk_failures: std::sync::Mutex<std::collections::VecDeque<Box<WalkFailure>>>,
         /// The `start` cursor of every walk call, in order.
         starts: std::sync::Mutex<Vec<Option<String>>>,
+        /// Blocks `users.info` when set, so a test can narrow a watch while
+        /// the event path is inside its author lookup.
+        user_info_gate: std::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+        /// Set once `users.info` has entered the gate.
+        user_info_entered: AtomicBool,
     }
 
     impl CountingApi {
@@ -4944,7 +4961,15 @@ mod tests {
         }
 
         async fn user_info(&self, _user: &str) -> Result<SlackUser, SlackError> {
-            unreachable!("the cache test never looks a user up")
+            let gate = self.user_info_gate.lock().expect("lock").clone();
+            let Some(gate) = gate else { unreachable!("the cache test never looks a user up") };
+            self.user_info_entered.store(true, Ordering::SeqCst);
+            let _permit = gate.acquire().await.expect("the test keeps the gate open");
+            Err(SlackError::Api {
+                method: "users.info".to_owned(),
+                error: "user_not_found".to_owned(),
+                needed: None,
+            })
         }
 
         async fn list_users(&self) -> Result<Vec<SlackUser>, SlackError> {
@@ -9241,6 +9266,134 @@ mod tests {
         h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
         let row = h.store.thread("acme", "C1", "100.0").expect("the live anchor writes");
         assert_eq!(row.owners, vec![owner("forge", Some("a"))]);
+    }
+
+    /// **A live id with a stale class writes nothing.** The watch can narrow
+    /// between the pass's snapshot and the follow's write, leaving the id
+    /// live but no longer owning every reply; an AllWatch anchor computed
+    /// under the old mode must not land. The narrowed watch's own Mention
+    /// anchor still writes, and a subscription live in another workspace
+    /// does not validate a follow here.
+    #[test]
+    fn a_follow_with_a_live_but_narrowed_subscription_writes_nothing() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        let stale = ThreadOwnerAnchor {
+            owner: owner("forge", Some("a")),
+            origin: AnchorOrigin::Subscription(watch.id),
+            class: ThreadAnchorClass::AllWatch,
+        };
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &stale, &recent_ts());
+        assert!(
+            h.store.thread("acme", "C1", "100.0").is_none(),
+            "the stale AllWatch anchor writes nothing",
+        );
+
+        let mention = ThreadOwnerAnchor {
+            owner: owner("forge", Some("a")),
+            origin: AnchorOrigin::Subscription(watch.id),
+            class: ThreadAnchorClass::Mention,
+        };
+        h.slack.follow_slack_thread("acme", "C1", "200.0", &mention, &recent_ts());
+        assert!(
+            h.store.thread("acme", "C1", "200.0").is_some(),
+            "the narrowed watch's own Mention anchor still writes",
+        );
+
+        let mut foreign = sub_for_conversation("forge", Some("f"), "C1");
+        foreign.workspace = "other".to_owned();
+        h.slack.add_slack_subscription(foreign.clone(), true);
+        let foreign_anchor = ThreadOwnerAnchor {
+            owner: owner("forge", Some("f")),
+            origin: AnchorOrigin::Subscription(foreign.id),
+            class: ThreadAnchorClass::Probe,
+        };
+        h.slack.follow_slack_thread("acme", "C1", "300.0", &foreign_anchor, &recent_ts());
+        assert!(
+            h.store.thread("acme", "C1", "300.0").is_none(),
+            "a subscription live in another workspace does not validate a follow here",
+        );
+    }
+
+    /// **The event path hits the narrowing race across its author lookup.**
+    /// A message matched under an all-replies watch anchors its thread only
+    /// after `resolve_author` awaits; a narrowing that lands in that await
+    /// leaves the id live but the watch mentioning-only, and the stale
+    /// AllWatch anchor must not land.
+    #[tokio::test]
+    async fn an_event_follow_across_a_narrowing_writes_nothing() {
+        use crate::slack::socket::{SocketEvent, SocketMessage, handle_event};
+
+        let h = harness();
+        h.slack.seed_user_id("acme", "U-me");
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let api = Arc::new(CountingApi::default());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *api.user_info_gate.lock().expect("lock") = Some(Arc::clone(&gate));
+        let host = SlackSubsystemHost::new(&h.slack);
+        let parent = recent_ts();
+        // The message's own ts seeds the row, so it must be recent: an
+        // epoch-era ts would let the idle window skip the write and the
+        // assertion below would pass without the refusal.
+        let ts = recent_ts();
+        let event = SocketEvent::Message(SocketMessage {
+            channel: "C1".to_owned(),
+            channel_type: Some("channel".to_owned()),
+            ts,
+            thread_ts: Some(parent.clone()),
+            user: Some("U9".to_owned()),
+            text: "a plain reply".to_owned(),
+            files: Vec::new(),
+            edited: None,
+            bot_name: None,
+        });
+        let api_side: Arc<dyn SlackApi> = api.clone();
+        let task =
+            tokio::spawn(
+                async move { handle_event(&host, api_side.as_ref(), "acme", event).await },
+            );
+
+        while !api.user_info_entered.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        // The watch narrows while the author lookup is in flight.
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        gate.add_permits(1);
+        let delivered = task.await.expect("the handling task").expect("handled");
+        assert_eq!(delivered, 1, "the snapshot's delivery still lands");
+        assert!(
+            h.store.thread("acme", "C1", &parent).is_none(),
+            "the stale AllWatch anchor is refused: the narrowed watch owns no thread",
+        );
     }
 
     /// **The learned class is per workspace.** Two workspaces can hold a
