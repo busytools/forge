@@ -274,10 +274,14 @@ export class Box {
    * from the prompt without a word.
    */
   async attach(file: PasteFile): Promise<void> {
-    if (this.attachments.length >= MAX_IMAGES) {
+    // **Only a chip that could ride takes a slot.** A refusal stays in the
+    // list so its reason is drawn on it, but it never rides and must not
+    // stand a valid paste off with a count it is not part of.
+    const riding = this.attachments.filter((held) => held.state !== 'error').length;
+    if (riding >= MAX_IMAGES) {
       this.pasteLine = {
         tone: 'bad',
-        text: `Only ${String(MAX_IMAGES)} images fit in one prompt.`,
+        text: `Only ${String(MAX_IMAGES)} images fit in one prompt; ${file.name} was not added.`,
       };
       return;
     }

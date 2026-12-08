@@ -13575,8 +13575,8 @@ describe('the images a draft carries', () => {
     await read();
 
     expect(chips(), 'four fit, and the fifth is refused').toHaveLength(4);
-    expect(drawn(), 'and the refusal names the bound').toContain(
-      'Only 4 images fit in one prompt.',
+    expect(drawn(), 'and the refusal names the bound and the paste').toContain(
+      'Only 4 images fit in one prompt; shot.png was not added.',
     );
   });
 
