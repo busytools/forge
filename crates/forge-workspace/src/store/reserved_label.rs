@@ -176,8 +176,8 @@ pub struct LeadFormsPending {
     /// the bare and backticked label forms may name that live thread and
     /// were skipped.
     pub label_forms: bool,
-    /// `crons` exists under a type this build cannot read, so its prompts
-    /// were left as they are.
+    /// `crons` exists but this build cannot read it - another key or value
+    /// type, or a storage error - so its prompts were left as they are.
     pub crons_unreadable: bool,
 }
 
@@ -246,10 +246,26 @@ pub fn lead_forms_applied_at(db: &Db) -> anyhow::Result<Option<String>> {
 /// matches - which leaves the bare and backticked forms ambiguous, and a
 /// `crons` table this build cannot read. The label scan is store-wide: a
 /// bare label carries no project, so the ambiguity cannot be scoped to one
-/// project's rows. The label case clears when the row is gone: a despawn
-/// deletes the stored session row, while closing or resuming a thread
-/// keeps it. A live thread that keeps the old label keeps the pass pending
-/// indefinitely; that is the accepted steady state.
+/// project's rows.
+///
+/// The label case clears when the row is gone. `agents__despawn` and a
+/// Projects-pane per-row close both go through `teardown_thread`, which
+/// deletes the stored session row through `sessions::delete`; a despawn
+/// with no live entry deletes the row directly. Resume, `Command::Cancel`,
+/// the orchestrator-close cascade and a failed-spawn dismissal keep the
+/// row, so a live thread that keeps the old label keeps the pass pending
+/// indefinitely - the accepted steady state. Three shapes have no clearing
+/// path at all and are equally accepted as steady pending: a
+/// dynamic_workers row in a project that left the config (the sweep leaves
+/// it there), a session row whose project left the config, and an
+/// undecodable row whose key carries the old label. Removing such a row by
+/// hand is the only way to let the pass stamp.
+///
+/// The crons-pending case has no automatic clearing path either: the table
+/// is unreadable to this build (another key or value type, or a storage
+/// fault), and it keeps the pass pending with a warning each boot until a
+/// build that reads the table runs, the table is dropped, or a compatible
+/// store is restored - the accepted steady state.
 ///
 /// The path form needs its project to resolve against the boot's
 /// `forge.toml` identities. A seat naming a project removed from the
@@ -452,7 +468,7 @@ struct LeadFormsPlan {
 
 /// The stored rows whose own key still carries the old seat label as
 /// `lead`, `Lead` or `LEAD`. Only those three block the label forms: any
-/// other casing is not a spelling the rewrite produces, so it cannot make
+/// other casing is not a spelling the rewrite matches, so it cannot make
 /// a `label lead` mention ambiguous. The scan is store-wide because a bare
 /// label carries no project: `label lead` in one project's text may name a
 /// thread in any of them, so the ambiguity cannot be scoped to one.
@@ -4402,11 +4418,11 @@ mod tests {
         );
     }
 
-    /// Only the three spellings the rewrite produces block the pass: a
+    /// Only the three spellings the rewrite matches block the pass: a
     /// label like `LeAd` is not one of them, so the label forms still
     /// rewrite and the pass stamps.
     #[test]
-    fn a_casing_the_rewrite_never_produces_does_not_block() {
+    fn a_casing_the_rewrite_never_matches_does_not_block() {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open");
         seed_session(
@@ -4428,7 +4444,7 @@ mod tests {
         );
 
         let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
-        assert!(!outcome.pending.label_forms, "`LeAd` is not a rewrite spelling");
+        assert!(!outcome.pending.label_forms, "`LeAd` is not a spelling the rewrite matches");
         assert!(lead_forms_applied_at(&db).expect("stamp").is_some());
         let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
         assert_eq!(growth["kick"], "label `orchestrator` and (Busytools/forge/orchestrator)");
