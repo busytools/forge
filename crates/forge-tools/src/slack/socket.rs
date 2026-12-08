@@ -472,8 +472,8 @@ pub(crate) fn socket_entropy() -> u64 {
 struct Target {
     owner: SlackThreadOwner,
     follow: bool,
-    /// The watch class this event matched the destination under: the
-    /// pass snapshot the claim records, never a live subscription read.
+    /// The watch class the pass or event matched the destination under: the
+    /// snapshot the claim records, never a live subscription read.
     class: DeliveryClass,
 }
 
@@ -485,11 +485,9 @@ fn push_target(
 ) {
     if let Some(existing) = targets.iter_mut().find(|target| target.owner == owner) {
         existing.follow |= follow;
-        // An all-replies match wins over a mention-only one: the owner is a
-        // destination of every reply either way.
-        if class == DeliveryClass::EveryReply {
-            existing.class = DeliveryClass::EveryReply;
-        }
+        // The class of the first match stands. Every event-path call site
+        // passes a non-recording class (Single or MentionsOnly), so a
+        // target matched twice is non-recording either way.
         return;
     }
     targets.push(Target { owner, follow, class });
@@ -534,12 +532,10 @@ fn event_conversation(channel: &str, channel_type: Option<&str>) -> SlackConvers
 /// never fails the delivery.
 fn directory_conversation(
     host: &dyn SlackHost,
-    _api: &dyn SlackApi,
     workspace: &str,
     channel: &str,
     channel_type: Option<&str>,
-    _calls: &mut SweepCalls,
-) -> Result<(SlackConversation, String, bool), SlackError> {
+) -> (SlackConversation, String, bool) {
     let fallback = event_conversation(channel, channel_type);
     // **The event path never waits behind a directory walk.** The walk can
     // run for its whole budget, the socket's delivery queue is bounded, and
@@ -547,14 +543,14 @@ fn directory_conversation(
     // The cached listing names the conversation when one exists; without it
     // the event's own shape stands in, and the next sweep fills the cache.
     let Some(walk) = host.list_conversations_live(workspace) else {
-        return Ok((fallback, channel.to_owned(), channel_type.is_some()));
+        return (fallback, channel.to_owned(), channel_type.is_some());
     };
     let Some(found) = walk.conversations.into_iter().find(|held| held.id == channel) else {
-        return Ok((fallback, channel.to_owned(), channel_type.is_some()));
+        return (fallback, channel.to_owned(), channel_type.is_some());
     };
     let label =
         found.name.clone().or_else(|| found.user.clone()).unwrap_or_else(|| channel.to_owned());
-    Ok((found, label, true))
+    (found, label, true)
 }
 
 /// The destinations an event message goes to: the subscriptions that want
@@ -709,14 +705,8 @@ async fn deliver_event_message(
     // The directory names the conversation's class as well as its label: a
     // `message_changed` event can arrive without a `channel_type`, and a DM
     // edit must still match the DM class.
-    let (conversation, label, classified) = directory_conversation(
-        host,
-        api,
-        workspace,
-        &message.channel,
-        message.channel_type.as_deref(),
-        calls,
-    )?;
+    let (conversation, label, classified) =
+        directory_conversation(host, workspace, &message.channel, message.channel_type.as_deref());
     // A post addressed by a DM partner is marked under that user id until it
     // resolves, so the channel-only check above cannot see it. The directory
     // names the partner, which closes the echo window for a DM.
@@ -826,7 +816,7 @@ async fn deliver_event_deleted(
         bot_name: None,
     };
     let (conversation, label, _) =
-        directory_conversation(host, api, workspace, channel, channel_type.as_deref(), calls)?;
+        directory_conversation(host, workspace, channel, channel_type.as_deref());
     let targets = event_targets(host, workspace, &conversation, &notice, &user_id);
     if targets.is_empty() {
         return Ok(0);
@@ -909,8 +899,7 @@ async fn deliver_event_reaction(
     };
     // A reaction's item names no channel type, so the directory supplies the
     // DM class the DM subscription matches on.
-    let (conversation, label, _) =
-        directory_conversation(host, api, workspace, channel, None, calls)?;
+    let (conversation, label, _) = directory_conversation(host, workspace, channel, None);
     let targets = event_targets(host, workspace, &conversation, &notice, &user_id);
     if targets.is_empty() {
         return Ok(0);
@@ -1057,6 +1046,48 @@ const SOCKET_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Handle decoded events off the read loop, so an ack or a pong never waits
 /// on a `users.info` call or a delivery.
+/// How long a classless event waits for the directory listing to fill
+/// before it is handled with the event's own shape. The socket pump warms
+/// the listing at start; this covers the first seconds of that fill and a
+/// listing a concurrent sweep or tool call is rebuilding.
+const CLASSIFIER_WAIT: Duration = Duration::from_secs(5);
+
+/// The poll between checks while a classless event waits.
+const CLASSIFIER_POLL: Duration = Duration::from_millis(100);
+
+/// Whether the event carries no conversation class of its own, so the
+/// directory is the only place its DM class can come from. A reaction
+/// never carries one; a delete's `previous` often does not.
+fn classless(event: &SocketEvent) -> bool {
+    match event {
+        SocketEvent::Message(message) | SocketEvent::Changed(message) => {
+            message.channel_type.is_none()
+        }
+        SocketEvent::Deleted { previous, .. } => {
+            previous.as_ref().and_then(|message| message.channel_type.as_deref()).is_none()
+        }
+        SocketEvent::Reaction { .. } => true,
+        SocketEvent::Ignored => false,
+    }
+}
+
+/// **A classless event waits for the listing instead of being lost.** On a
+/// cache miss - every restart's first seconds, a listing being rebuilt -
+/// the fallback is "a channel", a DM subscription never matches it, and the
+/// notice has no backfill. The wait is bounded, and an event that outlives
+/// it is handled anyway with the event's own shape, logged at debug.
+async fn wait_for_listing(host: &dyn SlackHost, workspace: &str) -> bool {
+    let mut waited = Duration::ZERO;
+    while waited < CLASSIFIER_WAIT {
+        if host.list_conversations_live(workspace).is_some() {
+            return true;
+        }
+        tokio::time::sleep(CLASSIFIER_POLL).await;
+        waited += CLASSIFIER_POLL;
+    }
+    host.list_conversations_live(workspace).is_some()
+}
+
 pub(crate) async fn deliver_events(
     host: Arc<dyn SlackHost>,
     api: Arc<dyn SlackApi>,
@@ -1065,6 +1096,21 @@ pub(crate) async fn deliver_events(
     mut events: tokio::sync::mpsc::Receiver<SocketEvent>,
 ) {
     while let Some(event) = events.recv().await {
+        // A classless notice resolves its class only from the listing; give
+        // a fill that is already under way a short chance before handling it
+        // blind.
+        if classless(&event)
+            && host.list_conversations_live(&workspace).is_none()
+            && !wait_for_listing(host.as_ref(), &workspace).await
+        {
+            tracing::debug!(
+                target: "forge_tools::slack::socket",
+                event_name = "slack_event_classless",
+                workspace = %workspace,
+                "a classless event arrives with no listing; it is handled with the event's own \
+                 shape",
+            );
+        }
         // **The 429 window belongs to the workspace, not to this worker.**
         // It lives in `window`, which the supervisor owns across
         // connections, so a redial cannot spend its first event inside a
@@ -1384,6 +1430,19 @@ pub async fn run_socket_pump(
 ) {
     let mut shutdown = Shutdown::new(shutdown);
     let mut backoff = SOCKET_BACKOFF_START;
+    // **Warm the directory before the first event.** A classless event -
+    // a reaction, a delete whose previous message is gone - resolves its
+    // class only from the listing, and a cold cache calls a DM a channel and
+    // loses the notice with no backfill. The fill runs beside the dial, so
+    // the connection is not delayed by it.
+    {
+        let host = Arc::clone(&host);
+        let api = Arc::clone(&api);
+        let workspace = workspace.clone();
+        tokio::spawn(async move {
+            let _ = host.list_conversations_cached(api.as_ref(), &workspace).await;
+        });
+    }
     loop {
         // Race the open and the dial against shutdown + a timeout so a stuck
         // call can neither outlive a shutdown signal nor hang the loop.
