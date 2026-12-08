@@ -87,7 +87,23 @@ def load_manifest():
 # loads, dispatches and returns its contract; the other three are harvested
 # level-2 cases.
 CASE_KINDS = ("smoke", "known-defect", "clean-control", "out-of-scope")
-FINDING_CLASSES = ("correctness", "concurrency", "api", "test-gap", "prose")
+# The finding classes: the language families' defects, plus the axes the
+# portfolio's specialist agents name in their own definitions -
+# performance (forge-performance-reviewer), numerical (forge-math-reviewer),
+# portability (forge-makefile-reviewer) and safety-critical
+# (forge-safety-critical-reviewer). A new axis arrives with its agent's own
+# word here rather than folded into another class.
+FINDING_CLASSES = (
+    "correctness",
+    "concurrency",
+    "api",
+    "test-gap",
+    "prose",
+    "performance",
+    "numerical",
+    "portability",
+    "safety-critical",
+)
 
 
 def case_id(case):
@@ -6943,6 +6959,51 @@ def loop_selftest():
     else:
         raise ValueError("a planted anchor without its defect text was accepted")
     checks.append("the manifest validation rejects a bad class and a bad anchor")
+
+    # The per-kind vocabulary takes each axis the portfolio's specialist
+    # agents name, and still refuses an unknown class and a missing, empty
+    # or wrong anchor.
+    base_case = {
+        "id": "axis-known-defect",
+        "agent": "axis",
+        "kind": "known-defect",
+        "finding_class": "correctness",
+        "anchor": "the defect",
+    }
+    for axis in ("performance", "numerical", "portability", "safety-critical"):
+        problems = validate_case_fields([dict(base_case, finding_class=axis)])
+        if problems:
+            raise ValueError(f"the axis {axis!r} was rejected: {problems}")
+    unknown = validate_case_fields([dict(base_case, finding_class="speed")])
+    if not any("needs a finding_class" in problem for problem in unknown):
+        raise ValueError("an unknown finding class was accepted")
+    missing_anchor = {key: value for key, value in base_case.items() if key != "anchor"}
+    if not any(
+        "needs an anchor" in problem for problem in validate_case_fields([missing_anchor])
+    ):
+        raise ValueError("a known-defect without an anchor was accepted")
+    if not any(
+        "needs an anchor" in problem
+        for problem in validate_case_fields([dict(base_case, anchor="   ")])
+    ):
+        raise ValueError("a blank anchor was accepted")
+    out_of_scope = {
+        "id": "axis-out-of-scope",
+        "agent": "axis",
+        "kind": "out-of-scope",
+        "anchor": "the axis",
+    }
+    if validate_case_fields([out_of_scope]):
+        raise ValueError("an out-of-scope case with an anchor was rejected")
+    out_missing = {key: value for key, value in out_of_scope.items() if key != "anchor"}
+    if not any(
+        "needs an anchor" in problem for problem in validate_case_fields([out_missing])
+    ):
+        raise ValueError("an out-of-scope case without an anchor was accepted")
+    checks.append(
+        "the per-kind fields take the four axes and refuse an unknown class "
+        "and a missing or wrong anchor"
+    )
 
     # The cut row is chosen by its pinned subject, with no first-child
     # fallback: a wrong sibling listed first must not be read as the cut,
