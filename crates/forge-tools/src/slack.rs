@@ -5627,6 +5627,7 @@ pub mod testing {
             search: 0,
             auth_test: 0,
             users_info: 0,
+            conversation_info: 0,
             window_skips: 3,
             deferred: true,
             replies_share_per_min: 36,
