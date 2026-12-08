@@ -36,23 +36,34 @@ pub(crate) struct ParkedForSlot {
     pub slack: Vec<ParkedSlack>,
 }
 
-/// One parked Slack batch, carrying the exact identity it was committed
-/// under: the subscription's project and team role, and the token those
-/// delivery marks were stamped with.
+/// One parked Slack batch, carrying the exact identity its delivery was
+/// taken under: the subscription's project and team role, and the thread
+/// stamp the pump decided for the block.
 ///
 /// **The identity is stored, never derived from the parking slot.** A
 /// fall-through delivery for a subscription's team role is parked on the
 /// project's lead slot, so a release that recomputed the key from the slot
-/// released the wrong mark and left the real one delivered (#3225, C). The
-/// drain and the expiry both release with exactly what the commit used, and
-/// the token keeps a late release from taking a mark a later hand-off
-/// recorded for the same message (#3225, M1).
+/// released the wrong mark and left the real one delivered (#3225, C).
+///
+/// **The park holds its marks in flight; nothing is committed here.** The
+/// pump answered `Held` for the block, so its cursor waits over the parked
+/// messages, and the delivery marks stay claimed exactly as a routed
+/// prompt's do. The claim travels to the drain and commits only when the
+/// parked prompt starts; an expired park releases it, and the sweep's next
+/// pass - its cursor still below the messages - re-offers them (#3284). A
+/// park that committed here advanced the cursor past messages nothing had
+/// run, and the release could not move it back: the block was lost.
 #[derive(Debug)]
 pub(crate) struct ParkedSlack {
     pub(crate) project: String,
     pub(crate) team_role: Option<String>,
     pub(crate) messages: Vec<forge_primitives::slack::SlackMessage>,
-    pub(crate) token: forge_tools::slack::DeliveryToken,
+    /// What the drain may write for its followed threads' reply high-water:
+    /// the class the pass matched the block under, and the replies another
+    /// hand-off held in flight below which the stamp must stop. The pump
+    /// cannot write it at park time any more (a park may never run), so it
+    /// settles when the parked prompt starts (`SlackHeldDelivery::commit`).
+    pub(crate) thread_stamp: crate::handoff::ThreadStamp,
 }
 
 /// One peer message waiting for its slot to connect, with the seat that
@@ -141,7 +152,7 @@ impl crate::Workspace {
         self.parked_by_slot.lock().entry(slot.clone()).or_default().slack.push(batch);
     }
 
-    /// Park a Slack batch in a test, committing the marks the way a spawn
+    /// Park a Slack batch in a test, claiming the marks the way a spawn
     /// would and keying them from the slot for convenience. Tests that
     /// exercise the stored identity build the [`ParkedSlack`] themselves.
     #[cfg(test)]
@@ -151,14 +162,14 @@ impl crate::Workspace {
         messages: Vec<forge_primitives::slack::SlackMessage>,
     ) {
         let team_role = (!slot.is_orchestrator()).then(|| slot.label());
-        let token = self.slack.slack_delivery_commit(slot.project(), team_role, &messages);
+        let (claimed, _held) = self.slack.slack_delivery_claim(slot.project(), team_role, messages);
         self.park_slack(
             slot,
             ParkedSlack {
                 project: slot.project().to_owned(),
                 team_role: team_role.map(str::to_owned),
-                messages,
-                token,
+                messages: claimed,
+                thread_stamp: crate::handoff::ThreadStamp::none(),
             },
         );
     }
@@ -198,18 +209,20 @@ impl crate::Workspace {
             );
         }
         for batch in parked.slack {
-            // **The park's commit is withdrawn with the drop**, under the
-            // identity and token it was committed with - never a key
-            // recomputed from the parking slot, which is the lead's for a
-            // fall-through delivery committed under a team role (#3225, C,
-            // M1). The delivery was marked Delivered when it parked; nothing
-            // will ever take it now, so its marks go back and the next sweep
-            // re-offers the messages instead of passing over them.
+            // **The park's in-flight claim is withdrawn with the drop**,
+            // under the identity it was taken under - never a key recomputed
+            // from the parking slot, which is the lead's for a fall-through
+            // delivery committed under a team role (#3225, C, M1). The
+            // delivery was never committed: the prompt it waited for will
+            // never run, so its marks go back (`None` releases by presence,
+            // the contract for a never-committed claim) and the next sweep -
+            // whose cursor the park's `Held` answer held below the messages -
+            // re-offers them instead of passing over them (#3284).
             self.slack.slack_delivery_release(
                 &batch.project,
                 batch.team_role.as_deref(),
                 &batch.messages,
-                Some(batch.token),
+                None,
             );
             for message in &batch.messages {
                 tracing::warn!(

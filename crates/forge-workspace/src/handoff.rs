@@ -1629,9 +1629,9 @@ impl ThreadStamp {
     }
 
     /// A claim whose settlement writes no high-water: a mentions-only or
-    /// search-driven delivery, or a park's drain, whose thread stamp the
-    /// pump has already decided - written for a class that records one, none
-    /// otherwise.
+    /// search-driven delivery, or a test's hand-built park. Fixtures only:
+    /// production carries the pump's own stamp on the park.
+    #[cfg(test)]
     pub(crate) fn none() -> Self {
         Self::default()
     }

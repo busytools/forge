@@ -3784,25 +3784,30 @@ impl SessionTask {
                 let uuid = forge_sdk::request_id::next_prompt_id();
                 crate::spawn::push_slack_message_into_chat(workspace, &self.key, &prose, &uuid);
                 // **The drain records the park's claim on the domain.** The
-                // delivery was marked Delivered when it parked, and the
-                // dispatcher records a claim built from the stored identity
-                // and token; a refused or failed route releases it, and any
-                // in-task ending (cancel, refused, discarded,
-                // ConnectionFailed, teardown) settles it through
-                // `settle_slack_claim`. A local release here would be a
-                // second one (#3225, B, M1).
+                // park never committed its marks - it answered `Held` so the
+                // pump's cursor waited below them (#3284) - and the
+                // dispatcher records a claim built from the stored identity;
+                // a refused or failed route releases it, and any in-task
+                // ending (cancel, refused, discarded, ConnectionFailed,
+                // teardown) settles it through `settle_slack_claim`. A local
+                // release here would be a second one (#3225, B, M1). The
+                // token is `None` because a never-committed claim has no
+                // token to name: `slack_delivery_release` gives back whatever
+                // mark the message carries, which is what a re-asking sweep
+                // needs to see it re-offered.
                 let claim = crate::handoff::SlackHeldDelivery {
                     project: batch.project.clone(),
                     team_role: batch.team_role.clone(),
                     messages,
-                    token: Some(batch.token),
-                    // **The pump owns this park's thread stamp.** It wrote one
-                    // only if the delivery's class records a high-water, and
-                    // only after the hand-off returned; the drain settles the
-                    // delivery marks alone. Recording a stamp here would let a
-                    // mentions-only park - which must keep its one-after-restart
-                    // duplicate rather than hide a reply - stamp after all.
-                    thread_stamp: crate::handoff::ThreadStamp::none(),
+                    token: None,
+                    // **The park carried the pump's thread stamp.** The pump
+                    // decided it from the class the pass matched, but could
+                    // not write it for a delivery that may never run; the
+                    // claim settles it when the parked prompt starts, and an
+                    // expired park writes nothing at all. A mentions-only park
+                    // carries `records: false`, so it still keeps its
+                    // one-after-restart duplicate rather than hiding a reply.
+                    thread_stamp: batch.thread_stamp.clone(),
                 };
                 if let Err(err) = workspace.dispatch_workspace_prompt_claiming(
                     &self.key,
@@ -7168,17 +7173,13 @@ mod tests {
         // No live connection and no intercept: the drain cannot route.
         task.domain.lock().conn = None;
         workspace.disable_test_dispatch_intercept();
-        // The park's marks, as the park left them: claimed, then committed.
+        // The park's marks, as the park leaves them: in flight, never
+        // committed (#3284).
         let message = slack_message("100.000001", "hello");
         let _ = workspace.slack.slack_delivery_claim(
             "forge",
             Some("park-drain"),
             vec![message.clone()],
-        );
-        let token = workspace.slack.slack_delivery_commit(
-            "forge",
-            Some("park-drain"),
-            std::slice::from_ref(&message),
         );
 
         task.deliver_parked_slack(
@@ -7187,7 +7188,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("park-drain".to_owned()),
                 messages: vec![message.clone()],
-                token,
+                thread_stamp: crate::handoff::ThreadStamp::none(),
             }],
         );
 
@@ -7226,7 +7227,6 @@ mod tests {
             Some("drain-death"),
             vec![message.clone()],
         );
-        let token = workspace.slack.slack_delivery_commit("forge", Some("drain-death"), &claimed);
 
         task.deliver_parked_slack(
             &workspace,
@@ -7234,7 +7234,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("drain-death".to_owned()),
                 messages: claimed,
-                token,
+                thread_stamp: crate::handoff::ThreadStamp::none(),
             }],
         );
         // Premise: the drain recorded the park's claim, so a sweep does not
@@ -7255,14 +7255,107 @@ mod tests {
         assert!(held.is_empty(), "and nothing is left in flight");
     }
 
-    /// **The drain releases its park's own commit, not a newer mark for the
-    /// same message.** The batch is parked on the lead slot under a
-    /// subscription's team role, and a later hand-off commits the same
-    /// message after the park. The drained prompt never starts, so its
-    /// teardown releases the park's token - and the newer mark survives
-    /// (#3225, F2).
+    /// **A drained park carries the pump's thread stamp, and the parked
+    /// prompt's start settles it.** The pump cannot write a high-water for a
+    /// delivery that may never run (#3284): the class and the held floors
+    /// ride the park, the drain puts them on the claim, and a drain that
+    /// dropped them would leave the reply re-offered by the thread walk after
+    /// a restart (#3229).
     #[tokio::test]
-    async fn a_drained_parks_release_leaves_a_newer_mark_alone() {
+    async fn a_drained_parks_stamp_settles_the_thread_high_water_when_it_starts() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let slot = SessionSlot::thread("TestOrg", "forge", "park-stamp");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("park-stamp".to_owned()),
+        };
+        workspace
+            .slack_ports
+            .set_thread(
+                "acme",
+                "D1",
+                "1700000100.000000",
+                &forge_primitives::slack::SlackThreadRecord {
+                    cursor: "1700000100.000000".to_owned(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    anchors: Vec::new(),
+                    owners: vec![owner.clone()],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            )
+            .expect("seed the followed thread");
+        workspace
+            .slack_ports
+            .set_watermark("acme", "D1", "1700000000.000000")
+            .expect("seed the conversation cursor");
+
+        let mut message = slack_message("1700000102.000000", "a reply");
+        message.thread_ts = Some("1700000100.000000".to_owned());
+        let (claimed, _) =
+            workspace.slack.slack_delivery_claim("forge", Some("park-stamp"), vec![message]);
+        task.deliver_parked_slack(
+            &workspace,
+            vec![crate::parked::ParkedSlack {
+                project: "forge".to_owned(),
+                team_role: Some("park-stamp".to_owned()),
+                messages: claimed,
+                // The pump's stamp for a block whose class records one.
+                thread_stamp: crate::handoff::ThreadStamp::recording(),
+            }],
+        );
+        let uuid = workspace
+            .drain_test_dispatch_buffer()
+            .into_iter()
+            .find_map(|command| match command {
+                crate::protocol::Command::PromptUnder { uuid, text, .. }
+                    if text.contains("a reply") =>
+                {
+                    Some(uuid)
+                }
+                _ => None,
+            })
+            .expect("the drain dispatched the parked reply");
+
+        // The park's claim is still in flight; the start is what commits it
+        // and settles the stamp.
+        let (pending, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("park-stamp"),
+            vec![slack_message("1700000102.000000", "a reply")],
+        );
+        assert!(pending.is_empty(), "premise: the drain holds the parked claim");
+        task.translate_event(command_lifecycle_event(&uuid, "started"));
+
+        let high_water = workspace
+            .slack_ports
+            .thread_delivery("acme", "D1", "1700000100.000000", &owner)
+            .expect("read the thread's per-destination high-water");
+        assert_eq!(
+            high_water.as_deref(),
+            Some("1700000102.000000"),
+            "the started park settles the stamp it carried",
+        );
+    }
+
+    /// **A park's release gives back the mark even after a sweep refreshed
+    /// it.** The park's claim is never committed (#3284), so no token names
+    /// it: a sweep asking about the message re-stamps the in-flight mark
+    /// under its own token, and the drained prompt's teardown must still
+    /// give it back - the next sweep has to re-offer a message nothing ran
+    /// (#3225, M1; #3284).
+    #[tokio::test]
+    async fn a_drained_parks_release_gives_back_a_mark_a_sweep_refreshed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
@@ -7272,15 +7365,13 @@ mod tests {
         let message = slack_message("100.000001", "hello");
         let (claimed, _) =
             workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
-        let park_token =
-            workspace.slack.slack_delivery_commit("forge", Some("lead-role"), &claimed);
-        // A newer hand-off commits the same message after the park.
-        let newer = workspace.slack.slack_delivery_commit(
-            "forge",
-            Some("lead-role"),
-            std::slice::from_ref(&message),
-        );
-        assert_ne!(park_token, newer, "each commit mints its own token");
+        // A sweep re-asks the parked message: the in-flight mark is refreshed
+        // under the asking pass's token, so a stored park token could not
+        // name it any more.
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
+        assert!(pending.is_empty(), "premise: the park holds the mark");
+        assert_eq!(held, vec!["100.000001".to_owned()], "premise: the sweep waits on it");
 
         task.deliver_parked_slack(
             &workspace,
@@ -7288,16 +7379,20 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("lead-role".to_owned()),
                 messages: claimed,
-                token: park_token,
+                thread_stamp: crate::handoff::ThreadStamp::none(),
             }],
         );
         // The routed prompt never starts: the task ends and releases the
-        // park's claim by its own token.
+        // park's claim by presence.
         drop(task);
 
         let (pending, held) =
             workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message]);
-        assert!(pending.is_empty(), "the newer mark survives the older batch's release");
+        assert_eq!(
+            pending.len(),
+            1,
+            "the refreshed in-flight mark goes back, so the next sweep re-offers it",
+        );
         assert!(held.is_empty(), "and nothing is left in flight");
     }
 
@@ -7319,7 +7414,6 @@ mod tests {
         let message = slack_message("100.000001", "hello");
         let (claimed, _) =
             workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
-        let token = workspace.slack.slack_delivery_commit("forge", Some("lead-role"), &claimed);
 
         task.deliver_parked_slack(
             &workspace,
@@ -7327,7 +7421,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("lead-role".to_owned()),
                 messages: claimed,
-                token,
+                thread_stamp: crate::handoff::ThreadStamp::none(),
             }],
         );
 

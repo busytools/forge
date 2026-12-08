@@ -37,10 +37,11 @@ pub use socket::{RateLimitWindow, SlackSocketClient, SocketApi, run_socket_pump}
 /// claim, or this call's own routed delivery waiting for its prompt to
 /// start, holds the shared cursor rather than advancing over it.
 pub enum SlackDelivery {
-    /// This call handed the block over - dispatched to a running session,
-    /// or buffered for a destination that will read it (a spawning thread,
-    /// a sleeping orchestrator) - or every message in it had already been
-    /// delivered by an earlier hand-off. The caller may advance.
+    /// This call handed the block to a running session, or every message in
+    /// it had already been delivered by an earlier hand-off. The caller may
+    /// advance. **A buffered delivery is not this**: a parked block's
+    /// destination may never start it, so its park answers [`Self::Held`]
+    /// and commits only when a prompt runs it (#3284).
     Committed {
         /// The `ts` values this call itself handed over to a destination
         /// that will read them; empty when the whole block was already
@@ -48,8 +49,9 @@ pub enum SlackDelivery {
         dispatched: Vec<String>,
     },
     /// The caller must hold its shared cursor over part of the block: a
-    /// message either is claimed by another hand-off in flight, or was
-    /// routed by this call and awaits its prompt's start.
+    /// message is claimed by another hand-off in flight, was routed by this
+    /// call and awaits its prompt's start, or was parked for a destination
+    /// that has not started it yet.
     Held {
         /// The `ts` values this call handed over to a destination that will
         /// read them - buffered, never a routed prompt waiting to start and

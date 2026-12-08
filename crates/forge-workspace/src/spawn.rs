@@ -1018,7 +1018,8 @@ fn member_line(message: &SlackMessage) -> String {
 }
 
 /// [`deliver_slack_block`]'s answer reduced to whether the block was handed
-/// off whole, for a test that only asks that.
+/// off whole - dispatched, routed, or parked for a destination that will
+/// read it - for a test that only asks that.
 #[cfg(test)]
 pub(crate) fn deliver_slack_message(
     workspace: &Arc<Workspace>,
@@ -1035,7 +1036,7 @@ pub(crate) fn deliver_slack_message(
             // The routing these fixtures exercise does not turn on the class.
             forge_tools::slack::DeliveryClass::EveryReply,
         ),
-        SlackDelivery::Committed { .. }
+        SlackDelivery::Committed { .. } | SlackDelivery::Held { .. }
     )
 }
 
@@ -1230,23 +1231,25 @@ pub(crate) fn deliver_slack_block(
                 }
             }
         }
-        // Still spawning: the claim records it (the sweep must not re-run
-        // it), and it is parked for the thread's slot, drained by its own
-        // first `Connected`. The slot carries the thread's own org and
-        // project, so a project dropped from forge.toml since its spawn still
-        // keys correctly. **The park carries the identity this commit used**,
-        // so the drain and the expiry release the same marks (#3225, C).
-        let token = workspace.slack.slack_delivery_commit(project, team_role, &pending);
+        // Still spawning: the claim stays in flight - the sweep must not
+        // re-run it, and must hold its cursor rather than advance over a
+        // message nothing has run - and the batch is parked for the thread's
+        // slot, drained by its own first `Connected`. The slot carries the
+        // thread's own org and project, so a project dropped from forge.toml
+        // since its spawn still keys correctly. **The park carries the stored
+        // identity and the pump's thread stamp**, so the drain commits and
+        // stamps exactly the marks this pass decided (#3225, C; #3284).
+        let held_ts: Vec<String> = dispatched.iter().cloned().chain(held).collect();
         workspace.park_slack(
             &thread_key,
             crate::parked::ParkedSlack {
                 project: project.to_owned(),
                 team_role: team_role.map(str::to_owned),
                 messages: pending,
-                token,
+                thread_stamp,
             },
         );
-        return outcome(dispatched, held);
+        return SlackDelivery::Held { dispatched: Vec::new(), held: held_ts };
     }
 
     let running_orchestrator =
@@ -1324,19 +1327,20 @@ pub(crate) fn deliver_slack_block(
             return SlackDelivery::Failed;
         };
 
-        // **The park carries the identity this commit used.** A
+        // **The park carries the stored identity and the pump's stamp.** A
         // fall-through delivery for a subscription's team role is parked on
-        // the project's orchestrator slot, so the release must key from the
-        // subscription's role and this commit's token, never from the slot
-        // it landed on (#3225, C, M1).
-        let token = workspace.slack.slack_delivery_commit(project, team_role, &pending);
+        // the project's orchestrator slot, so the drain and the release must
+        // key from the subscription's role, never from the slot it landed on
+        // (#3225, C, M1). The marks stay in flight: the sweep holds its
+        // cursor, and only the parked prompt's start commits them (#3284).
+        let held_ts: Vec<String> = dispatched.iter().cloned().chain(held).collect();
         workspace.park_slack(
             &crate::SessionSlot::orchestrator(&view.org, &view.name),
             crate::parked::ParkedSlack {
                 project: project.to_owned(),
                 team_role: team_role.map(str::to_owned),
                 messages: pending,
-                token,
+                thread_stamp,
             },
         );
 
@@ -1351,7 +1355,7 @@ pub(crate) fn deliver_slack_block(
                 "slack fire SpawnProject dispatch failed",
             );
         }
-        outcome(dispatched, held)
+        SlackDelivery::Held { dispatched: Vec::new(), held: held_ts }
     }
 }
 
@@ -4050,10 +4054,12 @@ provider = "anthropic"
         );
     }
 
-    /// **A park expiry withdraws the park's commit.** The delivery was
-    /// marked Delivered when it parked, so a bucket dropped on a failed
-    /// spawn used to suppress the message for ever; the marks now go back
-    /// and the next sweep re-offers it (#3225, W2).
+    /// **A park keeps its marks in flight, never committed.** The block is
+    /// buffered for a destination that has not started it, and a park that
+    /// commits advances the pump's cursor over messages nothing has run: a
+    /// failed or expired park releases the mark, but the cursor has already
+    /// moved and the message is lost (#3284). The park answers `Held`, so
+    /// the sweep waits, and the expiry gives the claim back for a re-offer.
     #[test]
     fn a_park_expiry_releases_the_parked_batchs_marks() {
         let (ws, _rx) = Workspace::testing_stub();
@@ -4064,13 +4070,33 @@ provider = "anthropic"
         entry.slot = worker_key.clone();
         ws.insert_live_thread(&key, entry);
 
-        deliver_slack_message(&ws, "forge", Some("tester"), vec![slack_msg("hello")]);
+        match deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![slack_msg("hello")],
+            forge_tools::slack::DeliveryClass::EveryReply,
+        ) {
+            SlackDelivery::Held { dispatched, held } => {
+                assert!(dispatched.is_empty(), "the park dispatched nothing yet");
+                assert_eq!(
+                    held,
+                    vec!["100.000001".to_owned()],
+                    "the cursor holds over the parked message",
+                );
+            }
+            _ => panic!("a park answers Held until its prompt starts"),
+        }
         let message = slack_msg("hello");
-        // Parked and committed: a claim finds nothing to hand out.
+        // Parked and in flight: a claim hands nothing out and the sweep holds.
         let (pending, held) =
             ws.slack.slack_delivery_claim("forge", Some("tester"), vec![message.clone()]);
-        assert!(pending.is_empty(), "the park committed the mark");
-        assert!(held.is_empty(), "and nothing is in flight");
+        assert!(pending.is_empty(), "the park holds the mark");
+        assert_eq!(
+            held,
+            vec!["100.000001".to_owned()],
+            "and a re-sweep is told it is in flight rather than skipping it",
+        );
 
         ws.expire_parked_for_slot(
             &worker_key,
@@ -7259,14 +7285,13 @@ heal_stable = "30s"
         let message = slack_msg("parked for a gone worker");
         let (claimed, _) =
             ws.slack.slack_delivery_claim("forge", Some("reviewer"), vec![message.clone()]);
-        let token = ws.slack.slack_delivery_commit("forge", Some("reviewer"), &claimed);
         ws.park_slack(
             &lead_slot,
             crate::parked::ParkedSlack {
                 project: "forge".to_owned(),
                 team_role: Some("reviewer".to_owned()),
                 messages: claimed,
-                token,
+                thread_stamp: crate::handoff::ThreadStamp::none(),
             },
         );
 
