@@ -30,6 +30,18 @@
 //! history, handoffs and reviews, and those must not silently become the
 //! project seat's. Such a project gets a legacy label of its own so its
 //! history is preserved and attributed to a label no live seat claims.
+//!
+//! A follow-up version, `reserved_label_v2`, then rewrites the `lead` forms
+//! the first pass skipped where they can be identified: the identifier
+//! guard left an address ending `/lead` in place, and the verb rule read a
+//! backticked or bare label as the start of `lead with`. It rewrites the
+//! spawn text and the stored cron prompts, which fire as a turn, in its own
+//! transaction and under its own stamp; see [`migrate_lead_forms`] for what
+//! it leaves and why.
+//!
+//! Records are exempt: handoff briefs, task and history prose, and review
+//! prose keep their wording, and only their structured label fields
+//! belonged to the first pass.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,6 +74,10 @@ const SLACK_OWN_POST_OWNERS: TableDefinition<&str, &[u8]> =
 
 /// The literal key this migration stamps into `migration_versions`.
 pub const RESERVED_LABEL_MIGRATION: &str = "reserved_label_v1";
+
+/// The literal key the follow-up migration stamps into
+/// `migration_versions`.
+pub const LEAD_FORMS_MIGRATION: &str = "reserved_label_v2";
 
 /// The pre-cut label a project seat's stored row carried.
 const OLD_SEAT_LABEL: &str = "lead";
@@ -149,6 +165,753 @@ pub fn migrate_reserved_label(
     let plan = build_plan(&snapshot, projects)?;
     let outcome = apply(db, &plan)?;
     Ok(outcome)
+}
+
+/// The reasons a pass that ran withheld its stamp; a stamped pass reports
+/// none. The next boot retries a pending pass.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LeadFormsPending {
+    /// A stored session or dynamic row still carries the old seat label as
+    /// `lead`, `Lead` or `LEAD` - the spellings the rewrite matches - so
+    /// the bare and backticked label forms may name that live thread and
+    /// were skipped.
+    pub label_forms: bool,
+    /// `crons` exists under a type this build cannot read, so its prompts
+    /// were left as they are.
+    pub crons_unreadable: bool,
+}
+
+impl LeadFormsPending {
+    /// Whether any reason withheld the stamp.
+    pub fn any(self) -> bool {
+        self.label_forms || self.crons_unreadable
+    }
+}
+
+/// What the follow-up migration changed, for the boot's report.
+#[derive(Debug, Default)]
+pub struct LeadFormsOutcome {
+    /// The version row was already there: nothing ran.
+    pub already_applied: bool,
+    /// Session rows whose stored text the pass changed.
+    pub sessions_rewritten: usize,
+    /// Dynamic rows whose stored text the pass changed.
+    pub dynamic_rewritten: usize,
+    /// Cron rows whose stored prompt the pass changed.
+    pub crons_rewritten: usize,
+    /// Rows that would not decode. They are logged and exempt from the
+    /// postcondition.
+    pub skipped: usize,
+    /// The reasons the pass withheld its stamp; `Default` when it stamped.
+    pub pending: LeadFormsPending,
+}
+
+/// When the follow-up pass completed and stamped. A pending pass has no
+/// stamp and retries next boot; a store stamped here is skipped.
+pub fn lead_forms_applied_at(db: &Db) -> anyhow::Result<Option<String>> {
+    let txn = db.database().begin_read()?;
+    let table = match txn.open_table(MIGRATION_VERSIONS) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(value) = table.get(LEAD_FORMS_MIGRATION)? else {
+        return Ok(None);
+    };
+    Ok(Some(value.value().to_owned()))
+}
+
+/// Run the follow-up pass until it can stamp: rewrite the `lead` seat
+/// references the first pass skipped.
+///
+/// The first pass treated any word glued to `/` as an identifier and read
+/// a label followed by a verb phrase as the verb, so an address like
+/// `Busytools/forge/lead` or `label lead) with the verdict` kept the dead
+/// label. Its stamp blocks a re-run, hence this second version.
+///
+/// It re-runs only the `lead` rules the first pass got wrong, never the
+/// whole vocabulary. The generic senses stay here: the verb and compound
+/// forms the first pass also kept (`Lead with strength`, `lead-in`), and
+/// phrases its rules would have moved but that name no seat (`tech lead`,
+/// `crawler workers`). Re-running the first pass's rules would rewrite the
+/// last two: its lead rule rewrites tech lead and its worker rule rewrites
+/// crawler workers.
+///
+/// A cron's stored prompt is rewritten too: it fires as a turn, so a dead
+/// address inside one fails at fire time exactly like a kick.
+///
+/// A pass that cannot know its text is clean withholds its stamp, and the
+/// next boot retries it. That is a stored thread still carrying the old
+/// seat label as `lead`, `Lead` or `LEAD` - the spellings the rewrite
+/// matches - which leaves the bare and backticked forms ambiguous, and a
+/// `crons` table this build cannot read. The label scan is store-wide: a
+/// bare label carries no project, so the ambiguity cannot be scoped to one
+/// project's rows. The label case clears when the row is gone: a despawn
+/// deletes the stored session row, while closing or resuming a thread
+/// keeps it. A live thread that keeps the old label keeps the pass pending
+/// indefinitely; that is the accepted steady state.
+///
+/// The path form needs its project to resolve against the boot's
+/// `forge.toml` identities. A seat naming a project removed from the
+/// config is left as it is - a segment that is no configured project is
+/// indistinguishable from a non-seat path like `docs/lead`. The pass
+/// stamps on the first boot with no pending reason, so a later config
+/// change does not revisit that form: rewriting it needs the
+/// `reserved_label_v2` row cleared or a pre-migration store restored.
+pub fn migrate_lead_forms(
+    db: &Db,
+    projects: &[ProjectIdentity],
+) -> anyhow::Result<LeadFormsOutcome> {
+    if lead_forms_applied_at(db)?.is_some() {
+        return Ok(LeadFormsOutcome { already_applied: true, ..LeadFormsOutcome::default() });
+    }
+    let rows = read_lead_forms_rows(db)?;
+    let plan = build_lead_forms_plan(&rows, projects)?;
+    apply_lead_forms(db, &plan, projects)
+}
+
+/// The three tables the follow-up rewrites, read once: sessions,
+/// dynamic_workers and crons. Nothing else is opened, so an unrelated
+/// table's read failure cannot abort this pass.
+struct LeadFormsRows {
+    sessions: Vec<((String, String, String), Vec<u8>)>,
+    dynamic: Vec<((String, String), Vec<u8>)>,
+    crons: Vec<(String, Vec<u8>)>,
+    /// Whether each table existed when the store was read. A write
+    /// transaction creates a table it opens, so the postcondition must not
+    /// open an absent one: the boot that just dropped `dynamic_workers`
+    /// would otherwise find it again and re-drop-and-compact on the same
+    /// pass.
+    sessions_present: bool,
+    dynamic_present: bool,
+    crons_present: bool,
+    /// `crons` exists but this build cannot read it - another key or value
+    /// type, or a storage error. Its rows are left as they are and exempt
+    /// from the postcondition.
+    crons_unreadable: bool,
+}
+
+/// Read the three tables the follow-up rewrites.
+///
+/// A sessions or dynamic_workers read failure is returned as an error: a
+/// dynamic row can itself carry the old seat label, so without it the
+/// label decision cannot be made safely and the pass must not run (the
+/// boot warns and retries). A crons failure is the pending case: cron
+/// prompts are the only thing it hides, so the pass rewrites what it can
+/// and withholds its stamp.
+fn read_lead_forms_rows(db: &Db) -> anyhow::Result<LeadFormsRows> {
+    let txn = db.database().begin_read()?;
+    let mut sessions = Vec::new();
+    let mut sessions_present = false;
+    match txn.open_table(SESSIONS) {
+        Ok(table) => {
+            sessions_present = true;
+            for entry in table.iter()? {
+                let (key, value) = entry?;
+                let (org, project, label) = key.value();
+                sessions.push((
+                    (org.to_owned(), project.to_owned(), label.to_owned()),
+                    value.value().to_vec(),
+                ));
+            }
+        }
+        Err(redb::TableError::TableDoesNotExist(_)) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let mut dynamic = Vec::new();
+    let mut dynamic_present = false;
+    match txn.open_table(DYNAMIC_WORKERS) {
+        Ok(table) => {
+            dynamic_present = true;
+            for entry in table.iter()? {
+                let (key, value) = entry?;
+                let (project_key, label) = key.value();
+                dynamic.push(((project_key.to_owned(), label.to_owned()), value.value().to_vec()));
+            }
+        }
+        Err(redb::TableError::TableDoesNotExist(_)) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let mut crons = Vec::new();
+    let mut crons_present = false;
+    let mut crons_unreadable = false;
+    match txn.open_table(CRONS) {
+        Ok(table) => {
+            crons_present = true;
+            // redb type-checks at open: a table written under another key
+            // or value type is rejected there with TableTypeMismatch. A
+            // storage error can still surface while iterating; either way
+            // the table is unreadable by this build and the pass is
+            // pending.
+            let read = || -> anyhow::Result<Vec<(String, Vec<u8>)>> {
+                let mut rows = Vec::new();
+                for entry in table.iter()? {
+                    let (key, value) = entry?;
+                    rows.push((key.value().to_owned(), value.value().to_vec()));
+                }
+                Ok(rows)
+            };
+            match read() {
+                Ok(rows) => crons = rows,
+                Err(error) => {
+                    log_crons_unreadable_read(&error);
+                    crons_unreadable = true;
+                }
+            }
+        }
+        Err(redb::TableError::TableDoesNotExist(_)) => {}
+        Err(error) => {
+            log_crons_unreadable_open(&error);
+            crons_unreadable = true;
+        }
+    }
+    Ok(LeadFormsRows {
+        sessions,
+        dynamic,
+        crons,
+        sessions_present,
+        dynamic_present,
+        crons_present,
+        crons_unreadable,
+    })
+}
+
+/// One stored field the pass rewrote, kept so the boot can log both texts.
+struct TextRewrite {
+    field: &'static str,
+    before: String,
+    after: String,
+}
+
+/// One row the pass rewrites: its key, the bytes to store, and the field
+/// changes it carries. Keys never move in this pass.
+struct RowChange<K> {
+    key: K,
+    value: Vec<u8>,
+    rewrites: Vec<TextRewrite>,
+}
+
+/// A crons table rejected at open: only a type mismatch gets the
+/// type-specific sentence, anything else says it could not be read.
+fn log_crons_unreadable_open(error: &redb::TableError) {
+    let message = match error {
+        redb::TableError::TableTypeMismatch { .. } => {
+            "the crons table exists under a type this build does not read; its prompts are left \
+             as they are and the pass will not stamp"
+        }
+        _ => {
+            "the crons table could not be read; its prompts are left as they are and the pass \
+             will not stamp"
+        }
+    };
+    tracing::warn!(
+        target: "forge_workspace::store::reserved_label",
+        event_name = "lead_forms_crons_unreadable",
+        table = "crons",
+        %error,
+        %message,
+    );
+}
+
+/// A crons read that failed while iterating: the table could not be read.
+fn log_crons_unreadable_read(error: &anyhow::Error) {
+    tracing::warn!(
+        target: "forge_workspace::store::reserved_label",
+        event_name = "lead_forms_crons_unreadable",
+        table = "crons",
+        %error,
+        "the crons table could not be read; its prompts are left as they are and the pass will \
+         not stamp",
+    );
+}
+
+/// The rows the follow-up rewrites: the two that store spawn text and the
+/// crons.
+struct LeadFormsPlan {
+    sessions: Vec<RowChange<(String, String, String)>>,
+    dynamic: Vec<RowChange<(String, String)>>,
+    crons: Vec<RowChange<String>>,
+    skipped: usize,
+    /// `crons` exists but this build cannot read it; its rows are exempt
+    /// from the postcondition.
+    crons_unreadable: bool,
+    /// The tables that existed when the store was read, carried so the
+    /// postcondition never opens, and so creates, an absent one.
+    sessions_present: bool,
+    dynamic_present: bool,
+    crons_present: bool,
+    /// Whether the bare-label and backticked forms may move. A stored row
+    /// still labelled `lead`, `Lead` or `LEAD` makes a bare or backticked
+    /// `lead` ambiguous between that live thread and the dead project
+    /// seat, so the pass skips those forms whole; the path form stays
+    /// because a label cannot contain `/`.
+    label_forms: bool,
+    /// The reasons this pass withholds its stamp.
+    pending: LeadFormsPending,
+}
+
+/// The stored rows whose own key still carries the old seat label as
+/// `lead`, `Lead` or `LEAD`. Only those three block the label forms: any
+/// other casing is not a spelling the rewrite produces, so it cannot make
+/// a `label lead` mention ambiguous. The scan is store-wide because a bare
+/// label carries no project: `label lead` in one project's text may name a
+/// thread in any of them, so the ambiguity cannot be scoped to one.
+fn stored_old_seat_label_rows(rows: &LeadFormsRows) -> Vec<String> {
+    let matches = |label: &str| matches!(label, "lead" | "Lead" | "LEAD");
+    let mut out = Vec::new();
+    for ((org, project, label), _) in &rows.sessions {
+        if matches(label) {
+            out.push(format!("sessions:{org}/{project}/{label}"));
+        }
+    }
+    for ((project_key, label), _) in &rows.dynamic {
+        if matches(label) {
+            out.push(format!("dynamic_workers:{project_key}/{label}"));
+        }
+    }
+    out
+}
+
+fn build_lead_forms_plan(
+    rows: &LeadFormsRows,
+    projects: &[ProjectIdentity],
+) -> anyhow::Result<LeadFormsPlan> {
+    let ambiguous = stored_old_seat_label_rows(rows);
+    let label_forms = ambiguous.is_empty();
+    if !label_forms {
+        tracing::warn!(
+            target: "forge_workspace::store::reserved_label",
+            event_name = "lead_forms_label_ambiguity",
+            rows = %ambiguous.join(", "),
+            "a stored thread still carries the old seat label as `lead`, `Lead` or `LEAD`, so a \
+             bare or backticked `lead` may name it; the label rewrites are skipped and the pass \
+             withholds its stamp until the row is gone",
+        );
+    }
+    let pending =
+        LeadFormsPending { label_forms: !label_forms, crons_unreadable: rows.crons_unreadable };
+    let mut plan = LeadFormsPlan {
+        sessions: Vec::new(),
+        dynamic: Vec::new(),
+        crons: Vec::new(),
+        skipped: 0,
+        crons_unreadable: rows.crons_unreadable,
+        sessions_present: rows.sessions_present,
+        dynamic_present: rows.dynamic_present,
+        crons_present: rows.crons_present,
+        label_forms,
+        pending,
+    };
+    for ((org, project, label), bytes) in &rows.sessions {
+        let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else {
+            tracing::warn!(
+                target: "forge_workspace::store::reserved_label",
+                event_name = "lead_forms_row_skipped",
+                table = "sessions",
+                key = %format!("{org}/{project}/{label}"),
+                "skipping a session row that failed to decode",
+            );
+            plan.skipped += 1;
+            continue;
+        };
+        let mut rewrites = Vec::new();
+        if rewrite_spawn_lead_references(&mut value, projects, plan.label_forms, &mut rewrites) {
+            plan.sessions.push(RowChange {
+                key: (org.clone(), project.clone(), label.clone()),
+                value: serde_json::to_vec(&value).context("encode the migrated session record")?,
+                rewrites,
+            });
+        }
+    }
+    for ((project_key, label), bytes) in &rows.dynamic {
+        let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else {
+            tracing::warn!(
+                target: "forge_workspace::store::reserved_label",
+                event_name = "lead_forms_row_skipped",
+                table = "dynamic_workers",
+                key = %format!("{project_key}/{label}"),
+                "skipping a dynamic worker row that failed to decode",
+            );
+            plan.skipped += 1;
+            continue;
+        };
+        let mut rewrites = Vec::new();
+        if rewrite_spawn_lead_references(&mut value, projects, plan.label_forms, &mut rewrites) {
+            plan.dynamic.push(RowChange {
+                key: (project_key.clone(), label.clone()),
+                value: serde_json::to_vec(&value).context("encode the migrated dynamic row")?,
+                rewrites,
+            });
+        }
+    }
+    for (key, bytes) in &rows.crons {
+        let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else {
+            tracing::warn!(
+                target: "forge_workspace::store::reserved_label",
+                event_name = "lead_forms_row_skipped",
+                table = "crons",
+                key = %key,
+                "skipping a cron row that failed to decode",
+            );
+            plan.skipped += 1;
+            continue;
+        };
+        let Some(Value::String(prompt)) = value.get("prompt").cloned() else {
+            continue;
+        };
+        let rewritten = rewrite_lead_references(&prompt, projects, plan.label_forms);
+        if rewritten != prompt {
+            set_string(&mut value, &["prompt"], &rewritten);
+            plan.crons.push(RowChange {
+                key: key.clone(),
+                value: serde_json::to_vec(&value).context("encode the migrated cron")?,
+                rewrites: vec![TextRewrite { field: "prompt", before: prompt, after: rewritten }],
+            });
+        }
+    }
+    Ok(plan)
+}
+
+/// Rewrite the skipped `lead` forms in a stored row's spawn text, keeping
+/// each field's before and after. Returns whether anything changed.
+fn rewrite_spawn_lead_references(
+    value: &mut Value,
+    projects: &[ProjectIdentity],
+    label_forms: bool,
+    rewrites: &mut Vec<TextRewrite>,
+) -> bool {
+    let mut changed = false;
+    for field in ["charter", "kick", "resume_kick"] {
+        let Some(Value::String(text)) = value.get(field).cloned() else {
+            continue;
+        };
+        let rewritten = rewrite_lead_references(&text, projects, label_forms);
+        if rewritten != text {
+            set_string(value, &[field], &rewritten);
+            rewrites.push(TextRewrite { field, before: text, after: rewritten });
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn apply_lead_forms(
+    db: &Db,
+    plan: &LeadFormsPlan,
+    projects: &[ProjectIdentity],
+) -> anyhow::Result<LeadFormsOutcome> {
+    let timestamp = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .context("format the lead-forms migration's applied_at")?;
+    let txn = db.database().begin_write()?;
+    {
+        if !plan.sessions.is_empty() {
+            let mut table = txn.open_table(SESSIONS)?;
+            for change in &plan.sessions {
+                table.insert(
+                    (change.key.0.as_str(), change.key.1.as_str(), change.key.2.as_str()),
+                    change.value.as_slice(),
+                )?;
+            }
+        }
+        if !plan.dynamic.is_empty() {
+            let mut table = txn.open_table(DYNAMIC_WORKERS)?;
+            for change in &plan.dynamic {
+                table.insert(
+                    (change.key.0.as_str(), change.key.1.as_str()),
+                    change.value.as_slice(),
+                )?;
+            }
+        }
+        if !plan.crons.is_empty() {
+            let mut table = txn.open_table(CRONS)?;
+            for change in &plan.crons {
+                table.insert(change.key.as_str(), change.value.as_slice())?;
+            }
+        }
+        check_lead_forms_postcondition(&txn, plan, projects)?;
+        // **A pass that knows it left a rewriteable form does not stamp.**
+        // The path forms it did rewrite stay (they are idempotent), and the
+        // next boot retries the rest with fresh evidence.
+        if !plan.pending.any() {
+            let mut versions = txn.open_table(MIGRATION_VERSIONS)?;
+            versions.insert(LEAD_FORMS_MIGRATION, timestamp.as_str())?;
+        }
+    }
+    txn.commit().context("commit the lead-forms migration")?;
+    log_lead_forms_rewrites(plan);
+    Ok(LeadFormsOutcome {
+        already_applied: false,
+        sessions_rewritten: plan.sessions.len(),
+        dynamic_rewritten: plan.dynamic.len(),
+        crons_rewritten: plan.crons.len(),
+        skipped: plan.skipped,
+        pending: plan.pending,
+    })
+}
+
+/// Log every rewritten field, both texts, after the transaction committed.
+/// A planned change that never landed is not logged as one.
+fn log_lead_forms_rewrites(plan: &LeadFormsPlan) {
+    for change in &plan.sessions {
+        let (org, project, label) = &change.key;
+        log_row_rewrites("sessions", &format!("{org}/{project}/{label}"), &change.rewrites);
+    }
+    for change in &plan.dynamic {
+        let (project_key, label) = &change.key;
+        log_row_rewrites("dynamic_workers", &format!("{project_key}/{label}"), &change.rewrites);
+    }
+    for change in &plan.crons {
+        log_row_rewrites("crons", &change.key, &change.rewrites);
+    }
+}
+
+fn log_row_rewrites(table: &'static str, key: &str, rewrites: &[TextRewrite]) {
+    for rewrite in rewrites {
+        tracing::info!(
+            target: "forge_workspace::store::reserved_label",
+            event_name = "lead_forms_row_rewritten",
+            table,
+            %key,
+            field = rewrite.field,
+            before = %rewrite.before,
+            after = %rewrite.after,
+            "rewrote a stored seat reference",
+        );
+    }
+}
+
+/// The postcondition, read back inside the same transaction, for a pass
+/// that may stamp: no decodable row's spawn text or cron prompt still
+/// carries a path-form seat address whose project resolves against the
+/// boot's configured identities, and no bare or backticked label form
+/// remains while the label pass is live. The label forms are accepted only
+/// when a stored thread still carries the old seat label as one of the
+/// three spellings - the pending case, which withholds the stamp and
+/// retries next boot.
+fn check_lead_forms_postcondition(
+    txn: &redb::WriteTransaction,
+    plan: &LeadFormsPlan,
+    projects: &[ProjectIdentity],
+) -> anyhow::Result<()> {
+    let mut failures: Vec<String> = Vec::new();
+    if plan.sessions_present {
+        let table = txn.open_table(SESSIONS)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
+                continue;
+            };
+            if spawn_text_names_skipped_lead(&body, projects, plan.label_forms) {
+                let (org, project, label) = key.value();
+                failures.push(format!("sessions:{org}/{project}/{label}"));
+            }
+        }
+    }
+    if plan.dynamic_present {
+        let table = txn.open_table(DYNAMIC_WORKERS)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
+                continue;
+            };
+            if spawn_text_names_skipped_lead(&body, projects, plan.label_forms) {
+                let (project_key, label) = key.value();
+                failures.push(format!("dynamic_workers:{project_key}/{label}"));
+            }
+        }
+    }
+    if plan.crons_present && !plan.crons_unreadable {
+        let table = txn.open_table(CRONS)?;
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            let Ok(body) = serde_json::from_slice::<Value>(value.value()) else {
+                continue;
+            };
+            let residual = body.get("prompt").and_then(Value::as_str).is_some_and(|prompt| {
+                rewrite_lead_references(prompt, projects, plan.label_forms) != prompt
+            });
+            if residual {
+                failures.push(format!("crons:{}", key.value()));
+            }
+        }
+    }
+    if failures.is_empty() {
+        return Ok(());
+    }
+    failures.sort();
+    failures.dedup();
+    Err(anyhow!(
+        "the lead-forms migration could not reach its postcondition: {}",
+        failures.join(", ")
+    ))
+}
+
+fn spawn_text_names_skipped_lead(
+    value: &Value,
+    projects: &[ProjectIdentity],
+    label_forms: bool,
+) -> bool {
+    ["charter", "kick", "resume_kick"].iter().any(|field| {
+        value
+            .get(*field)
+            .and_then(Value::as_str)
+            .is_some_and(|text| rewrite_lead_references(text, projects, label_forms) != text)
+    })
+}
+
+/// Rewrite the seat-reference `lead` forms the first pass's guard skipped.
+///
+/// Three forms move: an address ending in `/lead` whose project segment
+/// resolves against the configured projects (`Busytools/forge/lead`,
+/// `busyblocks/lead`), a whole-token backticked `` `lead` `` label, and a
+/// `lead` that follows the word `label` in an address. When `label_forms`
+/// is false a stored thread is still labelled `lead`, `Lead` or `LEAD`,
+/// so the bare and backticked forms are ambiguous and stay; the path form
+/// still moves. A backticked identifier (`lead()`, `lead-in`) keeps its
+/// word; a quoted old word in backticks is the accepted false-positive
+/// risk.
+///
+/// The generic senses stay: the verb ("Lead with strength", "lead with
+/// the deadline"), the typographic noun ("tech lead"), a path segment
+/// that is not a configured project (`docs/lead`), a file name
+/// (`forge/lead.rs`), a CSS class (`.lead`) and a code identifier
+/// (`lead()`).
+fn rewrite_lead_references(text: &str, projects: &[ProjectIdentity], label_forms: bool) -> String {
+    let words = word_spans(text);
+    if words.is_empty() {
+        return text.to_owned();
+    }
+    let mut replacements: Vec<Option<String>> = vec![None; words.len()];
+    for (index, (start, end)) in words.iter().enumerate() {
+        let replacement = match &text[*start..*end] {
+            "lead" => "orchestrator",
+            "Lead" => "Orchestrator",
+            "LEAD" => "ORCHESTRATOR",
+            _ => continue,
+        };
+        if !is_skipped_lead_reference(text, &words, index, projects, label_forms) {
+            continue;
+        }
+        replacements[index] = Some(replacement.to_owned());
+    }
+    if replacements.iter().all(Option::is_none) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (index, (start, end)) in words.iter().enumerate() {
+        out.push_str(&text[cursor..*start]);
+        match &replacements[index] {
+            Some(replacement) => out.push_str(replacement),
+            None => out.push_str(&text[*start..*end]),
+        }
+        cursor = *end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// Whether the word `lead` at `index` is one of the three seat-reference
+/// forms the first pass skipped.
+fn is_skipped_lead_reference(
+    text: &str,
+    words: &[(usize, usize)],
+    index: usize,
+    projects: &[ProjectIdentity],
+    label_forms: bool,
+) -> bool {
+    let (start, end) = words[index];
+    // A backticked token is the label being named; a backticked code
+    // identifier (`lead()`, `lead-in`) is not the whole token and keeps
+    // its word.
+    if label_forms && text[..start].ends_with('`') && text[end..].starts_with('`') {
+        return true;
+    }
+    // `label lead` or `label: lead`: a label value in an address. The
+    // match is deliberately broad - any `label` followed, through
+    // punctuation, by `lead` - and safe because every label form is
+    // skipped while a stored thread still carries the old seat label, so
+    // a `label lead` here can only name the project seat. The verb rule
+    // read the word after it ("...) with the verdict") as the verb and
+    // skipped the label.
+    if label_forms && index > 0 {
+        let (previous_start, previous_end) = words[index - 1];
+        if text[previous_start..previous_end].eq_ignore_ascii_case("label")
+            && text[previous_end..start].chars().all(|ch| {
+                ch.is_whitespace() || matches!(ch, ':' | '=' | '`' | '"' | '\'' | '*' | '_')
+            })
+        {
+            return true;
+        }
+    }
+    // `.../<project>/lead` or `.../<org>/<project>/lead` in prose or a
+    // path, when the address ends here and its project resolves.
+    if text[..start].ends_with('/') && address_terminates(text, end) {
+        return path_names_seat(&text[..start - 1], projects);
+    }
+    false
+}
+
+/// Whether the text after the word ends the address: a sentence period or
+/// a closing bracket ends it, while a slash, a dash or a file extension
+/// continues it.
+fn address_terminates(text: &str, end: usize) -> bool {
+    let mut rest = text[end..].chars();
+    match rest.next() {
+        None => true,
+        Some('.') => !rest.next().is_some_and(|ch| ch.is_ascii_alphanumeric()),
+        Some(ch) => !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-' && ch != '/',
+    }
+}
+
+/// Whether the path prefix before a `/lead` names a seat. The address must
+/// be exactly `<project>` or `<org>/<project>` for a configured identity.
+/// Three guards keep a non-seat path out: the whitespace-delimited token
+/// must not carry a URL scheme (a URL's punctuation can otherwise pass as
+/// a boundary, `https://example.com/(Busytools/forge/lead)`), the address
+/// must begin at a boundary rather than inside a word (`../...`,
+/// `word.`), and the segment count rejects a deeper path
+/// (`x/Busytools/forge/lead`). A segment that is no configured project
+/// (`docs/lead`) is not a seat either.
+fn path_names_seat(prefix: &str, projects: &[ProjectIdentity]) -> bool {
+    // The scheme check is scoped to the token the address sits in: a URL
+    // earlier in the same field, in its own token, does not block a later
+    // address.
+    let token_start = prefix.rfind(char::is_whitespace).map_or(0, |index| index + 1);
+    if prefix[token_start..].contains("://") {
+        return false;
+    }
+    let address_start = prefix
+        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '/')))
+        .map_or(0, |index| index + ch_len(prefix, index));
+    // The address must begin at a boundary: a path glued into a word
+    // (`x/...`, `../...`) is not one.
+    if address_start > 0 {
+        let boundary = prefix[..address_start].chars().next_back();
+        let at_boundary = matches!(
+            boundary,
+            Some(ch) if ch.is_whitespace()
+                || matches!(ch, '"' | '\'' | '`' | '(' | '[' | '{' | '<' | '*' | ',' | ';')
+        );
+        if !at_boundary {
+            return false;
+        }
+    }
+    let segments: Vec<&str> =
+        prefix[address_start..].split('/').filter(|segment| !segment.is_empty()).collect();
+    match segments.as_slice() {
+        [project] => projects.iter().any(|identity| identity.name.eq_ignore_ascii_case(project)),
+        [org, project] => projects.iter().any(|identity| {
+            identity.name.eq_ignore_ascii_case(project) && identity.org.eq_ignore_ascii_case(org)
+        }),
+        _ => false,
+    }
+}
+
+/// The byte length of the character at `index` (a `rfind` boundary).
+fn ch_len(text: &str, index: usize) -> usize {
+    text[index..].chars().next().map_or(0, char::len_utf8)
 }
 
 /// Every table the rewrite may touch, read once.
@@ -2303,12 +3066,12 @@ fn set_string(value: &mut Value, path: &[&str], text: &str) {
 /// Rewrite seat words in stored text under the vocabulary map: `lead` ->
 /// `orchestrator`, `worker` -> `thread`, with their plurals and capitals.
 ///
-/// The generic senses of `03` section 2 are left alone. For `lead` those are
-/// the verb and typographic senses - `led`, `leading`, `lead(s) to`,
-/// `lead(s) with` ("lead with the recommendation"), and `lead-in`. For
-/// `worker` they are the qualified senses - a web, service, pdf.js, Rust,
-/// OS, Go or Cloudflare worker, and background work - which name a
-/// platform's or runtime's worker, not a forge seat.
+/// The generic senses are left alone. For `lead` those are the verb and
+/// typographic senses - `led`, `leading`, `lead(s) to`, `lead(s) with`
+/// ("lead with the recommendation"), and `lead-in`. For `worker` they are
+/// the qualified senses - a web, service, pdf.js, Rust, OS, Go or
+/// Cloudflare worker, and background work - which name a platform's or
+/// runtime's worker, not a forge seat.
 fn rewrite_seat_text(text: &str) -> String {
     let words: Vec<(usize, usize)> = word_spans(text);
     if words.is_empty() {
@@ -2765,10 +3528,7 @@ mod tests {
             charter.contains("Threads report to the orchestrator"),
             "the seat noun in the charter is rewritten: {charter}"
         );
-        assert!(
-            charter.contains("Lead the project"),
-            "the imperative keeps its verb (03 section 2): {charter}"
-        );
+        assert!(charter.contains("Lead the project"), "the imperative keeps its verb: {charter}");
         assert!(
             session_labels(&db).iter().filter(|(_, _, label)| label == "orchestrator").count() == 1,
             "exactly one project-seat row",
@@ -2995,7 +3755,7 @@ mod tests {
             "Threads build; subagents review."
         );
         assert_eq!(rewrite_seat_text("leading with a patch"), "leading with a patch");
-        // The verb and typographic senses of `lead` stay (`03` section 2).
+        // The verb and typographic senses of `lead` stay.
         assert_eq!(
             rewrite_seat_text("Lead with the recommendation, never lead with a patch."),
             "Lead with the recommendation, never lead with a patch."
@@ -3081,6 +3841,1190 @@ mod tests {
         );
         // A filename followed by sentence punctuation keeps the whole name.
         assert_eq!(rewrite_seat_text("see worker.rs. Then go"), "see worker.rs. Then go");
+    }
+
+    /// The follow-up's text pass rewrites the three seat-reference forms the
+    /// first pass skipped, and leaves every generic sense of `lead` and
+    /// `worker` alone.
+    #[test]
+    fn lead_forms_text_rewrites_the_skipped_forms_and_keeps_the_generic_senses() {
+        let projects = [
+            project("catalog-key", "Busytools", "forge"),
+            project("bb", "Busytools", "busyblocks"),
+        ];
+        // The shape a live busyblocks kick carries - "send the orchestrator
+        // (Busytools/busyblocks/lead) a one-line channel test with
+        // agents__send_message" - shortened here.
+        assert_eq!(
+            rewrite_lead_references(
+                "send the orchestrator (Busytools/busyblocks/lead) a channel test",
+                &projects,
+                true
+            ),
+            "send the orchestrator (Busytools/busyblocks/orchestrator) a channel test"
+        );
+        // `<project>/lead` with no org segment.
+        assert_eq!(
+            rewrite_lead_references("ask busyblocks/lead first", &projects, true),
+            "ask busyblocks/orchestrator first"
+        );
+        // A backticked label.
+        assert_eq!(
+            rewrite_lead_references(
+                "Report to the lead (org Busytools, project forge, label `lead`) with the verdict.",
+                &projects,
+                true
+            ),
+            "Report to the lead (org Busytools, project forge, label `orchestrator`) with the verdict."
+        );
+        // The shape a live busymail kick carries - "Reply to the orchestrator
+        // (org Busytools, project busymail, label lead) with one line on
+        // state and what you did." - shortened here; the next word after
+        // the `)` reads as the verb `lead with`.
+        assert_eq!(
+            rewrite_lead_references(
+                "Reply to the orchestrator (org Busytools, project forge, label lead) with one line.",
+                &projects,
+                true
+            ),
+            "Reply to the orchestrator (org Busytools, project forge, label orchestrator) with one line."
+        );
+        assert_eq!(
+            rewrite_lead_references("the `lead` label moves", &projects, true),
+            "the `orchestrator` label moves"
+        );
+        // Markdown emphasis around the label word is punctuation, not part
+        // of it: `**label:** lead` still carries a label value.
+        assert_eq!(
+            rewrite_lead_references("**label:** lead)", &projects, true),
+            "**label:** orchestrator)"
+        );
+        assert_eq!(
+            rewrite_lead_references("label: lead and label = lead", &projects, true),
+            "label: orchestrator and label = orchestrator"
+        );
+        assert_eq!(
+            rewrite_lead_references("_label:_ lead", &projects, true),
+            "_label:_ orchestrator"
+        );
+        // The generic senses stay: the verb, the typographic noun, a worker
+        // that names no seat, a CSS class, a code identifier, a path
+        // segment that is no configured project, and a file name.
+        assert_eq!(
+            rewrite_lead_references(
+                "Lead with strength. tech lead. crawler workers. the .lead class; `lead()` and `lead-in`; docs/lead and forge/lead.rs.",
+                &projects,
+                true
+            ),
+            "Lead with strength. tech lead. crawler workers. the .lead class; `lead()` and `lead-in`; docs/lead and forge/lead.rs."
+        );
+        assert_eq!(
+            rewrite_lead_references("no seat words here", &projects, true),
+            "no seat words here"
+        );
+        // With a live `lead` thread the label forms are ambiguous and stay;
+        // the path form moves because a label cannot contain `/`.
+        assert_eq!(
+            rewrite_lead_references("label lead) and the `lead` label", &projects, false),
+            "label lead) and the `lead` label"
+        );
+        assert_eq!(
+            rewrite_lead_references("(Busytools/forge/lead) moves", &projects, false),
+            "(Busytools/forge/orchestrator) moves"
+        );
+        // Only a whole address moves: a deeper path or a URL tail is not
+        // one, while the same address between brackets is.
+        assert_eq!(
+            rewrite_lead_references("x/Busytools/forge/lead", &projects, true),
+            "x/Busytools/forge/lead"
+        );
+        assert_eq!(
+            rewrite_lead_references(
+                "see https://github.com/busytools/forge/lead for it",
+                &projects,
+                true
+            ),
+            "see https://github.com/busytools/forge/lead for it"
+        );
+        // A URL earlier in the same text must not disable a later address.
+        assert_eq!(
+            rewrite_lead_references(
+                "see https://example.com/docs and message Busytools/forge/lead",
+                &projects,
+                true
+            ),
+            "see https://example.com/docs and message Busytools/forge/orchestrator"
+        );
+        // Punctuation inside a URL is not an address boundary: the scheme
+        // in the same token rejects the whole token.
+        for url in [
+            "https://example.com/(Busytools/forge/lead)",
+            "https://example.com/[Busytools/forge/lead]",
+            "https://example.com/;Busytools/forge/lead",
+            "https://example.com/*Busytools/forge/lead",
+        ] {
+            assert_eq!(rewrite_lead_references(url, &projects, true), url, "{url}");
+        }
+        // A path glued into a relative path or a word is not a seat address.
+        assert_eq!(
+            rewrite_lead_references("../Busytools/forge/lead", &projects, true),
+            "../Busytools/forge/lead"
+        );
+        assert_eq!(
+            rewrite_lead_references("word.Busytools/forge/lead", &projects, true),
+            "word.Busytools/forge/lead"
+        );
+        assert_eq!(
+            rewrite_lead_references("**Busytools/forge/lead**", &projects, true),
+            "**Busytools/forge/orchestrator**"
+        );
+        // An underscore-italicised address is left as it is: `_` is part of
+        // the address alphabet, so it cannot be a boundary, and the chosen
+        // form is not to treat it as emphasis.
+        assert_eq!(
+            rewrite_lead_references("_Busytools/forge/lead_", &projects, true),
+            "_Busytools/forge/lead_"
+        );
+        // A third org's project is not this seat.
+        assert_eq!(
+            rewrite_lead_references("OtherOrg/forge/lead", &projects, true),
+            "OtherOrg/forge/lead"
+        );
+        // A sentence-ending period and the end of the input both end the
+        // address; the cap variants follow the stored spelling.
+        assert_eq!(
+            rewrite_lead_references("send Busytools/forge/lead.", &projects, true),
+            "send Busytools/forge/orchestrator."
+        );
+        assert_eq!(
+            rewrite_lead_references("send Busytools/forge/lead", &projects, true),
+            "send Busytools/forge/orchestrator"
+        );
+        assert_eq!(
+            rewrite_lead_references("Busytools/forge/Lead", &projects, true),
+            "Busytools/forge/Orchestrator"
+        );
+        assert_eq!(
+            rewrite_lead_references("Busytools/forge/LEAD", &projects, true),
+            "Busytools/forge/ORCHESTRATOR"
+        );
+    }
+
+    /// A stored thread still carrying the old seat label as `lead`, `Lead`
+    /// or `LEAD` makes the bare and backticked forms ambiguous in every
+    /// family: they may name that live thread, so the pass skips them,
+    /// still rewrites path forms, and withholds its stamp so the next boot
+    /// retries.
+    #[test]
+    fn a_live_old_seat_label_skips_the_label_forms() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "Lead",
+            serde_json::json!({
+                "session_id": "s-live",
+                "kick": "reply to `lead` with the verdict",
+            }),
+        );
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "message (Busytools/forge/lead) and label `lead` the verdict",
+            }),
+        );
+        seed_dynamic(
+            &db,
+            "catalog-key",
+            "steward",
+            serde_json::json!({
+                "project_key": "catalog-key",
+                "label": "steward",
+                "charter": "see `lead` first",
+                "kick": "ask (Busytools/forge/lead) first",
+                "interactive": false,
+            }),
+        );
+        seed_bytes(
+            &db,
+            CRONS,
+            "cron-1",
+            &serde_json::to_vec(&serde_json::json!({
+                "id": "cron-1",
+                "project_name": "forge",
+                "kind": {"Recurring": "* * * * *"},
+                "prompt": "report to `lead` with the verdict at (Busytools/forge/lead)",
+                "created_at": epoch_millis(),
+                "next_fire": epoch_millis(),
+                "team_role": null,
+                "wake": true,
+            }))
+            .expect("cron bytes"),
+        );
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert!(outcome.pending.label_forms, "the label forms are pending");
+        assert_eq!(outcome.sessions_rewritten, 1, "only the path row moves");
+        assert_eq!(outcome.dynamic_rewritten, 1, "only the dynamic path row moves");
+        assert_eq!(outcome.crons_rewritten, 1, "only the cron path moves");
+        assert!(
+            lead_forms_applied_at(&db).expect("stamp").is_none(),
+            "a pass that skipped forms withholds its stamp"
+        );
+
+        let live = read_session(&db, "Busytools", "forge", "Lead").expect("live row");
+        assert_eq!(
+            live["kick"], "reply to `lead` with the verdict",
+            "the backticked form may name the live thread and stays"
+        );
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth row");
+        assert_eq!(
+            growth["kick"], "message (Busytools/forge/orchestrator) and label `lead` the verdict",
+            "the path form moves; the backticked label stays"
+        );
+        {
+            let txn = db.database().begin_read().expect("read");
+            let dynamic = txn.open_table(DYNAMIC_WORKERS).expect("dynamic");
+            let row: Value = serde_json::from_slice(
+                dynamic.get(("catalog-key", "steward")).expect("get").expect("row").value(),
+            )
+            .expect("decode");
+            assert_eq!(row["charter"], "see `lead` first", "the dynamic label form stays");
+            assert_eq!(row["kick"], "ask (Busytools/forge/orchestrator) first");
+        }
+        let cron = read_bytes(&db, CRONS, "cron-1").expect("cron row");
+        assert_eq!(
+            cron["prompt"], "report to `lead` with the verdict at (Busytools/forge/orchestrator)",
+            "the cron prompt keeps its label form and rewrites its path"
+        );
+
+        // The next boot retries: the path form is idempotent and the pass is
+        // still pending on the live label.
+        let again = migrate_lead_forms(&db, &projects()).expect("retry");
+        assert!(!again.already_applied, "an unstamped store is retried");
+        assert!(again.pending.label_forms);
+        assert_eq!(again.sessions_rewritten, 0, "the rewritten path form is idempotent");
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_none());
+    }
+
+    /// Each skipped form seeded in a store is rewritten, the generic senses
+    /// survive, the pass stamps itself once, and a second call reports no
+    /// change.
+    #[test]
+    fn a_store_with_the_skipped_lead_forms_is_rewritten_once() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        let generic = "Lead with strength. tech lead. crawler workers. the .lead class.";
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "orchestrator",
+            serde_json::json!({
+                "session_id": "s-seat",
+                "charter": format!("{generic} Lead the port batch to completion."),
+                "kick": "send the orchestrator (Busytools/forge/lead) a channel test",
+            }),
+        );
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "Reply to the orchestrator (org Busytools, project forge, label lead) with one line.",
+                "resume_kick": "Report to `lead` with the PR number.",
+                "charter": format!("{generic} Report at Busytools/forge/lead."),
+            }),
+        );
+        seed_dynamic(
+            &db,
+            "catalog-key",
+            "steward",
+            serde_json::json!({
+                "project_key": "catalog-key",
+                "label": "steward",
+                "charter": "The `lead` label, with Lead with strength.",
+                "kick": "ask forge/lead first",
+                "interactive": false,
+            }),
+        );
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert!(!outcome.already_applied);
+        assert_eq!(outcome.sessions_rewritten, 2, "both session rows");
+        assert_eq!(outcome.dynamic_rewritten, 1, "the dynamic row");
+        assert_eq!(outcome.crons_rewritten, 0, "no crons in this store");
+        assert_eq!(outcome.skipped, 0);
+
+        let seat = read_session(&db, "Busytools", "forge", "orchestrator").expect("seat row");
+        assert_eq!(
+            seat["kick"], "send the orchestrator (Busytools/forge/orchestrator) a channel test",
+            "the path-glued address is rewritten"
+        );
+        assert_eq!(
+            seat["charter"],
+            format!("{generic} Lead the port batch to completion."),
+            "the generic senses and the verb keep their words"
+        );
+
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth row");
+        assert_eq!(
+            growth["kick"],
+            "Reply to the orchestrator (org Busytools, project forge, label orchestrator) with one line.",
+            "the bare label in an address is rewritten past the `)`"
+        );
+        assert_eq!(
+            growth["resume_kick"], "Report to `orchestrator` with the PR number.",
+            "the backticked label is rewritten"
+        );
+        assert_eq!(
+            growth["charter"],
+            format!("{generic} Report at Busytools/forge/orchestrator."),
+            "the session charter is rewritten too, and the generic senses stay"
+        );
+
+        {
+            let txn = db.database().begin_read().expect("read");
+            let dynamic = txn.open_table(DYNAMIC_WORKERS).expect("dynamic");
+            let row: Value = serde_json::from_slice(
+                dynamic.get(("catalog-key", "steward")).expect("get").expect("row").value(),
+            )
+            .expect("decode");
+            assert_eq!(
+                row["kick"], "ask forge/orchestrator first",
+                "the dynamic kick is rewritten"
+            );
+            assert_eq!(
+                row["charter"], "The `orchestrator` label, with Lead with strength.",
+                "the dynamic charter is rewritten too, and the verb stays"
+            );
+        }
+
+        let stamp = lead_forms_applied_at(&db).expect("stamp").expect("stamped");
+        time::OffsetDateTime::parse(&stamp, &time::format_description::well_known::Rfc3339)
+            .expect("the stamp is RFC 3339");
+
+        let again = migrate_lead_forms(&db, &projects()).expect("second run");
+        assert!(again.already_applied, "a stamped store is left alone");
+        assert_eq!(again.sessions_rewritten, 0);
+        assert_eq!(again.dynamic_rewritten, 0);
+        assert_eq!(again.crons_rewritten, 0);
+        assert_eq!(
+            lead_forms_applied_at(&db).expect("stamp"),
+            Some(stamp),
+            "the stamp is unchanged"
+        );
+    }
+
+    /// An address naming a project absent from the config is left, and the
+    /// pass still stamps: the stamp means a later config change does not
+    /// revisit it.
+    #[test]
+    fn an_unconfigured_project_is_left_and_does_not_block_the_stamp() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "message RemovedOrg/removed/lead now",
+            }),
+        );
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert_eq!(outcome.sessions_rewritten, 0, "the unresolvable address stays");
+        assert!(!outcome.pending.any(), "an unresolved project is not pending");
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_some());
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
+        assert_eq!(growth["kick"], "message RemovedOrg/removed/lead now");
+    }
+
+    /// Once the old-label row is gone - the despawn action - the next pass
+    /// reaches the stamp and rewrites the forms it had skipped.
+    #[test]
+    fn removing_the_old_label_row_lets_the_next_pass_stamp() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "lead",
+            serde_json::json!({"session_id": "s-live"}),
+        );
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "label `lead` now",
+            }),
+        );
+
+        let first = migrate_lead_forms(&db, &projects()).expect("first pass");
+        assert!(first.pending.label_forms);
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_none());
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
+        assert_eq!(growth["kick"], "label `lead` now", "the label form is skipped");
+
+        // A despawn deletes the stored session row.
+        {
+            let txn = db.database().begin_write().expect("begin");
+            {
+                let mut table = txn.open_table(SESSIONS).expect("sessions");
+                table.remove(("Busytools", "forge", "lead")).expect("remove");
+            }
+            txn.commit().expect("commit");
+        }
+
+        let second = migrate_lead_forms(&db, &projects()).expect("second pass");
+        assert!(!second.pending.any(), "the ambiguity is gone");
+        assert_eq!(second.sessions_rewritten, 1);
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_some());
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
+        assert_eq!(growth["kick"], "label `orchestrator` now");
+    }
+
+    /// The ambiguity source can be the dynamic half: a dynamic row whose
+    /// own key label is the old seat blocks the label forms exactly like a
+    /// session row, with the session kick's label forms left untouched and
+    /// the stamp withheld.
+    #[test]
+    fn a_dynamic_row_keeping_the_old_label_blocks_the_label_forms() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_dynamic(
+            &db,
+            "catalog-key",
+            "lead",
+            serde_json::json!({
+                "project_key": "catalog-key",
+                "label": "lead",
+                "charter": "a live thread",
+                "interactive": false,
+            }),
+        );
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "label `lead` and (Busytools/forge/lead)",
+            }),
+        );
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert!(outcome.pending.label_forms, "the dynamic row blocks the label forms");
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_none());
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
+        assert_eq!(
+            growth["kick"], "label `lead` and (Busytools/forge/orchestrator)",
+            "the label form stays and the path form moves"
+        );
+    }
+
+    /// Only the three spellings the rewrite produces block the pass: a
+    /// label like `LeAd` is not one of them, so the label forms still
+    /// rewrite and the pass stamps.
+    #[test]
+    fn a_casing_the_rewrite_never_produces_does_not_block() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "LeAd",
+            serde_json::json!({"session_id": "s-other"}),
+        );
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "label `lead` and (Busytools/forge/lead)",
+            }),
+        );
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert!(!outcome.pending.label_forms, "`LeAd` is not a rewrite spelling");
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_some());
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
+        assert_eq!(growth["kick"], "label `orchestrator` and (Busytools/forge/orchestrator)");
+    }
+
+    /// A crons table under another redb type is a pending case: the pass
+    /// rewrites what it can, withholds its stamp, and the next call
+    /// retries.
+    #[test]
+    fn an_unreadable_crons_table_withholds_the_stamp() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "message (Busytools/forge/lead) now",
+            }),
+        );
+        {
+            let txn = db.database().begin_write().expect("begin");
+            {
+                // A key type this build does not read; redb rejects the
+                // mismatch when the table is opened.
+                let mut table = txn
+                    .open_table(TableDefinition::<[u8; 16], &[u8]>::new("crons"))
+                    .expect("mismatched crons");
+                table.insert([0xFF; 16], b"not a cron".as_slice()).expect("plant");
+            }
+            txn.commit().expect("commit");
+        }
+
+        // redb type-checks at open: the mismatch is what the reader sees.
+        {
+            let txn = db.database().begin_read().expect("read");
+            let opened = txn.open_table(CRONS).err();
+            assert!(
+                matches!(opened, Some(redb::TableError::TableTypeMismatch { .. })),
+                "the unreadable case is a type mismatch at open: {opened:?}"
+            );
+        }
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("the pass completes");
+        assert!(outcome.pending.crons_unreadable);
+        assert!(!outcome.pending.label_forms);
+        assert_eq!(outcome.sessions_rewritten, 1, "the readable families still rewrite");
+        assert!(
+            lead_forms_applied_at(&db).expect("stamp").is_none(),
+            "an unreadable crons table withholds the stamp"
+        );
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
+        assert_eq!(growth["kick"], "message (Busytools/forge/orchestrator) now");
+
+        let again = migrate_lead_forms(&db, &projects()).expect("the retry completes");
+        assert!(!again.already_applied, "an unstamped store is retried");
+        assert!(again.pending.crons_unreadable);
+        assert_eq!(again.sessions_rewritten, 0, "the rewrite is idempotent");
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_none());
+    }
+
+    /// A store with rows but no seat-reference form is still stamped, the
+    /// rows are untouched, and a second call reports no change.
+    #[test]
+    fn a_store_with_nothing_to_rewrite_still_stamps() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "charter": "Lead with strength. tech lead. crawler workers.",
+                "kick": "a bold lead-in and the .lead class",
+            }),
+        );
+        seed_bytes(
+            &db,
+            CRONS,
+            "cron-1",
+            &serde_json::to_vec(&serde_json::json!({
+                "id": "cron-1",
+                "project_name": "forge",
+                "kind": {"Recurring": "* * * * *"},
+                "prompt": "Lead with strength.",
+                "created_at": epoch_millis(),
+                "next_fire": epoch_millis(),
+                "team_role": null,
+                "wake": true,
+            }))
+            .expect("cron bytes"),
+        );
+        let raw_session = || {
+            let txn = db.database().begin_read().expect("read");
+            let table = txn.open_table(SESSIONS).expect("sessions");
+            table
+                .get(("Busytools", "forge", "growth"))
+                .expect("get")
+                .map(|value| value.value().to_vec())
+        };
+        let raw_cron = || {
+            let txn = db.database().begin_read().expect("read");
+            let table = txn.open_table(CRONS).expect("crons");
+            table.get("cron-1").expect("get").map(|value| value.value().to_vec())
+        };
+        let session_before = raw_session();
+        let cron_before = raw_cron();
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert_eq!(outcome.sessions_rewritten, 0);
+        assert_eq!(outcome.dynamic_rewritten, 0);
+        assert_eq!(outcome.crons_rewritten, 0);
+        assert_eq!(raw_session(), session_before, "nothing to rewrite leaves the row as it was");
+        assert_eq!(raw_cron(), cron_before, "the cron prompt is untouched");
+        let stamp = lead_forms_applied_at(&db).expect("stamp").expect("stamped");
+
+        let again = migrate_lead_forms(&db, &projects()).expect("second run");
+        assert!(again.already_applied, "a stamped store is left alone");
+        assert_eq!(again.sessions_rewritten, 0);
+        assert_eq!(
+            lead_forms_applied_at(&db).expect("stamp"),
+            Some(stamp),
+            "the stamp is unchanged"
+        );
+    }
+
+    /// Handoff briefs and task prose are records: the follow-up never opens
+    /// those tables, so their wording survives whatever forms it carries.
+    #[test]
+    fn record_prose_keeps_its_lead_wording() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        let handoff_key = "Busytools\u{0}forge\u{0}lead\u{0}2026-01-01T00:00:00Z\u{0}s-new";
+        seed_row(
+            &db,
+            HANDOFFS,
+            handoff_key,
+            serde_json::json!({
+                "record": {
+                    "brief": "report to the lead (org Busytools, project forge, label lead)",
+                    "slot": {"org": "Busytools", "project": "forge", "label": "lead"},
+                },
+                "predecessor_reads": [],
+            }),
+        );
+        seed_row(
+            &db,
+            TASKS,
+            "forge\u{0}t-1",
+            serde_json::json!({
+                "id": "t-1",
+                "project_name": "forge",
+                "subject": "the lead's row",
+                "detail": "waiting on the lead (Busytools/forge/lead)",
+            }),
+        );
+        let history_key = "forge\u{0}t-1\u{0}0000000000000000000000000000000000000001";
+        seed_row(
+            &db,
+            TASK_HISTORY,
+            history_key,
+            serde_json::json!({
+                "task_id": "t-1",
+                "project_name": "forge",
+                "from": null,
+                "to": "waiting",
+                "at": {"secs_since_epoch": 1, "nanos_since_epoch": 0},
+                "by": {"seat": {"org": "Busytools", "project": "forge", "label": "steward"}},
+                "note": "the lead (Busytools/forge/lead)",
+            }),
+        );
+        let thread = serde_json::to_vec(&serde_json::json!([{
+            "id": "th-1",
+            "comments": [{
+                "author": {"Agent": {"label": "steward"}},
+                "text": "the lead (org Busytools, project forge, label lead)",
+            }],
+        }]))
+        .expect("thread bytes");
+        let review = serde_json::to_vec(&serde_json::json!([{
+            "id": "rev-1",
+            "verb": "comment",
+            "comments": [{
+                "author": {"Agent": {"label": "steward"}},
+                "text": "the lead (Busytools/forge/lead)",
+            }],
+        }]))
+        .expect("review bytes");
+        seed_pair_row(&db, REVIEW_THREADS, "forge", "branch", &thread);
+        seed_pair_row(&db, REVIEWS, "forge", "branch", &review);
+
+        let handoff_before = read_bytes(&db, HANDOFFS, handoff_key);
+        let task_before = read_bytes(&db, TASKS, "forge\u{0}t-1");
+        let history_before = read_bytes(&db, TASK_HISTORY, history_key);
+        let thread_before = read_pair_bytes(&db, REVIEW_THREADS, "forge", "branch");
+        let review_before = read_pair_bytes(&db, REVIEWS, "forge", "branch");
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert_eq!(outcome.sessions_rewritten, 0);
+        assert_eq!(outcome.crons_rewritten, 0);
+        assert_eq!(
+            read_bytes(&db, HANDOFFS, handoff_key),
+            handoff_before,
+            "the handoff brief is a record"
+        );
+        assert_eq!(
+            read_bytes(&db, TASKS, "forge\u{0}t-1"),
+            task_before,
+            "the task prose is a record"
+        );
+        assert_eq!(
+            read_bytes(&db, TASK_HISTORY, history_key),
+            history_before,
+            "the history prose is a record"
+        );
+        assert_eq!(
+            read_pair_bytes(&db, REVIEW_THREADS, "forge", "branch"),
+            thread_before,
+            "the review thread prose is a record"
+        );
+        assert_eq!(
+            read_pair_bytes(&db, REVIEWS, "forge", "branch"),
+            review_before,
+            "the review prose is a record"
+        );
+    }
+
+    /// A cron fires its stored prompt as a turn, so the follow-up rewrites
+    /// the same address forms there. The description is a record and stays.
+    #[test]
+    fn stored_cron_prompts_are_rewritten_by_the_follow_up() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_bytes(
+            &db,
+            CRONS,
+            "cron-1",
+            &serde_json::to_vec(&serde_json::json!({
+                "id": "cron-1",
+                "project_name": "forge",
+                "kind": {"Recurring": "* * * * *"},
+                "prompt": "message (Busytools/forge/lead) and report to `lead` with the verdict. Lead with strength.",
+                "description": "the lead's sweep",
+                "created_at": epoch_millis(),
+                "next_fire": epoch_millis(),
+                "team_role": null,
+                "wake": true,
+            }))
+            .expect("cron bytes"),
+        );
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert_eq!(outcome.crons_rewritten, 1, "the cron prompt is rewritten");
+
+        let cron = read_bytes(&db, CRONS, "cron-1").expect("cron row");
+        assert_eq!(
+            cron["prompt"],
+            "message (Busytools/forge/orchestrator) and report to `orchestrator` with the verdict. Lead with strength."
+        );
+        assert_eq!(cron["description"], "the lead's sweep", "the description is a record");
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_some());
+
+        let again = migrate_lead_forms(&db, &projects()).expect("second run");
+        assert!(again.already_applied, "a stamped store is left alone");
+        assert_eq!(again.crons_rewritten, 0);
+    }
+
+    /// The postcondition must not create a table the store did not have:
+    /// the boot that just dropped `dynamic_workers` would find it again and
+    /// re-drop-and-compact on the same pass.
+    #[test]
+    fn the_pass_leaves_absent_tables_absent() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert_eq!(outcome.sessions_rewritten, 0);
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_some());
+
+        let txn = db.database().begin_read().expect("read");
+        for (name, opened) in [
+            ("sessions", txn.open_table(SESSIONS).err()),
+            ("dynamic_workers", txn.open_table(DYNAMIC_WORKERS).err()),
+            ("crons", txn.open_table(CRONS).err()),
+        ] {
+            assert!(
+                matches!(opened, Some(redb::TableError::TableDoesNotExist(_))),
+                "the pass must not create `{name}`: {opened:?}"
+            );
+        }
+    }
+
+    /// The presence flags are per table: a session-only store rewrites and
+    /// stamps, and leaves dynamic_workers and crons absent.
+    #[test]
+    fn a_session_only_store_leaves_the_other_tables_absent() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "message (Busytools/forge/lead) now",
+            }),
+        );
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("migration");
+        assert_eq!(outcome.sessions_rewritten, 1);
+        assert!(!outcome.pending.any(), "a clean pass stamps");
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_some());
+
+        let txn = db.database().begin_read().expect("read");
+        assert!(txn.open_table(SESSIONS).is_ok(), "the sessions table stays");
+        for (name, opened) in [
+            ("dynamic_workers", txn.open_table(DYNAMIC_WORKERS).err()),
+            ("crons", txn.open_table(CRONS).err()),
+        ] {
+            assert!(
+                matches!(opened, Some(redb::TableError::TableDoesNotExist(_))),
+                "the pass must not create `{name}`: {opened:?}"
+            );
+        }
+    }
+
+    /// The boot runs the first pass and then the follow-up: a pre-cut store
+    /// comes out with both the re-key and the skipped text forms corrected.
+    #[test]
+    fn the_follow_up_runs_after_the_first_pass_on_one_boot() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "lead",
+            serde_json::json!({
+                "session_id": "s-seat",
+                "charter": "The lead's threads report to the lead.",
+                "kick": "message (Busytools/forge/lead) and report to `lead` with the verdict",
+            }),
+        );
+
+        migrate_reserved_label(&db, &projects()).expect("first pass");
+        migrate_lead_forms(&db, &projects()).expect("follow-up");
+
+        let seat = read_session(&db, "Busytools", "forge", "orchestrator").expect("re-keyed seat");
+        assert_eq!(seat["charter"], "The orchestrator's threads report to the orchestrator.");
+        assert_eq!(
+            seat["kick"],
+            "message (Busytools/forge/orchestrator) and report to `orchestrator` with the verdict",
+            "the follow-up rewrites what the first pass left"
+        );
+    }
+
+    /// A postcondition the rewritten store cannot meet aborts before the
+    /// version stamp: `apply` returns the error with its transaction
+    /// uncommitted, so a boot that failed the check changes nothing.
+    #[test]
+    fn a_lead_forms_postcondition_that_cannot_hold_does_not_stamp() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "send the orchestrator (Busytools/forge/lead) a channel test",
+            }),
+        );
+        seed_bytes(
+            &db,
+            CRONS,
+            "cron-1",
+            &serde_json::to_vec(&serde_json::json!({
+                "id": "cron-1",
+                "project_name": "forge",
+                "kind": {"Recurring": "* * * * *"},
+                "prompt": "report to `lead` with the verdict",
+                "created_at": epoch_millis(),
+                "next_fire": epoch_millis(),
+                "team_role": null,
+                "wake": true,
+            }))
+            .expect("cron bytes"),
+        );
+        let rows = read_lead_forms_rows(&db).expect("rows");
+        let mut plan = build_lead_forms_plan(&rows, &projects()).expect("plan");
+        // The shape a half-written pass would leave: the rows still name the
+        // dead seat and nothing was written.
+        plan.sessions.clear();
+        plan.crons.clear();
+
+        let error = apply_lead_forms(&db, &plan, &projects()).expect_err("the postcondition fails");
+        assert!(
+            error.to_string().contains("sessions:Busytools/forge/growth"),
+            "the message names the session row: {error}"
+        );
+        assert!(
+            error.to_string().contains("crons:cron-1"),
+            "the message names the cron row: {error}"
+        );
+        assert!(
+            lead_forms_applied_at(&db).expect("read the stamp").is_none(),
+            "a failed postcondition must not stamp the migration"
+        );
+    }
+
+    /// A postcondition the real plan cannot meet leaves every row
+    /// byte-identical and unstamped; the retry, which plans the row that
+    /// appeared between the read and the write, succeeds.
+    #[test]
+    fn a_lead_forms_failure_rolls_back_and_the_retry_succeeds() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "send the orchestrator (Busytools/forge/lead) a channel test",
+            }),
+        );
+        seed_bytes(
+            &db,
+            CRONS,
+            "cron-1",
+            &serde_json::to_vec(&serde_json::json!({
+                "id": "cron-1",
+                "project_name": "forge",
+                "kind": {"Recurring": "* * * * *"},
+                "prompt": "report to `lead` with the verdict",
+                "created_at": epoch_millis(),
+                "next_fire": epoch_millis(),
+                "team_role": null,
+                "wake": true,
+            }))
+            .expect("cron bytes"),
+        );
+        let raw_session = |org: &str, project: &str, label: &str| {
+            let txn = db.database().begin_read().expect("read");
+            let table = txn.open_table(SESSIONS).expect("sessions");
+            table.get((org, project, label)).expect("get").map(|value| value.value().to_vec())
+        };
+        let raw_cron = || {
+            let txn = db.database().begin_read().expect("read");
+            let table = txn.open_table(CRONS).expect("crons");
+            table.get("cron-1").expect("get").map(|value| value.value().to_vec())
+        };
+        let session_before = raw_session("Busytools", "forge", "growth");
+        let cron_before = raw_cron();
+
+        let rows = read_lead_forms_rows(&db).expect("rows");
+        let plan = build_lead_forms_plan(&rows, &projects()).expect("plan");
+        // A second writer lands a row between the read and the write.
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "late",
+            serde_json::json!({
+                "session_id": "s-late",
+                "kick": "message (Busytools/forge/lead) too",
+            }),
+        );
+
+        let error = apply_lead_forms(&db, &plan, &projects()).expect_err("the late row fails it");
+        assert!(
+            error.to_string().contains("sessions:Busytools/forge/late"),
+            "the message names the row the plan never saw: {error}"
+        );
+        assert!(
+            lead_forms_applied_at(&db).expect("stamp").is_none(),
+            "a failed postcondition must not stamp the migration"
+        );
+        assert_eq!(
+            raw_session("Busytools", "forge", "growth"),
+            session_before,
+            "the aborted transaction left the planned row byte-identical"
+        );
+        assert_eq!(raw_cron(), cron_before, "the cron row is untouched too");
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("the retry succeeds");
+        assert_eq!(outcome.sessions_rewritten, 2, "the planned row and the late one");
+        assert_eq!(outcome.crons_rewritten, 1);
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_some());
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth");
+        assert_eq!(
+            growth["kick"],
+            "send the orchestrator (Busytools/forge/orchestrator) a channel test"
+        );
+        let late = read_session(&db, "Busytools", "forge", "late").expect("late");
+        assert_eq!(late["kick"], "message (Busytools/forge/orchestrator) too");
+    }
+
+    /// An undecodable row is skipped and reported, exempt from the
+    /// postcondition; the readable rows still migrate.
+    #[test]
+    fn an_undecodable_row_is_skipped_by_the_lead_forms_pass() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        {
+            let txn = db.database().begin_write().expect("begin");
+            {
+                let mut table = txn.open_table(SESSIONS).expect("sessions");
+                table
+                    .insert(("Busytools", "forge", "broken"), "not a session".as_bytes())
+                    .expect("insert corrupt row");
+            }
+            txn.commit().expect("commit");
+        }
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "send the orchestrator (Busytools/forge/lead) a channel test",
+            }),
+        );
+
+        let outcome = migrate_lead_forms(&db, &projects()).expect("the migration completes");
+        assert_eq!(outcome.skipped, 1, "the undecodable row is reported");
+        assert_eq!(outcome.sessions_rewritten, 1, "the readable row still migrates");
+        let growth = read_session(&db, "Busytools", "forge", "growth").expect("growth row");
+        assert_eq!(
+            growth["kick"],
+            "send the orchestrator (Busytools/forge/orchestrator) a channel test"
+        );
+        {
+            let txn = db.database().begin_read().expect("read");
+            let table = txn.open_table(SESSIONS).expect("sessions");
+            assert!(
+                table.get(("Busytools", "forge", "broken")).unwrap().is_some(),
+                "the skipped row is left as it was",
+            );
+        }
+        assert!(lead_forms_applied_at(&db).expect("stamp").is_some());
+    }
+
+    /// A layer that records every event's `event_name`, for the logging
+    /// tests.
+    #[derive(Clone, Default)]
+    struct CapturedEvents(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    struct EventNameVisitor(String);
+
+    impl tracing::field::Visit for EventNameVisitor {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "event_name" {
+                self.0 = value.to_owned();
+            }
+        }
+
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "event_name" && self.0.is_empty() {
+                self.0 = format!("{value:?}").trim_matches('"').to_owned();
+            }
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedEvents {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut visitor = EventNameVisitor(String::new());
+            event.record(&mut visitor);
+            if !visitor.0.is_empty() {
+                self.0.lock().expect("capture").push(visitor.0);
+            }
+        }
+    }
+
+    impl CapturedEvents {
+        fn named(&self, name: &str) -> usize {
+            self.0.lock().expect("capture").iter().filter(|logged| *logged == name).count()
+        }
+    }
+
+    /// Run `f` with a subscriber capturing every event name.
+    fn capturing<T>(f: impl FnOnce() -> T) -> (T, CapturedEvents) {
+        use tracing_subscriber::layer::SubscriberExt;
+        let logged = CapturedEvents::default();
+        let subscriber = tracing_subscriber::registry().with(logged.clone());
+        let value = tracing::subscriber::with_default(subscriber, f);
+        (value, logged)
+    }
+
+    /// One line per changed field, even when one row changes several.
+    #[test]
+    fn the_pass_logs_one_line_per_changed_field() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "charter": "Report at Busytools/forge/lead.",
+                "kick": "message (Busytools/forge/lead) now",
+            }),
+        );
+
+        let (outcome, logged) =
+            capturing(|| migrate_lead_forms(&db, &projects()).expect("migration"));
+        assert_eq!(outcome.sessions_rewritten, 1);
+        assert_eq!(logged.named("lead_forms_row_rewritten"), 2, "charter and kick, one line each");
+    }
+
+    /// A pass that never committed logs no rewrite line.
+    #[test]
+    fn a_failed_apply_logs_no_rewrite_lines() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open");
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "growth",
+            serde_json::json!({
+                "session_id": "s-growth",
+                "kick": "message (Busytools/forge/lead) now",
+            }),
+        );
+        let rows = read_lead_forms_rows(&db).expect("rows");
+        let plan = build_lead_forms_plan(&rows, &projects()).expect("plan");
+        // A second writer lands a row the plan never saw, so apply fails.
+        seed_session(
+            &db,
+            "Busytools",
+            "forge",
+            "late",
+            serde_json::json!({
+                "session_id": "s-late",
+                "kick": "message (Busytools/forge/lead) too",
+            }),
+        );
+
+        let (error, logged) =
+            capturing(|| apply_lead_forms(&db, &plan, &projects()).expect_err("the late row"));
+        assert!(error.to_string().contains("sessions:Busytools/forge/late"), "{error}");
+        assert_eq!(
+            logged.named("lead_forms_row_rewritten"),
+            0,
+            "an aborted apply logs no rewrite line"
+        );
     }
 
     fn seed_bytes(db: &Db, definition: TableDefinition<&str, &[u8]>, key: &str, value: &[u8]) {
