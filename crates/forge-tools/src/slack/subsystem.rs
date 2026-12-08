@@ -1992,6 +1992,17 @@ impl Slack {
         anchor: &ThreadOwnerAnchor,
         since: &str,
     ) {
+        // **An anchor naming a subscription that is no longer live writes
+        // nothing.** The event or pass that supplied it can race an
+        // unsubscribe; writing it would anchor the owner with no live
+        // subscription left to prune it - the permanent delivery the anchor
+        // reconciliation exists to close. A subscription-less anchor is the
+        // test-only legacy follow, governed by the alive-owner rule.
+        if let Some(subscription) = anchor.subscription
+            && !self.slack_subs.lock().iter().any(|live| live.id == subscription)
+        {
+            return;
+        }
         if !self.store.available() {
             return;
         }
@@ -9117,6 +9128,44 @@ mod tests {
         assert!(row.anchors.is_empty(), "the subscription's anchor is gone");
         assert!(row.owners.is_empty(), "and its owner");
         assert_eq!(row.participants, vec![owner("forge", Some("b"))], "the participant stays");
+    }
+
+    /// **A stale anchor writes nothing.** The subscription that supplied a
+    /// follow can be gone by the time the write runs; writing its anchor
+    /// would anchor an owner with no subscription left to prune it - the
+    /// permanent delivery the anchor prune exists to prevent. The follow
+    /// checks the anchor's subscription against the live set first, while a
+    /// live subscription's anchor still writes.
+    #[test]
+    fn a_follow_with_a_stale_anchor_writes_nothing() {
+        let h = harness();
+        let stale = ThreadOwnerAnchor {
+            owner: owner("forge", Some("a")),
+            subscription: Some(Uuid::new_v4()),
+            class: ThreadAnchorClass::AllWatch,
+        };
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &stale, &recent_ts());
+        assert!(
+            h.store.thread("acme", "C1", "100.0").is_none(),
+            "an anchor whose subscription is not live writes no row",
+        );
+
+        let live = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let anchor = ThreadOwnerAnchor {
+            owner: owner("forge", Some("a")),
+            subscription: Some(live.id),
+            class: ThreadAnchorClass::AllWatch,
+        };
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+        let row = h.store.thread("acme", "C1", "100.0").expect("the live anchor writes");
+        assert_eq!(row.owners, vec![owner("forge", Some("a"))]);
     }
 
     /// A participant is not an owner: the subscription prune leaves it on
