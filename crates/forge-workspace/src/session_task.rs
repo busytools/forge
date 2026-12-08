@@ -622,11 +622,12 @@ impl SessionTask {
                         });
                     }
                     // **The old occupant's waiting prompts go to the
-                    // successor, not to an ending row.** Their callers
-                    // committed them as delivered when they were accepted,
-                    // so a swap that ends them loses the message outright
-                    // (#3190). They come before what the window held: they
-                    // were accepted first.
+                    // successor, not to an ending row.** Their claim is in
+                    // flight until the prompt starts, so a swap that simply
+                    // ended them would release them for a later sweep to
+                    // re-offer instead of running them now (#3190). They
+                    // come before what the window held: they were accepted
+                    // first.
                     //
                     // **A prompt the window re-held is the window's.** Its
                     // carry may also have left a queue entry under the same
@@ -1725,12 +1726,13 @@ impl SessionTask {
 
     /// Hand the prompts the old occupant never started to its successor.
     ///
-    /// **They were accepted, not sent.** A delivery's caller committed it as
-    /// delivered the moment the prompt was taken, so ending it here would
-    /// lose the message: the sender's cursor has already moved past it
-    /// (#3190). The id travels with the prompt - the transcript row and the
-    /// live row share it, and a cron's pairing is stored under it, so a fresh
-    /// one would orphan the row's schedule (#1815).
+    /// **They were accepted, not sent.** A delivery's claim stays in flight
+    /// until the prompt starts, so ending an unstarted prompt here would
+    /// release the claim for a later sweep to re-offer rather than run it
+    /// now: the successor is the seat the words were meant for, and the id
+    /// travels with the prompt - the transcript row and the live row share
+    /// it, and a cron's pairing is stored under it, so a fresh one would
+    /// orphan the row's schedule (#3190, #1815).
     ///
     /// **At-least-once is the floor.** A prompt the trailing history already
     /// carries is settled as sent instead of running again; one whose row
@@ -1753,8 +1755,12 @@ impl SessionTask {
                 // the successor's replayed window holds the row, so the card
                 // settles as sent rather than the turn running twice
                 // (#3190). The delivery did run, so its claim is committed -
-                // settling the attempt by id keeps it exactly once.
-                if let Some(claim) = self.domain.lock().take_slack_claim(&prompt.uuid) {
+                // settling the attempt by id keeps it exactly once. The take
+                // is scoped out of the guard: the commit reads and writes
+                // stores, and a pump delivering to this seat waits on the
+                // slot's mutex behind it.
+                let claim = self.domain.lock().take_slack_claim(&prompt.uuid);
+                if let Some(claim) = claim {
                     claim.commit(&workspace);
                 }
                 let (state, source) = forge_sent("the transcript already carries this prompt");
@@ -1839,10 +1845,10 @@ impl SessionTask {
             self.domain.lock().drop_queued_prompt(&prompt.uuid);
             // **A routed prompt that never started gives its claim back.**
             // The queue entry is the claim's record, so settling the entry
-            // settles the claim exactly once.
-            if let Some(claim) = self.domain.lock().take_slack_claim(&prompt.uuid)
-                && let Some(workspace) = self.workspace.upgrade()
-            {
+            // settles the claim exactly once. The take is scoped out of the
+            // guard: the release is store work.
+            let claim = self.domain.lock().take_slack_claim(&prompt.uuid);
+            if let (Some(claim), Some(workspace)) = (claim, self.workspace.upgrade()) {
                 claim.release(&workspace);
             }
             // **The words are re-announced so the ending line can carry them.**
@@ -2133,8 +2139,8 @@ impl SessionTask {
                     // handoff to open its gate, and a delivery arriving
                     // between this command and its successor's connect would
                     // otherwise be written into the process on its way out -
-                    // or refused by the gap between the two - after its
-                    // caller already committed it as delivered (#3190). The
+                    // or refused by the gap between the two - while the
+                    // delivery's claim is already in flight (#3190). The
                     // successor id is the one this command minted or named:
                     // the window closes on that occupant's connect, not on a
                     // login or logout that lands first.
@@ -3753,7 +3759,7 @@ impl SessionTask {
     }
 
     /// Deliver the Slack batches parked for this session's slot. Each batch
-    /// carries the identity its commit used; each conversation's group keeps
+    /// carries the identity its claim was taken under; each conversation's group keeps
     /// its typed update and is re-dispatched through the claiming door so the
     /// claim is recorded on the domain and every later ending settles it,
     /// landing as an ordinary user turn whose row draws at the CLI's
@@ -3768,7 +3774,7 @@ impl SessionTask {
         }
         for batch in pending {
             // Regroup each batch into the per-conversation block it was read
-            // as, keeping the stored identity and token on every dispatch.
+            // as, keeping the stored identity on every dispatch.
             let mut by_conversation: std::collections::BTreeMap<String, Vec<_>> =
                 std::collections::BTreeMap::new();
             for message in batch.messages {
@@ -3784,25 +3790,29 @@ impl SessionTask {
                 let uuid = forge_sdk::request_id::next_prompt_id();
                 crate::spawn::push_slack_message_into_chat(workspace, &self.key, &prose, &uuid);
                 // **The drain records the park's claim on the domain.** The
-                // delivery was marked Delivered when it parked, and the
-                // dispatcher records a claim built from the stored identity
-                // and token; a refused or failed route releases it, and any
-                // in-task ending (cancel, refused, discarded,
-                // ConnectionFailed, teardown) settles it through
-                // `settle_slack_claim`. A local release here would be a
-                // second one (#3225, B, M1).
+                // park never committed its marks - it answered `Held` so the
+                // pump's cursor waited below them (#3284) - and the
+                // dispatcher records a claim built from the stored identity;
+                // a refused or failed route releases it, and any in-task
+                // ending (cancel, refused, discarded, ConnectionFailed,
+                // teardown) settles it through `settle_slack_claim`. A local
+                // release here would be a second one (#3225, B, M1). A
+                // never-committed claim carries no identity beyond its
+                // messages: `slack_delivery_release` gives back whatever
+                // mark the message carries, which is what a re-asking sweep
+                // needs to see it re-offered.
                 let claim = crate::handoff::SlackHeldDelivery {
                     project: batch.project.clone(),
                     team_role: batch.team_role.clone(),
                     messages,
-                    token: Some(batch.token),
-                    // **The pump owns this park's thread stamp.** It wrote one
-                    // only if the delivery's class records a high-water, and
-                    // only after the hand-off returned; the drain settles the
-                    // delivery marks alone. Recording a stamp here would let a
-                    // mentions-only park - which must keep its one-after-restart
-                    // duplicate rather than hide a reply - stamp after all.
-                    thread_stamp: crate::handoff::ThreadStamp::none(),
+                    // **The park carried the pump's thread stamp.** The pump
+                    // decided it from the class the pass matched, but could
+                    // not write it for a delivery that may never run; the
+                    // claim settles it when the parked prompt starts, and an
+                    // expired park writes nothing at all. A mentions-only park
+                    // carries `records: false`, so it still keeps its
+                    // one-after-restart duplicate rather than hiding a reply.
+                    thread_stamp: batch.thread_stamp.clone(),
                 };
                 if let Err(err) = workspace.dispatch_workspace_prompt_claiming(
                     &self.key,
@@ -5997,11 +6007,12 @@ mod tests {
     }
 
     /// A delivery the old occupant never started is handed to its successor
-    /// rather than ended: `SlackHost::deliver` committed the message as
-    /// delivered when the prompt was accepted, and the swap that discarded
-    /// the prompt does not send it again (#3190). Prompts that arrive while
-    /// the respawn is in flight wait for the successor too, so they are never
-    /// written into the process on its way out.
+    /// rather than ended: the prompt's start is what commits the delivery,
+    /// so a swap that discards the unstarted prompt carries the claim to
+    /// the successor instead of settling it, and nothing is sent twice
+    /// (#3190). Prompts that arrive while the respawn is in flight wait for
+    /// the successor too, so they are never written into the process on its
+    /// way out.
     #[tokio::test]
     async fn a_prompt_the_old_occupant_never_started_runs_in_the_new_sessions_successor() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -6160,6 +6171,94 @@ mod tests {
         }
     }
 
+    /// The thread the edit-settlement tests follow.
+    const PARENT: &str = "1700000100.000000";
+
+    /// One outstanding edit correction for the thread at `parent`.
+    fn correction(
+        parent: &str,
+        reply: &str,
+        edit: &str,
+    ) -> forge_tools::slack::SlackEditCorrection {
+        forge_tools::slack::SlackEditCorrection {
+            workspace: "acme".to_owned(),
+            conversation: "D1".to_owned(),
+            parent_ts: parent.to_owned(),
+            reply_ts: reply.to_owned(),
+            edit_ts: edit.to_owned(),
+        }
+    }
+
+    /// One edited thread reply as delivery sees it.
+    fn edited_reply(ts: &str, parent: &str, edit: &str) -> forge_primitives::slack::SlackMessage {
+        let mut message = slack_message(ts, "a corrected reply");
+        message.thread_ts = Some(parent.to_owned());
+        message.edited = Some(edit.to_owned());
+        message
+    }
+
+    /// A followed thread row for the edit-settlement tests, cursor below
+    /// every correction they use so each one is news.
+    fn seed_edit_thread(
+        workspace: &crate::Workspace,
+        owner: &forge_primitives::slack::SlackThreadOwner,
+        participants: Vec<forge_primitives::slack::SlackThreadOwner>,
+        dm_class: Option<bool>,
+    ) {
+        seed_edit_thread_at(workspace, owner, participants, dm_class, PARENT);
+    }
+
+    /// [`seed_edit_thread`] for one parent, so a positive case can use a
+    /// thread whose whole outstanding set its claim carries.
+    fn seed_edit_thread_at(
+        workspace: &crate::Workspace,
+        owner: &forge_primitives::slack::SlackThreadOwner,
+        participants: Vec<forge_primitives::slack::SlackThreadOwner>,
+        dm_class: Option<bool>,
+        parent: &str,
+    ) {
+        use forge_tools::slack::SlackStore as _;
+        workspace
+            .slack_ports
+            .set_thread(
+                "acme",
+                "D1",
+                parent,
+                &forge_primitives::slack::SlackThreadRecord {
+                    cursor: "1700000050.000000".to_owned(),
+                    generation: 0,
+                    dm_class,
+                    edit_watermark: None,
+                    anchors: Vec::new(),
+                    owners: vec![owner.clone()],
+                    participants,
+                    participating: false,
+                },
+            )
+            .expect("seed the followed thread");
+    }
+
+    /// A delivery claim carrying `messages` and the outstanding correction
+    /// set, the shape the pump hands the seam.
+    fn edit_claim(
+        workspace: &crate::Workspace,
+        team_role: &str,
+        messages: Vec<forge_primitives::slack::SlackMessage>,
+        corrections: Vec<forge_tools::slack::SlackEditCorrection>,
+    ) -> crate::handoff::SlackHeldDelivery {
+        let (claimed, _) = workspace.slack.slack_delivery_claim("forge", Some(team_role), messages);
+        crate::handoff::SlackHeldDelivery {
+            project: "forge".to_owned(),
+            team_role: Some(team_role.to_owned()),
+            messages: claimed,
+            thread_stamp: crate::handoff::ThreadStamp {
+                records: true,
+                held_floors: Vec::new(),
+                corrections,
+            },
+        }
+    }
+
     /// **A held delivery's claim is committed when its successor starts it.**
     /// The pump held its cursor over the message (`SlackDelivery::Held`);
     /// routing it into the successor is not the delivery running, so the
@@ -6196,7 +6295,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-carry".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -6281,7 +6379,6 @@ mod tests {
                         project: "forge".to_owned(),
                         team_role: Some("double-route".to_owned()),
                         messages: claimed,
-                        token: None,
                         thread_stamp: crate::handoff::ThreadStamp::recording(),
                     }),
                 },
@@ -6337,7 +6434,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("cancel-claim".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -6397,7 +6493,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("routed-held".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -6495,7 +6590,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("thread-stamp".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -6583,7 +6677,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("mentions-flip".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::none(),
             },
         );
@@ -6674,7 +6767,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("all-flip".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -6769,7 +6861,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("read-not-carried".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -6914,7 +7005,6 @@ mod tests {
             "forge",
             Some("floor-test"),
             std::slice::from_ref(&held_reply),
-            None,
         );
         let (reoffer, _) =
             workspace.slack.slack_delivery_claim("forge", Some("floor-test"), vec![held_reply]);
@@ -6953,7 +7043,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-route-teardown".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -7012,7 +7101,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("carry-no-frames".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -7105,7 +7193,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-abort-handback".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             },
@@ -7152,7 +7239,7 @@ mod tests {
         );
     }
 
-    /// **A parked delivery's failed drain withdraws the park's commit, once.**
+    /// **A parked delivery's failed drain withdraws the park's claim, once.**
     /// The drain dispatches through the claiming door, so the dispatcher
     /// records the park's claim and releases it on its own Err; the removed
     /// local release would have been a second one (#3225, B, W2, M1). The
@@ -7168,17 +7255,13 @@ mod tests {
         // No live connection and no intercept: the drain cannot route.
         task.domain.lock().conn = None;
         workspace.disable_test_dispatch_intercept();
-        // The park's marks, as the park left them: claimed, then committed.
+        // The park's marks, as the park leaves them: in flight, never
+        // committed (#3284).
         let message = slack_message("100.000001", "hello");
         let _ = workspace.slack.slack_delivery_claim(
             "forge",
             Some("park-drain"),
             vec![message.clone()],
-        );
-        let token = workspace.slack.slack_delivery_commit(
-            "forge",
-            Some("park-drain"),
-            std::slice::from_ref(&message),
         );
 
         task.deliver_parked_slack(
@@ -7187,7 +7270,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("park-drain".to_owned()),
                 messages: vec![message.clone()],
-                token,
+                thread_stamp: crate::handoff::ThreadStamp::none(),
             }],
         );
 
@@ -7226,7 +7309,6 @@ mod tests {
             Some("drain-death"),
             vec![message.clone()],
         );
-        let token = workspace.slack.slack_delivery_commit("forge", Some("drain-death"), &claimed);
 
         task.deliver_parked_slack(
             &workspace,
@@ -7234,7 +7316,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("drain-death".to_owned()),
                 messages: claimed,
-                token,
+                thread_stamp: crate::handoff::ThreadStamp::none(),
             }],
         );
         // Premise: the drain recorded the park's claim, so a sweep does not
@@ -7255,14 +7337,544 @@ mod tests {
         assert!(held.is_empty(), "and nothing is left in flight");
     }
 
-    /// **The drain releases its park's own commit, not a newer mark for the
-    /// same message.** The batch is parked on the lead slot under a
-    /// subscription's team role, and a later hand-off commits the same
-    /// message after the park. The drained prompt never starts, so its
-    /// teardown releases the park's token - and the newer mark survives
-    /// (#3225, F2).
+    /// **A park carries the pump's stamp and held floors, and its drain
+    /// settles exactly that.** The stamp is decided by the pass that parked
+    /// the block - the class it matched and the replies another hand-off
+    /// holds - and a drain that rebuilt it (or forgot the floors) would
+    /// stamp replies the block never carried (#3284, judge L7 test 2). The
+    /// edited reply's correction rides the same stamp and settles with it
+    /// (judge L2).
     #[tokio::test]
-    async fn a_drained_parks_release_leaves_a_newer_mark_alone() {
+    async fn a_drained_park_settles_the_stamp_its_park_carried() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        workspace.seed_test_project("forge", "/tmp/slack-park-stamp");
+        let project_key = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("seeded project")
+            .key;
+        let slot = SessionSlot::thread("TestOrg", "forge", "park-stamp");
+        workspace.insert_live_thread(&project_key, cron_thread_entry("park-stamp", slot.clone()));
+        workspace.register_domain_session(slot.clone(), None);
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("park-stamp".to_owned()),
+        };
+        workspace
+            .slack_ports
+            .set_thread(
+                "acme",
+                "D1",
+                "1700000100.000000",
+                &forge_primitives::slack::SlackThreadRecord {
+                    cursor: "1700000100.000000".to_owned(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    anchors: Vec::new(),
+                    owners: vec![owner.clone()],
+                    participants: Vec::new(),
+                    participating: false,
+                },
+            )
+            .expect("seed the followed thread");
+        workspace
+            .slack_ports
+            .set_watermark("acme", "D1", "1700000000.000000")
+            .expect("seed the conversation cursor");
+
+        // Another hand-off holds the reply at 105: the stamp must stop below
+        // it. The pass read the thread through, so the outstanding
+        // corrections ride the block too - including the held reply's own.
+        let mut held_elsewhere = slack_message("1700000105.000000", "a held reply");
+        held_elsewhere.thread_ts = Some(PARENT.to_owned());
+        held_elsewhere.edited = Some("1700000175.000000".to_owned());
+        let (claimed_elsewhere, _) = workspace.slack.slack_delivery_claim(
+            "forge",
+            Some("park-stamp"),
+            vec![held_elsewhere.clone()],
+        );
+        assert_eq!(claimed_elsewhere.len(), 1, "premise: the other hand-off holds the reply");
+        let mut delivered = slack_message("1700000102.000000", "a reply");
+        delivered.thread_ts = Some(PARENT.to_owned());
+        let mut corrected = slack_message("1700000106.000000", "a corrected reply");
+        corrected.thread_ts = Some(PARENT.to_owned());
+        corrected.edited = Some("1700000180.000000".to_owned());
+        let corrections = vec![
+            correction(PARENT, "1700000105.000000", "1700000175.000000"),
+            correction(PARENT, "1700000106.000000", "1700000180.000000"),
+        ];
+
+        // The production park: a spawning thread's block answers Held and
+        // carries the pass's stamp.
+        match crate::spawn::deliver_slack_block_with_corrections(
+            &workspace,
+            "forge",
+            Some("park-stamp"),
+            vec![delivered, corrected, held_elsewhere],
+            forge_tools::slack::DeliveryClass::EveryReply,
+            &corrections,
+        ) {
+            forge_tools::slack::SlackDelivery::Held { .. } => {}
+            _ => panic!("the spawning thread's block is parked"),
+        }
+        let parked = workspace.take_parked_for_slot(&slot);
+        let batch = parked.slack.into_iter().next().expect("the park");
+        // **The park carries exactly the claimed messages**, not the reply
+        // another hand-off holds.
+        let mut parked_ts: Vec<&str> = batch.messages.iter().map(|m| m.ts.as_str()).collect();
+        parked_ts.sort_unstable();
+        assert_eq!(
+            parked_ts,
+            vec!["1700000102.000000", "1700000106.000000"],
+            "the parked batch is the claimed set",
+        );
+        assert!(batch.thread_stamp.records, "the EveryReply class records a high-water");
+        assert_eq!(
+            batch.thread_stamp.held_floors.len(),
+            1,
+            "the held reply's floor rides the park"
+        );
+        assert_eq!(
+            batch.thread_stamp.held_floors[0].floor_ts, "1700000105.000000",
+            "the floor is the reply another hand-off holds",
+        );
+        assert_eq!(batch.thread_stamp.corrections.len(), 2, "the outstanding set rides the park");
+        assert!(
+            batch.thread_stamp.corrections.iter().any(|c| c.reply_ts == "1700000105.000000"),
+            "including the held reply's own correction",
+        );
+
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.deliver_parked_slack(&workspace, vec![batch]);
+        let uuid = workspace
+            .drain_test_dispatch_buffer()
+            .into_iter()
+            .find_map(|command| match command {
+                crate::protocol::Command::PromptUnder { uuid, text, .. }
+                    if text.contains("a reply") =>
+                {
+                    Some(uuid)
+                }
+                _ => None,
+            })
+            .expect("the drain dispatched the parked replies");
+        task.translate_event(command_lifecycle_event(&uuid, "started"));
+
+        let high_water = workspace
+            .slack_ports
+            .thread_delivery("acme", "D1", "1700000100.000000", &owner)
+            .expect("read the thread's per-destination high-water");
+        assert_eq!(
+            high_water.as_deref(),
+            Some("1700000102.000000"),
+            "the stamp settles below the reply another hand-off holds",
+        );
+        // **The mark is gated by the carried outstanding set.** The held
+        // reply's correction is news and this claim's messages do not carry
+        // it, so the mark must not pass it - nor the newer correction above
+        // it (#3284, judge 16).
+        let edit = workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT);
+        assert_eq!(
+            edit.as_deref(),
+            Some("1700000100.000000"),
+            "the held reply's correction gates the shared mark",
+        );
+
+        // **The positive case uses a thread whose whole outstanding set its
+        // claim carries.** The pump passes every correction the read-through
+        // thread owes, never a subset, so the proof is exercised with the
+        // set a park would really carry: two replies this claim delivers.
+        let future_parent = "1700000200.000000";
+        seed_edit_thread_at(&workspace, &owner, Vec::new(), None, future_parent);
+        let first = edited_reply("1700000202.000000", future_parent, "1700000260.000000");
+        let second = edited_reply("1700000206.000000", future_parent, "1700000300.000000");
+        let claim = edit_claim(
+            &workspace,
+            "park-stamp",
+            vec![first, second],
+            vec![
+                correction(future_parent, "1700000202.000000", "1700000260.000000"),
+                correction(future_parent, "1700000206.000000", "1700000300.000000"),
+            ],
+        );
+        claim.commit(&workspace);
+        assert_eq!(
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", future_parent).as_deref(),
+            Some("1700000300.000000"),
+            "a claim carrying the whole outstanding set it covers settles the newest stamp",
+        );
+    }
+
+    /// **A participant who lacks a carried correction holds the mark.** The
+    /// mark may pass only when every in-scope destination covers every
+    /// correction: this claim's messages carry it for the owner, but a
+    /// participant who has not posted the reply does not cover it, so the
+    /// mark stays and the thread walk settles it when they receive it
+    /// (#3230, #3284).
+    #[tokio::test]
+    async fn a_participant_who_lacks_a_carried_correction_holds_the_mark() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        workspace.seed_test_project("forge", "/tmp/slack-park-participant");
+        let project_key = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("seeded project")
+            .key;
+        let slot = SessionSlot::thread("TestOrg", "forge", "park-participant");
+        workspace
+            .insert_live_thread(&project_key, cron_thread_entry("park-participant", slot.clone()));
+        workspace.register_domain_session(slot.clone(), None);
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("park-participant".to_owned()),
+        };
+        workspace
+            .slack_ports
+            .set_thread(
+                "acme",
+                "D1",
+                "1700000100.000000",
+                &forge_primitives::slack::SlackThreadRecord {
+                    cursor: "1700000100.000000".to_owned(),
+                    generation: 0,
+                    dm_class: None,
+                    edit_watermark: None,
+                    anchors: Vec::new(),
+                    owners: vec![owner],
+                    // A participant who has not posted the correction.
+                    participants: vec![forge_primitives::slack::SlackThreadOwner {
+                        project: "forge".to_owned(),
+                        team_role: Some("seat".to_owned()),
+                    }],
+                    participating: true,
+                },
+            )
+            .expect("seed the followed thread");
+        workspace
+            .slack_ports
+            .set_watermark("acme", "D1", "1700000000.000000")
+            .expect("seed the conversation cursor");
+
+        let corrected = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
+        let corrections = vec![correction(PARENT, "1700000206.000000", "1700000300.000000")];
+        match crate::spawn::deliver_slack_block_with_corrections(
+            &workspace,
+            "forge",
+            Some("park-participant"),
+            vec![corrected],
+            forge_tools::slack::DeliveryClass::EveryReply,
+            &corrections,
+        ) {
+            forge_tools::slack::SlackDelivery::Held { .. } => {}
+            _ => panic!("the spawning thread's block is parked"),
+        }
+        let parked = workspace.take_parked_for_slot(&slot);
+        let batch = parked.slack.into_iter().next().expect("the park");
+        let (mut task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        task.deliver_parked_slack(&workspace, vec![batch]);
+        let uuid = workspace
+            .drain_test_dispatch_buffer()
+            .into_iter()
+            .find_map(|command| match command {
+                crate::protocol::Command::PromptUnder { uuid, text, .. }
+                    if text.contains("a corrected reply") =>
+                {
+                    Some(uuid)
+                }
+                _ => None,
+            })
+            .expect("the drain dispatched the parked reply");
+        task.translate_event(command_lifecycle_event(&uuid, "started"));
+
+        // The row predates the field, so the read seeds the mark at its
+        // cursor; what matters is that the correction (300) did not pass it.
+        assert_eq!(
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
+            Some("1700000100.000000"),
+            "the shared mark waits for the participant who has not received the correction",
+        );
+    }
+
+    /// **A destination whose own post covers the correction lets the mark
+    /// pass.** The other-destination half of the proof is the own-post
+    /// ledger: a participant who posted the replied message itself holds it
+    /// without a delivery, and coverage then succeeds (#3284).
+    #[tokio::test]
+    async fn a_destination_whose_own_post_covers_the_correction_settles_the_mark() {
+        use forge_tools::slack::SlackStore as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("own-post".to_owned()),
+        };
+        let participant = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("seat".to_owned()),
+        };
+        seed_edit_thread(&workspace, &owner, vec![participant.clone()], Some(false));
+        // The participant posted the replied message itself: its own post is
+        // never delivered to it, and that ledger row is what covers the
+        // correction for the destination.
+        workspace
+            .slack_ports
+            .record_own_post("acme", "D1", "1700000206.000000", 0, Some(&participant))
+            .expect("record the participant's own post");
+
+        let corrected = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
+        let c = correction(PARENT, "1700000206.000000", "1700000300.000000");
+        edit_claim(&workspace, "own-post", vec![corrected], vec![c]).commit(&workspace);
+
+        assert_eq!(
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
+            Some("1700000300.000000"),
+            "the own-post row covers the participant and the mark advances",
+        );
+    }
+
+    /// **A newer covered correction cannot hide an older uncovered one.**
+    /// The mark advances over the whole outstanding set, one write at a
+    /// time only when every destination covers every correction: a block
+    /// that carries the newer correction but not the older one writes
+    /// nothing, so the walk still re-offers the older one (#3284).
+    #[tokio::test]
+    async fn a_newer_covered_correction_does_not_hide_an_older_uncovered_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("edit-proof".to_owned()),
+        };
+        seed_edit_thread(&workspace, &owner, Vec::new(), None);
+
+        // The block carries only the newer correction; the older one is
+        // outstanding and this claim's messages do not carry it.
+        let newer = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
+        let claim = edit_claim(
+            &workspace,
+            "edit-proof",
+            vec![newer],
+            vec![
+                correction(PARENT, "1700000202.000000", "1700000260.000000"),
+                correction(PARENT, "1700000206.000000", "1700000300.000000"),
+            ],
+        );
+        claim.commit(&workspace);
+
+        assert_eq!(
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
+            Some("1700000050.000000"),
+            "the mark stays at the row's cursor seed while the older correction is uncovered",
+        );
+    }
+
+    /// **A DM thread counts every DM-class subscriber in the workspace.**
+    /// The walk delivers a DM thread's replies to every DM subscription,
+    /// whichever project owns it, so the coverage proof must count one that
+    /// has not posted the correction; an unknown class does not add them,
+    /// the walk's own rule (#3284).
+    #[tokio::test]
+    async fn a_cross_project_dm_destination_holds_the_mark() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("dm-proof".to_owned()),
+        };
+        seed_edit_thread(&workspace, &owner, Vec::new(), Some(true));
+        // A DM subscriber owned by another project, which has not posted.
+        workspace.slack.add_slack_subscription(
+            forge_primitives::slack::SlackSubscription {
+                id: uuid::Uuid::new_v4(),
+                workspace: "acme".to_owned(),
+                project: "otherproj".to_owned(),
+                team_role: None,
+                target: forge_primitives::slack::SlackSubscriptionTarget::DirectMessages,
+                created_at: std::time::SystemTime::UNIX_EPOCH,
+            },
+            false,
+        );
+        let corrected = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
+        let c = correction(PARENT, "1700000206.000000", "1700000300.000000");
+        edit_claim(&workspace, "dm-proof", vec![corrected], vec![c]).commit(&workspace);
+        assert_eq!(
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
+            Some("1700000050.000000"),
+            "the other project's DM subscriber holds the mark",
+        );
+
+        // **An unknown class covers the DM subscribers conservatively.** The
+        // walk derives its class from the listing as well as the stored row,
+        // so a settlement that reads the row before the walk's first
+        // classified read must not pass the mark over them.
+        seed_edit_thread(&workspace, &owner, Vec::new(), None);
+        let corrected = edited_reply("1700000207.000000", PARENT, "1700000310.000000");
+        edit_claim(
+            &workspace,
+            "dm-proof",
+            vec![corrected],
+            vec![correction(PARENT, "1700000207.000000", "1700000310.000000")],
+        )
+        .commit(&workspace);
+        assert_eq!(
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
+            Some("1700000050.000000"),
+            "an unknown class still counts the other project's DM subscriber",
+        );
+
+        // **A class stored as a channel removes them**, and the same carried
+        // correction then settles.
+        seed_edit_thread(&workspace, &owner, Vec::new(), Some(false));
+        let corrected = edited_reply("1700000208.000000", PARENT, "1700000320.000000");
+        edit_claim(
+            &workspace,
+            "dm-proof",
+            vec![corrected],
+            vec![correction(PARENT, "1700000208.000000", "1700000320.000000")],
+        )
+        .commit(&workspace);
+        assert_eq!(
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
+            Some("1700000320.000000"),
+            "a channel class takes no DM subscriber and the mark advances",
+        );
+    }
+
+    /// **A single-message delivery carries no corrections.** Its class
+    /// holds no whole-thread read, so the host's class gate keeps it from
+    /// settling a shared mark (#3284).
+    #[tokio::test]
+    async fn a_single_delivery_carries_no_correction() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.seed_test_project("forge", "/tmp/slack-single-gate");
+        let project_key = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("seeded project")
+            .key;
+        let slot = SessionSlot::thread("TestOrg", "forge", "single-gate");
+        workspace.insert_live_thread(&project_key, cron_thread_entry("single-gate", slot.clone()));
+        workspace.register_domain_session(slot.clone(), None);
+
+        let corrected = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
+        let corrections = vec![correction(PARENT, "1700000206.000000", "1700000300.000000")];
+        match crate::spawn::deliver_slack_block_with_corrections(
+            &workspace,
+            "forge",
+            Some("single-gate"),
+            vec![corrected],
+            forge_tools::slack::DeliveryClass::Single,
+            &corrections,
+        ) {
+            forge_tools::slack::SlackDelivery::Held { .. } => {}
+            _ => panic!("the spawning thread's event is parked"),
+        }
+        let parked = workspace.take_parked_for_slot(&slot);
+        let batch = parked.slack.into_iter().next().expect("the park");
+        assert!(
+            batch.thread_stamp.corrections.is_empty(),
+            "a single-message delivery carries no corrections to settle",
+        );
+    }
+
+    /// **The edit stamp is bound to the row it was read from.** A row
+    /// pruned and re-created under the same key between the settlement's
+    /// read and its write takes no stamp from the old row (#3284).
+    #[tokio::test]
+    async fn a_recreated_row_takes_no_edit_stamp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let owner = forge_primitives::slack::SlackThreadOwner {
+            project: "forge".to_owned(),
+            team_role: Some("recreate".to_owned()),
+        };
+        seed_edit_thread(&workspace, &owner, Vec::new(), None);
+        let gate_workspace = Arc::clone(&workspace);
+        let gate_owner = owner.clone();
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate_fired = Arc::clone(&fired);
+        workspace.set_slack_edit_settle_gate(Box::new(move || {
+            use forge_tools::slack::SlackStore as _;
+            gate_fired.store(true, std::sync::atomic::Ordering::SeqCst);
+            // The row is pruned and re-created under the same key, with a
+            // new generation, between the settlement's read and its write.
+            let _ = gate_workspace.slack_ports.remove_thread("acme", "D1", PARENT);
+            gate_workspace
+                .slack_ports
+                .set_thread(
+                    "acme",
+                    "D1",
+                    PARENT,
+                    &forge_primitives::slack::SlackThreadRecord {
+                        cursor: "1700000050.000000".to_owned(),
+                        generation: 99,
+                        dm_class: None,
+                        edit_watermark: None,
+                        anchors: Vec::new(),
+                        owners: vec![gate_owner.clone()],
+                        participants: Vec::new(),
+                        participating: false,
+                    },
+                )
+                .expect("re-create the thread row");
+        }));
+
+        let corrected = edited_reply("1700000206.000000", PARENT, "1700000300.000000");
+        let c = correction(PARENT, "1700000206.000000", "1700000300.000000");
+        edit_claim(&workspace, "recreate", vec![corrected], vec![c]).commit(&workspace);
+
+        assert!(fired.load(std::sync::atomic::Ordering::SeqCst), "the recreate window ran");
+        assert_eq!(
+            workspace.slack.slack_thread_edit_watermark("acme", "D1", PARENT).as_deref(),
+            Some("1700000050.000000"),
+            "the re-created row keeps its own seed; no stamp crossed from the old row",
+        );
+    }
+
+    /// **A park's release gives back the mark even after a sweep refreshed
+    /// it.** The park's claim is never committed (#3284), so nothing names
+    /// it: a sweep asking about the message refreshes the in-flight mark,
+    /// and the drained prompt's teardown must still give it back - the next
+    /// sweep has to re-offer a message nothing ran (#3225, M1; #3284).
+    #[tokio::test]
+    async fn a_drained_parks_release_gives_back_a_mark_a_sweep_refreshed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, _rx) =
             crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
@@ -7272,15 +7884,13 @@ mod tests {
         let message = slack_message("100.000001", "hello");
         let (claimed, _) =
             workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
-        let park_token =
-            workspace.slack.slack_delivery_commit("forge", Some("lead-role"), &claimed);
-        // A newer hand-off commits the same message after the park.
-        let newer = workspace.slack.slack_delivery_commit(
-            "forge",
-            Some("lead-role"),
-            std::slice::from_ref(&message),
-        );
-        assert_ne!(park_token, newer, "each commit mints its own token");
+        // A sweep re-asks the parked message: the in-flight mark is refreshed
+        // by the asking pass, so no park-side identity could name it any
+        // more - the release is by presence.
+        let (pending, held) =
+            workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
+        assert!(pending.is_empty(), "premise: the park holds the mark");
+        assert_eq!(held, vec!["100.000001".to_owned()], "premise: the sweep waits on it");
 
         task.deliver_parked_slack(
             &workspace,
@@ -7288,16 +7898,20 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("lead-role".to_owned()),
                 messages: claimed,
-                token: park_token,
+                thread_stamp: crate::handoff::ThreadStamp::none(),
             }],
         );
         // The routed prompt never starts: the task ends and releases the
-        // park's claim by its own token.
+        // park's claim by presence.
         drop(task);
 
         let (pending, held) =
             workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message]);
-        assert!(pending.is_empty(), "the newer mark survives the older batch's release");
+        assert_eq!(
+            pending.len(),
+            1,
+            "the refreshed in-flight mark goes back, so the next sweep re-offers it",
+        );
         assert!(held.is_empty(), "and nothing is left in flight");
     }
 
@@ -7319,7 +7933,6 @@ mod tests {
         let message = slack_message("100.000001", "hello");
         let (claimed, _) =
             workspace.slack.slack_delivery_claim("forge", Some("lead-role"), vec![message.clone()]);
-        let token = workspace.slack.slack_delivery_commit("forge", Some("lead-role"), &claimed);
 
         task.deliver_parked_slack(
             &workspace,
@@ -7327,7 +7940,7 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("lead-role".to_owned()),
                 messages: claimed,
-                token,
+                thread_stamp: crate::handoff::ThreadStamp::none(),
             }],
         );
 
@@ -7378,7 +7991,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("route-fail-settle".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -7451,7 +8063,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("w3-claim".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -7507,7 +8118,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-release".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -7788,7 +8398,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("adopted-close".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -7855,7 +8464,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: None,
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -8282,7 +8890,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("fresh-id-close".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -8351,7 +8958,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("claim-teardown".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -8656,7 +9262,6 @@ mod tests {
                     project: "forge".to_owned(),
                     team_role: Some("resumed-window".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -9270,7 +9875,6 @@ mod tests {
                 project: "forge".to_owned(),
                 team_role: Some("r6-claim".to_owned()),
                 messages: claimed,
-                token: None,
                 thread_stamp: crate::handoff::ThreadStamp::recording(),
             },
         );
@@ -9466,7 +10070,6 @@ mod tests {
                         project: "forge".to_owned(),
                         team_role: Some("dead-abort".to_owned()),
                         messages: claimed,
-                        token: None,
                         thread_stamp: crate::handoff::ThreadStamp::recording(),
                     }),
                 },
@@ -13931,8 +14534,8 @@ mod tests {
     /// A spawn that never connected strands whatever was parked for it, and
     /// the expiry reaches it by slot rather than by key: one bucket holds
     /// it, and the release below drops the domain it was once buffered on.
-    /// For Slack the delivery was already committed, so nothing re-delivers
-    /// it.
+    /// A seated park's Slack claim is released there, so the next sweep
+    /// re-offers the message rather than reading it delivered.
     #[tokio::test]
     async fn connection_failed_expires_the_buffers_parked_for_its_slot() {
         let (_dir, workspace) = workspace_with_account_config_dir("/tmp/forge-testing-stub");
@@ -19411,10 +20014,10 @@ provider = "anthropic"
     }
 
     /// **A prompt queued into an occupant that is replaced is handed to its
-    /// successor instead of ended** (#3190): its caller committed it as
-    /// delivered when the prompt was accepted, so the replacement is the
-    /// only thing that could still lose it. The id travels with it, and
-    /// nothing is settled as unsent on the successor.
+    /// successor instead of ended** (#3190): its claim is in flight until
+    /// the prompt starts, so the successor is the seat that still delivers
+    /// it now. The id travels with it, and nothing is settled as unsent on
+    /// the successor.
     #[tokio::test]
     async fn a_lost_queue_is_handed_to_the_successor_on_replacement() {
         let dir = tempfile::tempdir().expect("tempdir");

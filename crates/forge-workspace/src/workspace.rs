@@ -884,6 +884,16 @@ pub struct Workspace {
     /// forge UI level; their JSONLs persist on disk). Mutated via
     /// `insert_live_thread` / `remove_latest_thread` / `drain_live_threads`.
     live_threads: Mutex<HashMap<ProjectKey, Vec<crate::mcp::threads::types::ThreadEntry>>>,
+    /// Fires between a Slack delivery's thread lookup and its park, so a
+    /// test can close the thread in that window and prove a park with no
+    /// drainer is refused (#3284, judge L3).
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) slack_park_gate: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// Fires between a delivery claim's edit-mark row read and its stamp
+    /// write, so a test can prune and re-create the row in that window and
+    /// prove the write is bound to the generation that was read (#3284).
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) slack_edit_settle_gate: Mutex<Option<Box<dyn FnMut() + Send>>>,
     /// The per-orchestrator clock of the injected board sweep, keyed by the
     /// orchestrator's slot. In memory only, so a restart re-arms every orchestrator:
     /// the sweep is a moment, not a schedule the store should own.
@@ -2878,6 +2888,10 @@ impl Workspace {
             command_senders: Mutex::new(HashMap::new()),
             session_teardowns: Mutex::new(HashMap::new()),
             live_threads: Mutex::new(HashMap::new()),
+            #[cfg(any(test, feature = "testing"))]
+            slack_park_gate: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            slack_edit_settle_gate: Mutex::new(None),
             drive_clocks: Mutex::new(HashMap::new()),
             worktree_claims: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             despawn_cleanups: Mutex::new(HashSet::new()),
@@ -6537,8 +6551,9 @@ impl Workspace {
     }
 
     /// [`Self::dispatch_workspace_prompt_under`] carrying the Slack claim a
-    /// held delivery must settle: the drain that hands the prompt to a
-    /// successor commits it, and a window that ends without one releases it.
+    /// held delivery must settle: the drain records the claim on the domain,
+    /// the prompt's own `started` frame commits it, and a window that ends
+    /// without one releases it for re-offer.
     pub(crate) fn dispatch_workspace_prompt_claiming(
         self: &Arc<Self>,
         key: &SessionSlot,
@@ -6623,11 +6638,15 @@ impl Workspace {
         {
             self.send_never_routed_row(key, frame, source);
         }
-        if result.is_err()
-            && recorded
-            && let Some(domain) = routed_domain.as_ref()
-            && let Some(claim) = domain.lock().take_slack_claim(uuid)
-        {
+        // The take is scoped out of the domain's guard: the release is
+        // store work, and a pump delivering to this seat waits on the slot's
+        // mutex behind it.
+        let claim = if result.is_err() && recorded {
+            routed_domain.as_ref().and_then(|domain| domain.lock().take_slack_claim(uuid))
+        } else {
+            None
+        };
+        if let Some(claim) = claim {
             // The command never reached a task, so the claim goes back to
             // its sweep for a retry rather than reading as in flight.
             claim.release(self);
@@ -7112,7 +7131,7 @@ impl Workspace {
     /// live task has no `SessionTask` to open one, and the first connect this
     /// starts is the successor's: a delivery arriving before then is held and
     /// drained by that connect, instead of being routed into a task that is
-    /// not there after its caller committed it as delivered (#3190).
+    /// not there while the delivery's claim is already in flight (#3190).
     /// **One replacement at a time**: a second command while this window is
     /// in flight is refused rather than starting a second successor for the
     /// one seat (#3225, C1).
@@ -11201,6 +11220,32 @@ impl Workspace {
         None
     }
 
+    /// **Park a Slack batch only while the slot's live-thread entry still
+    /// stands**, checked and inserted under the registry's lock. A close's
+    /// teardown removes that entry under the same lock and expires the
+    /// slot's bucket after it, so the park either lands before the removal -
+    /// and the teardown's expiry reaches it - or it is refused here, where
+    /// the caller hands the claim back to the sweep. Without the shared lock
+    /// a delivery that looked the thread up before a close could park after
+    /// the close's expiry, leaving a bucket nothing drains, its marks in
+    /// flight and the sweep's cursor pinned (#3284, judge L3). A refused
+    /// batch comes back for the release.
+    pub(crate) fn park_slack_for_live_thread(
+        &self,
+        slot: &SessionSlot,
+        batch: crate::parked::ParkedSlack,
+    ) -> Option<crate::parked::ParkedSlack> {
+        let threads = self.live_threads.lock();
+        let present = threads.values().flatten().any(|entry| {
+            entry.slot == *slot && !matches!(entry.status, forge_primitives::ThreadLiveness::Failed)
+        });
+        if !present {
+            return Some(batch);
+        }
+        self.parked_by_slot.lock().entry(slot.clone()).or_default().slack.push(batch);
+        None
+    }
+
     /// Drain every thread entry for `project_key` and return them in
     /// insertion order.
     pub fn drain_live_threads(
@@ -12164,6 +12209,13 @@ impl Workspace {
                     );
                     let removed = workspace.remove_latest_thread(&project_key, &label);
                     if let Some(entry) = removed {
+                        // **A removed entry is not a drainer.** Whatever was
+                        // parked for the slot goes with it, so its claim is
+                        // released for re-offer (#3284).
+                        workspace.expire_parked_for_slot(
+                            &entry.slot,
+                            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                        );
                         // The row goes with the thread only when all
                         // three hold: this connection is the first of a
                         // spawn that minted the row, and the thread never
@@ -12773,6 +12825,16 @@ pub(crate) fn transition_thread_to_failed(
             worktree: crate::protocol::WorktreeDisposition::untouched(is_git_repo_at_spawn),
         });
     }
+    // **A failed entry is not a drainer.** Whatever was parked for the slot
+    // while it spawned has no session left to read it, so the bucket's
+    // expiry runs on EVERY call here - the no-op transitions (a heal already
+    // under way, an identical diagnostic) included - by design: the expiry
+    // releases each parked claim by presence, so the sweep re-offers the
+    // messages rather than reading them delivered (#3284).
+    workspace.expire_parked_for_slot(
+        session_key,
+        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+    );
 }
 
 /// Wrap `mutations::tag_session` with a retry loop scoped to the JSONL-
@@ -15320,7 +15382,6 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: None,
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -15458,7 +15519,6 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: None,
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -15710,7 +15770,7 @@ provider = "anthropic"
     /// before it starts.** There is no `SessionTask` to open one, and the
     /// first connect the resume starts is the successor's: a delivery landing
     /// in between is held for that connect instead of being routed into a
-    /// task that is not there after its caller committed it as delivered
+    /// task that is not there while the delivery's claim is in flight
     /// (#3190).
     #[test]
     fn a_taskless_resume_opens_the_window_before_it_starts() {
@@ -16878,7 +16938,6 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: Some("labourer".to_owned()),
                     messages: claimed,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -16935,7 +16994,6 @@ provider = "anthropic"
                     project: "forge".to_owned(),
                     team_role: Some("labourer".to_owned()),
                     messages: second_claim,
-                    token: None,
                     thread_stamp: crate::handoff::ThreadStamp::recording(),
                 }),
             )
@@ -28923,6 +28981,53 @@ mod async_thread_spawn_failure_tests {
         assert!(third_event.is_ok(), "fresh diagnostic must re-emit");
         let entries = workspace.list_live_threads(&project_key);
         assert_eq!(entries[0].diagnostic.as_deref(), Some("more specific reason"));
+    }
+
+    /// **A failed entry's port is released for re-offer.** The transition
+    /// removes the slot's drainer, so its bucket expiry runs on every call -
+    /// a no-op transition included - and a block parked while the thread
+    /// spawned goes back to its sweep instead of pinning the slot (#3284).
+    #[test]
+    fn a_transition_to_failed_releases_the_slots_park() {
+        let (workspace, _rx) = Workspace::testing_stub();
+        let project_key = ProjectKey::new("proj-x");
+        let session_key = SessionSlot::from_str_for_test("thread-uuid");
+        workspace.insert_live_thread(
+            &project_key,
+            fake_thread("reviewer", "thread-uuid", "orchestrator", false),
+        );
+        let message = forge_primitives::slack::SlackMessage {
+            workspace: "acme".to_owned(),
+            conversation: "D1".to_owned(),
+            conversation_label: "U9".to_owned(),
+            ts: "100.000001".to_owned(),
+            thread_ts: None,
+            user: Some("U9".to_owned()),
+            author: None,
+            text: "parked while spawning".to_owned(),
+            parent_user_id: None,
+            latest_reply: None,
+            edited: None,
+            files: Vec::new(),
+            deleted: false,
+            reaction: None,
+        };
+        workspace.park_slack_for_test(&session_key, vec![message.clone()]);
+
+        transition_thread_to_failed(
+            &workspace,
+            &project_key,
+            &session_key,
+            Some("died before connecting".to_owned()),
+        );
+
+        let (pending, held) = workspace.slack.slack_delivery_claim(
+            session_key.project(),
+            Some(session_key.label()),
+            vec![message],
+        );
+        assert_eq!(pending.len(), 1, "the failed entry's park is released for re-offer");
+        assert!(held.is_empty(), "and is not left in flight");
     }
 
     /// handle_async_thread_spawn_failure drops whatever was parked for the
