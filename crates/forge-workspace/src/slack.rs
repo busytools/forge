@@ -536,6 +536,7 @@ impl SlackStore for SlackPorts {
             cursor,
             generation,
         )
+        .map(|_wrote| ())
         .map_err(|error| error.to_string())
     }
 
