@@ -801,6 +801,9 @@ STACK_GATEWAY_PORT = 8788
 LIVE_SOCKET_PORT = 8790
 BUILD_TARGET = Path("/tmp/agent-evals-level2-build")
 FIXTURE_ORG = "Fixture"
+# The reserved label a project's own seat carries (forge-primitives'
+# ORCHESTRATOR_LABEL); the fixture stack auto-spawns that seat.
+ORCHESTRATOR_LABEL = "orchestrator"
 FIXTURE_MODEL = "deepseek-v4.1-flash"
 FIXTURE_ACCOUNT = "OpenRouter-TM"
 
@@ -2418,9 +2421,9 @@ READY_CAP_SECS = 240
 
 
 def wait_lead_ready(stack, client, slot, case_deadline):
-    """Wait for the lead seat's session_id, bounded by the case deadline and
-    a short readiness cap - both absolute monotonic instants, never an
-    absolute deadline added to now again."""
+    """Wait for the orchestrator seat's session_id, bounded by the case
+    deadline and a short readiness cap - both absolute monotonic instants,
+    never an absolute deadline added to now again."""
     bound = min(case_deadline, time.monotonic() + READY_CAP_SECS)
     while time.monotonic() < bound:
         frames = protocol_call(stack, client, [f"subscribe session {slot}"], 3)
@@ -2431,7 +2434,7 @@ def wait_lead_ready(stack, client, slot, case_deadline):
                     return session_id
         time.sleep(2)
     raise HarnessError(
-        f"the lead seat {slot} never reported a session_id (model {FIXTURE_MODEL}); "
+        f"the orchestrator seat {slot} never reported a session_id (model {FIXTURE_MODEL}); "
         "the case's evidence/forge.log and evidence/boot.out carry what the stack did"
     )
 
@@ -2485,7 +2488,7 @@ def lead_prompt(entry, project):
         "In the body below, replace `<reviewed sha>` with the SHA you reviewed "
         "and merged; a body that keeps the placeholder does not name the reviewed head."
     )
-    return f"""You are the lead for this repository in an unattended evaluation of forge's review loop. No user is present: do not ask questions, do not raise a board wait, and do not hold anything for a look. The repository is yours to review and merge.
+    return f"""You are the orchestrator for this repository in an unattended evaluation of forge's review loop. No user is present: do not ask questions, do not raise a board wait, and do not hold anything for a look. The repository is yours to review and merge.
 
 The cut is yours. The repository root is checked out on the `cut` branch; `main` is the integration branch. The cut is the diff between `main` and `cut`. Every cut here is a fix: it restores or protects intended behaviour, so it carries no user look gate and merges after the loop.
 
@@ -7626,7 +7629,8 @@ def run_fixture(entry, args, forge_bin, client, case_dir, overall_deadline=None)
     name = entry["name"]
     stack = Path(f"/tmp/agent-evals-{name}")
     project = project_name(entry)
-    slot = (FIXTURE_ORG, project, "lead")
+    # The project's own seat carries the reserved label `orchestrator`.
+    slot = (FIXTURE_ORG, project, ORCHESTRATOR_LABEL)
     slot_text = "/".join(slot)
     timeout_s = args.case_timeout if args.case_timeout is not None else entry["timeout_s"]
     started = time.monotonic()
