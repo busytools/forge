@@ -34,7 +34,7 @@ use forge_primitives::slack::{
     DEFAULT_THREAD_IDLE_DAYS, MIN_DM_POLL_SECONDS, MIN_POLL_SECONDS, SlackConfig,
     SlackConversation, SlackDraft, SlackDraftAnswer, SlackDraftEnding, SlackFollowedThread,
     SlackMessage, SlackSubscription, SlackSubscriptionTarget, SlackThreadOwner, SlackThreadRecord,
-    SlackWatchMode, ThreadAnchorClass, ThreadOwnerAnchor, ThreadRowDrop,
+    SlackWatchMode, ThreadAnchorClass, ThreadAnchorRewrite, ThreadOwnerAnchor, ThreadRowDrop,
 };
 use forge_primitives::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind, SessionSlot};
 use parking_lot::Mutex;
@@ -317,13 +317,19 @@ pub trait SlackStore: Send + Sync {
     /// remaining anchors, and a row left with no owners and no participants
     /// is removed. **Participants survive**: they joined by posting and
     /// outlive their subscriptions.
+    ///
+    /// **The outcome carries the rows removed even when a row's update
+    /// fails part-way.** A removed row is gone from the store as its
+    /// update lands, so the caller must run the drop contract for the
+    /// outcome's removals before it logs the error: nothing that is
+    /// already removed may be left unsettled.
     fn rewrite_thread_anchors(
         &self,
         workspace: &str,
         subscription: Uuid,
         from: Option<ThreadAnchorClass>,
         to: Option<ThreadAnchorClass>,
-    ) -> Result<Vec<ThreadRowDrop>, String>;
+    ) -> ThreadAnchorRewrite;
     fn remove_thread(
         &self,
         workspace: &str,
@@ -1595,9 +1601,12 @@ impl Slack {
             }
             // The dead thread's anchors go with its subscriptions; the
             // participant strip above already removed its participation.
-            match self.store.rewrite_thread_anchors(&sub.workspace, sub.id, None, None) {
-                Ok(removed) => self.settle_removed_thread_rows(&sub.workspace, removed),
-                Err(error) => tracing::warn!(
+            // Removals are settled before the error is logged: a failed
+            // pass still deleted every row it reached.
+            let rewrite = self.store.rewrite_thread_anchors(&sub.workspace, sub.id, None, None);
+            self.settle_removed_thread_rows(&sub.workspace, rewrite.removed);
+            if let Some(error) = rewrite.error {
+                tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_thread_anchor_prune_failed",
                     workspace = %sub.workspace,
@@ -1605,7 +1614,7 @@ impl Slack {
                     %error,
                     "dropping a dead thread's Slack thread anchors failed; a thread it anchored \
                      may still deliver",
-                ),
+                );
             }
             let _ = workspaces.insert(sub.workspace.clone());
         }
@@ -3203,9 +3212,12 @@ impl Slack {
             } else {
                 (Some(ThreadAnchorClass::Mention), Some(ThreadAnchorClass::AllWatch))
             };
-            match self.store.rewrite_thread_anchors(workspace, sub.id, from, to) {
-                Ok(removed) => self.settle_removed_thread_rows(workspace, removed),
-                Err(error) => tracing::warn!(
+            // Removals are settled before the error is logged: a failed
+            // pass still deleted every row it reached.
+            let rewrite = self.store.rewrite_thread_anchors(workspace, sub.id, from, to);
+            self.settle_removed_thread_rows(workspace, rewrite.removed);
+            if let Some(error) = rewrite.error {
+                tracing::warn!(
                     target: "forge_tools::slack",
                     event_name = "slack_thread_anchor_rewrite_failed",
                     workspace,
@@ -3214,7 +3226,7 @@ impl Slack {
                     %error,
                     "rewriting a changed watch's Slack thread anchors failed; an owner the new \
                      mode no longer covers may still receive replies",
-                ),
+                );
             }
         }
         // **A legacy row (no anchors) keeps the old owner rule**: its owners
@@ -3374,10 +3386,13 @@ impl Slack {
         }
         // **The removed subscription's anchors go with it**, across every
         // thread row in the workspace; a row left with no owners and no
-        // participants is removed, and participants keep theirs.
-        match self.store.rewrite_thread_anchors(&removed_sub.workspace, id, None, None) {
-            Ok(removed) => self.settle_removed_thread_rows(&removed_sub.workspace, removed),
-            Err(error) => tracing::warn!(
+        // participants is removed, and participants keep theirs. Removals
+        // are settled before the error is logged: a failed pass still
+        // deleted every row it reached.
+        let rewrite = self.store.rewrite_thread_anchors(&removed_sub.workspace, id, None, None);
+        self.settle_removed_thread_rows(&removed_sub.workspace, rewrite.removed);
+        if let Some(error) = rewrite.error {
+            tracing::warn!(
                 target: "forge_tools::slack",
                 event_name = "slack_thread_anchor_prune_failed",
                 workspace = %removed_sub.workspace,
@@ -3385,7 +3400,7 @@ impl Slack {
                 %error,
                 "dropping the removed subscription's Slack thread anchors failed; a thread it \
                  anchored may still deliver",
-            ),
+            );
         }
         self.prune_slack_threads(&removed_sub.workspace);
         self.clear_slack_cursors_after_removal(&removed_sub);
@@ -5027,6 +5042,10 @@ mod tests {
         /// Fails the workspace-wide thread listing, so the prune warn's
         /// error cause can be pinned.
         fail_thread_listing: AtomicBool,
+        /// Fails the anchor rewrite after this many removals (0 = never), so
+        /// a mid-pass store error can be driven after earlier rows already
+        /// went: the caller must settle what came back before it logs.
+        fail_rewrite_after_removals: AtomicUsize,
         /// Runs at the start of the next guarded update, before its clone: a
         /// concurrent change that lands while the seed is being stored.
         before_thread_update: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -5321,9 +5340,12 @@ mod tests {
             subscription: Uuid,
             from: Option<ThreadAnchorClass>,
             to: Option<ThreadAnchorClass>,
-        ) -> Result<Vec<ThreadRowDrop>, String> {
+        ) -> ThreadAnchorRewrite {
             if self.fail_thread_listing.load(Ordering::SeqCst) {
-                return Err("the thread listing cannot be read".to_owned());
+                return ThreadAnchorRewrite {
+                    removed: Vec::new(),
+                    error: Some("the thread listing cannot be read".to_owned()),
+                };
             }
             let mut inner = self.inner.lock();
             let keys: Vec<(String, String, String)> = inner
@@ -5332,7 +5354,9 @@ mod tests {
                 .filter(|(held_workspace, _, _)| held_workspace == workspace)
                 .cloned()
                 .collect();
+            let fail_after = self.fail_rewrite_after_removals.load(Ordering::SeqCst);
             let mut removed = Vec::new();
+            let mut error = None;
             for key in keys {
                 let mut dropped = None;
                 let empty = match inner.threads.get_mut(&key) {
@@ -5357,9 +5381,13 @@ mod tests {
                 }
                 if let Some(dropped) = dropped.filter(|_| empty) {
                     removed.push(dropped);
+                    if fail_after != 0 && removed.len() == fail_after {
+                        error = Some("the thread write failed".to_owned());
+                        break;
+                    }
                 }
             }
-            Ok(removed)
+            ThreadAnchorRewrite { removed, error }
         }
 
         fn threads_for_workspace(
@@ -9330,6 +9358,64 @@ mod tests {
         let row = h.store.thread("acme", "C2", "200.0").expect("an all watch's anchor is live");
         assert_eq!(row.anchors, vec![kept.clone()], "the recording watch keeps its AllWatch anchor");
         assert_eq!(row.owners, vec![owner("forge", Some("k"))]);
+    }
+
+    /// **A rewrite that fails part-way still settles its removals.** Each
+    /// row is deleted as its update lands, so a mid-pass store error hands
+    /// back what was already removed; the caller settles those - the row's
+    /// clocks among them - before it logs the failure, or a deleted row
+    /// leaves state behind for ever.
+    #[test]
+    fn a_rewrite_failure_still_settles_the_rows_it_removed() {
+        let h = harness();
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let all = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            watch.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
+        h.slack.follow_slack_thread("acme", "C1", "200.0", &all, &recent_ts());
+        // A clock the drop contract must forget, on the row the pass removes
+        // before it fails.
+        h.slack.slack_thread_edit_watermarks.lock().insert(
+            ("acme".to_owned(), "C1".to_owned(), "100.0".to_owned()),
+            (0, "1700000000.000100".to_owned()),
+        );
+        h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+
+        assert!(
+            h.store.thread("acme", "C1", "100.0").is_none(),
+            "the first row was removed before the failure",
+        );
+        // The trailing watch prune settles the row the failed pass never
+        // reached; only the rewrite's own settle can clear the first row's
+        // clock, because that row is already gone from every listing. A
+        // caller that logs the error without settling its partial removals
+        // leaves this watermark behind.
+        assert!(
+            !h.slack
+                .slack_thread_edit_watermarks
+                .lock()
+                .contains_key(&("acme".to_owned(), "C1".to_owned(), "100.0".to_owned())),
+            "the removed row's clocks are settled before the failure is logged",
+        );
     }
 
     /// **The learned class is per workspace.** Two workspaces can hold a

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use forge_primitives::slack::{
     SlackMessage, SlackSubscription, SlackThreadOwner, SlackThreadRecord, ThreadAnchorClass,
-    ThreadRowDrop,
+    ThreadAnchorRewrite, ThreadRowDrop,
 };
 use forge_primitives::{AskSink, PendingInteractionKind, SessionSlot};
 use forge_tools::slack::{Slack, SlackEmit, SlackSeams, SlackStore, SlackUpdate, SlackWorkspaces};
@@ -89,6 +89,34 @@ fn run_rewrite_row_pause() {
     if let Some(pause) = rewrite_row_pause().lock().take() {
         pause();
     }
+}
+
+/// The row (1-based, in listing order) whose update fails during the next
+/// anchor rewrite, armed only by the mid-pass failure test.
+#[cfg(any(test, feature = "testing"))]
+static REWRITE_ROW_FAILURE: std::sync::OnceLock<parking_lot::Mutex<Option<usize>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(any(test, feature = "testing"))]
+fn rewrite_row_failure() -> &'static parking_lot::Mutex<Option<usize>> {
+    REWRITE_ROW_FAILURE.get_or_init(|| parking_lot::Mutex::new(None))
+}
+
+/// Arm the rewrite to fail at the Nth row it visits; the removals already
+/// made come back with the error. Fixtures only.
+#[cfg(test)]
+pub(crate) fn fail_rewrite_row_at_for_test(row: usize) {
+    *rewrite_row_failure().lock() = Some(row);
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn take_rewrite_row_failure(row: usize) -> bool {
+    let mut armed = rewrite_row_failure().lock();
+    if *armed == Some(row) {
+        *armed = None;
+        return true;
+    }
+    false
 }
 
 impl SlackStore for SlackPorts {
@@ -249,24 +277,46 @@ impl SlackStore for SlackPorts {
     /// than pinning the whole pass. The removals come back for the caller's
     /// drop contract: the row's clocks, a resume mark naming its
     /// conversation, and a participating row's loss line.
+    ///
+    /// **A removal is final when its row's update lands.** The rows already
+    /// deleted come back beside a mid-pass error rather than with it: the
+    /// caller settles every removed row whatever stopped the pass.
     fn rewrite_thread_anchors(
         &self,
         workspace: &str,
         subscription: Uuid,
         from: Option<ThreadAnchorClass>,
         to: Option<ThreadAnchorClass>,
-    ) -> Result<Vec<ThreadRowDrop>, String> {
+    ) -> ThreadAnchorRewrite {
         let keys: Vec<(String, String)> = {
             let db = self.db.lock();
-            let Some(db) = db.as_ref() else { return Ok(Vec::new()) };
-            crate::store::slack::threads_for_workspace(db, workspace)
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .map(|(conversation, parent_ts, _record)| (conversation, parent_ts))
-                .collect()
+            let Some(db) = db.as_ref() else { return ThreadAnchorRewrite::default() };
+            match crate::store::slack::threads_for_workspace(db, workspace) {
+                Ok(rows) => rows
+                    .into_iter()
+                    .map(|(conversation, parent_ts, _record)| (conversation, parent_ts))
+                    .collect(),
+                Err(error) => {
+                    return ThreadAnchorRewrite {
+                        removed: Vec::new(),
+                        error: Some(error.to_string()),
+                    };
+                }
+            }
         };
+        #[cfg(any(test, feature = "testing"))]
+        let mut visited = 0usize;
         let mut removed = Vec::new();
+        let mut error = None;
         for (conversation, parent_ts) in keys {
+            #[cfg(any(test, feature = "testing"))]
+            {
+                visited += 1;
+                if take_rewrite_row_failure(visited) {
+                    error = Some("the thread write failed".to_owned());
+                    break;
+                }
+            }
             let mut dropped: Option<ThreadRowDrop> = None;
             let mut update = |record: &mut Option<SlackThreadRecord>| {
                 let Some(existing) = record.as_mut() else { return };
@@ -286,14 +336,20 @@ impl SlackStore for SlackPorts {
                     *record = None;
                 }
             };
-            self.update_thread(workspace, &conversation, &parent_ts, &mut update)?;
+            match self.update_thread(workspace, &conversation, &parent_ts, &mut update) {
+                Ok(_) => {}
+                Err(stop) => {
+                    error = Some(stop);
+                    break;
+                }
+            }
             if let Some(drop) = dropped {
                 removed.push(drop);
             }
             #[cfg(any(test, feature = "testing"))]
             run_rewrite_row_pause();
         }
-        Ok(removed)
+        ThreadAnchorRewrite { removed, error }
     }
 
     fn remove_thread(
@@ -1278,14 +1334,13 @@ mod tests {
             )
             .expect("seed the thread");
 
-        ports
-            .rewrite_thread_anchors(
-                "acme",
-                narrowed,
-                Some(ThreadAnchorClass::AllWatch),
-                Some(ThreadAnchorClass::Mention),
-            )
-            .expect("the watch narrows");
+        let rewrite = ports.rewrite_thread_anchors(
+            "acme",
+            narrowed,
+            Some(ThreadAnchorClass::AllWatch),
+            Some(ThreadAnchorClass::Mention),
+        );
+        assert_eq!(rewrite, ThreadAnchorRewrite::default(), "the watch narrows cleanly");
 
         let row = ports.thread("acme", "C1", "100.0").expect("read").expect("the row survives");
         assert_eq!(
@@ -1333,9 +1388,9 @@ mod tests {
             seeded_row(vec![anchor(a.clone(), removed, ThreadAnchorClass::Probe)], vec![a.clone()]);
         ports.set_thread("acme", "C1", "200.0", &doomed).expect("seed the doomed row");
 
-        let drops = ports
-            .rewrite_thread_anchors("acme", removed, None, None)
-            .expect("the subscription goes");
+        let rewrite = ports.rewrite_thread_anchors("acme", removed, None, None);
+        assert_eq!(rewrite.error, None, "the subscription goes");
+        let drops = rewrite.removed;
         assert_eq!(
             drops,
             vec![ThreadRowDrop {
@@ -1432,14 +1487,13 @@ mod tests {
             );
         });
 
-        ports
-            .rewrite_thread_anchors(
-                "acme",
-                narrowed,
-                Some(ThreadAnchorClass::AllWatch),
-                Some(ThreadAnchorClass::Mention),
-            )
-            .expect("the watch narrows");
+        let rewrite = ports.rewrite_thread_anchors(
+            "acme",
+            narrowed,
+            Some(ThreadAnchorClass::AllWatch),
+            Some(ThreadAnchorClass::Mention),
+        );
+        assert_eq!(rewrite, ThreadAnchorRewrite::default(), "the watch narrows cleanly");
 
         let row = ports.thread("acme", "C1", "200.0").expect("read").expect("the row survives");
         assert!(
@@ -1485,15 +1539,15 @@ mod tests {
 
         // Another subscription's watch call, in both shapes a watch change
         // can take: a narrowing and a removal.
-        ports
-            .rewrite_thread_anchors(
-                "acme",
-                widened,
-                Some(ThreadAnchorClass::Mention),
-                Some(ThreadAnchorClass::AllWatch),
-            )
-            .expect("another watch widens");
-        ports.rewrite_thread_anchors("acme", widened, None, None).expect("another watch goes");
+        let rewrite = ports.rewrite_thread_anchors(
+            "acme",
+            widened,
+            Some(ThreadAnchorClass::Mention),
+            Some(ThreadAnchorClass::AllWatch),
+        );
+        assert_eq!(rewrite, ThreadAnchorRewrite::default(), "another watch widens cleanly");
+        let rewrite = ports.rewrite_thread_anchors("acme", widened, None, None);
+        assert_eq!(rewrite, ThreadAnchorRewrite::default(), "another watch goes");
 
         let row = ports.thread("acme", "C1", "100.0").expect("read").expect("the row survives");
         assert_eq!(
@@ -1519,11 +1573,61 @@ mod tests {
             .set_thread("acme", "C1", "100.0", &seeded_row(Vec::new(), vec![a.clone()]))
             .expect("seed the legacy row");
 
-        ports.rewrite_thread_anchors("acme", Uuid::new_v4(), None, None).expect("a removal runs");
+        let rewrite = ports.rewrite_thread_anchors("acme", Uuid::new_v4(), None, None);
+        assert_eq!(rewrite, ThreadAnchorRewrite::default(), "a removal runs cleanly");
 
         let row = ports.thread("acme", "C1", "100.0").expect("read").expect("the row survives");
         assert!(row.anchors.is_empty(), "still unanchored");
         assert_eq!(row.owners, vec![a], "and its pre-anchor owner is untouched");
+    }
+
+    /// **A mid-pass store failure keeps the removals already made.** Each
+    /// row is deleted as its guarded update lands; a failure on a later row
+    /// must hand back the rows already removed so the caller's drop contract
+    /// can settle them - they are gone from the store whatever stopped the
+    /// pass.
+    #[test]
+    fn a_mid_pass_rewrite_failure_keeps_the_removals_already_made() {
+        let (ws, dir, _rx) = workspace_with_one_slack_workspace("acme");
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+        let ports = Arc::clone(&ws.slack_ports);
+        let subscription = Uuid::new_v4();
+        let a = SlackThreadOwner { project: "forge".to_owned(), team_role: Some("a".to_owned()) };
+        for parent in ["100.0", "200.0"] {
+            ports
+                .set_thread(
+                    "acme",
+                    "C1",
+                    parent,
+                    &seeded_row(
+                        vec![anchor(a.clone(), subscription, ThreadAnchorClass::AllWatch)],
+                        vec![a.clone()],
+                    ),
+                )
+                .expect("seed the thread");
+        }
+        fail_rewrite_row_at_for_test(2);
+
+        let rewrite = ports.rewrite_thread_anchors("acme", subscription, None, None);
+
+        assert!(rewrite.error.is_some(), "the second row's update failed");
+        assert_eq!(
+            rewrite.removed.len(),
+            1,
+            "the first row's removal comes back with the error: {rewrite:?}",
+        );
+        let first = rewrite.removed.first().expect("one removal");
+        assert!(
+            ports.thread("acme", "C1", &first.parent_ts).expect("read").is_none(),
+            "the removed row is gone from the store",
+        );
+        let untouched = if first.parent_ts == "100.0" { "200.0" } else { "100.0" };
+        assert!(
+            ports.thread("acme", "C1", untouched).expect("read").is_some(),
+            "the row the pass never reached stands",
+        );
     }
 
     /// Unsubscribing the last subscription covering a conversation clears

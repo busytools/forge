@@ -660,6 +660,21 @@ pub struct ThreadRowDrop {
     pub participating: bool,
 }
 
+/// What one subscription's anchor rewrite did: the rows it removed, and the
+/// store failure that stopped it if one did.
+///
+/// **A pass that stopped early still reports its removals.** Each row is
+/// deleted from the store as its guarded update lands, so when a later
+/// row's update fails those rows are already gone; the outcome carries them
+/// beside the error, and the caller's drop contract - clocks, a resume
+/// mark, a participating row's loss line - runs for them before the
+/// failure is logged.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ThreadAnchorRewrite {
+    pub removed: Vec<ThreadRowDrop>,
+    pub error: Option<String>,
+}
+
 /// One followed thread as the pump sees it, minus the cursor it reads
 /// through its own port method.
 #[derive(Debug, Clone, PartialEq, Eq)]
