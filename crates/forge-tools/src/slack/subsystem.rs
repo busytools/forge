@@ -30,11 +30,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use forge_primitives::slack::{
-    DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, DEFAULT_STALE_AFTER_HOURS,
+    AnchorOrigin, DEFAULT_DM_POLL_SECONDS, DEFAULT_POLL_SECONDS, DEFAULT_STALE_AFTER_HOURS,
     DEFAULT_THREAD_IDLE_DAYS, MIN_DM_POLL_SECONDS, MIN_POLL_SECONDS, SlackConfig,
     SlackConversation, SlackDraft, SlackDraftAnswer, SlackDraftEnding, SlackFollowedThread,
     SlackMessage, SlackSubscription, SlackSubscriptionTarget, SlackThreadOwner, SlackThreadRecord,
-    AnchorOrigin, SlackWatchMode, ThreadAnchorClass, ThreadOwnerAnchor, ThreadRowDrop,
+    SlackWatchMode, ThreadAnchorClass, ThreadOwnerAnchor, ThreadRowDrop,
 };
 use forge_primitives::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind, SessionSlot};
 use parking_lot::Mutex;
@@ -1991,8 +1991,8 @@ impl Slack {
         // nothing.** The event or pass that supplied it can race an
         // unsubscribe; writing it would anchor the owner with no live
         // subscription left to prune it - the permanent delivery the anchor
-        // reconciliation exists to close. A subscription-less anchor is the
-        // test-only legacy follow, governed by the alive-owner rule.
+        // reconciliation exists to close. A legacy anchor is the test-only
+        // subscription-less follow, governed by the alive-owner rule.
         if let AnchorOrigin::Subscription(subscription) = anchor.origin
             && !self.slack_subs.lock().iter().any(|live| live.id == subscription)
         {
