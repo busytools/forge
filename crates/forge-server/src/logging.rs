@@ -785,6 +785,7 @@ mod tests {
             "the delivery-class record must land under the default directives: {caught}",
         );
         assert!(caught.contains("MixedBlock"), "and it names the class: {caught}");
+        assert!(caught.contains("acme"), "and the workspace label: {caught}");
     }
 
     /// **The handoff's brief-size line is the shape instrument.** It is a

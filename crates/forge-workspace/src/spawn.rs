@@ -1043,10 +1043,13 @@ pub(crate) fn deliver_slack_message(
 ///
 /// **The record answers why a block stamped nothing**: the class is the
 /// pump's pass snapshot; a MixedBlock or Single delivery records no
-/// high-water, and this line names the class the block carried. Its target
-/// is one the default log directives keep, because the question is asked
-/// from a log a user reads without configuring anything.
+/// high-water, and this line names the class the block carried. It carries
+/// the workspace label too, so a reader can tell which Slack workspace the
+/// block came from. Its target is one the default log directives keep,
+/// because the question is asked from a log a user reads without
+/// configuring anything.
 pub(crate) fn record_slack_delivery_class(
+    workspace: &str,
     project: &str,
     team_role: Option<&str>,
     conversation: &str,
@@ -1056,6 +1059,7 @@ pub(crate) fn record_slack_delivery_class(
     tracing::debug!(
         target: "forge_workspace::slack",
         event_name = "slack_delivery_class",
+        %workspace,
         %project,
         ?team_role,
         %conversation,
@@ -1148,7 +1152,14 @@ pub(crate) fn deliver_slack_block(
     // **The record can answer why a block stamped nothing.** The class is
     // the pump's pass snapshot; a MixedBlock or Single delivery records no
     // high-water, and this line names the class the block carried.
-    record_slack_delivery_class(project, team_role, &conversation, class, thread_stamp.records);
+    record_slack_delivery_class(
+        &workspace_label,
+        project,
+        team_role,
+        &conversation,
+        class,
+        thread_stamp.records,
+    );
 
     if let Some(role) = team_role
         && let Some(thread_key) = team_thread_key(workspace, project, role)
@@ -4187,6 +4198,7 @@ provider = "anthropic"
             .find(|line| line.contains("slack_delivery_class"))
             .expect("the delivery path records the block's class");
         assert!(line.contains("MixedBlock"), "and the class the block carried: {line}");
+        assert!(line.contains("acme"), "and the workspace the block came from: {line}");
     }
 
     /// **A partially held block holds both sets in flight.** A claim

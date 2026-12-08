@@ -121,6 +121,7 @@ pub mod testing {
     /// emitter, so a log-filter test reads it under the default directives.
     pub fn emit_a_slack_delivery_class() {
         crate::spawn::record_slack_delivery_class(
+            "acme",
             "forge",
             Some("a"),
             "C1",
