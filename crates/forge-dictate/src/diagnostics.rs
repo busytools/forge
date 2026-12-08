@@ -140,8 +140,9 @@ pub(crate) fn claim_take_dir(dir: &Path, stamp: u128) -> std::io::Result<(String
     }
 }
 
-/// Write one take into `dir/take-<take_id>/` and prune the store to
-/// [`RETAINED_TAKES`]. Nothing here can fail the caller: every step
+/// Write one take into `dir/take-<take_id>/`, or the next free
+/// millisecond name when that one is already taken, and prune the store
+/// to [`RETAINED_TAKES`]. Nothing here can fail the caller: every step
 /// logs its own failure and stops that take's capture.
 ///
 /// `cancel` is this take's token. Its answer is sent before the write
