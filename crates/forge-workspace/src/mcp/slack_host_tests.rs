@@ -893,6 +893,7 @@ async fn a_fetch_failure_names_the_path() {
 async fn a_held_draft_names_the_conversation_not_its_id() {
     let (facade, ws, api, mut rx) = facade_with_recording_slack();
     api.seed_conversation("C1", "ops");
+    ws.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the listing walk");
 
     let task = tokio::spawn({
         let facade = facade.clone();
@@ -1189,24 +1190,27 @@ async fn a_channel_is_prefixed_and_a_dm_and_a_group_dm_are_not() {
     recording.seed_dm("D1", "U9");
     recording.seed_mpim("G1", "mpdm-alex-alice-1");
     let api: Arc<dyn SlackApi> = Arc::clone(&recording) as Arc<dyn SlackApi>;
+    // The facade reads the sweeps' shared listing, so warm it the way a
+    // sweep would before the first tool call.
+    ws.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the listing walk");
 
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "C1").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, "acme", "C1"),
         ("C1".to_owned(), "#ops".to_owned()),
         "a channel's label is the card's spelling",
     );
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "D1").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, "acme", "D1"),
         ("D1".to_owned(), "U9".to_owned()),
         "a DM is named after its partner, never with a `#`",
     );
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "G1").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, "acme", "G1"),
         ("G1".to_owned(), "mpdm-alex-alice-1".to_owned()),
         "a group DM keeps Slack's own generated name",
     );
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "#ops").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, "acme", "#ops"),
         ("C1".to_owned(), "#ops".to_owned()),
         "the card's own label resolves when an agent echoes it back",
     );
@@ -1219,39 +1223,44 @@ async fn a_list_failure_keeps_the_callers_spelling_and_a_bare_id() {
     let (_facade, ws, recording, _rx) = facade_with_recording_slack();
     recording.fail_list();
     let api: Arc<dyn SlackApi> = Arc::clone(&recording) as Arc<dyn SlackApi>;
+    assert!(
+        ws.slack.list_conversations_cached(api.as_ref(), "acme").await.is_err(),
+        "premise: the directory walk fails",
+    );
 
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "#ops").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, "acme", "#ops"),
         ("ops".to_owned(), "#ops".to_owned()),
         "the id is addressable; the label keeps what the caller said",
     );
     assert_eq!(
-        ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "U9").await,
+        ProdSlackFacade::resolve_conversation(&ws.slack, "acme", "U9"),
         ("U9".to_owned(), "U9".to_owned()),
         "a partner id carries no `#` either way",
     );
 }
 
-/// **A second resolution inside the TTL spends no walk.** Every tool call
-/// that names a conversation would otherwise pay a `users.conversations`
-/// walk of its own; one walk per minute is the cut, so the tool path reads
-/// the listing the sweeps share.
+/// **The tool path reads the sweeps' shared listing.** Every tool call that
+/// names a conversation would otherwise pay a `users.conversations` walk of
+/// its own; one walk per TTL is the cut, so a resolution spends none and the
+/// shared walk serves them all.
 #[tokio::test]
 async fn a_second_resolution_inside_the_ttl_spends_no_walk() {
     let (_facade, ws, recording, _rx) = facade_with_recording_slack();
     recording.seed_conversation("C1", "ops");
     let api: Arc<dyn SlackApi> = Arc::clone(&recording) as Arc<dyn SlackApi>;
+    ws.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the listing walk");
+    assert_eq!(recording.list_calls(), 1, "the shared walk is the only one");
 
-    let (id, label) = ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "C1").await;
+    let (id, label) = ProdSlackFacade::resolve_conversation(&ws.slack, "acme", "C1");
     assert_eq!((id.as_str(), label.as_str()), ("C1", "#ops"));
-    assert_eq!(recording.list_calls(), 1, "the first resolution walks");
 
-    let (id, label) = ProdSlackFacade::resolve_conversation(&ws.slack, &api, "acme", "ops").await;
+    let (id, label) = ProdSlackFacade::resolve_conversation(&ws.slack, "acme", "ops");
     assert_eq!((id.as_str(), label.as_str()), ("C1", "#ops"));
     assert_eq!(
         recording.list_calls(),
         1,
-        "the second resolves from the shared listing and spends no walk",
+        "both resolutions read the shared listing and spend no walk",
     );
 }
 
@@ -1262,6 +1271,7 @@ async fn an_edit_addressed_by_a_dm_partner_reads_the_resolved_id() {
     let (facade, ws, api, _rx) = facade_with_recording_slack();
     api.seed_dm("D1", "U9");
     api.seed_replies("D1", "100.0", vec![parent_message("100.0", "U2", "the message")]);
+    ws.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the listing walk");
 
     let task = tokio::spawn({
         let facade = facade.clone();
@@ -1291,6 +1301,7 @@ async fn an_upload_addressed_by_a_dm_partner_reads_the_resolved_id() {
     let (facade, ws, api, _rx) = facade_with_recording_slack();
     api.seed_dm("D1", "U9");
     api.seed_replies("D1", "100.0", vec![parent_message("100.0", "U2", "the parent")]);
+    ws.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the listing walk");
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("notes.txt");
     std::fs::write(&path, b"body").expect("write the file");
@@ -1398,6 +1409,7 @@ async fn a_draft_addressed_by_a_dm_partner_names_the_thread_by_its_resolved_id()
     let (facade, ws, api, _rx) = facade_with_recording_slack();
     api.seed_dm("D1", "U9");
     api.seed_replies("D1", "100.0", vec![parent_message("100.0", "U2", "the parent")]);
+    ws.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the listing walk");
 
     let task = tokio::spawn({
         let facade = facade.clone();
@@ -2349,6 +2361,7 @@ async fn a_held_draft_waits_for_the_user_rather_than_a_clock() {
 async fn an_approved_draft_posts_exactly_once() {
     let (facade, ws, api, _rx) = facade_with_recording_slack();
     api.seed_conversation("C1", "ops");
+    ws.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the listing walk");
     let task = tokio::spawn({
         let facade = facade.clone();
         async move { facade.post(&caller(), post_request("C1", "hello")).await }
@@ -3081,9 +3094,10 @@ async fn a_user_resolver_returns_every_live_match_and_no_deleted_ones() {
 /// from the conversation, and stopping there would report none.
 #[tokio::test]
 async fn a_filtered_search_pages_until_it_finds_the_conversations_hits() {
-    let (facade, _ws, api, _rx) = facade_with_recording_slack();
+    let (facade, ws, api, _rx) = facade_with_recording_slack();
     api.seed_conversation("C1", "ops");
     api.seed_search_pages(vec![vec![search_hit("C2", "100.1")], vec![search_hit("C1", "100.2")]]);
+    ws.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the listing walk");
 
     let (_, found) =
         facade.search(&caller(), "deploy", 20, Some("C1")).await.expect("the search runs");
@@ -3204,9 +3218,10 @@ async fn a_thread_read_returns_the_parent_and_its_replies() {
 /// what comes back, and a hit from another conversation never leaks.
 #[tokio::test]
 async fn a_search_filtered_by_a_named_conversation_narrows_and_drops_foreign_hits() {
-    let (facade, _ws, api, _rx) = facade_with_recording_slack();
+    let (facade, ws, api, _rx) = facade_with_recording_slack();
     api.seed_conversation("C1", "ops");
     api.seed_search(vec![search_hit("C1", "100.1"), search_hit("C2", "100.2")]);
+    ws.slack.list_conversations_cached(api.as_ref(), "acme").await.expect("the listing walk");
 
     let (_, found) =
         facade.search(&caller(), "deploy", 20, Some("C1")).await.expect("the search runs");

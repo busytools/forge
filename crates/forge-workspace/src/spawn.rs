@@ -1027,7 +1027,14 @@ pub(crate) fn deliver_slack_message(
     messages: Vec<SlackMessage>,
 ) -> bool {
     matches!(
-        deliver_slack_block(workspace, project, team_role, messages),
+        deliver_slack_block(
+            workspace,
+            project,
+            team_role,
+            messages,
+            // The routing these fixtures exercise does not turn on the class.
+            forge_tools::slack::DeliveryClass::EveryReply,
+        ),
         SlackDelivery::Committed { .. }
     )
 }
@@ -1059,6 +1066,7 @@ pub(crate) fn deliver_slack_block(
     project: &str,
     team_role: Option<&str>,
     messages: Vec<SlackMessage>,
+    class: forge_tools::slack::DeliveryClass,
 ) -> SlackDelivery {
     fn outcome(dispatched: Vec<String>, held: Vec<String>) -> SlackDelivery {
         if held.is_empty() {
@@ -1080,6 +1088,11 @@ pub(crate) fn deliver_slack_block(
     // hold the same message at the same moment; a check here and a record
     // after the dispatch would let both pass and both deliver. A failed
     // hand-off below releases its claim.
+    //
+    // **The whole batch is kept for the floors**: the messages another
+    // hand-off holds are not in `pending`, and their reply positions are what
+    // this delivery's thread stamp must stop below (#3229).
+    let batch = messages.clone();
     let (pending, held) = workspace.slack.slack_delivery_claim(project, team_role, messages);
     if pending.is_empty() {
         tracing::debug!(
@@ -1097,13 +1110,15 @@ pub(crate) fn deliver_slack_block(
         workspace.slack.slack_stale_after(&workspace_label),
         SystemTime::now(),
     );
-    // **The class the delivery carried, recorded now.** A claim can outlive a
-    // watch-mode change while a swap window holds it, and its settlement
-    // stamps by this record, never by the subscription set it then reads
-    // (#3229).
-    let thread_high_water = crate::handoff::destination_records_thread_high_water(
-        workspace, project, team_role, &pending,
-    );
+    // **The class the pass matched, recorded now.** The pump decided it from
+    // the subscription that delivered the block (or the walk's own read), so
+    // a watch-mode change - or a second subscription on the same destination
+    // - cannot change what this delivery carried. A claim can outlive both,
+    // and its settlement stamps by this record (#3229).
+    let thread_stamp = crate::handoff::ThreadStamp {
+        records: class == forge_tools::slack::DeliveryClass::EveryReply,
+        held_floors: crate::handoff::held_reply_floors(&batch, &held),
+    };
 
     if let Some(role) = team_role
         && let Some(thread_key) = team_thread_key(workspace, project, role)
@@ -1118,7 +1133,7 @@ pub(crate) fn deliver_slack_block(
                 team_role: team_role.map(str::to_owned),
                 messages: pending.clone(),
                 token: None,
-                thread_high_water,
+                thread_stamp,
             };
             match workspace.dispatch_workspace_prompt_claiming(
                 &thread_key,
@@ -1206,7 +1221,7 @@ pub(crate) fn deliver_slack_block(
             team_role: team_role.map(str::to_owned),
             messages: pending.clone(),
             token: None,
-            thread_high_water,
+            thread_stamp,
         };
         match workspace.dispatch_workspace_prompt_claiming(
             &target_key,
@@ -4068,7 +4083,13 @@ provider = "anthropic"
         assert_eq!(claimed.len(), 1, "another hand-off holds the ts");
         assert!(held.is_empty(), "and this claim is the one taken");
 
-        match deliver_slack_block(&ws, "forge", Some("tester"), vec![message.clone()]) {
+        match deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![message.clone()],
+            forge_tools::slack::DeliveryClass::EveryReply,
+        ) {
             SlackDelivery::Held { dispatched, held } => {
                 assert!(dispatched.is_empty(), "this call handed nothing over");
                 assert_eq!(held, vec![message.ts.clone()], "and learns the ts it must not pass");
@@ -4100,7 +4121,13 @@ provider = "anthropic"
             ws.slack.slack_delivery_claim("forge", Some("tester"), vec![taken.clone()]);
         assert_eq!(claimed.len(), 1, "the claim is taken");
 
-        match deliver_slack_block(&ws, "forge", Some("tester"), vec![taken.clone(), free.clone()]) {
+        match deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![taken.clone(), free.clone()],
+            forge_tools::slack::DeliveryClass::EveryReply,
+        ) {
             SlackDelivery::Held { dispatched, held } => {
                 assert!(
                     dispatched.is_empty(),
@@ -4153,7 +4180,13 @@ provider = "anthropic"
         let (claimed, _) = workspace.slack.slack_delivery_claim("forge", None, vec![taken.clone()]);
         assert_eq!(claimed.len(), 1, "the claim is taken");
 
-        match deliver_slack_block(&workspace, "forge", None, vec![taken.clone(), free.clone()]) {
+        match deliver_slack_block(
+            &workspace,
+            "forge",
+            None,
+            vec![taken.clone(), free.clone()],
+            forge_tools::slack::DeliveryClass::EveryReply,
+        ) {
             SlackDelivery::Held { dispatched, held } => {
                 assert!(
                     dispatched.is_empty(),
@@ -4237,7 +4270,13 @@ provider = "anthropic"
         ws.mark_session_connected_for_test(&thread_key, "thread-uuid");
         ws.enable_test_dispatch_intercept();
 
-        match deliver_slack_block(&ws, "forge", Some("tester"), vec![slack_msg("hello")]) {
+        match deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![slack_msg("hello")],
+            forge_tools::slack::DeliveryClass::EveryReply,
+        ) {
             SlackDelivery::Held { dispatched, held } => {
                 assert!(dispatched.is_empty(), "nothing is done at the route");
                 assert_eq!(
@@ -4278,7 +4317,7 @@ provider = "anthropic"
             team_role: Some("tester".to_owned()),
             messages: claimed,
             token: None,
-            thread_high_water: true,
+            thread_stamp: crate::handoff::ThreadStamp::recording(),
         };
         let result = ws.dispatch_workspace_prompt_claiming(
             &thread_key,
@@ -4311,7 +4350,13 @@ provider = "anthropic"
         ws.mark_session_connected_for_test(&thread_key, "thread-uuid");
         let attempt = ws.begin_respawn(&thread_key, "thread-successor").expect("the seat is free");
 
-        match deliver_slack_block(&ws, "forge", Some("tester"), vec![slack_msg("hello")]) {
+        match deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![slack_msg("hello")],
+            forge_tools::slack::DeliveryClass::EveryReply,
+        ) {
             SlackDelivery::Held { dispatched, held } => {
                 assert!(dispatched.is_empty(), "nothing reached the occupant on its way out");
                 assert_eq!(held, vec!["100.000001".to_owned()], "the ts waits for the successor");
@@ -4325,13 +4370,110 @@ provider = "anthropic"
         assert_eq!(held[0].source, crate::protocol::PromptSource::Slack, "and keeps its source");
         assert!(held[0].text.contains("hello"), "and its words: {held:?}");
         assert!(
-            held[0].slack_delivery.as_ref().is_some_and(|claim| claim.thread_high_water),
+            held[0].slack_delivery.as_ref().is_some_and(|claim| claim.thread_stamp.records),
             "the held prompt carries its claim, with the class the delivery records",
         );
         // The release-on-failure half is driven through the real settle in
         // `workspace::tests::a_settled_window_is_closed_by_its_own_attempt`,
         // which frees the claim and ends the press under its reason; a
         // hand-rolled release here would only duplicate it.
+    }
+
+    /// **The claim records the class the pass matched, never the live set.**
+    /// A destination holding a mentions watch beside the DM class: a reply
+    /// the DM block carried records a high-water, and the mentions row must
+    /// not poison it. A mention delivered under `MentionsOnly` records none,
+    /// even with an all-replies watch live on the destination - the pass's
+    /// snapshot decides, not a second read at claim time (#3229).
+    #[test]
+    fn a_held_claims_class_is_the_passed_one_not_the_live_set() {
+        let (ws, _rx) = Workspace::testing_stub();
+        ws.seed_test_project("forge", "/tmp/slack-class-seam");
+        let key = ws.list_projects().into_iter().find(|v| v.name == "forge").expect("seeded").key;
+        ws.insert_live_thread(&key, fake_thread_entry("tester", "thread-uuid"));
+        let thread_key = SessionSlot::from_str_for_test("thread-uuid");
+        ws.mark_session_connected_for_test(&thread_key, "thread-uuid");
+        let watch = |target: forge_primitives::slack::SlackSubscriptionTarget| {
+            forge_primitives::slack::SlackSubscription {
+                id: uuid::Uuid::new_v4(),
+                workspace: "acme".to_owned(),
+                project: "forge".to_owned(),
+                team_role: Some("tester".to_owned()),
+                target,
+                created_at: std::time::SystemTime::UNIX_EPOCH,
+            }
+        };
+        // The DM class and a mentions watch live on the destination: a DM
+        // reply's block is the DM class's, and must record.
+        ws.slack.add_slack_subscription(
+            watch(forge_primitives::slack::SlackSubscriptionTarget::DirectMessages),
+            false,
+        );
+        ws.slack.add_slack_subscription(
+            watch(forge_primitives::slack::SlackSubscriptionTarget::Conversation {
+                id: "D1".to_owned(),
+                name: None,
+                mode: forge_primitives::slack::SlackWatchMode::MentionsOnly,
+            }),
+            false,
+        );
+
+        let attempt = ws.begin_respawn(&thread_key, "thread-successor").expect("the seat is free");
+        let delivery = deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![slack_msg("hello")],
+            forge_tools::slack::DeliveryClass::EveryReply,
+        );
+        assert!(matches!(delivery, SlackDelivery::Held { .. }), "the window holds it");
+        let closed = ws.close_owned_window(&thread_key, attempt, "test").expect("the window");
+        let claim = closed.held[0].slack_delivery.as_ref().expect("the held claim");
+        assert!(
+            claim.thread_stamp.records,
+            "the DM class's delivery records beside the mentions watch",
+        );
+
+        // An all-replies watch now lives on the destination too; a mention's
+        // delivery still records none, because its own class carried none.
+        ws.slack.add_slack_subscription(
+            watch(forge_primitives::slack::SlackSubscriptionTarget::Conversation {
+                id: "D1".to_owned(),
+                name: None,
+                mode: forge_primitives::slack::SlackWatchMode::All,
+            }),
+            false,
+        );
+        let attempt = ws.begin_respawn(&thread_key, "thread-successor").expect("the seat is free");
+        let delivery = deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![slack_msg_at("100.000002", "U9", "a mention")],
+            forge_tools::slack::DeliveryClass::MentionsOnly,
+        );
+        assert!(matches!(delivery, SlackDelivery::Held { .. }), "the window holds it");
+        let closed = ws.close_owned_window(&thread_key, attempt, "test").expect("the window");
+        let claim = closed.held[0].slack_delivery.as_ref().expect("the held claim");
+        assert!(
+            !claim.thread_stamp.records,
+            "a mention's delivery records none, whatever the live set holds",
+        );
+
+        // A single-message socket event carries no thread read, so its class
+        // records none even with an all-replies watch live on the row.
+        let attempt = ws.begin_respawn(&thread_key, "thread-successor").expect("the seat is free");
+        let delivery = deliver_slack_block(
+            &ws,
+            "forge",
+            Some("tester"),
+            vec![slack_msg_at("100.000003", "U9", "one event message")],
+            forge_tools::slack::DeliveryClass::Single,
+        );
+        assert!(matches!(delivery, SlackDelivery::Held { .. }), "the window holds it");
+        let closed = ws.close_owned_window(&thread_key, attempt, "test").expect("the window");
+        let claim = closed.held[0].slack_delivery.as_ref().expect("the held claim");
+        assert!(!claim.thread_stamp.records, "a single event message is not a whole-thread read");
     }
 
     /// **A failed dispatch to a connected thread releases its claim too.**

@@ -1582,16 +1582,57 @@ pub(crate) struct SlackHeldDelivery {
     /// survives (#3225, M1). `None` for a delivery built from a fresh claim,
     /// whose marks cannot have been replaced while it held them.
     pub token: Option<forge_tools::slack::DeliveryToken>,
-    /// Whether this delivery may record its followed threads' reply
-    /// high-water: true for a destination whose class **at claim time** was
-    /// an all-replies watch or the DM class (and for the walk's own delivery
-    /// to a participant that outlived its subscription), false for a
-    /// mentions-only watch or a search-driven mention. **Recorded when the
-    /// claim is taken, never read from the subscription set at settlement**:
-    /// a claim outlives a watch-mode change, and the class that decides is
-    /// the delivery's - a mention's stamp would hide every non-mention reply
-    /// below it from the thread walk (#3229).
-    pub thread_high_water: bool,
+    /// What this claim may write for its followed threads' reply high-water,
+    /// recorded when the claim is taken: the class the pass matched the
+    /// delivery under - never the live subscription set at settlement - and
+    /// the replies another hand-off holds in flight, below which the stamp
+    /// must stop (#3229).
+    pub thread_stamp: ThreadStamp,
+}
+
+/// What a claim records for its followed threads' reply high-water.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ThreadStamp {
+    /// Whether the delivery's class records a high-water at all: true for an
+    /// all-replies watch, the DM class, or the thread walk's own delivery;
+    /// false for a mentions-only watch or a search-driven mention, whose
+    /// stamp would hide every reply it never carried. **The DM class records
+    /// regardless of any mentions watch on the same destination**: the block
+    /// that delivered the reply was the DM class's, and it carried every
+    /// reply of that thread.
+    pub records: bool,
+    /// **Each thread's oldest reply another hand-off holds in flight.** The
+    /// stamp stops below it: that reply's outcome is unknown, and a
+    /// high-water above it filters it out of every later walk if the holding
+    /// hand-off releases it (#3229).
+    pub held_floors: Vec<HeldReplyFloor>,
+}
+
+/// One thread's in-flight floor, carried on a claim.
+#[derive(Debug, Clone)]
+pub(crate) struct HeldReplyFloor {
+    pub workspace: String,
+    pub conversation: String,
+    pub parent_ts: String,
+    /// The oldest reply held in flight for this thread.
+    pub floor_ts: String,
+}
+
+impl ThreadStamp {
+    /// A delivery whose class records a high-water: an all-replies watch, the
+    /// DM class, or the walk's own delivery. Fixtures only: production builds
+    /// the stamp from the class the pump passed.
+    #[cfg(test)]
+    pub(crate) fn recording() -> Self {
+        Self { records: true, held_floors: Vec::new() }
+    }
+
+    /// A claim whose settlement writes no high-water: a mentions-only or
+    /// search-driven delivery, or a park's drain, whose thread stamp the pump
+    /// already settled.
+    pub(crate) fn none() -> Self {
+        Self::default()
+    }
 }
 
 impl SlackHeldDelivery {
@@ -1613,23 +1654,50 @@ impl SlackHeldDelivery {
     /// Advance each carried reply's thread to the newest reply this delivery
     /// handed its destination, on the row as it stands now.
     ///
-    /// **Only a claim whose delivery records a high-water stamps at all**:
-    /// that class was read when the claim was taken and never re-read here,
-    /// so a watch-mode flip inside the window cannot turn a mention into a
-    /// stamp that hides the non-mention replies it never carried.
-    /// **The row's own guard is repeated from the batch path**: a
-    /// conversation block admits replies above the conversation watermark, so
-    /// a reply is only above the thread's cursor when that cursor was at or
-    /// above the watermark - only then is every reply between the two one
-    /// this delivery carried, and a high-water above them cannot hide one.
-    /// **A missing row is not a followed thread**, so nothing walks it to
-    /// re-offer the reply; a read error is not a missing row, and its retry
-    /// is a duplicate rather than a loss.
+    /// Three guards decide what may be written, all mirrored from the pump:
+    ///
+    /// - **The class the pass matched**, recorded on the claim when it was
+    ///   taken and never re-read here: only a delivery that carried every
+    ///   reply of its thread stamps. A watch-mode flip inside the window
+    ///   cannot turn a mention into a stamp that hides the replies it never
+    ///   carried.
+    /// - **The stamp stops below every reply another hand-off holds in
+    ///   flight**: its outcome is unknown, and a high-water above it filters
+    ///   it out of every later walk if the holder releases it - the walk
+    ///   being the only path to a parent outside the newest history page.
+    /// - **The row's cursor is at or above the conversation watermark**: a
+    ///   block admits replies above that watermark, so only then is every
+    ///   reply between the two one this delivery carried.
+    ///
+    /// The read-through half needs no check here. Replies reach a delivery
+    /// three ways: a block's whole replies read, the thread walk's whole
+    /// read, or a single-message socket event. The first two carry every
+    /// reply from the row's cursor, which is what the class records; the
+    /// event carries one message, so the seam classes it non-recording and
+    /// nothing here stamps it. **A missing row is not a followed thread**,
+    /// so nothing walks it to re-offer the reply; a read error is not a
+    /// missing row, and its retry is a duplicate rather than a loss.
     fn settle_thread_high_water(&self, workspace: &crate::Workspace) {
         use forge_tools::slack::SlackStore as _;
 
-        if !self.thread_high_water {
+        if !self.thread_stamp.records {
             return;
+        }
+        let mut floors: std::collections::BTreeMap<(&str, &str, &str), &str> =
+            std::collections::BTreeMap::new();
+        for floor in &self.thread_stamp.held_floors {
+            floors
+                .entry((
+                    floor.workspace.as_str(),
+                    floor.conversation.as_str(),
+                    floor.parent_ts.as_str(),
+                ))
+                .and_modify(|oldest| {
+                    if floor.floor_ts.as_str() < *oldest {
+                        *oldest = floor.floor_ts.as_str();
+                    }
+                })
+                .or_insert(floor.floor_ts.as_str());
         }
         let mut newest: std::collections::BTreeMap<(&str, &str, &str), &str> =
             std::collections::BTreeMap::new();
@@ -1640,8 +1708,12 @@ impl SlackHeldDelivery {
             if parent == message.ts {
                 continue;
             }
+            let key = (message.workspace.as_str(), message.conversation.as_str(), parent);
+            if floors.get(&key).is_some_and(|floor| message.ts.as_str() >= *floor) {
+                continue;
+            }
             newest
-                .entry((message.workspace.as_str(), message.conversation.as_str(), parent))
+                .entry(key)
                 .and_modify(|held| {
                     if message.ts.as_str() > *held {
                         *held = message.ts.as_str();
@@ -1658,32 +1730,69 @@ impl SlackHeldDelivery {
                 Ok(Some(row)) => row,
                 Ok(None) => continue,
                 Err(error) => {
-                    tracing::debug!(
-                        target: "forge_workspace::handoff",
-                        event_name = "slack_thread_high_water_read_failed",
-                        workspace = workspace_label,
-                        conversation,
-                        parent,
-                        %error,
-                        "reading a Slack thread row failed; a started delivery does not advance \
-                         its high-water",
-                    );
+                    // The pump's own convention: the first failure of a kind
+                    // is forge's problem and warns; the same failure after it
+                    // is the same news and stays behind RUST_LOG.
+                    if workspace.slack.first_sweep_mark_failure(
+                        workspace_label,
+                        "settle",
+                        "thread-row",
+                    ) {
+                        tracing::warn!(
+                            target: "forge_workspace::handoff",
+                            event_name = "slack_thread_high_water_read_failed",
+                            workspace = workspace_label,
+                            conversation,
+                            parent,
+                            %error,
+                            "reading a Slack thread row failed; a started delivery does not \
+                             advance its high-water",
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "forge_workspace::handoff",
+                            event_name = "slack_thread_high_water_read_failed",
+                            workspace = workspace_label,
+                            conversation,
+                            parent,
+                            %error,
+                            "reading a Slack thread row still fails; a started delivery does not \
+                             advance its high-water",
+                        );
+                    }
                     continue;
                 }
             };
             let watermark = match workspace.slack_ports.watermark(workspace_label, conversation) {
                 Ok(watermark) => watermark,
                 Err(error) => {
-                    tracing::debug!(
-                        target: "forge_workspace::handoff",
-                        event_name = "slack_thread_high_water_read_failed",
-                        workspace = workspace_label,
-                        conversation,
-                        parent,
-                        %error,
-                        "reading a conversation cursor failed; a started delivery does not \
-                         advance its thread's high-water",
-                    );
+                    if workspace.slack.first_sweep_mark_failure(
+                        workspace_label,
+                        "settle",
+                        "conversation-cursor",
+                    ) {
+                        tracing::warn!(
+                            target: "forge_workspace::handoff",
+                            event_name = "slack_thread_high_water_read_failed",
+                            workspace = workspace_label,
+                            conversation,
+                            parent,
+                            %error,
+                            "reading a conversation cursor failed; a started delivery does not \
+                             advance its thread's high-water",
+                        );
+                    } else {
+                        tracing::debug!(
+                            target: "forge_workspace::handoff",
+                            event_name = "slack_thread_high_water_read_failed",
+                            workspace = workspace_label,
+                            conversation,
+                            parent,
+                            %error,
+                            "reading a conversation cursor still fails; a started delivery does \
+                             not advance its thread's high-water",
+                        );
+                    }
                     continue;
                 }
             };
@@ -1698,15 +1807,32 @@ impl SlackHeldDelivery {
                 ts,
                 row.generation,
             ) {
-                tracing::debug!(
-                    target: "forge_workspace::handoff",
-                    event_name = "slack_thread_high_water_write_failed",
-                    workspace = workspace_label,
-                    conversation,
-                    parent,
-                    %error,
-                    "writing a Slack thread high-water failed; the reply may be re-offered once",
-                );
+                if workspace.slack.first_sweep_mark_failure(
+                    workspace_label,
+                    "settle",
+                    "thread-high-water",
+                ) {
+                    tracing::warn!(
+                        target: "forge_workspace::handoff",
+                        event_name = "slack_thread_high_water_write_failed",
+                        workspace = workspace_label,
+                        conversation,
+                        parent,
+                        %error,
+                        "writing a Slack thread high-water failed; a reply may be re-offered once",
+                    );
+                } else {
+                    tracing::debug!(
+                        target: "forge_workspace::handoff",
+                        event_name = "slack_thread_high_water_write_failed",
+                        workspace = workspace_label,
+                        conversation,
+                        parent,
+                        %error,
+                        "writing a Slack thread high-water still fails; a reply may be \
+                         re-offered once",
+                    );
+                }
             }
         }
     }
@@ -1723,63 +1849,43 @@ impl SlackHeldDelivery {
     }
 }
 
-/// Whether a delivery's destination keeps a thread high-water at all: the
-/// value a claim records when it is taken.
-///
-/// **Only a subscription that wants every reply may keep one**: the pump
-/// writes none for a mentions-only watch or a search-driven mention, because
-/// a high-water above a mention makes the thread walk skip every non-mention
-/// reply below it for that destination. **No subscription covering this
-/// conversation is the walk's own delivery** - a participant that outlived
-/// its subscription - which does record one.
-///
-/// **Read here, at claim time, and never re-read at settlement**: a claim can
-/// outlive a watch-mode change, and the class that matters is the one the
-/// delivery carried (#3229). A DM subscription cannot be resolved against a
-/// conversation at claim time without its class, and reading it as no cover
-/// only errs towards not stamping - a duplicate after a restart, never a
-/// loss. A block is one conversation's; a batch that ever spanned two takes
-/// the stricter answer.
-pub(crate) fn destination_records_thread_high_water(
-    workspace: &crate::Workspace,
-    project: &str,
-    team_role: Option<&str>,
-    messages: &[forge_primitives::slack::SlackMessage],
-) -> bool {
-    use forge_primitives::slack::{SlackSubscriptionTarget, SlackWatchMode};
-
-    messages.iter().all(|message| {
-        let mut watched = false;
-        let mut records = false;
-        for subscription in workspace.slack_subscriptions_for_project(project) {
-            if subscription.workspace != message.workspace
-                || subscription.team_role.as_deref() != team_role
-            {
-                continue;
-            }
-            let covers = match &subscription.target {
-                // See the doc above: an unresolved DM class reads as no
-                // cover, which can only decline a stamp.
-                SlackSubscriptionTarget::DirectMessages => false,
-                SlackSubscriptionTarget::Conversation { id, .. } => id == &message.conversation,
-                // Swept by search, which reaches any conversation.
-                SlackSubscriptionTarget::Mentions => true,
-            };
-            if !covers {
-                continue;
-            }
-            watched = true;
-            records = records
-                || match &subscription.target {
-                    SlackSubscriptionTarget::DirectMessages => true,
-                    SlackSubscriptionTarget::Conversation { mode, .. } => {
-                        matches!(mode, SlackWatchMode::All)
-                    }
-                    SlackSubscriptionTarget::Mentions => false,
-                };
+/// The oldest reply another hand-off holds in flight, per thread, out of the
+/// batch this delivery claimed only part of: the floors its stamp must stop
+/// below.
+pub(crate) fn held_reply_floors(
+    batch: &[forge_primitives::slack::SlackMessage],
+    held: &[String],
+) -> Vec<HeldReplyFloor> {
+    let held: std::collections::HashSet<&str> = held.iter().map(String::as_str).collect();
+    let mut floors: std::collections::BTreeMap<(&str, &str, &str), &str> =
+        std::collections::BTreeMap::new();
+    for message in batch {
+        if !held.contains(message.ts.as_str()) {
+            continue;
         }
-        !watched || records
-    })
+        let Some(parent) = message.thread_ts.as_deref() else { continue };
+        // The parent repeated as its thread's own first row is not a reply.
+        if parent == message.ts {
+            continue;
+        }
+        floors
+            .entry((message.workspace.as_str(), message.conversation.as_str(), parent))
+            .and_modify(|oldest| {
+                if message.ts.as_str() < *oldest {
+                    *oldest = message.ts.as_str();
+                }
+            })
+            .or_insert(message.ts.as_str());
+    }
+    floors
+        .into_iter()
+        .map(|((workspace, conversation, parent), floor_ts)| HeldReplyFloor {
+            workspace: workspace.to_owned(),
+            conversation: conversation.to_owned(),
+            parent_ts: parent.to_owned(),
+            floor_ts: floor_ts.to_owned(),
+        })
+        .collect()
 }
 
 /// One seat's occupant-replacement window: what opened it, the occupant it is
@@ -3812,7 +3918,7 @@ fix the parser, then the client row.";
                     team_role: Some("r5-domain".to_owned()),
                     messages: claimed,
                     token: None,
-                    thread_high_water: true,
+                    thread_stamp: ThreadStamp::recording(),
                 },
             );
         workspace.settle_held_prompt(&slot, "slack-1", None);
@@ -3837,7 +3943,7 @@ fix the parser, then the client row.";
             team_role: Some("r5-hold".to_owned()),
             messages: claimed,
             token: None,
-            thread_high_water: true,
+            thread_stamp: ThreadStamp::recording(),
         };
         workspace.settle_held_prompt(&slot, "slack-1", Some(&hold_claim));
 
@@ -3845,66 +3951,6 @@ fix the parser, then the client row.";
             workspace.slack.slack_delivery_claim("forge", Some("r5-hold"), vec![message]);
         assert_eq!(pending.len(), 1, "the hold's claim goes back to its sweep");
         assert!(held.is_empty(), "and is not left in flight");
-    }
-
-    /// **The class a claim records is the delivery's, read when it is
-    /// taken.** A mentions-only watch records none; an all-replies watch and
-    /// the walk's own delivery to a subscription-less participant do; another
-    /// destination's watch is not this one's (#3229).
-    #[test]
-    fn the_claim_records_the_class_the_delivery_carried() {
-        use forge_primitives::slack::{SlackSubscription, SlackSubscriptionTarget, SlackWatchMode};
-
-        let (workspace, _rx) = crate::Workspace::testing_stub();
-        let message = slack_message_at("100.000001");
-        let watch = |team_role: &str, mode: SlackWatchMode| SlackSubscription {
-            id: uuid::Uuid::new_v4(),
-            workspace: "acme".to_owned(),
-            project: "forge".to_owned(),
-            team_role: Some(team_role.to_owned()),
-            target: SlackSubscriptionTarget::Conversation { id: "D1".to_owned(), name: None, mode },
-            created_at: std::time::SystemTime::UNIX_EPOCH,
-        };
-
-        // No subscription is the walk's own delivery to a participant: it
-        // records one.
-        assert!(destination_records_thread_high_water(
-            &workspace,
-            "forge",
-            Some("tester"),
-            std::slice::from_ref(&message),
-        ));
-
-        workspace
-            .slack
-            .add_slack_subscription(watch("tester", SlackWatchMode::MentionsOnly), false);
-        assert!(
-            !destination_records_thread_high_water(
-                &workspace,
-                "forge",
-                Some("tester"),
-                std::slice::from_ref(&message),
-            ),
-            "a mentions-only watch's delivery records no high-water",
-        );
-        // Another destination's watch is not this one's.
-        assert!(destination_records_thread_high_water(
-            &workspace,
-            "forge",
-            Some("other"),
-            std::slice::from_ref(&message),
-        ));
-
-        // An all-replies watch on the same destination records one, whether
-        // or not a mentions watch exists beside it: that block delivers every
-        // reply anyway.
-        workspace.slack.add_slack_subscription(watch("tester", SlackWatchMode::All), false);
-        assert!(destination_records_thread_high_water(
-            &workspace,
-            "forge",
-            Some("tester"),
-            std::slice::from_ref(&message),
-        ));
     }
 
     fn swap_request(slot: &SessionSlot, token: Option<Attempt>) -> SwapRequest {
