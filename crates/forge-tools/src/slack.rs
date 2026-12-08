@@ -4234,13 +4234,11 @@ async fn sweep_pass(
                 calls.deferred = true;
                 break;
             }
-            // **The cursor advances once the class hold expires.** The idle
-            // prune measures a thread's idleness from this cursor, so a
-            // cursor frozen by a conversation the directory never names
-            // would age a live participating thread out at four idle
-            // windows while its replies keep arriving. Past the TTL the
-            // hold declares the DM risk over, so the walk advances as a
-            // channel does.
+            // **The cursor advances once the class hold expires.** A cursor
+            // frozen by a conversation the directory never names would
+            // re-read the thread's pages every pass forever, waiting for a
+            // class that never comes. Past the TTL the hold declares the DM
+            // risk over, so the walk advances as a channel does.
             if !holding && let Some(newest) = next_cursor {
                 let snapshot: Vec<SlackThreadOwner> =
                     walked.owners.iter().chain(walked.participants.iter()).cloned().collect();
@@ -14957,6 +14955,42 @@ mod tests {
                 .expect("the row survives")
                 .participating,
             "the DM delivery did not persist the user as in the thread",
+        );
+    }
+
+    /// **A participating thread kept past the idle window still delivers
+    /// (#3192.3).** The cursor is far past the workspace's idle window and
+    /// the parent is outside the newest page, so the old prune dropped the
+    /// row and nothing could re-anchor it: a later reply was invisible. The
+    /// follow now survives on the thread clock, and the walk's tail read
+    /// delivers the reply.
+    #[tokio::test]
+    async fn a_participating_thread_kept_past_the_idle_window_delivers_its_reply() {
+        let host = FakeHost::with_subscriptions(vec![sub_conversation_owned_by(
+            "acme",
+            "forge",
+            Some("tester"),
+            "C1",
+        )]);
+        // The window holds nothing: the parent is outside the newest page.
+        host.seed_history("C1", vec![]);
+        host.seed_replies("C1", "100.0", vec![reply("250.0", "100.0", "U8", "later reply")]);
+        host.seed_thread(
+            "acme",
+            "C1",
+            "100.0",
+            "050.0",
+            vec![thread_owner("forge", Some("tester"))],
+            Vec::new(),
+        );
+        host.mark_thread_participating("acme", "C1", "100.0");
+
+        sweep(&host, &host, "acme").await.expect("the sweep");
+
+        assert!(
+            host.delivered().iter().any(|message| message.ts == "250.0"),
+            "the reply reaches the row's owner: {:?}",
+            host.delivered(),
         );
     }
 

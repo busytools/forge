@@ -501,13 +501,6 @@ const DELIVERY_REMEMBER: Duration = Duration::from_secs(2 * 60 * 60);
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
-/// How many workspace idle windows a PARTICIPATING thread survives. The
-/// exemption itself is what keeps a thread the user is in swept - nothing
-/// re-anchors a parent outside the newest page - but an unbounded exemption
-/// keeps every such row forever on one reply. Four windows is long enough
-/// that a live conversation is never dropped between replies, and finite.
-const PARTICIPATING_IDLE_FACTOR: u64 = 4;
-
 /// The dedupe key for a delivered Slack message: one destination is
 /// (project, owner, conversation, ts, edited), so an orchestrator and a thread in
 /// one project never starve each other as "already delivered". The edit ts
@@ -2119,20 +2112,16 @@ impl Slack {
                         alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                     });
                     empty = existing.owners.is_empty() && existing.participants.is_empty();
-                    // **A participating row gets a longer idle window, not
-                    // none.** The row is what keeps a thread Ved is in swept;
+                    // **A participating row is never idle-pruned (#3192.3).**
+                    // The row is what keeps a thread the user is in swept;
                     // dropping it makes a later reply invisible - the parent
-                    // is outside the newest 200, so nothing re-anchors it. An
-                    // unbounded exemption would keep every such row forever
-                    // on one reply, so the window is
-                    // [`PARTICIPATING_IDLE_FACTOR`] times the workspace's -
-                    // long enough to span a live conversation, finite.
-                    let window = if existing.participating {
-                        idle_days.saturating_mul(PARTICIPATING_IDLE_FACTOR)
-                    } else {
-                        idle_days
-                    };
-                    stale = !empty && thread_idle_days(&existing.cursor) >= window;
+                    // is outside the newest 200, so nothing re-anchors it.
+                    // The thread clock bounds the cost instead: the row is
+                    // read once per cycle, not once per pass. Only a row with
+                    // no destination left is dropped here.
+                    stale = !empty
+                        && !existing.participating
+                        && thread_idle_days(&existing.cursor) >= idle_days;
                     if !empty && !stale {
                         kept = Some(SlackFollowedThread {
                             parent_ts: parent_ts.clone(),
@@ -2146,7 +2135,7 @@ impl Slack {
                     }
                     drop_facts = Some((
                         existing.cursor.clone(),
-                        stale.then_some(window),
+                        stale.then_some(idle_days),
                         existing.participating,
                         existing.generation,
                     ));
@@ -3080,16 +3069,16 @@ impl Slack {
                     alive_owners.contains(&(owner.project.clone(), owner.team_role.clone()))
                 });
                 let empty = existing.owners.is_empty() && existing.participants.is_empty();
-                let window = if existing.participating {
-                    idle_days.saturating_mul(PARTICIPATING_IDLE_FACTOR)
-                } else {
-                    idle_days
-                };
-                let idle = !empty && thread_idle_days(&existing.cursor) >= window;
+                // **A participating row is never idle-pruned (#3192.3).** The
+                // thread clock bounds the cost; only a row with no destination
+                // left is dropped.
+                let idle = !empty
+                    && !existing.participating
+                    && thread_idle_days(&existing.cursor) >= idle_days;
                 if empty || idle {
                     dropped_facts = Some((
                         existing.cursor.clone(),
-                        idle.then_some(window),
+                        idle.then_some(idle_days),
                         existing.participating,
                         existing.generation,
                     ));
@@ -6958,8 +6947,12 @@ mod tests {
             "the repeat is on the target the defaults keep at debug: {repeat_line}",
         );
     }
+    /// **An idle participating row survives, and no drop line fires.** The
+    /// row is kept on the thread clock's budget (#3192.3); the drop line is
+    /// for the two shapes that still remove one - empty, or teardown
+    /// stripping its last participant - and an aged row is not one.
     #[test]
-    fn a_participating_thread_drop_names_itself_at_info() {
+    fn an_idle_participating_row_survives_without_a_drop_line() {
         let h = harness();
         let stale_cursor = format!("{}.000000", now_secs().saturating_sub(60 * 86_400));
         h.store.inner.lock().threads.insert(
@@ -6983,20 +6976,17 @@ mod tests {
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let _ = h.slack.slack_followed_threads("acme", "C1");
+        let threads = h.slack.slack_followed_threads("acme", "C1");
 
+        assert!(
+            threads.iter().any(|thread| thread.parent_ts == "100.0"),
+            "the aged participating row is kept: {threads:?}",
+        );
         let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        let line = log
-            .lines()
-            .find(|line| line.contains("slack_participating_thread_dropped"))
-            .unwrap_or_else(|| panic!("the drop line fires at info: {log}"));
-        assert!(line.contains("INFO"), "the line is emitted at info: {line}");
-        assert!(line.contains("forge_tools::slack"), "on the family's target: {line}");
-        assert!(line.contains("workspace=\"acme\""), "the line names the workspace: {line}");
-        assert!(line.contains("conversation=\"C1\""), "the conversation: {line}");
-        assert!(line.contains("parent=100.0"), "the thread: {line}");
-        assert!(line.contains(&format!("cursor={stale_cursor}")), "its cursor: {line}");
-        assert!(line.contains("idle_window_days=56"), "and the window: {line}");
+        assert!(
+            !log.contains("slack_participating_thread_dropped"),
+            "nothing was dropped, so nothing is named: {log}",
+        );
     }
 
     /// **Every site that removes a participating row names the drop.** The
@@ -7068,12 +7058,12 @@ mod tests {
         assert!(listing.contains(&format!("cursor={empty}")), "its cursor: {listing}");
     }
 
-    /// **The prune names both participating drop shapes.** A row that aged
-    /// out names its window; a row that lost its last owner and participant
-    /// names that instead. The two wordings are the operator's only signal
-    /// for why a thread the user is in stopped delivering.
+    /// **The prune names the empty participating drop, and only that.** A
+    /// row that lost its last owner and participant is a permanent loss for
+    /// the user and names itself; a row that merely aged out is kept on the
+    /// thread clock's budget (#3192.3), so no idle shape remains to name.
     #[test]
-    fn the_prune_names_both_participating_drop_shapes() {
+    fn the_prune_names_the_empty_participating_drop() {
         let h = harness();
         let stale_cursor = format!("{}.000000", now_secs().saturating_sub(60 * 86_400));
         h.store.inner.lock().threads.insert(
@@ -7117,18 +7107,13 @@ mod tests {
             .lines()
             .filter(|line| line.contains("slack_participating_thread_dropped"))
             .collect();
-        assert_eq!(lines.len(), 2, "both drops are named: {log}");
-        let idle = lines
-            .iter()
-            .find(|line| line.contains("parent=100.0"))
-            .unwrap_or_else(|| panic!("the idle drop is named: {log}"));
-        assert!(idle.contains("idle_window_days=56"), "with its window: {idle}");
-        assert!(idle.contains(&format!("cursor={stale_cursor}")), "and its cursor: {idle}");
+        assert_eq!(lines.len(), 1, "only the empty drop is named: {log}");
         let empty = lines
             .iter()
             .find(|line| line.contains("parent=200.0"))
             .unwrap_or_else(|| panic!("the empty drop is named: {log}"));
         assert!(empty.contains("no owners or participants"), "with the empty wording: {empty}");
+        assert!(!log.contains("parent=100.0"), "the aged row survives, so it is not named: {log}",);
     }
 
     /// **The thread clocks refuse a replaced row.** A stale walk's backoff
@@ -7500,15 +7485,14 @@ mod tests {
         assert_eq!(threads[0].parent_ts, days_ago(13), "and the survivor is the young one");
     }
 
-    /// **A participating thread gets a long idle window, not an unlimited
-    /// one.** The row is what keeps it swept - its parent is outside the
-    /// newest 200, so nothing re-anchors it - and dropping it makes a later
-    /// reply invisible. An unbounded exemption would keep every such row
-    /// forever on one reply; past [`PARTICIPATING_IDLE_FACTOR`] windows it is
-    /// dropped like any other. A thread they are not in is pruned on the
-    /// workspace's own clock.
+    /// **A participating thread is never idle-pruned.** The row is what
+    /// keeps it swept - its parent is outside the newest 200, so nothing
+    /// re-anchors it - and dropping it makes a later reply invisible. The
+    /// thread clock bounds the cost instead: a row is read once per cycle,
+    /// not once per pass, so the follow survives however quiet it goes. A
+    /// thread they are not in is still pruned on the workspace's own clock.
     #[test]
-    fn a_participating_thread_survives_the_idle_prune_until_its_own_window() {
+    fn a_participating_thread_is_never_idle_pruned() {
         let (host, _slack, store) = host_with_c1_subscriber("forge", None);
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -7516,10 +7500,7 @@ mod tests {
             .as_secs();
         let days_ago = |days: u64| format!("{}.{:06}", now - days * 24 * 60 * 60, 0);
         let theirs = days_ago(15);
-        // Just inside and just past four 14-day windows: a 2x or 3x factor
-        // would drop the 55-day row, and a 5x one would keep the 57-day row.
-        let inside = days_ago(55);
-        let ancient = days_ago(57);
+        let ancient = days_ago(570);
         let quiet = days_ago(16);
         // Written straight into the store: `follow_thread` refuses a seed
         // past the window, so a row for the prune to judge can only arrive
@@ -7538,11 +7519,8 @@ mod tests {
             .set_thread("acme", "C1", &theirs, &row(&theirs, true))
             .expect("a participating row idle past the window");
         store
-            .set_thread("acme", "C1", &inside, &row(&inside, true))
-            .expect("a participating row just inside its long window");
-        store
             .set_thread("acme", "C1", &ancient, &row(&ancient, true))
-            .expect("a participating row past its long window");
+            .expect("a participating row idle far past the window");
         store
             .set_thread("acme", "C1", &quiet, &row(&quiet, false))
             .expect("a thread they are not in");
@@ -7554,12 +7532,8 @@ mod tests {
             "a participating row idle past the workspace window survives: {threads:?}",
         );
         assert!(
-            threads.iter().any(|thread| thread.parent_ts == inside),
-            "a row just inside four windows survives, pinning the factor: {threads:?}",
-        );
-        assert!(
-            !threads.iter().any(|thread| thread.parent_ts == ancient),
-            "but the exemption is bounded: four windows drops it: {threads:?}",
+            threads.iter().any(|thread| thread.parent_ts == ancient),
+            "and no amount of idleness drops it: the follow is kept: {threads:?}",
         );
         assert!(
             !threads.iter().any(|thread| thread.parent_ts == quiet),
