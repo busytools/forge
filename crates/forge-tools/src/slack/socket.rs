@@ -13,7 +13,11 @@
 //! **A classless event learns its conversation's class from one bounded
 //! `conversations.info` lookup** when the listing cache does not name it: a
 //! reaction carries no channel type, and a delete's previous message often
-//! does not. The learned class is remembered for the conversation.
+//! does not. The learned class is remembered for the conversation, and a
+//! failed lookup is remembered as failed for about a minute, so a failing
+//! conversation costs no repeated calls. The lookup is not the only live
+//! call an event may make: a message's author resolution spends a
+//! `users.info` too.
 //!
 //! Every envelope is acknowledged before its event is handled: Slack closes a
 //! connection whose acknowledgement is more than three seconds late, and the
@@ -60,6 +64,18 @@ pub(crate) const SOCKET_BACKOFF_CAP: Duration = Duration::from_secs(60);
 /// A connection that stayed up this long resets the backoff to its floor: a
 /// fast drop is a failure to escalate, a long-lived session that ends is not.
 pub(crate) const SOCKET_HEALTHY_UPTIME: Duration = Duration::from_secs(30);
+
+/// **The bound on a classless event's `conversations.info` lookup.** Its
+/// own bound, not [`REQUEST_TIMEOUT`]: the delivery worker is single, and a
+/// missing lookup may not hold every queued event behind a full Web API
+/// request's budget. Three to five seconds is enough for one lookup; a miss
+/// is a failed lookup, and the event falls back to its own shape.
+pub(crate) const CLASS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// How long a failed class lookup is remembered, per (workspace,
+/// conversation). A failing conversation costs no repeated calls inside the
+/// window; past it the lookup is attempted again.
+pub(crate) const CLASS_LOOKUP_FAILURE_TTL: Duration = Duration::from_secs(60);
 
 /// The dial bound: a stuck `apps.connections.open` or websocket handshake
 /// (no OS-level deadline) must not outlive a shutdown signal.
@@ -555,10 +571,18 @@ fn event_conversation(channel: &str, channel_type: Option<&str>) -> SlackConvers
 ///
 /// **A classless event whose conversation nothing names spends one bounded
 /// `conversations.info` lookup and learns the class for good.** The lookup
-/// is the one live Slack call an event may make; a fill-wait was the
-/// alternative and it guessed at a walk's timing. On a failure the event is
-/// handled with its own shape and the failure is reported once per
-/// workspace, because the notice it could not classify is the news.
+/// is one live Slack call an event may make - a message's author resolution
+/// spends a `users.info` too - and its bound is [`CLASS_LOOKUP_TIMEOUT`],
+/// not [`REQUEST_TIMEOUT`]: the delivery worker is single and a missing
+/// lookup may not hold the queue behind a full request. A fill-wait was the
+/// alternative and it guessed at a walk's timing. **A failure is negatively
+/// cached per (workspace, conversation) for
+/// [`CLASS_LOOKUP_FAILURE_TTL`]**, so a failing conversation costs no
+/// repeated calls; the event is handled with its own shape and the first
+/// failure is reported per workspace, because the notice it could not
+/// classify is the news. **A 429 is the exception**: it is handed up so the
+/// pump's workspace-wide rate-limit window opens, exactly as for any other
+/// event-path call.
 async fn directory_conversation(
     host: &dyn SlackHost,
     api: &dyn SlackApi,
@@ -567,7 +591,7 @@ async fn directory_conversation(
     channel_type: Option<&str>,
     calls: &mut SweepCalls,
     event_kind: &str,
-) -> (SlackConversation, String, bool) {
+) -> Result<(SlackConversation, String, bool), SlackError> {
     let label = |found: &SlackConversation| {
         found.name.clone().or_else(|| found.user.clone()).unwrap_or_else(|| channel.to_owned())
     };
@@ -577,32 +601,44 @@ async fn directory_conversation(
         .or_else(|| host.conversation_class(workspace, channel));
     if let Some(found) = cached {
         let label = label(&found);
-        return (found, label, true);
+        return Ok((found, label, true));
     }
     let fallback = event_conversation(channel, channel_type);
     if channel_type.is_some() {
         // The event states the class itself; nothing to look up.
-        return (fallback, channel.to_owned(), true);
+        return Ok((fallback, channel.to_owned(), true));
+    }
+    if host.class_lookup_failed_recently(workspace, channel) {
+        // The negative cache: a conversation whose lookup just failed costs
+        // no second call inside the window.
+        return Ok((fallback, channel.to_owned(), false));
     }
     calls.conversation_info += 1;
-    let lookup = tokio::time::timeout(REQUEST_TIMEOUT, api.conversation_info(channel)).await;
+    let lookup = tokio::time::timeout(CLASS_LOOKUP_TIMEOUT, api.conversation_info(channel)).await;
     match lookup {
         Ok(Ok(found)) => {
             let label = label(&found);
             host.remember_conversation_class(workspace, found.clone());
-            (found, label, true)
+            Ok((found, label, true))
+        }
+        Ok(Err(error @ SlackError::RateLimited { .. })) => {
+            host.remember_class_lookup_failure(workspace, channel);
+            report_class_lookup_failure(host, workspace, channel, event_kind, &error);
+            Err(error)
         }
         Ok(Err(error)) => {
+            host.remember_class_lookup_failure(workspace, channel);
             report_class_lookup_failure(host, workspace, channel, event_kind, &error);
-            (fallback, channel.to_owned(), false)
+            Ok((fallback, channel.to_owned(), false))
         }
         Err(_) => {
             let error = SlackError::Transport {
                 method: "conversations.info".to_owned(),
                 detail: "the class lookup timed out".to_owned(),
             };
+            host.remember_class_lookup_failure(workspace, channel);
             report_class_lookup_failure(host, workspace, channel, event_kind, &error);
-            (fallback, channel.to_owned(), false)
+            Ok((fallback, channel.to_owned(), false))
         }
     }
 }
@@ -807,7 +843,7 @@ async fn deliver_event_message(
         calls,
         kind,
     )
-    .await;
+    .await?;
     // A post addressed by a DM partner is marked under that user id until it
     // resolves, so the channel-only check above cannot see it. The directory
     // names the partner, which closes the echo window for a DM.
@@ -931,7 +967,7 @@ async fn deliver_event_deleted(
         calls,
         "delete",
     )
-    .await;
+    .await?;
     let targets = event_targets(host, workspace, &conversation, &notice, &user_id);
     if targets.is_empty() {
         return Ok(0);
@@ -1015,7 +1051,7 @@ async fn deliver_event_reaction(
     // A reaction's item names no channel type, so the directory supplies the
     // DM class the DM subscription matches on; a miss costs one lookup.
     let (conversation, label, _) =
-        directory_conversation(host, api, workspace, channel, None, calls, "reaction").await;
+        directory_conversation(host, api, workspace, channel, None, calls, "reaction").await?;
     let targets = event_targets(host, workspace, &conversation, &notice, &user_id);
     if targets.is_empty() {
         return Ok(0);

@@ -613,6 +613,20 @@ pub trait SlackHost: Send + Sync {
     /// the same conversation resolves from memory.
     fn remember_conversation_class(&self, workspace: &str, conversation: SlackConversation);
 
+    /// Whether this conversation's class lookup failed inside the negative
+    /// cache window. **A failing conversation costs no repeated calls**: a
+    /// classless event that finds this set falls back to its own shape
+    /// without spending another `conversations.info`.
+    fn class_lookup_failed_recently(&self, _workspace: &str, _conversation: &str) -> bool {
+        false
+    }
+
+    /// Record that this conversation's class lookup failed now, so the next
+    /// classless event in it falls back until the window expires. A success
+    /// is remembered through [`Self::remember_conversation_class`] instead;
+    /// this is only the failure half.
+    fn remember_class_lookup_failure(&self, _workspace: &str, _conversation: &str) {}
+
     /// How long the oldest live post call in `conversation` has been in
     /// flight, or `None` when none is. A message can reach history before
     /// the post call returns and its ts is ledgered, so the sweep skips
@@ -7157,6 +7171,31 @@ mod tests {
         assert_eq!(walk.resume, None, "and the walk is complete");
     }
 
+    /// `conversations.info` nests the conversation under `channel`: the
+    /// real envelope is decoded, and a DM's class and partner are what the
+    /// classless-event lookup reads.
+    #[test]
+    fn conversations_info_decodes_the_nested_channel_envelope() {
+        let body = r#"{
+          "ok": true,
+          "channel": {
+            "id": "D1",
+            "name": "directmessage",
+            "is_channel": false,
+            "is_private": true,
+            "is_im": true,
+            "is_mpim": false,
+            "is_archived": false,
+            "user": "U9"
+          }
+        }"#;
+        let found = decode_conversation_info(body).expect("the real envelope decodes");
+        assert_eq!(found.id, "D1");
+        assert!(found.is_im, "the DM class is what the lookup exists for");
+        assert!(found.is_private);
+        assert_eq!(found.user.as_deref(), Some("U9"), "a DM keeps its partner");
+    }
+
     #[test]
     fn list_conversations_decodes_mixed_types_and_keeps_the_cursor() {
         let body = r#"{
@@ -8022,6 +8061,17 @@ mod tests {
         /// The classes the fake's bounded event lookups learned, keyed
         /// `workspace/conversation`.
         conversation_classes: std::sync::Mutex<HashMap<String, SlackConversation>>,
+        /// When each conversation's class lookup last failed, keyed
+        /// `workspace/conversation`: the negative cache the real host keeps.
+        class_lookup_failures: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+        /// How many `conversations.info` lookups the fake was asked for.
+        conversation_info_calls: std::sync::atomic::AtomicUsize,
+        /// A delay `conversations.info` answers after, so a test can pin the
+        /// lookup's own bound.
+        conversation_info_delay: std::sync::Mutex<Option<Duration>>,
+        /// A 429 `conversations.info` answers with, so a test can prove the
+        /// throttle reaches the pump's window.
+        conversation_info_rate_limited: std::sync::Mutex<Option<Duration>>,
         /// How many `users.conversations` walks the fake made, so a test can
         /// assert both scopes and the tool path share one.
         list_calls: std::sync::atomic::AtomicUsize,
@@ -8251,6 +8301,29 @@ mod tests {
 
         fn delivered(&self) -> Vec<SlackMessage> {
             self.delivered.lock().expect("lock").clone()
+        }
+
+        /// How many `conversations.info` lookups the fake answered.
+        fn conversation_info_calls(&self) -> usize {
+            self.conversation_info_calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// Make `conversations.info` hold this long before answering, so a
+        /// test can pin the lookup's own bound.
+        fn set_conversation_info_delay(&self, delay: Option<Duration>) {
+            *self.conversation_info_delay.lock().expect("lock") = delay;
+        }
+
+        /// Make `conversations.info` answer 429 with this retry-after, so a
+        /// test can prove the throttle reaches the pump's window.
+        fn set_conversation_info_rate_limited(&self, retry_after: Option<Duration>) {
+            *self.conversation_info_rate_limited.lock().expect("lock") = retry_after;
+        }
+
+        /// Age every negative class-lookup entry out of its window, the
+        /// shape a retry after the TTL takes.
+        fn expire_class_lookup_failures(&self) {
+            self.class_lookup_failures.lock().expect("lock").clear();
         }
 
         fn batches(&self) -> Vec<Vec<SlackMessage>> {
@@ -9114,6 +9187,26 @@ mod tests {
                 .insert(format!("{workspace}/{}", conversation.id), conversation);
         }
 
+        fn class_lookup_failed_recently(&self, workspace: &str, conversation: &str) -> bool {
+            let key = format!("{workspace}/{conversation}");
+            let mut failures = self.class_lookup_failures.lock().expect("lock");
+            match failures.get(&key) {
+                Some(at) if at.elapsed() < super::socket::CLASS_LOOKUP_FAILURE_TTL => true,
+                Some(_) => {
+                    failures.remove(&key);
+                    false
+                }
+                None => false,
+            }
+        }
+
+        fn remember_class_lookup_failure(&self, workspace: &str, conversation: &str) {
+            self.class_lookup_failures
+                .lock()
+                .expect("lock")
+                .insert(format!("{workspace}/{conversation}"), std::time::Instant::now());
+        }
+
         fn thread_watermark(
             &self,
             workspace: &str,
@@ -9520,6 +9613,17 @@ mod tests {
         }
 
         async fn conversation_info(&self, channel: &str) -> Result<SlackConversation, SlackError> {
+            self.conversation_info_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(retry_after) = *self.conversation_info_rate_limited.lock().expect("lock") {
+                return Err(SlackError::RateLimited {
+                    method: "conversations.info".to_owned(),
+                    retry_after,
+                });
+            }
+            let delay = *self.conversation_info_delay.lock().expect("lock");
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             self.conversations
                 .lock()
                 .expect("lock")
@@ -19106,6 +19210,9 @@ mod tests {
     /// **A failed lookup warns once per workspace and falls back to the
     /// event's own shape.** The debug line it replaced was invisible in a
     /// default install, and the notice it could not classify is the news.
+    /// The repeat is a second failing episode - the negative cache is aged
+    /// out between the two - so the once-per-workspace record is exercised
+    /// rather than a cache hit.
     #[tokio::test]
     async fn a_classless_lookup_failure_warns_once_and_falls_back() {
         let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
@@ -19125,7 +19232,13 @@ mod tests {
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        for ts in ["100.1", "101.1"] {
+        for (index, ts) in ["100.1", "101.1"].into_iter().enumerate() {
+            if index > 0 {
+                // The negative cache swallows a lookup inside its window;
+                // age it out so the repeat is a second episode rather than
+                // a cache hit.
+                host.expire_class_lookup_failures();
+            }
             let window = super::RateLimitWindow::new();
             let (tx, rx) = tokio::sync::mpsc::channel(2);
             tx.send(reaction(ts)).await.expect("queue the event");
@@ -19152,6 +19265,107 @@ mod tests {
                 .any(|line| line.contains("DEBUG")
                     && line.contains("slack_event_class_lookup_failed")),
             "the repeat is reported at debug: {log}",
+        );
+    }
+
+    /// **A failing class lookup is remembered, per conversation.** A
+    /// conversation whose lookup keeps failing costs one call inside the
+    /// window: the second classless event falls back to its own shape
+    /// without asking again.
+    #[tokio::test]
+    async fn a_failed_class_lookup_costs_one_call_per_conversation() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        let reaction = |ts: &str| SocketEvent::Reaction {
+            channel: "D404".to_owned(),
+            ts: ts.to_owned(),
+            name: "eyes".to_owned(),
+            actor: Some("U9".to_owned()),
+            added: true,
+        };
+
+        for ts in ["100.1", "101.1"] {
+            let window = super::RateLimitWindow::new();
+            let (tx, rx) = tokio::sync::mpsc::channel(2);
+            tx.send(reaction(ts)).await.expect("queue the event");
+            drop(tx);
+            let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+            let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+            super::socket::deliver_events(host_side, api_side, "acme".to_owned(), window, rx).await;
+        }
+
+        assert_eq!(
+            host.conversation_info_calls(),
+            1,
+            "the second event resolves the failure from the negative cache",
+        );
+        assert_eq!(host.delivered().len(), 0, "the fallback still reaches no DM subscriber");
+    }
+
+    /// **A 429 from the class lookup opens the workspace's rate-limit
+    /// window.** The lookup rides the same pump as every other event call:
+    /// its throttle backs the workspace off instead of vanishing into the
+    /// fallback.
+    #[tokio::test]
+    async fn a_classless_lookup_rate_limit_opens_the_workspace_window() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        host.set_conversation_info_rate_limited(Some(Duration::from_secs(7)));
+        let window = super::RateLimitWindow::new();
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        tx.send(SocketEvent::Reaction {
+            channel: "D1".to_owned(),
+            ts: "100.1".to_owned(),
+            name: "eyes".to_owned(),
+            actor: Some("U9".to_owned()),
+            added: true,
+        })
+        .await
+        .expect("queue the event");
+        drop(tx);
+        let host_side: std::sync::Arc<dyn SlackHost> = host.clone();
+        let api_side: std::sync::Arc<dyn SlackApi> = host.clone();
+        super::socket::deliver_events(host_side, api_side, "acme".to_owned(), window.clone(), rx)
+            .await;
+
+        let remaining = window.remaining().expect("the 429 opens the window");
+        assert!(
+            remaining > Duration::from_secs(5),
+            "the window carries the lookup's retry-after: {remaining:?}",
+        );
+    }
+
+    /// **A classless event is bounded by its own lookup window, not the
+    /// request timeout, and never waits on a listing fill.** A lookup that
+    /// never answers holds the event for [`super::socket::CLASS_LOOKUP_TIMEOUT`]
+    /// and then falls back.
+    #[tokio::test(start_paused = true)]
+    async fn a_classless_lookup_is_bounded_not_a_fill_wait() {
+        let host = std::sync::Arc::new(FakeHost::with_subscriptions(vec![sub_dm("acme")]));
+        host.set_user_id(Some("U-me".to_owned()));
+        host.set_conversation_info_delay(Some(Duration::from_secs(3600)));
+        let started = tokio::time::Instant::now();
+        let delivered = handle_event(
+            host.as_ref(),
+            host.as_ref(),
+            "acme",
+            SocketEvent::Reaction {
+                channel: "D9".to_owned(),
+                ts: "100.1".to_owned(),
+                name: "eyes".to_owned(),
+                actor: Some("U9".to_owned()),
+                added: true,
+            },
+        )
+        .await
+        .expect("handled");
+        let held = started.elapsed();
+
+        assert_eq!(delivered, 0, "the fallback reaches no DM subscriber");
+        assert!(
+            held >= super::socket::CLASS_LOOKUP_TIMEOUT
+                && held <= super::socket::CLASS_LOOKUP_TIMEOUT + Duration::from_secs(1),
+            "the event waits the lookup's own bound, not the 30 s request timeout: {held:?}",
         );
     }
 
