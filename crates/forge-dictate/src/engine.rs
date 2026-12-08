@@ -355,9 +355,10 @@ struct Job {
     /// `false` on pipelined jobs: one take writes ONE diagnostics
     /// record, from its segmenter at finish, not one per segment.
     diagnose: bool,
-    /// The stamp this take's diagnostics directory is named by, when the
-    /// job is the one that normalizes or records the take. It is what lets
-    /// a fallback warning point at the take's record.
+    /// The take's requested stamp, when the job is the one that normalizes
+    /// or records the take. A fallback warning names it; the diagnostics
+    /// directory may be the next free millisecond name when that stamp is
+    /// already taken (#3294).
     take_id: Option<u128>,
     cancel: CancelToken,
     reply: Sender<Result<Outcome, Error>>,
@@ -1752,8 +1753,9 @@ impl TakeSegmenter {
     /// progress tally gaining its total.
     fn finish(mut self, finish: FinishTake) {
         let started = Instant::now();
-        // The stamp the take's diagnostics directory is named by, fixed
-        // here so the join's fallback warnings can point at that record.
+        // The take's requested stamp, fixed here so the join's fallback
+        // warnings name it; the diagnostics directory may be the next free
+        // millisecond name if this one is already taken (#3294).
         let take_id = diagnostics::take_stamp();
         self.drain_pending();
         // The tail: whatever grew past the last cut. The recording

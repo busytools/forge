@@ -771,8 +771,11 @@ fn is_filler_sized(raw: &str) -> bool {
 }
 
 /// One line per fallen-back chunk: which take, what happened, to which
-/// chunk, and how many bytes each side. `take` is the stamp the take's
-/// diagnostics directory is named by, so the line points at the record.
+/// chunk, and how many bytes each side. `take` is the take's requested
+/// stamp; `claim_take_dir` may advance the directory name by a millisecond
+/// when that name is already taken (#3294), and a public
+/// [`Normalizer::normalize`] call has no diagnostics record at all and
+/// logs take 0.
 ///
 /// It is a `WARN` about forge's own cleanup stage, not the session's
 /// agent work: the rewrite could not trust this chunk and kept the
