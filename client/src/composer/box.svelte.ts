@@ -337,13 +337,18 @@ export class Box {
       }
       return { ...held, state: 'ready', data: read.data, thumb: read.thumb, bytes: read.bytes };
     });
+    // **The bound runs on the settle too, not only at the next paste.** One
+    // clipboard gesture attaches several files synchronously, so their chips
+    // are all `reading` when the attach-start bound looks; by the time they
+    // settle, nothing else would trim the overflow.
+    this.evictOldestRefusal();
     this.capRetainedPayloads();
   }
 
-  /** Drop the oldest refusal once the draft holds a prompt-worth of them. */
+  /** Drop the oldest refusal past a prompt-worth of them. */
   private evictOldestRefusal(): void {
     const refused = this.attachments.filter((held) => held.state === 'error');
-    if (refused.length < MAX_IMAGES) return;
+    if (refused.length <= MAX_IMAGES) return;
     const oldest = refused[0]?.id;
     if (oldest === undefined) return;
     this.attachments = this.attachments.filter((held) => held.id !== oldest);
@@ -355,8 +360,9 @@ export class Box {
    *
    * The payload is what lets a refused image be admitted when room frees, so
    * it is kept - but only up to the same 15 MB the riding images share, oldest
-   * payload first out. A refusal whose payload goes keeps its chip, its name
-   * and its reason; it only stops being promotable.
+   * payload first out. A refusal whose payload goes keeps its chip and its
+   * name; its reason turns past tense, because it is now pinned to the list it
+   * was refused against and can never be re-admitted.
    */
   private capRetainedPayloads(): void {
     let retained = this.attachments.reduce(
@@ -369,7 +375,15 @@ export class Box {
       if (held.state !== 'error' || held.data === null) continue;
       retained -= held.data.length;
       this.attachments = this.attachments.map((image) =>
-        image.id === held.id ? { ...image, data: null, thumb: null, bytes: null } : image,
+        image.id === held.id
+          ? {
+              ...image,
+              data: null,
+              thumb: null,
+              bytes: null,
+              reason: 'Was past the 15 MB one prompt carries; paste it again once there is room.',
+            }
+          : image,
       );
     }
   }

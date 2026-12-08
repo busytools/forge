@@ -94,6 +94,37 @@ describe("the box's images", () => {
       box.attachments.find((image) => image.name === 'c.png')?.data,
       'the oldest payload went first',
     ).toBeNull();
-    expect(refused.length, 'and the refusals whose payload went still say why').toBeGreaterThan(0);
+    expect(
+      box.attachments.find((image) => image.name === 'c.png')?.reason,
+      'and its reason turns past tense rather than claiming a total that may not hold',
+    ).toContain('Was past the 15 MB');
+
+    // The de-payloaded chip can never be re-admitted; freeing room must not
+    // promote it or trip the promotion pass.
+    const first = box.attachments[0];
+    if (first === undefined) throw new Error('the first chip is there');
+    box.removeAttachment(first.id);
+    expect(
+      box.attachments.find((image) => image.name === 'c.png')?.state,
+      'it stays refused once its payload is gone',
+    ).toBe('error');
+  });
+
+  it('bounds a burst of refusals from one clipboard gesture', async () => {
+    const box = new Box();
+    for (let at = 0; at < MAX_IMAGES; at += 1) {
+      await box.attach(file('image/bmp', new Uint8Array([1]), `pre-${String(at)}.bmp`));
+    }
+    // One paste's files all attach before any read settles, so the bound has
+    // to trim on the settle as well as at the next attach.
+    const burst = Array.from({ length: MAX_IMAGES }, (_, at) =>
+      box.attach(file('image/bmp', new Uint8Array([1]), `burst-${String(at)}.bmp`)),
+    );
+    await Promise.all(burst);
+
+    expect(
+      box.attachments.filter((image) => image.state === 'error').length,
+      'no burst outgrows a prompt-worth of refusals',
+    ).toBeLessThanOrEqual(MAX_IMAGES);
   });
 });
