@@ -3113,14 +3113,16 @@ impl Slack {
         self.clear_thread_resume_naming(workspace, conversation);
         self.clear_gone_verdict_on_watch(workspace, conversation);
         // **A mode change rewrites the anchors its subscription put on the
-        // conversation.** Narrowing to mentions turns its AllWatch anchors
-        // into Mention anchors, so the watch keeps its row without the
-        // all-replies authority; widening back turns them into AllWatch. A
-        // row left with no owners and no participants is removed there;
-        // participants keep their rows.
+        // conversation.** Narrowing to mentions DROPS the subscription's
+        // AllWatch anchors: the owner leaves the row unless another anchor
+        // or a participant holds it, and a row left with no owners and no
+        // participants is removed there. Widening converts its Mention
+        // anchors back to AllWatch. The class is provenance, not a delivery
+        // filter: a row that stands delivers to its owners under either
+        // class.
         if moved {
             let (from, to) = if matches!(mode, SlackWatchMode::MentionsOnly) {
-                (Some(ThreadAnchorClass::AllWatch), Some(ThreadAnchorClass::Mention))
+                (Some(ThreadAnchorClass::AllWatch), None)
             } else {
                 (Some(ThreadAnchorClass::Mention), Some(ThreadAnchorClass::AllWatch))
             };
@@ -8841,11 +8843,16 @@ mod tests {
         assert_eq!(row.owners, vec![owner("forge", Some("m"))], "and its owner stays");
     }
 
-    /// **Narrowing a watch turns its All anchor into a Mention anchor.** The
-    /// row survives for the owner without the all-replies authority the
-    /// narrowed watch no longer has; widening back turns it the other way.
+    /// **Narrowing a watch drops the owner it no longer owns.** An
+    /// all-replies watch anchors thread rows; leaving those rows behind
+    /// would keep delivering replies to a project that asked only for
+    /// mentions. The watch change drops the subscription's AllWatch
+    /// anchors, the owner leaves the row, and a row left with no owners
+    /// and no participants is removed. A participant keeps its row, and a
+    /// widening still converts the subscription's Mention anchors back to
+    /// AllWatch.
     #[test]
-    fn a_narrowing_turns_the_all_anchor_into_a_mention_anchor() {
+    fn narrowing_a_watch_drops_the_owner_it_no_longer_owns() {
         let h = harness();
         let watch = h.slack.watch_slack_conversation(
             "acme",
@@ -8861,6 +8868,124 @@ mod tests {
             class: ThreadAnchorClass::AllWatch,
         };
         h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
+        assert!(h.store.thread("acme", "C1", "100.0").is_some(), "the all watch anchored a row");
+
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        assert!(
+            h.store.thread("acme", "C1", "100.0").is_none(),
+            "the owner the narrowed watch no longer covers is dropped with its row",
+        );
+
+        // A participant is exempt: it joined by posting and outlives its
+        // subscriptions, so the row stays for the user's thread.
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("b"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        h.slack.join_slack_thread("acme", "C1", "200.0", &owner("forge", Some("b")), &recent_ts());
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("b"),
+            "C1",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        let row = h.store.thread("acme", "C1", "200.0").expect("the participant keeps the row");
+        assert!(row.owners.is_empty(), "the narrowed owner is gone");
+        assert_eq!(row.participants, vec![owner("forge", Some("b"))], "the participant stays");
+
+        // Widening is the conversion the narrowing is not: the surviving
+        // subscription's Mention anchor becomes AllWatch again.
+        let watch_c = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("c"),
+            "C2",
+            SlackWatchMode::MentionsOnly,
+            true,
+        );
+        let mention = ThreadOwnerAnchor {
+            owner: owner("forge", Some("c")),
+            subscription: Some(watch_c.id),
+            class: ThreadAnchorClass::Mention,
+        };
+        h.slack.follow_slack_thread("acme", "C2", "300.0", &mention, &recent_ts());
+        h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("c"),
+            "C2",
+            SlackWatchMode::All,
+            true,
+        );
+        let row = h.store.thread("acme", "C2", "300.0").expect("the row survives the widening");
+        assert_eq!(
+            row.anchors,
+            vec![ThreadOwnerAnchor {
+                owner: owner("forge", Some("c")),
+                subscription: Some(watch_c.id),
+                class: ThreadAnchorClass::AllWatch,
+            }],
+            "widening turns the Mention anchor into an AllWatch one",
+        );
+    }
+
+    /// **The narrowing is a delivery outcome, not only a row shape.** After
+    /// the narrow, a non-mention reply in the thread reaches the narrowed
+    /// owner nowhere: the row that carried it is gone and its
+    /// mentions-only watch does not match the message.
+    #[tokio::test]
+    async fn a_narrowing_stops_delivering_non_mention_replies_to_the_owner() {
+        use crate::slack::socket::{SocketEvent, SocketMessage, handle_event};
+
+        let h = harness();
+        h.slack.seed_user_id("acme", "U-me");
+        let watch = h.slack.watch_slack_conversation(
+            "acme",
+            "forge",
+            Some("a"),
+            "C1",
+            SlackWatchMode::All,
+            true,
+        );
+        let all = ThreadOwnerAnchor {
+            owner: owner("forge", Some("a")),
+            subscription: Some(watch.id),
+            class: ThreadAnchorClass::AllWatch,
+        };
+        let parent = recent_ts();
+        h.slack.follow_slack_thread("acme", "C1", &parent, &all, &parent);
+        let host = SlackSubsystemHost::new(&h.slack);
+        let api = CountingApi::default();
+        let reply = |ts: &str| {
+            SocketEvent::Message(SocketMessage {
+                channel: "C1".to_owned(),
+                channel_type: Some("channel".to_owned()),
+                ts: ts.to_owned(),
+                thread_ts: Some(parent.clone()),
+                user: Some("U9".to_owned()),
+                text: "a plain reply".to_owned(),
+                files: Vec::new(),
+                edited: None,
+                bot_name: Some("someone".to_owned()),
+            })
+        };
+
+        let delivered = handle_event(&host, &api, "acme", reply("100.1")).await.expect("handled");
+        assert_eq!(delivered, 1, "before the narrowing the thread owner takes the reply");
+        let handed = h.emit.delivered.lock().len();
 
         h.slack.watch_slack_conversation(
             "acme",
@@ -8871,28 +8996,16 @@ mod tests {
             true,
         );
 
-        let row = h.store.thread("acme", "C1", "100.0").expect("the row survives the narrowing");
+        let delivered = handle_event(&host, &api, "acme", reply("101.1")).await.expect("handled");
         assert_eq!(
-            row.anchors,
-            vec![ThreadOwnerAnchor {
-                owner: owner("forge", Some("a")),
-                subscription: Some(watch.id),
-                class: ThreadAnchorClass::Mention,
-            }],
-            "the All anchor is gone and the Mention anchor keeps the owner",
+            delivered, 0,
+            "after the narrowing the reply reaches the narrowed owner nowhere"
         );
-        assert_eq!(row.owners, vec![owner("forge", Some("a"))], "the owner is still materialized");
-
-        h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("a"),
-            "C1",
-            SlackWatchMode::All,
-            true,
+        assert_eq!(
+            h.emit.delivered.lock().len(),
+            handed,
+            "and nothing new was handed to the narrowed owner",
         );
-        let row = h.store.thread("acme", "C1", "100.0").expect("the row survives the widening");
-        assert_eq!(row.anchors, vec![all], "widening turns it back into an All anchor");
     }
 
     /// **A removal drops only that subscription's anchors.** Another
