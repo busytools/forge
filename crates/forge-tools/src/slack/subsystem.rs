@@ -9538,14 +9538,27 @@ mod tests {
             (0, "1700000000.000100".to_owned()),
         );
         h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
-
-        h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("a"),
-            "C1",
-            SlackWatchMode::MentionsOnly,
-            true,
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            h.slack.watch_slack_conversation(
+                "acme",
+                "forge",
+                Some("a"),
+                "C1",
+                SlackWatchMode::MentionsOnly,
+                true,
+            );
+        }
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
+        assert!(
+            log.contains("slack_thread_anchor_rewrite_failed"),
+            "premise: the mid-pass failure really fired: {log}",
         );
 
         assert!(
@@ -9565,6 +9578,83 @@ mod tests {
             )),
             "the removed row's clocks are settled before the failure is logged",
         );
+    }
+
+    /// **The teardown settles a failed rewrite's removals too.** A row the
+    /// failed pass deleted is gone from every listing, so only the settle
+    /// reaches its clocks; the trailing prune clears the row the pass never
+    /// reached. Watermarks on both rows make the settle's absence visible
+    /// whichever row the pass removed.
+    #[test]
+    fn a_teardown_rewrite_failure_still_settles_the_rows_it_removed() {
+        let (_host, slack, store) = host_with_c1_subscriber("forge", Some("a"));
+        let a_sub = slack
+            .slack_subscriptions_for_project("forge")
+            .into_iter()
+            .find(|sub| sub.team_role.as_deref() == Some("a"))
+            .expect("a's subscription");
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            a_sub.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        for parent in ["100.0", "200.0"] {
+            slack.follow_slack_thread("acme", "C1", parent, &anchor, &recent_ts());
+            slack.slack_thread_edit_watermarks.lock().insert(
+                ("acme".to_owned(), "C1".to_owned(), parent.to_owned()),
+                (0, "1700000000.000100".to_owned()),
+            );
+        }
+        store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
+
+        slack.remove_slack_subscriptions_for_worker("forge", "a");
+
+        for parent in ["100.0", "200.0"] {
+            assert!(
+                !slack.slack_thread_edit_watermarks.lock().contains_key(&(
+                    "acme".to_owned(),
+                    "C1".to_owned(),
+                    parent.to_owned()
+                )),
+                "the settled row's clock is gone: {parent}",
+            );
+        }
+    }
+
+    /// **The unsubscribe settles a failed rewrite's removals too.** Same
+    /// shape as the teardown: a watermark on each row, a mid-pass failure,
+    /// and both clocks gone.
+    #[test]
+    fn an_unsubscribe_rewrite_failure_still_settles_the_rows_it_removed() {
+        let h = harness();
+        let sub = sub_for_conversation("forge", Some("a"), "C1");
+        h.slack.add_slack_subscription(sub.clone(), true);
+        let anchor = ThreadOwnerAnchor::subscribed(
+            owner("forge", Some("a")),
+            sub.id,
+            ThreadAnchorClass::AllWatch,
+        );
+        for parent in ["100.0", "200.0"] {
+            h.slack.follow_slack_thread("acme", "C1", parent, &anchor, &recent_ts());
+            h.slack.slack_thread_edit_watermarks.lock().insert(
+                ("acme".to_owned(), "C1".to_owned(), parent.to_owned()),
+                (0, "1700000000.000100".to_owned()),
+            );
+        }
+        h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
+
+        h.slack.remove_slack_subscription_owned_by("forge", sub.id, Some("a"));
+
+        for parent in ["100.0", "200.0"] {
+            assert!(
+                !h.slack.slack_thread_edit_watermarks.lock().contains_key(&(
+                    "acme".to_owned(),
+                    "C1".to_owned(),
+                    parent.to_owned()
+                )),
+                "the settled row's clock is gone: {parent}",
+            );
+        }
     }
 
     /// **A failed durable load keeps the upgrade path.** On an install
