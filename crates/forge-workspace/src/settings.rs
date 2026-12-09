@@ -223,14 +223,8 @@ fn edit_spec(path: &str) -> EditSpec {
         | "slack[].dm_poll_seconds"
         | "slack[].thread_idle_days"
         | "slack[].stale_after_hours" => named(NUMBER, "slack"),
-        "systemone.enabled"
-        | "plugins.auto_update"
-        | "server.enabled"
-        | "dictate.enabled"
-        | "dictate.normalizer"
-        | "tts.enabled"
-        | "handoff.enabled"
-        | "sessions.heal" => BOOLEAN,
+        "systemone.enabled" | "server.enabled" | "dictate.enabled" | "dictate.normalizer"
+        | "tts.enabled" | "handoff.enabled" | "sessions.heal" => BOOLEAN,
         "systemone.timeout_ms"
         | "server.first_frame_cap_kb"
         | "server.more_page_cap_kb"
@@ -1004,12 +998,6 @@ const CONNECTOR_KEYS: &[ConfigKey] = &[
                 config.vault.as_ref().and_then(|vault| vault.idle_minutes),
             )]
         },
-    },
-    ConfigKey {
-        path: "plugins.auto_update",
-        area: "connectors",
-        class: EffectClass::NotReadYet,
-        rows: |config| vec![flag("plugins.auto_update", config.plugins.auto_update)],
     },
 ];
 
@@ -2110,9 +2098,6 @@ pub(crate) fn diff(previous: &LoadedConfig, next: &LoadedConfig) -> ConfigReload
         for path in changed_paths(&old, &new) {
             match key.class {
                 EffectClass::Restart => reload.restart_only.push(path),
-                // Nothing reads it, so a change applies nothing and is not
-                // reported as applied. The document still carries the new value.
-                EffectClass::NotReadYet => {}
                 EffectClass::Live | EffectClass::NextSession => reload.changed.push(path),
             }
         }
@@ -2255,9 +2240,6 @@ poll_seconds = 10
 dm_poll_seconds = 60
 thread_idle_days = 3
 stale_after_hours = 6
-
-[plugins]
-auto_update = true
 
 [gateway]
 port = 8787
@@ -2433,7 +2415,6 @@ models = ["m"]
         let systemone = accepted_fields(&format!("{BASE}\n[systemone]\nzzz_unknown = 1\n"));
         let vault = accepted_fields(&format!("{BASE}\n[vault]\nzzz_unknown = 1\n"));
         let slack = accepted_fields(&format!("{BASE}\n[[slack]]\nzzz_unknown = 1\n"));
-        let plugins = accepted_fields(&format!("{BASE}\n[plugins]\nzzz_unknown = 1\n"));
         let gateway = accepted_fields(&format!("{BASE}\n[gateway]\nzzz_unknown = 1\n"));
         let server = accepted_fields(&format!("{BASE}\n[server]\nzzz_unknown = 1\n"));
         let client = accepted_fields(&format!("{BASE}\n[client]\nzzz_unknown = 1\n"));
@@ -2460,17 +2441,10 @@ models = ["m"]
                     accepted.insert("models.*.auto_compact_window".to_owned());
                 }
                 "handoff" => accepted.extend(handoff_names(&handoff, "handoff.")),
-                "dictate" => accepted.extend(
-                    dictate
-                        .iter()
-                        .filter(|field| field.as_str() != "device")
-                        .map(|field| format!("dictate.{field}")),
-                ),
-                "tts" => accepted.extend(
-                    tts.iter()
-                        .filter(|field| field.as_str() != "language")
-                        .map(|field| format!("tts.{field}")),
-                ),
+                "dictate" => {
+                    accepted.extend(dictate.iter().map(|field| format!("dictate.{field}")));
+                }
+                "tts" => accepted.extend(tts.iter().map(|field| format!("tts.{field}"))),
                 "huggingface" => {
                     accepted.extend(huggingface.iter().map(|field| format!("huggingface.{field}")));
                 }
@@ -2480,9 +2454,6 @@ models = ["m"]
                 }
                 "vault" => accepted.extend(vault.iter().map(|field| format!("vault.{field}"))),
                 "slack" => accepted.extend(slack_names(&slack)),
-                "plugins" => {
-                    accepted.extend(plugins.iter().map(|field| format!("plugins.{field}")));
-                }
                 "gateway" => {
                     accepted.extend(gateway.iter().map(|field| format!("gateway.{field}")));
                 }
@@ -2713,12 +2684,7 @@ models = ["m"]
     /// class no key ever wears.
     #[test]
     fn every_effect_class_has_a_key() {
-        for class in [
-            EffectClass::Live,
-            EffectClass::NextSession,
-            EffectClass::Restart,
-            EffectClass::NotReadYet,
-        ] {
+        for class in [EffectClass::Live, EffectClass::NextSession, EffectClass::Restart] {
             assert!(all_keys().any(|key| key.class == class), "no key carries {class:?}");
         }
     }
@@ -3218,7 +3184,6 @@ models = ["m"]
         let changed = EVERY_KEY
             .replace("first_frame_cap_kb = 64", "first_frame_cap_kb = 128")
             .replace("port = 8790", "port = 8791")
-            .replace("auto_update = true", "auto_update = false")
             .replace("https://gotify.test", "https://gotify.example")
             .replace("shell = \"/bin/zsh\"", "shell = \"/bin/bash\"")
             .replace("idle_minutes = 15", "idle_minutes = 20")
@@ -3256,10 +3221,6 @@ models = ["m"]
             !reload.changed.iter().any(|key| key == "server.startup_gate"),
             "an edited gate is never reported as applied, because it is not run again: \
              {reload:?}",
-        );
-        assert!(
-            !reload.changed.iter().any(|key| key.contains("plugins")),
-            "a key nothing reads is not reported as applied: {reload:?}",
         );
         assert!(
             reload.changed.iter().any(|key| key == "terminal.idle_minutes"),
@@ -3333,22 +3294,6 @@ models = ["m"]
             .find(|area| area.id == "client")
             .expect("the client area is carried");
         assert_eq!(client.keys.len(), 3, "the client area keeps its three axes only");
-    }
-
-    /// A key nothing reads still changes the document, which is what makes
-    /// the document show its new value even though the reload applies nothing.
-    #[test]
-    fn an_unread_key_changes_the_document_but_not_the_reload() {
-        let previous = load(EVERY_KEY);
-        let next = load(&EVERY_KEY.replace("auto_update = true", "auto_update = false"));
-        let reload = diff(&previous, &next);
-        assert!(reload.changed.is_empty(), "{reload:?}");
-        assert!(reload.restart_only.is_empty(), "{reload:?}");
-        assert_ne!(
-            document(&previous, "v", Path::new("/tmp/forge.toml")),
-            document(&next, "v", Path::new("/tmp/forge.toml")),
-            "the document's value moved even though nothing applies it",
-        );
     }
 
     /// A config that did not move carries the same document, so a reload can

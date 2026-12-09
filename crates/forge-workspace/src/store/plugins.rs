@@ -78,7 +78,7 @@ mod tests {
             to_version: Some(to_version.to_owned()),
             marketplace_ref_before: Some("2d7d4c6".to_owned()),
             updated_at: "2026-09-04T06:00:00Z".to_owned(),
-            trigger: forge_primitives::plugins::PluginUpdateTrigger::Auto,
+            trigger: forge_primitives::plugins::PluginUpdateTrigger::Manual,
         }
     }
 

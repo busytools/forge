@@ -346,12 +346,6 @@ pub struct DictateSettings {
     /// directory.
     #[serde(default)]
     pub models_dir: Option<String>,
-    /// Ghost of the retired `[dictate] device` pin: read only so a stale
-    /// forge.toml still carrying it warns at load instead of being refused
-    /// as an unknown key. Capture moved to the client, which picks its own
-    /// machine's input, so nothing reads this.
-    #[serde(default)]
-    pub device: Option<toml::Value>,
     /// The model the transcribing role runs, as the feed's own variant
     /// name. Set, it wins over every runtime pick and refuses Activate
     /// for the role; absent leaves the role to the last pick or the
@@ -437,7 +431,6 @@ impl Default for DictateSettings {
         Self {
             enabled: false,
             models_dir: None,
-            device: None,
             transcribe_model: None,
             cleanup_model: None,
             chunk_tokens: None,

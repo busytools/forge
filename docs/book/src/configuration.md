@@ -548,10 +548,7 @@ Optional. Absent means dictation is off, which is also what an explicit
 
 An unrecognised key here fails the load rather than being ignored: a
 mistyped `models_dir` would otherwise fetch three gigabytes to the
-wrong volume with nothing said about it. `device` is the one exception -
-a declared ghost: the microphone is always the reader's, so the key is
-warned about and ignored rather than obeyed, and a config still setting
-it keeps loading.
+wrong volume with nothing said about it.
 
 The models live where forge runs; the microphone is wherever the reader
 is: a client captures on its own machine and streams the audio to forge,
@@ -621,11 +618,7 @@ area `[dictate]` opens: a take becomes text, and a reply becomes speech.
 An unrecognised key here fails the load, as one in `[dictate]` does: a
 mistyped `models_dir` would otherwise leave the engine looking in a
 directory that has no model, and the failure would surface at the boot
-prewarm rather than when the key is saved. `language` is the one exception -
-a declared ghost: the voice id is the language choice, and the model's 54
-voices cover eight languages, so there is nothing for the key to set. It is
-warned about and ignored rather than obeyed, and a config still setting it
-keeps loading.
+prewarm rather than when the key is saved.
 
 The speaking model is Kokoro-82M, published by hexgrad as
 `hexgrad/Kokoro-82M`. forge installs the ONNX export that
@@ -854,29 +847,6 @@ whose token fails keeps its conversation sweeps running but its mention
 stream stays down - the sweeps cannot recognise `<@U...>` without it -
 and forge retries the proof in the background until it succeeds.
 
-## `[plugins]`
-
-Optional. Absent means plugin auto-update is off, which is also what an
-explicit `auto_update = false` means. Manual updates from the plugins
-pane (`u`, or the per-plugin Update action) are not affected by this
-section.
-
-| Key           | Type    | Default | Notes                                                                                                                                                              |
-| ------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `auto_update` | boolean | `false` | Update every installed plugin once at forge boot. The switch alone governs. Off unless asked for: an auto-applied update can break a load-bearing session mid-day. |
-
-When the run fires, the plugins pane reports what updated, from which
-marketplace, and what it skipped; forge remembers the previous version
-so the plugin's actions overlay can offer "Roll back to previous
-version" afterwards. Rollback needs the recorded pre-update marketplace
-ref, which in turn needs the marketplace to be git-backed, and the ref
-to still be fetchable; a rollback that does not actually move the
-plugin to the recorded version keeps the record so it can be retried.
-
-Like `[dictate]`, an unrecognised key here fails the load rather than
-being ignored. Keys an older forge read here (`trusted_marketplaces`,
-`pins`) are rejected the same way: remove them.
-
 ## The task board's chase
 
 **Fixed behaviour, not configuration.** There is no `[tasks]` section:
@@ -1074,16 +1044,14 @@ a misspelled `fallback_accounts` would otherwise read as "no
 fallbacks". That covers the top level, `[[orgs]]`, `[[orgs.projects]]`,
 `[[accounts]]`, `[models."<name>"]`, `[handoff]` and
 `[orgs.projects.handoff]`, `[[slack]]`, `[gotify]`, `[systemone]`,
-`[gateway]`, `[dictate]`, `[tts]`, `[huggingface]`, `[plugins]`, `[server]`,
+`[gateway]`, `[dictate]`, `[tts]`, `[huggingface]`, `[server]`,
 `[browser]`, `[terminal]`, `[client]` and `[sessions]`.
 
-Two retired keys are declared ghosts rather than unknown keys, so a
-stale `forge.toml` still boots and warns instead of failing:
-`[dictate] device` and `[tts] language`.
-
-Every other retired key and section is refused like any unknown key,
-naming itself as the load fails: `resume_lead`, `[web]`, `[workers]`,
-`[projects.<name>]`, `[selection]` and `[ui]`. `[web]`'s listener keys
+Every retired key and section is refused like any unknown key, naming
+itself as the load fails: `[plugins]` (with its `auto_update`),
+`[dictate] device`, `[tts] language`, `resume_lead`, `[web]`,
+`[workers]`, `[projects.<name>]`, `[selection]` and `[ui]`. `[web]`'s
+listener keys
 (`enabled`, `port`, `bind`) are `[server]`'s and its drawing keys
 (`mark`, `theme`, `font`) are `[client]`'s; forge carries no alias for
 the old name. The old `max_workers` spelling fails the same way with a
@@ -1181,9 +1149,6 @@ dm_poll_seconds = 150
 thread_idle_days = 14
 stale_after_hours = 24
 
-[plugins]
-auto_update = true
-
 [server]
 enabled = true
 port = 8790
@@ -1261,7 +1226,6 @@ accepts has no class.
 | `[[slack]]` `workspace`, `token`, `poll_seconds`, `dm_poll_seconds` | Restart-only. The client and its pump captured these when the subsystem started; the log names them. |
 | `[[slack]]` `thread_idle_days`, `stale_after_hours` | Live. `thread_idle_days` is read by each sweep and `stale_after_hours` when a block is drawn. |
 | `[gotify]` `url`, `client_token` | Restart-only. The `gotify__*` tools read the section on every call, so a new url or token reaches the tools at once; the stream pump captured its connection when it started and keeps it until a restart. A change is stored and the log names it. |
-| `[plugins]` `auto_update` | Not read yet. The loader accepts the key and nothing consumes it; `settings__index` labels it rather than hiding it, and a change applies nothing. |
 
 **A running session is never reconfigured.** Its account (except when the
 gateway's own rotation moves it off an exhausted one), model, permission mode,

@@ -170,11 +170,6 @@ pub struct TtsSettings {
     /// default; an id that is not installed is refused by name.
     #[serde(default)]
     pub voice: Option<String>,
-    /// Ghost of the retired `[tts] language` hint: read only so a stale
-    /// config keeps loading. The voice id is the language choice (the 54
-    /// voices cover eight languages), so there is nothing for the key to set.
-    #[serde(default)]
-    pub language: Option<toml::Value>,
     /// Upper bound on one utterance's text, as a character estimate at a
     /// rough speaking pace, not one sentence.
     #[serde(default = "default_max_utterance_seconds")]
@@ -192,7 +187,6 @@ impl Default for TtsSettings {
             models_dir: None,
             speaking_model: None,
             voice: None,
-            language: None,
             max_utterance_seconds: default_max_utterance_seconds(),
         }
     }

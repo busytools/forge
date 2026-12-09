@@ -158,7 +158,7 @@ pub enum PluginRunRowStatus {
     AlreadyCurrent,
     /// The update call failed.
     Failed,
-    /// Auto-update did not touch this entry.
+    /// The run did not touch this entry.
     Skipped,
     /// Check-only: the marketplace reports a different version.
     UpdateAvailable,
@@ -365,7 +365,6 @@ pub struct PluginUpdateRecord {
 #[serde(rename_all = "snake_case")]
 pub enum PluginUpdateTrigger {
     Manual,
-    Auto,
 }
 
 #[cfg(test)]
