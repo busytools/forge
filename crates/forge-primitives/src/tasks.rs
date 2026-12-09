@@ -54,7 +54,8 @@ impl TaskStatus {
 /// What a waiting row waits on. `user` routes to the person - a look, a
 /// decision, a clarification, an exception's disposition or a lesson; a
 /// dependency and a resource route to the orchestrator, and `orchestrator` is
-/// the orchestrator's own answer.
+/// the orchestrator's own answer or a questionless hand-over wait held to the
+/// cut's merge or close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitingKind {
@@ -67,7 +68,8 @@ pub enum WaitingKind {
     Resource,
     /// The project orchestrator's answer: a thread's block that is the
     /// orchestrator's to release. It names no row, because the project has
-    /// one orchestrator.
+    /// one orchestrator. A questionless orchestrator wait is the hand-over
+    /// shape, held to the cut's merge or close.
     Orchestrator,
 }
 
@@ -97,8 +99,10 @@ pub struct Waiting {
     pub kind: Option<WaitingKind>,
     pub detail: Option<String>,
     /// An orchestrator wait's ask in one sentence: what the thread needs its
-    /// orchestrator to answer. The ask on the person keeps its question on `request`, which
-    /// also carries its kind, options and class.
+    /// orchestrator to answer. Absent on the hand-over shape, a questionless
+    /// orchestrator wait held to the cut's merge or close. The ask on the
+    /// person keeps its question on `request`, which also carries its kind,
+    /// options and class.
     #[serde(default)]
     pub question: Option<String>,
     /// The task this row waits on, for a dependency.

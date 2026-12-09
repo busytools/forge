@@ -46,10 +46,11 @@ pub(crate) enum ClaimError {
     AlreadyWorking,
 }
 
-/// **An orchestrator wait is answered, never timed.** Both write doors - the wait
-/// tool and the update - refuse its timer fields in one sentence, so a
-/// reword moves them together instead of drifting apart.
-pub(crate) const ORCHESTRATOR_WAIT_TIMER_REFUSAL: &str = "an orchestrator wait carries no `ask`, `due` or `default`: it is the orchestrator's to answer, not a timer's";
+/// **An orchestrator wait is answered (or, for a hand-over wait, held), never
+/// timed.** Both write doors - the wait tool and the update - refuse its timer
+/// fields in one sentence, so a reword moves them together instead of drifting
+/// apart.
+pub(crate) const ORCHESTRATOR_WAIT_TIMER_REFUSAL: &str = "an orchestrator wait carries no `ask`, `due` or `default`: it is the orchestrator's to answer (or, for a hand-over wait, held to the cut's merge or close), not a timer's";
 /// A dependency wait is ended by the row it names, never by a deadline.
 pub(crate) const DEPENDENCY_WAIT_TIMER_REFUSAL: &str =
     "a dependency wait carries no `due` or `default`: the row it names ends it, not a timer";
@@ -197,9 +198,6 @@ pub(crate) enum MoveError {
     /// The archive could not be read, so the row it was asked about is
     /// unknown rather than absent. The read's own error rides it.
     ArchiveUnreadable(String),
-    /// An orchestrator wait states no question: the ask is the whole wait, and
-    /// there is nothing to answer without it.
-    OrchestratorWaitNeedsQuestion,
     /// An orchestrator wait's question is longer than one screen can carry. Its
     /// length rides it, as a request's own bound does.
     OrchestratorWaitQuestionTooLong(usize),
@@ -209,7 +207,8 @@ pub(crate) enum MoveError {
     /// A stated deadline landed on a row holding no wait: a `due` and
     /// `default` ride a wait, and the drive would never run this one.
     TimerWithoutWait,
-    /// A stated deadline landed on an orchestrator wait, which the orchestrator answers.
+    /// A stated deadline landed on an orchestrator wait, which the orchestrator answers, or
+    /// holds for a hand-over wait.
     TimerOnOrchestratorWait,
     /// A stated deadline landed on a dependency wait, which the row it
     /// names ends.
@@ -342,18 +341,46 @@ pub(crate) fn parked_on_user(task: &Task) -> bool {
     wait.kind == Some(WaitingKind::User)
 }
 
-/// Whether `task`'s wait is the project orchestrator's to answer. An orchestrator wait
-/// names no row; the drive's direct claim and the chase's orchestrator rung read
-/// this one predicate, and each adds the orchestrator's own `parked` deferral.
+/// Whether `task`'s wait is a `kind: orchestrator` wait, in either shape: an
+/// answer wait that states a question, or a questionless hand-over wait held
+/// to its cut's merge or close. An orchestrator wait names no row; the chain
+/// classification reads this, while the drive's direct claim and the chase's
+/// orchestrator rung split the set through [`orchestrator_answer_wait`] and
+/// [`orchestrator_hand_over_wait`], and each adds the orchestrator's own
+/// `parked` deferral.
 pub(crate) fn parked_on_orchestrator(task: &Task) -> bool {
     task.waiting_on.as_ref().is_some_and(|wait| wait.kind == Some(WaitingKind::Orchestrator))
 }
 
+/// Whether `task`'s wait is an orchestrator wait that states a question: the
+/// answer shape, where the row waits for the orchestrator's reply. The drive's
+/// direct claim and the chase's orchestrator rung render this as an answer.
+pub(crate) fn orchestrator_answer_wait(task: &Task) -> bool {
+    task.waiting_on.as_ref().is_some_and(|wait| {
+        wait.kind == Some(WaitingKind::Orchestrator) && orchestrator_wait_asks(wait)
+    })
+}
+
+/// Whether `task`'s wait is a questionless orchestrator wait: the hand-over
+/// shape, a cut in the orchestrator's custody and held to its merge or close.
+/// It is custody, not a question, so the drive and the chase never render it
+/// as an answer claim.
+pub(crate) fn orchestrator_hand_over_wait(task: &Task) -> bool {
+    task.waiting_on.as_ref().is_some_and(|wait| {
+        wait.kind == Some(WaitingKind::Orchestrator) && !orchestrator_wait_asks(wait)
+    })
+}
+
+/// Whether an orchestrator wait states a question at all. Blank words read as
+/// no question, the same reading [`orchestrator_question`] renders.
+fn orchestrator_wait_asks(wait: &Waiting) -> bool {
+    wait.question.as_deref().is_some_and(|question| !question.trim().is_empty())
+}
+
 /// An orchestrator wait's ask as a nudge renders it: the question, trimmed, or the
-/// absence both the drive and the chase name the same way. Only a row
-/// written outside the tool door can lack one, or hold blank words - the
-/// tool refuses both - but a missing ask must read as missing, never as an
-/// empty quote.
+/// absence both the drive and the chase name the same way. A questionless
+/// orchestrator wait is the hand-over shape, held to the cut's merge or
+/// close, so a missing ask must read as missing, never as an empty quote.
 pub(crate) fn orchestrator_question(wait: &Waiting) -> String {
     wait.question
         .as_deref()
@@ -737,8 +764,9 @@ impl std::fmt::Display for MoveError {
                 "a row in `waiting` holds a wait, and a status-only move states none: no \
                  approve or answer accepts it until a wait is stated; an edit or owner write \
                  lands, and its owner states the wait with `tasks__wait` - a dependency names \
-                 its row in `on`; a resource carries its kind and `detail`; the orchestrator's \
-                 answer carries its `question`; an ask on the user carries `ask` and `question`. A \
+                 its row in `on`; a resource carries its kind and `detail`; an answer wait \
+                 carries its `question`; a hand-over wait carries its `detail` and no \
+                 question; an ask on the user carries `ask` and `question`. A \
                  row minted `verify: \"user\"` and holding no wait needs no wait stated: a \
                  move into `waiting` parks it on the user's look, and `tasks__approve` \
                  records it; a row that still holds its wait is revived with it, not \
@@ -749,11 +777,6 @@ impl std::fmt::Display for MoveError {
                 "the project's policy note for class \"{class}\" could not be stored, so the \
                  answer was not recorded and the row still waits. Retry once the store is \
                  writable"
-            ),
-            Self::OrchestratorWaitNeedsQuestion => write!(
-                f,
-                "an orchestrator wait needs `question`: the ask in one sentence, so the orchestrator answers \
-                 rather than parses"
             ),
             Self::OrchestratorWaitQuestionTooLong(len) => {
                 write!(f, "the question is {len} characters; keep it to {MAX_QUESTION}")
@@ -2553,19 +2576,22 @@ impl Workspace {
         due: Option<Deadline>,
         expected: Option<u64>,
     ) -> Result<Task, MoveError> {
-        // **An orchestrator wait's ask is data.** The question is the whole wait:
-        // required, trimmed and bounded, and no other kind carries one.
+        // **An orchestrator wait's ask is data, or none for a hand-over.** A
+        // stated question is trimmed and bounded; a missing or blank one is
+        // the hand-over shape, held to the cut's merge or close, and stored
+        // as no question. No other kind carries one.
         let question = if kind == WaitingKind::Orchestrator {
-            let Some(question) = question
+            question
                 .map(|question| question.trim().to_owned())
                 .filter(|question| !question.is_empty())
-            else {
-                return Err(MoveError::OrchestratorWaitNeedsQuestion);
-            };
-            if question.chars().count() > MAX_QUESTION {
-                return Err(MoveError::OrchestratorWaitQuestionTooLong(question.chars().count()));
-            }
-            Some(question)
+                .map(|question| {
+                    if question.chars().count() > MAX_QUESTION {
+                        Err(MoveError::OrchestratorWaitQuestionTooLong(question.chars().count()))
+                    } else {
+                        Ok(question)
+                    }
+                })
+                .transpose()?
         } else {
             if question.is_some() {
                 return Err(MoveError::QuestionNeedsAnOrchestratorWait);
@@ -3409,7 +3435,7 @@ mod tests {
         assert!(!chain_waits_on_user(&lone[0], find), "a self-wait ends without the user");
     }
 
-    /// A chain that ends on the orchestrator's answer ends at the orchestrator, at any
+    /// A chain that ends on an orchestrator wait ends at the orchestrator, at any
     /// depth: the chase's dependency rung must not send a thread after it.
     #[test]
     fn a_wait_chain_that_ends_on_the_orchestrator_is_found() {
@@ -6390,10 +6416,12 @@ mod tests {
         assert_eq!(orchestrator_question(&with_question(Some("  ship it?  "))), "ship it?");
     }
 
-    /// An orchestrator wait's ask is data, not prose: the question is required,
-    /// trimmed and bounded, and a question on any other kind is refused.
+    /// **A questionless orchestrator wait is the hand-over shape.** It lands
+    /// with no question, and a blank one lands the same way; a stated
+    /// question is trimmed and bounded, and a question on any other kind is
+    /// refused.
     #[test]
-    fn an_orchestrator_wait_carries_a_bounded_required_question() {
+    fn a_hand_over_wait_carries_no_question() {
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("proj", "/tmp/tp-orchestrator-wait");
@@ -6401,16 +6429,22 @@ mod tests {
         ws.push_task(Task { owner: Some(seat.clone()), ..sample_task("t-1", "proj") });
         let id = TaskId::from("t-1");
 
+        let hand_over = ws
+            .wait_orchestrator_task("proj", &id, &seat, None, None)
+            .expect("a questionless orchestrator wait is the hand-over shape");
+        let wait = hand_over.waiting_on.as_ref().expect("the wait it holds");
+        assert_eq!(wait.kind, Some(WaitingKind::Orchestrator), "the kind is the orchestrator's");
+        assert_eq!(wait.question, None, "the hand-over wait carries no question");
+
+        let blank = ws
+            .wait_orchestrator_task("proj", &id, &seat, Some("   "), None)
+            .expect("blank words are no question, so the hand-over shape");
         assert_eq!(
-            ws.wait_orchestrator_task("proj", &id, &seat, None, None),
-            Err(MoveError::OrchestratorWaitNeedsQuestion),
-            "an orchestrator wait with no question is refused by name",
+            blank.waiting_on.as_ref().and_then(|wait| wait.question.as_deref()),
+            None,
+            "blank words land as the hand-over shape",
         );
-        assert_eq!(
-            ws.wait_orchestrator_task("proj", &id, &seat, Some("   "), None),
-            Err(MoveError::OrchestratorWaitNeedsQuestion),
-            "blank words are no question",
-        );
+
         let over = "q".repeat(MAX_QUESTION + 1);
         assert_eq!(
             ws.wait_orchestrator_task("proj", &id, &seat, Some(&over), None),
@@ -6427,7 +6461,6 @@ mod tests {
             .wait_orchestrator_task("proj", &id, &seat, Some("  ship the additive shape?  "), None)
             .expect("the owner may wait its own row");
         let wait = waited.waiting_on.as_ref().expect("the wait it holds");
-        assert_eq!(wait.kind, Some(WaitingKind::Orchestrator), "the kind is the orchestrator's");
         assert_eq!(
             wait.question.as_deref(),
             Some("ship the additive shape?"),

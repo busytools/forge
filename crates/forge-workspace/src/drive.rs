@@ -6,8 +6,9 @@
 //! - a row it owns sits in progress (it should be working it, or hand it
 //!   on);
 //! - the project has ready, unowned work (dispatch is the orchestrator's job);
-//! - a row waits on the orchestrator's answer, or on a row the orchestrator owns (the
-//!   blocker is the orchestrator's);
+//! - a row waits on the orchestrator's answer, hands a cut over to it (custody
+//!   held to the cut's merge or close), or waits on a row the orchestrator owns
+//!   (the blocker is the orchestrator's);
 //! - a live thread holds no row (feed it or despawn it);
 //! - a live thread's turn ended with a row it owns not moving (name the
 //!   stall).
@@ -86,12 +87,14 @@ fn age_secs(since: SystemTime, now: SystemTime) -> u64 {
     now.duration_since(since).map_or(0, |d| d.as_secs())
 }
 
-/// One row blocked on the orchestrator: either it waits on a row the orchestrator owns, or
-/// it is an orchestrator wait whose ask the orchestrator answers directly.
+/// One row blocked on the orchestrator: either it waits on a row the orchestrator owns,
+/// it is an orchestrator wait whose ask the orchestrator answers directly, or it is a
+/// questionless hand-over wait whose cut the orchestrator holds to its merge or close.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BlockedOnOrchestrator {
     Row { waiting: String, blocker: String },
     Answer { waiting: String, question: String },
+    HandOver { waiting: String },
 }
 
 /// What the board owes a stopped orchestrator, as the nudge states it.
@@ -132,6 +135,9 @@ impl Claims {
                 }
                 BlockedOnOrchestrator::Answer { waiting, question } => {
                     format!("blocked-answer:{waiting}:{question}")
+                }
+                BlockedOnOrchestrator::HandOver { waiting } => {
+                    format!("blocked-hand-over:{waiting}")
                 }
             });
         }
@@ -180,6 +186,11 @@ impl Claims {
                     }
                     BlockedOnOrchestrator::Answer { waiting, question } => {
                         format!("\"{waiting}\" on your answer (\"{question}\")")
+                    }
+                    BlockedOnOrchestrator::HandOver { waiting } => {
+                        format!(
+                            "\"{waiting}\" handed over to you, held for the cut's merge or close"
+                        )
                     }
                 })
                 .collect();
@@ -257,19 +268,26 @@ impl Workspace {
             if task.is_ready() && task.owner.is_none() {
                 claims.ready.push(task.subject.clone());
             }
-            // An orchestrator wait is the direct claim: the row's ask is the orchestrator's
-            // to answer, and there is no row to follow to a blocker. The
-            // wait is read once, so the question renders through the same
-            // helper as the chase's and the two passes cannot drift.
+            // An orchestrator wait is the direct claim, in one of two shapes:
+            // a stated question the orchestrator answers, or a questionless
+            // hand-over held to its cut's merge or close. There is no row to
+            // follow to a blocker. The wait is read once, so the question
+            // renders through the same helper as the chase's and the two
+            // passes cannot drift.
             if task.status == TaskStatus::Waiting
                 && let Some(wait) = task.waiting_on.as_ref()
-                && crate::tasks::parked_on_orchestrator(task)
                 && !wait.parked
             {
-                claims.blocked_on_orchestrator.push(BlockedOnOrchestrator::Answer {
-                    waiting: task.subject.clone(),
-                    question: crate::tasks::orchestrator_question(wait),
-                });
+                if crate::tasks::orchestrator_answer_wait(task) {
+                    claims.blocked_on_orchestrator.push(BlockedOnOrchestrator::Answer {
+                        waiting: task.subject.clone(),
+                        question: crate::tasks::orchestrator_question(wait),
+                    });
+                } else if crate::tasks::orchestrator_hand_over_wait(task) {
+                    claims
+                        .blocked_on_orchestrator
+                        .push(BlockedOnOrchestrator::HandOver { waiting: task.subject.clone() });
+                }
             }
             if task.status == TaskStatus::Waiting
                 && let Some(blocker_id) = task.waiting_on.as_ref().and_then(|wait| wait.on.as_ref())
@@ -1000,6 +1018,93 @@ mod tests {
         assert!(text.contains("waiting on yours"), "{text}");
         assert!(text.contains("on your answer"), "{text}");
         assert!(text.contains("ship the additive shape?"), "{text}");
+    }
+
+    /// **A hand-over wait is custody, not a question.** A questionless
+    /// orchestrator wait is claimed as a hand-over held to its landing; a
+    /// wait that states a question is the answer claim, and neither renders
+    /// as the other.
+    #[test]
+    fn a_hand_over_wait_is_a_custody_claim_not_an_answer() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let owner = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let mut hand_over = task("t-hand-over", TaskStatus::Waiting, Some(owner.clone()));
+        hand_over.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Orchestrator),
+            detail: Some("the cut's local head is ready".to_owned()),
+            question: None,
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(hand_over);
+        let mut asked = task("t-asked", TaskStatus::Waiting, Some(owner));
+        asked.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Orchestrator),
+            detail: None,
+            question: Some("ship the additive shape?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(asked);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        let text = &deliver.seen.lock()[0].1;
+        assert!(
+            text.contains(
+                "\"subject t-hand-over\" handed over to you, held for the cut's merge or close"
+            ),
+            "{text}",
+        );
+        assert!(
+            !text.contains("\"subject t-hand-over\" on your answer"),
+            "custody is not a question: {text}",
+        );
+        assert!(
+            text.contains("\"subject t-asked\" on your answer (\"ship the additive shape?\")"),
+            "{text}",
+        );
+
+        let claims = ws.claims_on(&orchestrator(), epoch(1_000));
+        assert!(
+            claims.blocked_on_orchestrator.contains(&BlockedOnOrchestrator::HandOver {
+                waiting: "subject t-hand-over".to_owned(),
+            }),
+            "{:?}",
+            claims.blocked_on_orchestrator,
+        );
+        assert!(
+            claims.blocked_on_orchestrator.contains(&BlockedOnOrchestrator::Answer {
+                waiting: "subject t-asked".to_owned(),
+                question: "ship the additive shape?".to_owned(),
+            }),
+            "{:?}",
+            claims.blocked_on_orchestrator,
+        );
+        assert!(
+            !claims.blocked_on_orchestrator.iter().any(|claim| matches!(
+                claim,
+                BlockedOnOrchestrator::Answer { waiting, .. } if waiting == "subject t-hand-over"
+            )),
+            "the hand-over wait is never an answer claim: {:?}",
+            claims.blocked_on_orchestrator,
+        );
     }
 
     /// An orchestrator wait the orchestrator parked by design is the orchestrator's own deferral:

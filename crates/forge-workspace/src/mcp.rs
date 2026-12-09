@@ -466,7 +466,7 @@ pub fn build_forge_server(
 /// characters, so the critical half leads; the shipped-text gate (rule
 /// 17) covers the wording.
 pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
-forge's task board is for work in flight. It is for running \
+The board is for work in flight. It is for running \
 work: a landed row with no children and no epic above it is deleted in the same \
 pass, never left completed; a landed \
 child of an epic - open or already terminal - is completed and left terminal so \
@@ -474,29 +474,30 @@ the epic can read `to close` (a verify=user child parks in waiting on the user \
 first). Claim an unassigned row; \
 one in progress per thread. \
 Keep your row true: tasks__update on every \
-change - the update is your alive signal, and every write names its \
-version - and attach the PR. When blocked, tasks__wait: `kind` is \
+change - your alive signal, every write names its version; \
+attach the PR. When blocked or handing over, tasks__wait: `kind` is \
 user (a question for the user, minted only by the orchestrator - a hold they \
 asked for, something ambiguous after the decision model, peers and your \
 own review, or a review they should give when they return), dependency \
-(another task - its id \
+(another task - id \
 in `on`), resource (an account, CI, a machine), or orchestrator (a thread's \
-block on its orchestrator); a user ask's `ask` \
+block on its orchestrator, or a hand-over wait held to the cut's merge or \
+close); a user ask's `ask` \
 is decision, clarification, exception or teaching. Acknowledge and snooze \
 are the person's acts: no tool writes \
 either. An orchestrator who can continue but wants \
 the person's review raises the same wait - prose is not a surface. **Urgency**: \
-an ask needed now goes to the person; anything else is a wait - a row waiting \
-on the person is blocked on them. File what \
-you find with tasks__create under your epic, except a \
+an ask needed now goes to the person; anything else is a wait - the row is \
+blocked on them. File findings \
+with tasks__create under your epic, except a \
 defect in the cut's own scope, which the authoring thread or spawned fix \
 thread fixes rather than filing; pre-existing/out-of-scope defects file as \
 issues; nothing else \
 is deferred. A verify=user row's \
 completion waits on the user's look: completing it parks it in waiting, and a \
 move into waiting on a row holding no wait mints the same park; the orchestrator \
-records the quoted look with tasks__approve (never a decision: the user's to \
-answer), and that gate is minted on the row - never inherited from an epic, \
+records the quoted look with tasks__approve (never a decision: the user's), \
+and that gate is minted on the row - never inherited from an epic, \
 whose own gate governs only its own completion; completing the ROOT row of an \
 epic closes it and archives the tree. \
 Chase an over-estimate owner once; answer with an update.";
@@ -688,8 +689,12 @@ mod tests {
             "the at-convenience channel rides the same rule: {TASK_BOARD_INSTRUCTIONS}",
         );
         assert!(
-            TASK_BOARD_INSTRUCTIONS.contains("orchestrator (a thread's block on its orchestrator)"),
-            "the wait-kind list names every kind, the orchestrator's included: {TASK_BOARD_INSTRUCTIONS}",
+            TASK_BOARD_INSTRUCTIONS.contains(
+                "orchestrator (a thread's block on its orchestrator, or a hand-over wait held \
+                 to the cut's merge or close)"
+            ),
+            "the wait-kind list names every kind, the hand-over wait included: \
+             {TASK_BOARD_INSTRUCTIONS}",
         );
     }
 

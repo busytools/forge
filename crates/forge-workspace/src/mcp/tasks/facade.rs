@@ -1014,7 +1014,8 @@ impl TasksFacade for ProdTasksFacade {
         }
         // **An orchestrator wait is a thread's block on its orchestrator.** The
         // orchestrator cannot park a row on itself, and the kind names no row and carries no
-        // timer: it is answered, not waited out.
+        // timer: it is answered, not waited out - except a hand-over wait, which carries no
+        // question and is held to the cut's merge or close.
         if kind == WaitingKind::Orchestrator {
             if caller.label() == crate::ORCHESTRATOR_LABEL {
                 return Err(TasksError::Refused(
@@ -3822,12 +3823,15 @@ mod prod_facade_tests {
                         ),
                     "the refusal says which doors refuse and how the row is repaired: {said}",
                 );
-                // The recipe must be true per kind: an orchestrator wait takes
-                // no `detail` and its ask is the `question` (the wait door
-                // refuses the one and requires the other).
+                // The recipe must be true per kind: an answer wait's ask is the
+                // question; a hand-over wait takes no question and carries its
+                // words in detail.
                 assert!(
                     said.contains("a resource carries its kind and `detail`")
-                        && said.contains("the orchestrator's answer carries its `question`"),
+                        && said.contains(
+                            "an answer wait carries its `question`; a hand-over wait carries \
+                             its `detail` and no question"
+                        ),
                     "the refusal's per-kind recipe matches the wait door: {said}",
                 );
                 // The recipe's remaining clauses and the mint's corrected
@@ -5249,5 +5253,43 @@ mod prod_facade_tests {
             before.updated_at,
             ticked.updated_at,
         );
+    }
+
+    /// **A hand-over wait lands through the production seam with its detail.**
+    /// A questionless `kind: orchestrator` wait is the hand-over shape: the
+    /// stored row carries the cut's words on `detail` and no question, so the
+    /// sweep can tell custody from a block that needs an answer.
+    #[test]
+    fn a_hand_over_wait_lands_through_the_prod_facade() {
+        let (ws, facade, orchestrator, thread) = fixture();
+        let row = facade
+            .create_task(&orchestrator, draft("the thread's cut", Some("reviewer"), None))
+            .expect("create");
+        let detail = "hand-over: head abc, branch b";
+        facade
+            .wait_task(
+                &thread,
+                &row.id,
+                WaitingKind::Orchestrator,
+                Some(detail.to_owned()),
+                None,
+                None,
+                None,
+                row.version,
+            )
+            .expect("a questionless orchestrator wait is the hand-over shape");
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        let wait = stored.waiting_on.as_ref().expect("the stored row holds the wait");
+        assert_eq!(
+            wait.kind,
+            Some(WaitingKind::Orchestrator),
+            "the hand-over wait keeps its orchestrator kind"
+        );
+        assert_eq!(wait.question, None, "the hand-over wait carries no question");
+        assert_eq!(wait.detail.as_deref(), Some(detail), "the cut's own words ride the wait");
     }
 }
