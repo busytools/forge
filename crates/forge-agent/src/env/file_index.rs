@@ -3,8 +3,8 @@
 //! `notify::Watcher` events, and produces file candidates without
 //! knowing anything about session routing.
 //!
-//! View consumers wrap the walk with their per-session `SessionSlot` +
-//! generation routing; the env layer is route-blind.
+//! View consumers key the walk by their per-session `SessionSlot` and a
+//! read timestamp; the env layer is route-blind.
 //!
 //! Pattern mirrors `env::git_diff`: this layer owns the walk and the
 //! watch, and the workspace mediates what a seat reads.
@@ -94,20 +94,16 @@ pub fn start_change_watch(root: PathBuf, respect_gitignore: bool) -> (Receiver<(
             let mut moved = false;
             for event in batch {
                 match event {
-                    Ok(event) => {
-                        if is_content_change(event.kind)
-                            && matches_ignore_semantics_change(&root, &event.paths)
-                        {
-                            // The ignore rules themselves moved, so the
-                            // matcher has to come back with them.
+                    Ok(event) => match event_action(&root, &filter, &event) {
+                        // The ignore rules themselves moved, so the
+                        // matcher has to come back with them.
+                        EventAction::Rebuild => {
                             filter = WatchFilter::new(&root, respect_gitignore);
                             moved = true;
-                            continue;
                         }
-                        if event.paths.iter().any(|path| !filter.is_ignored(&root, path)) {
-                            moved = true;
-                        }
-                    }
+                        EventAction::Moved => moved = true,
+                        EventAction::Nothing => {}
+                    },
                     // An event notify could not deliver is still a burst the
                     // caller has to hear about, or the tree could sit
                     // unread behind a broken watch.
@@ -122,6 +118,32 @@ pub fn start_change_watch(root: PathBuf, respect_gitignore: bool) -> (Receiver<(
     (rx, CancelToken(cancel))
 }
 
+/// What one delivered watcher event means for the change watch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EventAction {
+    /// The ignore rules themselves changed: the matcher has to come back
+    /// with them, and the caller hears the tree moved.
+    Rebuild,
+    /// A path the filter does not ignore moved.
+    Moved,
+    /// Nothing the caller cares about: an ignored write, or a read of an
+    /// ignore file.
+    Nothing,
+}
+
+/// The composed decision over one watcher event. The `is_content_change`
+/// gate exists because reading `.gitignore` is an event too: without it the
+/// matcher's own read would rebuild it, read again, and feed itself.
+fn event_action(root: &Path, filter: &WatchFilter, event: &notify::Event) -> EventAction {
+    if is_content_change(event.kind) && matches_ignore_semantics_change(root, &event.paths) {
+        return EventAction::Rebuild;
+    }
+    if event.paths.iter().any(|path| !filter.is_ignored(root, path)) {
+        return EventAction::Moved;
+    }
+    EventAction::Nothing
+}
+
 /// Synchronous walk that returns every candidate under `walk_root`.
 /// `FileIndex::scan` uses it for the whole-tree walk; walking a subtree
 /// is the same call with a nested `walk_root`.
@@ -133,7 +155,6 @@ pub fn collect_candidates(
     let mut candidates = Vec::new();
     for_each_candidate(root, walk_root, respect_gitignore, &mut |candidate| {
         candidates.push(candidate);
-        true
     });
     candidates
 }
@@ -145,15 +166,13 @@ fn is_under_git(rel: &Path) -> bool {
 }
 
 /// Walk `walk_root` (rooted relative to `root`), invoking `emit` for
-/// each `FileCandidate`. `emit` returning `false` cancels the walk.
-/// Returns `true` when the walk completed naturally, `false` when
-/// cancelled by `emit`.
+/// each `FileCandidate`.
 fn for_each_candidate(
     root: &Path,
     walk_root: &Path,
     respect_gitignore: bool,
-    emit: &mut impl FnMut(FileCandidate) -> bool,
-) -> bool {
+    emit: &mut impl FnMut(FileCandidate),
+) {
     let mut builder = ignore::WalkBuilder::new(walk_root);
     let filter_root = root.to_path_buf();
     builder
@@ -169,11 +188,8 @@ fn for_each_candidate(
     for result in builder.build() {
         let Ok(entry) = result else { continue };
         let Some(candidate) = candidate_from_entry(root, &entry) else { continue };
-        if !emit(candidate) {
-            return false;
-        }
+        emit(candidate);
     }
-    true
 }
 
 fn candidate_from_entry(root: &Path, entry: &ignore::DirEntry) -> Option<FileCandidate> {
@@ -284,6 +300,7 @@ fn matches_ignore_semantics_change(root: &Path, paths: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use notify::event::{AccessKind, EventKind, ModifyKind};
 
     fn touch(path: &Path) {
         if let Some(parent) = path.parent() {
@@ -443,36 +460,63 @@ mod tests {
         assert!(filter.is_ignored(root, &canonical.join("target/debug/liba.rlib")));
     }
 
+    fn event(kind: EventKind, path: &Path) -> notify::Event {
+        notify::Event {
+            kind,
+            paths: vec![path.to_path_buf()],
+            attrs: notify::event::EventAttributes::new(),
+        }
+    }
+
     /// The matcher's own read of `.gitignore` is an event too; a read must
     /// not force a rebuild or the matcher feeds itself.
     #[test]
-    fn reading_the_ignore_files_is_not_a_rebuild_signal() {
+    fn a_read_of_an_ignore_file_is_not_a_rebuild() {
         let dir = fixture();
         let root = dir.path();
+        let filter = WatchFilter::new(root, true);
 
-        assert!(!is_content_change(notify::EventKind::Access(notify::event::AccessKind::Read,)));
-        assert!(matches_ignore_semantics_change(root, &[root.join(".gitignore")]));
+        let read = event(EventKind::Access(AccessKind::Read), &root.join(".gitignore"));
+        assert_ne!(event_action(root, &filter, &read), EventAction::Rebuild);
     }
 
     /// A content change to any ignore file forces the matcher to come back
     /// with the new rules.
     #[test]
-    fn an_ignore_file_edit_is_a_rebuild_signal() {
+    fn an_ignore_file_edit_forces_a_rebuild() {
         let dir = fixture();
         let root = dir.path();
+        let filter = WatchFilter::new(root, true);
 
         for path in [root.join(".gitignore"), root.join(".ignore"), root.join(".git/info/exclude")]
         {
-            assert!(
-                matches_ignore_semantics_change(root, std::slice::from_ref(&path)),
+            let edit = event(EventKind::Modify(ModifyKind::Any), &path);
+            assert_eq!(
+                event_action(root, &filter, &edit),
+                EventAction::Rebuild,
                 "{}",
-                path.display(),
+                path.display()
             );
         }
-        assert!(!matches_ignore_semantics_change(root, &[root.join("src/main.rs")]));
     }
 
-    /// The control for the filter: with gitignore off nothing is filtered.
+    /// An ignored write is not a report; a tracked write is.
+    #[test]
+    fn a_tracked_write_reports_and_an_ignored_write_does_not() {
+        let dir = fixture();
+        let root = dir.path();
+        let filter = WatchFilter::new(root, true);
+
+        let ignored =
+            event(EventKind::Modify(ModifyKind::Any), &root.join("target/debug/liba.rlib"));
+        assert_eq!(event_action(root, &filter, &ignored), EventAction::Nothing);
+
+        let tracked = event(EventKind::Modify(ModifyKind::Any), &root.join("src/main.rs"));
+        assert_eq!(event_action(root, &filter, &tracked), EventAction::Moved);
+    }
+
+    /// The control for the filter: with gitignore off nothing is filtered,
+    /// while `.git` bookkeeping stays dropped.
     #[test]
     fn ignoring_is_off_when_gitignore_is_not_respected() {
         let dir = fixture();
@@ -480,5 +524,6 @@ mod tests {
         let filter = WatchFilter::new(root, false);
 
         assert!(!filter.is_ignored(root, &root.join("target/debug/liba.rlib")));
+        assert!(filter.is_ignored(root, &root.join(".git/index")));
     }
 }

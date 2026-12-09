@@ -345,9 +345,8 @@ pub fn update_availability(
 }
 
 /// What forge remembers after a plugin moved. `marketplace_ref_before`
-/// is the marketplace clone's HEAD before the update. `cwd_raw` is where
-/// the update ran, so a later update of a project/local entry works on
-/// the same install.
+/// is the marketplace clone's HEAD before the update; `cwd_raw` is the
+/// directory the update ran in, recorded on the history row.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginUpdateRecord {
     pub plugin_id: String,

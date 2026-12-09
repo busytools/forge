@@ -81,10 +81,11 @@ pub enum PeerInboundKind {
 }
 
 impl PeerInboundKind {
-    /// The `sender_org` field threaded through every variant. Variants
-    /// that carry an explicit org return it; the thread-spawn-failure
-    /// notice has no org of its own (it's orchestrator-local, with no
-    /// sending project) so it returns an empty string.
+    /// The variant's own `org`, when it carries one. Retained on the parsed
+    /// kind; nothing reads it today. Variants that carry an explicit org
+    /// return it; the thread-spawn-failure notice has no org of its own
+    /// (it's orchestrator-local, with no sending project) so it returns an
+    /// empty string.
     pub fn org(&self) -> &str {
         match self {
             Self::Message { org, .. } | Self::DeliveryFailure { org, .. } => org,

@@ -19,8 +19,10 @@ impl DiagnosticsPreset {
     /// default set rather than replacing it, so a target that only the
     /// defaults name stays readable under every preset.
     ///
-    /// The targets named are the ones the surviving binaries emit; the
-    /// old render/input/paste family retired with the terminal crate.
+    /// Most targets named are ones the surviving binaries emit; the four
+    /// `bridge.protocol` / `bridge.sdk` / `bridge.permission` / `bridge.mcp`
+    /// entries are retained preset names with no emitter today, and the old
+    /// render/input/paste family retired with the terminal crate.
     pub fn filter_directives(&self) -> &'static str {
         match self {
             Self::Runtime => {
