@@ -121,15 +121,22 @@ pub fn start_change_watch(root: PathBuf, respect_gitignore: bool) -> (Receiver<(
 /// What one delivered watcher event means for the change watch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EventAction {
-    /// The ignore rules themselves changed: the matcher has to come back
-    /// with them, and the caller hears the tree moved.
+    /// An ignore file changed: the matcher has to come back with the root
+    /// rules, and the caller hears the tree moved. Nested ignore-file
+    /// changes land here too; the caller's re-walk is what applies those,
+    /// because its walk reads a nested file's rules itself.
     Rebuild,
-    /// A path the filter does not ignore moved.
+    /// A path the filter does not ignore moved. A plain read of such a path
+    /// lands here too.
     Moved,
     /// Nothing the caller cares about: every path in the event is ignored.
-    /// A read of an ignore file is not this - the file itself is not
-    /// ignored, so it reports as `Moved` - and a pathless rescan notice is
-    /// `Nothing` today.
+    ///
+    /// A read of a root `.gitignore` or `.ignore` is not this - the file
+    /// itself is not ignored, so it reports as `Moved`. A read inside
+    /// `.git` (the matcher's own read of `.git/info/exclude`) is filtered
+    /// like every `.git` path and so is `Nothing`. A pathless rescan notice
+    /// is `Nothing` today: the seat's own poke interval and its
+    /// index-staleness bound are what recover a dropped event.
     Nothing,
 }
 
@@ -302,7 +309,7 @@ fn matches_ignore_semantics_change(root: &Path, paths: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notify::event::{AccessKind, CreateKind, EventKind, ModifyKind};
+    use notify::event::{AccessKind, CreateKind, DataChange, EventKind, ModifyKind, RenameMode};
 
     fn touch(path: &Path) {
         if let Some(parent) = path.parent() {
@@ -474,13 +481,18 @@ mod tests {
     /// not force a rebuild or the matcher feeds itself - it reports as a
     /// moved path instead.
     #[test]
-    fn a_read_of_an_ignore_file_reports_as_moved() {
+    fn a_read_of_a_root_ignore_file_reports_as_moved() {
         let dir = fixture();
         let root = dir.path();
         let filter = WatchFilter::new(root, true);
 
         let read = event(EventKind::Access(AccessKind::Read), &root.join(".gitignore"));
         assert_eq!(event_action(root, &filter, &read), EventAction::Moved);
+
+        // The matcher's own read of the `.git` copy is filtered with every
+        // `.git` path, so it does not report.
+        let exclude = event(EventKind::Access(AccessKind::Read), &root.join(".git/info/exclude"));
+        assert_eq!(event_action(root, &filter, &exclude), EventAction::Nothing);
     }
 
     /// A `.gitignore` that arrives by creation (a checkout, an init, a copy
@@ -503,15 +515,23 @@ mod tests {
         let root = dir.path();
         let filter = WatchFilter::new(root, true);
 
-        for path in [root.join(".gitignore"), root.join(".ignore"), root.join(".git/info/exclude")]
-        {
-            let edit = event(EventKind::Modify(ModifyKind::Any), &path);
-            assert_eq!(
-                event_action(root, &filter, &edit),
-                EventAction::Rebuild,
-                "{}",
-                path.display()
-            );
+        // The two shapes a backend emits for a content edit and for an
+        // atomic save renaming a new file over the old one.
+        for kind in [
+            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+        ] {
+            for path in
+                [root.join(".gitignore"), root.join(".ignore"), root.join(".git/info/exclude")]
+            {
+                let edit = event(kind, &path);
+                assert_eq!(
+                    event_action(root, &filter, &edit),
+                    EventAction::Rebuild,
+                    "{}",
+                    path.display()
+                );
+            }
         }
     }
 
