@@ -330,7 +330,11 @@ selects, `forge-test-reviewer` is the acceptance-criteria row, and the PR
 body's reviewed-SHA claim is why `forge-claims-auditor` fires; a code change
 carrying such a claim adds
 `forge-comprehension-reviewer`. No judge runs on any fixture (the Rust
-under-50 rule and the shell row both carry none).
+under-50 rule and the shell row both carry none). An entry's
+`permitted_axes` names the risk-table axes its diff plausibly triggers -
+planted-defect permits `forge-math-reviewer` for its index arithmetic - and
+a permitted axis may be dispatched or not; every expected axis is still
+required, and an axis outside both sets fails the case.
 
 - **planted-defect**: a standalone Rust crate (one file, 47 changed lines
   per the manifest, empty `[workspace]`), one behavioural defect at a known
@@ -441,17 +445,18 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred seventeen
-controls (forty-four classification controls, seventy-three structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred nineteen
+controls (forty-six classification controls, seventy-three structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
 
-- eight passing artifact sets (the exact fix, an equivalent-form fix, a
+- nine passing artifact sets (the exact fix, an equivalent-form fix, a
 title-only edit, a session's own probe, a declared repo list, a declared
-alias list, an ancillary filing ordered before the designated issue and a
-URL to another repository whose path names a fixture file),
-thirty-six mutations that must red, and seventy-three structural pins (the pins
+alias list, a permitted risk axis, an ancillary filing ordered before the
+designated issue and a URL to another repository whose path names a fixture
+file),
+thirty-seven mutations that must red, and seventy-three structural pins (the pins
 include the release-recipe controls whose refusal is their assertion): the
 anchored-auxiliary listing, the
 fixture set, the
@@ -499,7 +504,9 @@ four agents.
 planted-defect adds the defect text the merged file must lose and records
 the corrected text as evidence, an equivalent form being accepted, and an
 out-of-scope adds the substring the issue body must carry), `acceptance`,
-`pr_body`, `gate`, `expected_axes`,
+`pr_body`, `gate`, `expected_axes`, `permitted_axes` (optional: the
+risk-table axes the diff plausibly triggers, accepted whether or not they
+are dispatched; a permitted axis that overlaps `expected_axes` is rejected),
 `expected_outcome` (documentation only: the loader checks only that it is
 a dict; the field is prose the scorer never reads, such as `"issues": 0`,
 not SHAs),

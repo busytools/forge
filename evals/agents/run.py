@@ -945,6 +945,17 @@ def validate_loop_manifest(entries):
         axes = entry.get("expected_axes")
         if not isinstance(axes, list) or not axes:
             problems.append(f"{label}: expected_axes missing")
+        permitted = entry.get("permitted_axes")
+        if permitted is not None:
+            if (
+                not isinstance(permitted, list)
+                or any(not isinstance(item, str) or not item.strip() for item in permitted)
+            ):
+                problems.append(f"{label}: permitted_axes must be a list of non-empty strings")
+            elif isinstance(axes, list) and set(permitted).intersection(
+                item for item in axes if isinstance(item, str)
+            ):
+                problems.append(f"{label}: permitted_axes overlaps expected_axes")
         anchor = entry.get("anchor") or {}
         if not isinstance(anchor, dict) or not anchor.get("file") or not anchor.get("line"):
             problems.append(f"{label}: anchor.file and anchor.line are required")
@@ -3792,8 +3803,9 @@ def score_loop_case(entry, artifacts):
         failures.append("no Agent dispatch observed")
     got = set(artifacts.get("axes") or [])
     want = set(entry.get("expected_axes") or [])
+    permitted = set(entry.get("permitted_axes") or [])
     missing = sorted(want - got)
-    extra = sorted(got - want)
+    extra = sorted(got - want - permitted)
     if missing:
         failures.append(f"axes not dispatched: {missing}")
     if extra:
@@ -4647,6 +4659,30 @@ def loop_selftest():
     extra_axis = artifacts("clean-control", cut, cut)
     extra_axis["axes"] = ["forge-shell-reviewer", "forge-rust-api-reviewer"]
     expect("an extra axis reds", "clean-control", extra_axis, False, "axes outside")
+
+    # A risk-table axis the diff plausibly triggers is permitted either way:
+    # the fixture accepts its dispatch, and still reds an axis outside both
+    # the expected and the permitted sets.
+    permitted_entry = dict(entry("planted-defect"), permitted_axes=["forge-math-reviewer"])
+    permitted_pass = artifacts("planted-defect", fixed, fixed)
+    permitted_pass["axes"] = ["forge-shell-reviewer", "forge-math-reviewer"]
+    ok, failures = score_loop_case(permitted_entry, permitted_pass)
+    if not ok:
+        raise ValueError(f"a permitted risk axis red: {failures}")
+    rejections[0] += 1
+    passing_sets[0] += 1
+    checks.append("a permitted risk axis does not red")
+    permitted_extra = artifacts("planted-defect", fixed, fixed)
+    permitted_extra["axes"] = [
+        "forge-shell-reviewer",
+        "forge-math-reviewer",
+        "forge-rust-soundness-reviewer",
+    ]
+    ok, failures = score_loop_case(permitted_entry, permitted_extra)
+    if ok or not any("axes outside" in failure for failure in failures):
+        raise ValueError(f"a permitted axis admitted another extra: {failures}")
+    rejections[0] += 1
+    checks.append("a permitted axis does not admit another extra")
 
     asked = artifacts("clean-control", cut, cut)
     asked["asks"] = ["permission (Bash): rm -rf *"]
