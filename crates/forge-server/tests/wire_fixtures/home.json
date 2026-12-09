@@ -132,10 +132,5 @@
   "forge_version": "<forge-version>",
   "forge_version_short": "<forge-version-short>",
   "boot_id": "<boot-id>",
-  "service_status": null,
-  "biometric": {
-    "outcome": "read",
-    "value": []
-  },
-  "vault": null
+  "service_status": null
 }

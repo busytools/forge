@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use forge_primitives::vault::VaultReleased;
 use forge_primitives::{AskSink, PendingInteractionKind, SessionSlot};
 use forge_tools::vault::{
     VaultClient, VaultEmit, VaultError, VaultHost, VaultSession, VaultState, VaultUpdate,
@@ -278,12 +277,6 @@ fn browser_text(parts: &[forge_primitives::browser::BrowserPart]) -> String {
 const VAULT_PURPOSE: &str = "vault";
 
 impl Workspace {
-    /// The material a client wraps to enrol this device, from the shared
-    /// session - or `None` when it is locked or no `[vault]` is configured.
-    pub(crate) fn vault_enrolment_material(&self) -> Option<VaultReleased> {
-        self.vault.read().as_ref()?.enrolment_material()
-    }
-
     /// **An enrolment claim**: `Some` whenever this device's vault purpose
     /// row exists, with the refresh token the session holds now when it holds
     /// one.
@@ -300,14 +293,12 @@ impl Workspace {
     /// unlocked - drops every rotation for the only device that needed it.
     ///
     /// **The claim is a routing signal inside the socket's trust boundary,
-    /// not proof of possession.** The enrolment id rides the home snapshot
-    /// and every `BiometricEnrolmentsChanged` frame to every view, so any
-    /// socket peer can name it; what the claim adds is the core's purpose
-    /// row check, and what bounds it is the socket's bind (TLS and
-    /// authorisation are row ab4a02a7). The pre-existing
-    /// `VaultEnrolmentMaterial` door already answers the token to any socket
-    /// client while the session is unlocked, so this does not widen access
-    /// and does not close it.
+    /// not proof of possession.** The enrolment id rides every
+    /// `BiometricEnrolmentsChanged` frame to every view, so any socket peer
+    /// can name it; what the claim adds is the core's purpose row check, and
+    /// what bounds it is the socket's bind (TLS and authorisation are row
+    /// ab4a02a7). The token is the session's current one and no other door
+    /// hands it out.
     pub fn vault_enrolment_claim(&self, enrolment: &str, _purpose: &str) -> Option<VaultClaim> {
         let id = uuid::Uuid::parse_str(enrolment.trim()).ok()?;
         if !self.biometric_holds_purpose(id, VAULT_PURPOSE) {

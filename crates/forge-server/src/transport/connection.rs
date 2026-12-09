@@ -6077,26 +6077,9 @@ fn dispatch_answering(
             let command = Command::BiometricRelease { enrolment, purpose, respond: Some(tx) };
             answered(state, command, to, rx, reply_tx);
         }
-        Command::BiometricEnrol { enrolment, device, purpose, blob, .. } => {
-            let (tx, rx) = oneshot::channel();
-            let command =
-                Command::BiometricEnrol { enrolment, device, purpose, blob, respond: Some(tx) };
-            answered(state, command, to, rx, reply_tx);
-        }
         Command::BiometricRewrite { enrolment, purpose, blob, .. } => {
             let (tx, rx) = oneshot::channel();
             let command = Command::BiometricRewrite { enrolment, purpose, blob, respond: Some(tx) };
-            answered(state, command, to, rx, reply_tx);
-        }
-        Command::VaultEnrolmentMaterial { .. } => {
-            let (tx, rx) = oneshot::channel();
-            let command = Command::VaultEnrolmentMaterial { respond: Some(tx) };
-            answered(state, command, to, rx, reply_tx);
-        }
-        Command::VaultUnlock { password, two_factor, released, .. } => {
-            let (tx, rx) = oneshot::channel();
-            let command =
-                Command::VaultUnlock { password, two_factor, released, respond: Some(tx) };
             answered(state, command, to, rx, reply_tx);
         }
         // Every other command is fire-and-forget: success sends nothing
@@ -6302,10 +6285,7 @@ fn answers_through_a_reply(command: &Command) -> bool {
             | Command::DeleteReviewThread { .. }
             | Command::SubmitReview { .. }
             | Command::BiometricRelease { .. }
-            | Command::BiometricEnrol { .. }
             | Command::BiometricRewrite { .. }
-            | Command::VaultEnrolmentMaterial { .. }
-            | Command::VaultUnlock { .. }
             // The file uploads are the transport's own, answered from the
             // inbox registry before the workspace sees them.
             | Command::FileUploadBegin { .. }
@@ -7055,18 +7035,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
-        let transport = a_transport(fleet.workspace());
+        let workspace = fleet.workspace();
+        let transport = a_transport(Arc::clone(&workspace));
         let enrolment = uuid::Uuid::new_v4();
         let blob = base64::engine::general_purpose::STANDARD.encode(b"sealed");
-        transport
-            .surface
-            .dispatch(Command::BiometricEnrol {
-                enrolment,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: blob.clone(),
-                respond: None,
-            })
+        workspace
+            .enrol_biometric(enrolment, "this device", "vault", &blob)
             .expect("the enrolment lands");
         assert!(
             answers_through_a_reply(&Command::BiometricRewrite {
@@ -7118,55 +7092,6 @@ mod tests {
         };
         assert_eq!(reply_to, 8);
         assert_eq!(body, serde_json::json!(false), "an unknown id cannot be created");
-    }
-
-    /// **The unlock answers through the reply route.** Missing from
-    /// `dispatch_answering` it falls to the fire-and-forget arm with no
-    /// sender; missing from `answers_through_a_reply` the transport refuses
-    /// it before dispatch. Either omission leaves the vault dialog busy
-    /// until its bound with nothing saying why - the same double omission
-    /// the rewrite's test names, and the one the live dialog hit.
-    #[tokio::test]
-    async fn a_vault_unlock_answers_through_its_reply() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
-            .expect("the fleet builds");
-        let transport = a_transport(fleet.workspace());
-
-        assert!(
-            answers_through_a_reply(&Command::VaultUnlock {
-                password: Some("open sesame".to_owned()),
-                two_factor: None,
-                released: None,
-                respond: None,
-            }),
-            "the unlock reports through its reply",
-        );
-
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        dispatch_answering(
-            &transport,
-            Command::VaultUnlock {
-                password: Some("open sesame".to_owned()),
-                two_factor: None,
-                released: None,
-                respond: None,
-            },
-            7,
-            &tx,
-        );
-        let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
-            panic!("the unlock's answer is written inside its dispatch");
-        };
-        let ServerMessage::Reply { reply_to, body } = *message else {
-            panic!("the unlock's answer is not a reply");
-        };
-        assert_eq!(reply_to, 7);
-        assert_eq!(body["outcome"], "refused", "no vault refuses by name");
-        assert!(
-            body["reason"].as_str().is_some_and(|reason| reason.contains("[vault]")),
-            "the refusal names the missing section: {body}",
-        );
     }
 
     /// **A submitted review carries its summary into the same spend**, and
@@ -8085,14 +8010,13 @@ mod tests {
         let workspace = fleet.workspace();
         let id = uuid::Uuid::new_v4();
         workspace
-            .dispatch(Command::BiometricEnrol {
-                enrolment: id,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-                respond: None,
-            })
-            .expect("the enrol routes");
+            .enrol_biometric(
+                id,
+                "this device",
+                "vault",
+                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+            )
+            .expect("the enrol lands");
         let state = Arc::new(TransportState::for_workspace(&workspace));
         let (to_server, fed, driven) = a_driven_connection(&state);
 
@@ -8180,14 +8104,13 @@ mod tests {
         let workspace = fleet.workspace();
         let id = uuid::Uuid::new_v4();
         workspace
-            .dispatch(Command::BiometricEnrol {
-                enrolment: id,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-                respond: None,
-            })
-            .expect("the enrol routes");
+            .enrol_biometric(
+                id,
+                "this device",
+                "vault",
+                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+            )
+            .expect("the enrol lands");
         let state = Arc::new(TransportState::for_workspace(&workspace));
         let (to_server, fed, driven) = a_driven_connection(&state);
 
@@ -8222,9 +8145,7 @@ mod tests {
             "the claimed connection heard the first rotation",
         );
 
-        workspace
-            .dispatch(Command::BiometricRevoke { enrolment: id, purpose: None })
-            .expect("the revoke routes");
+        workspace.revoke_biometric(id, None).expect("the revoke lands");
         fleet.emit(SessionUpdate::VaultRotated { refresh_token: "second".to_owned() });
         // **The ordering fence**: a lock is every view's news and rides the
         // same stream, so once it is written, every update ahead of it -
@@ -8269,14 +8190,13 @@ mod tests {
         let workspace = fleet.workspace();
         let id = uuid::Uuid::new_v4();
         workspace
-            .dispatch(Command::BiometricEnrol {
-                enrolment: id,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-                respond: None,
-            })
-            .expect("the enrol routes");
+            .enrol_biometric(
+                id,
+                "this device",
+                "vault",
+                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+            )
+            .expect("the enrol lands");
         let state = Arc::new(TransportState::for_workspace(&workspace));
         let (to_server, fed, driven) = a_driven_connection(&state);
 
@@ -8327,14 +8247,13 @@ mod tests {
         let workspace = fleet.workspace();
         let id = uuid::Uuid::new_v4();
         workspace
-            .dispatch(Command::BiometricEnrol {
-                enrolment: id,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-                respond: None,
-            })
-            .expect("the enrol routes");
+            .enrol_biometric(
+                id,
+                "this device",
+                "vault",
+                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+            )
+            .expect("the enrol lands");
         // The session as an unlocked vault leaves it, holding a token.
         let config = forge_tools::vault::VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),

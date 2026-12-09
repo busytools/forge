@@ -172,7 +172,7 @@ pub use session_update::{
 };
 pub use settings::{
     EditKind, EffectClass, SettingKind, SettingsArea, SettingsDocument, SettingsEdit,
-    SettingsEditOp, SettingsEditRequest, SettingsKey, SettingsTotals,
+    SettingsEditOp, SettingsEditRequest, SettingsKey,
 };
 pub use subagents::{EffortPreset, SubagentDefinition, SubagentMcpServerRef, SubagentMemory};
 pub use tasks::{Task, TaskId, TaskStatus};

@@ -13,7 +13,7 @@
  * does lives in `vault-enrolment.ts`.
  */
 
-import { fromBase64, openText, randomBytes, sealText, toBase64 } from './seal';
+import { fromBase64, openText, sealText } from './seal';
 
 /** The purpose the vault enrols under. */
 export const VAULT_PURPOSE = 'vault';
@@ -27,12 +27,6 @@ export interface VaultMaterial {
   refresh_token: string;
   /** The account's user key, base64. */
   user_key: string;
-}
-
-/** A random 256-bit wrapping key, base64, for the gate to hold. */
-export function newWrappingKey(): string | null {
-  const key = randomBytes(32);
-  return key === null ? null : toBase64(key);
 }
 
 /**

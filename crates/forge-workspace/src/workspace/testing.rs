@@ -460,7 +460,6 @@ impl Workspace {
             // `install_evidence_verifier`.
             evidence_verifier: parking_lot::RwLock::new(Arc::new(AcceptingEvidence)),
             settings,
-            settings_version: std::sync::OnceLock::new(),
             settings_write: parking_lot::Mutex::new(()),
             reload_generation: std::sync::atomic::AtomicU64::new(0),
             reload_gate: std::sync::Mutex::new(()),

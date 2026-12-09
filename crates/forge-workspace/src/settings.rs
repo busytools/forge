@@ -7,10 +7,8 @@
 //! other.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use forge_agent::client::Engine;
-use forge_primitives::settings::SettingsTotals;
 use forge_primitives::{
     EditKind, EffectClass, SettingKind, SettingsArea, SettingsDocument, SettingsEdit, SettingsKey,
 };
@@ -21,72 +19,28 @@ use crate::config::{
     DEFAULT_MAX_THREADS_PER_PROJECT, LoadedConfig, LoadedProject, format_session_duration,
 };
 
-/// One area's fixed identity: the id the document keys on, the name it
-/// carries, and the line under it.
+/// One area's fixed identity: the id the document keys on.
 pub struct AreaSpec {
     pub id: &'static str,
-    pub name: &'static str,
-    pub note: &'static str,
 }
 
 /// The document's areas, in the order it carries them. `[browser]` rides with
 /// the server that hosts it; `[dictate]` and `[tts]` share the voice area,
 /// because they are the two directions of one conversation.
 pub const AREAS: &[AreaSpec] = &[
-    AreaSpec {
-        id: "accounts",
-        name: "accounts",
-        note: "the provider endpoints and credentials a session can spawn under",
-    },
-    AreaSpec {
-        id: "projects",
-        name: "projects",
-        note: "orgs, their projects, and every org and project setting - the built-in `forge` engine runs the certified claude-headless binary, which must be installed on this machine's PATH",
-    },
-    AreaSpec {
-        id: "sessions",
-        name: "sessions",
-        note: "whether a dead orchestrator or thread comes back, and how often it tries",
-    },
-    AreaSpec {
-        id: "connectors",
-        name: "connectors",
-        note: "gotify, slack, system one, the vault and the plugin switch - the integrations that reach outside forge",
-    },
-    AreaSpec {
-        id: "server",
-        name: "server",
-        note: "the socket a client reads through, the browser the server hosts, the seat's \
-               terminal, and the gate the boot runs first",
-    },
-    AreaSpec { id: "client", name: "client", note: "the sets a client draws with" },
-    AreaSpec {
-        id: "voice",
-        name: "voice",
-        note: "the two directions: a take becomes text, and a reply becomes speech",
-    },
-    AreaSpec {
-        id: "models",
-        name: "models",
-        note: "per-model parameters stamped onto a spawned child",
-    },
-    AreaSpec {
-        id: "handoff",
-        name: "handoff",
-        note: "when a session swaps itself for a fresh one",
-    },
-    AreaSpec {
-        id: "documents",
-        name: "documents",
-        note: "the ceiling on one document a session hands you",
-    },
-    AreaSpec { id: "usage", name: "usage", note: "how often the account pool refreshes its usage" },
-    AreaSpec {
-        id: "gateway",
-        name: "gateway",
-        note: "the inference listener sessions are pointed at",
-    },
-    AreaSpec { id: "env", name: "env", note: "variables stamped onto every spawned child" },
+    AreaSpec { id: "accounts" },
+    AreaSpec { id: "projects" },
+    AreaSpec { id: "sessions" },
+    AreaSpec { id: "connectors" },
+    AreaSpec { id: "server" },
+    AreaSpec { id: "client" },
+    AreaSpec { id: "voice" },
+    AreaSpec { id: "models" },
+    AreaSpec { id: "handoff" },
+    AreaSpec { id: "documents" },
+    AreaSpec { id: "usage" },
+    AreaSpec { id: "gateway" },
+    AreaSpec { id: "env" },
 ];
 
 /// One row a catalogued key resolves to: a concrete path (with the instance
@@ -1590,13 +1544,11 @@ fn last_segment(path: &str) -> String {
 }
 
 /// The whole document for one load, every catalogued key resolved.
-pub(crate) fn document(config: &LoadedConfig, version: &str, source: &Path) -> SettingsDocument {
+pub(crate) fn document(config: &LoadedConfig) -> SettingsDocument {
     let areas = AREAS
         .iter()
         .map(|area| SettingsArea {
             id: area.id.to_owned(),
-            name: area.name.to_owned(),
-            note: area.note.to_owned(),
             keys: all_keys()
                 .filter(|key| key.area == area.id)
                 .flat_map(|key| {
@@ -1617,14 +1569,7 @@ pub(crate) fn document(config: &LoadedConfig, version: &str, source: &Path) -> S
                 .collect(),
         })
         .collect();
-    SettingsDocument {
-        version: version.to_owned(),
-        source: source.display().to_string(),
-        fingerprint: config.raw_fingerprint.clone(),
-        totals: SettingsTotals { keys: 0, areas: 0 },
-        areas,
-    }
-    .with_totals()
+    SettingsDocument { fingerprint: config.raw_fingerprint.clone(), areas }
 }
 
 /// One key a settings tool can address: the document row the writer would
@@ -2141,8 +2086,6 @@ fn changed_paths(old: &[KeyRow], new: &[KeyRow]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
     /// A config setting every key the loader accepts, so the catalogue can
@@ -2621,7 +2564,7 @@ models = ["m"]
     #[test]
     fn a_dotted_name_keeps_its_leaf_and_group() {
         let config = load(EVERY_KEY);
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         let check = |area: &str, path: &str, leaf: &str, group: &[&str]| {
             let carried = document
                 .areas
@@ -2663,7 +2606,7 @@ models = ["m"]
     #[test]
     fn an_org_level_row_keeps_its_org_group() {
         let config = load(TWO_ORGS);
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         let projects = document
             .areas
             .iter()
@@ -2692,7 +2635,7 @@ models = ["m"]
     #[test]
     fn a_dotted_account_org_and_project_stay_whole() {
         let config = load(TWO_ORGS);
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         let find = |area: &str, path: &str| {
             document
                 .areas
@@ -2794,7 +2737,7 @@ token = "t"
 models = ["m"]
 "#,
         );
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         let find = |path: &str| {
             document
                 .areas
@@ -2931,7 +2874,7 @@ token = "t"
 models = ["m"]
 "#,
         );
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         let text = index_text(&config, &document, "Org", "plain");
         let line = |key: &str| {
             text.lines()
@@ -3018,7 +2961,7 @@ model = "glm-5.3-flash"
 PROJECT_FLAG = "1"
 "#,
         );
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         let presence = FilePresence::new(&config);
         for (pattern, path) in [
             ("accounts[].token", "accounts.Primary.token"),
@@ -3087,7 +3030,7 @@ models = ["m"]
 ANTHROPIC_BASE_URL = "https://example.invalid/api"
 "#,
         );
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         let text = index_text(&config, &document, "Org", "proj");
         let line_for = |pattern: &str| {
             text.lines()
@@ -3104,23 +3047,16 @@ ANTHROPIC_BASE_URL = "https://example.invalid/api"
         assert!(FilePresence::new(&config).row_is_set("env.*", "env.ANTHROPIC_API_KEY"));
     }
 
-    /// The document covers the thirteen areas and counts what it carries.
+    /// The document covers the thirteen areas.
     #[test]
-    fn the_document_covers_every_area_and_counts_its_keys() {
+    fn the_document_covers_every_area() {
         let config = load(EVERY_KEY);
-        let document = document(&config, "1.2.3", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         assert_eq!(document.areas.len(), AREAS.len(), "every area is carried");
         assert_eq!(document.areas.len(), 13, "the document's thirteen areas");
-        assert_eq!(
-            document.totals.keys,
-            document.areas.iter().map(|area| area.keys.len()).sum::<usize>(),
-            "the header's count is what the areas hold",
-        );
         for area in &document.areas {
             assert!(!area.keys.is_empty(), "area {} carries no key", area.id);
         }
-        assert_eq!(document.version, "1.2.3");
-        assert_eq!(document.source, "/tmp/forge.toml");
     }
 
     /// An axis the file does not set crosses as `null`, not as the display
@@ -3132,7 +3068,7 @@ ANTHROPIC_BASE_URL = "https://example.invalid/api"
             .replace("[client]\nmark = \"panes\"\ntheme = \"dark\"\nfont = \"system\"\n", "");
         assert!(!raw.contains("[client]"), "precondition: the client table was removed");
         let config = load(&raw);
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         let client = document
             .areas
             .iter()
@@ -3191,7 +3127,7 @@ token = "t"
 models = ["m"]
 "#;
         let config = load(BASE);
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         let server = document
             .areas
             .iter()
@@ -3302,7 +3238,7 @@ models = ["m"]
     #[test]
     fn the_voice_area_holds_both_directions() {
         let config = load(EVERY_KEY);
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
         let voice = document
             .areas
             .iter()
@@ -3345,8 +3281,8 @@ models = ["m"]
         assert!(reload.changed.is_empty(), "{reload:?}");
         assert!(reload.restart_only.is_empty(), "{reload:?}");
         assert_ne!(
-            document(&previous, "v", Path::new("/tmp/forge.toml")),
-            document(&next, "v", Path::new("/tmp/forge.toml")),
+            document(&previous),
+            document(&next),
             "the document's value moved even though nothing applies it",
         );
     }
@@ -3357,10 +3293,7 @@ models = ["m"]
     fn an_unchanged_file_carries_an_equal_document() {
         let previous = load(EVERY_KEY);
         let next = load(EVERY_KEY);
-        assert_eq!(
-            document(&previous, "v", Path::new("/tmp/forge.toml")),
-            document(&next, "v", Path::new("/tmp/forge.toml")),
-        );
+        assert_eq!(document(&previous), document(&next));
     }
 
     /// Keys may hold dots (`glm-5.3-flash`), so the walk separates
@@ -3427,17 +3360,6 @@ models = ["m"]
         assert_eq!(normalize_path("slack\u{1f}[]\u{1f}workspace"), "slack[].workspace");
     }
 
-    /// The fixture's own directory cannot outlive the test's config load, so
-    /// the path is only ever read at load. This keeps `PathBuf` imported for
-    /// the source assertions above where a path is built.
-    #[test]
-    fn the_source_path_is_the_one_the_builder_was_handed() {
-        let config = load(EVERY_KEY);
-        let source = PathBuf::from("/tmp/forge.toml");
-        let document = document(&config, "v", &source);
-        assert_eq!(document.source, source.display().to_string());
-    }
-
     const TWO_PROJECTS: &str = r#"
 [[accounts]]
 display_name = "Primary"
@@ -3466,7 +3388,7 @@ env_file = "/tmp/two.env"
     #[test]
     fn the_index_carries_the_catalogue_and_no_value() {
         let config = load(EVERY_KEY);
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
 
         let text = index_text(&config, &document, "TestOrg", "proj");
 
@@ -3499,7 +3421,7 @@ env_file = "/tmp/two.env"
     #[test]
     fn the_index_lists_the_callers_own_project_and_not_another() {
         let config = load(TWO_PROJECTS);
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
 
         let text = index_text(&config, &document, "Acme", "one");
 
@@ -3535,7 +3457,7 @@ env_file = "/tmp/two.env"
     #[test]
     fn a_target_is_the_documents_own_row() {
         let config = load(EVERY_KEY);
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
 
         let resolved = target(&document, "accounts.Primary.token").expect("the row exists");
         assert_eq!(resolved.pattern, "accounts[].token");
@@ -3550,7 +3472,7 @@ env_file = "/tmp/two.env"
     #[test]
     fn an_optional_key_the_config_does_not_set_still_resolves() {
         let config = load(TWO_PROJECTS);
-        let document = document(&config, "v", Path::new("/tmp/forge.toml"));
+        let document = document(&config);
 
         let project_key = resolve_target(&config, &document, "orgs.Acme.projects.one.env_file")
             .expect("an unset project optional resolves");

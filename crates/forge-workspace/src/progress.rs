@@ -154,13 +154,9 @@ fn carried_seat(command: &Command) -> Option<&crate::SessionSlot> {
         | Command::ResumeSession { .. }
         | Command::Handoff { .. }
         | Command::RespondPermission { .. }
-        | Command::BiometricEnrol { .. }
         | Command::BiometricRewrite { .. }
         | Command::BiometricRelease { .. }
-        | Command::BiometricRevoke { .. }
         | Command::VaultLock
-        | Command::VaultEnrolmentMaterial { .. }
-        | Command::VaultUnlock { .. }
         | Command::RespondQuestion { .. }
         | Command::SetDictateOverride { .. }
         | Command::ResetDictateOverrides { .. }
@@ -203,7 +199,6 @@ fn carried_seat(command: &Command) -> Option<&crate::SessionSlot> {
         | Command::SetReviewThreadStatus { .. }
         | Command::DeleteReviewThread { .. }
         | Command::VoiceMode { .. }
-        | Command::VoicePreview { .. }
         | Command::FileUploadBegin { .. }
         | Command::FileUploadResume { .. }
         | Command::FileUploadEnd { .. } => None,

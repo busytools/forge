@@ -2553,11 +2553,10 @@ async fn a_client_setting_reload_reaches_an_open_connection_and_the_next() {
 }
 
 /// The document a connection is handed after its greeting is the effective
-/// config: the same source path the workspace loaded, and every key with the
-/// effect class the loader gives it.
+/// config: every key with the effect class the loader gives it.
 #[tokio::test]
 async fn the_settings_frame_follows_the_greeting_and_carries_the_effective_config() {
-    let (url, fleet) = a_server().await;
+    let (url, _fleet) = a_server().await;
     let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.expect("the socket opens");
     let _greeting = socket.next().await.expect("a greeting").expect("no error");
     let msg = socket.next().await.expect("a settings frame").expect("no error");
@@ -2568,12 +2567,6 @@ async fn the_settings_frame_follows_the_greeting_and_carries_the_effective_confi
         panic!("the second thing the server says is the effective config, not {text}")
     };
 
-    assert_eq!(
-        document.source,
-        fleet.workspace().config_path().display().to_string(),
-        "the document names the file the workspace loaded",
-    );
-    assert_eq!(document.version, "test-build", "and the build that sent it");
     let server = document
         .areas
         .iter()
@@ -8919,9 +8912,9 @@ async fn another_seats_connect_patches_the_resume_list_without_a_whole_read() {
     let workspace = Arc::new(
         forge_workspace::Workspace::new_for_test(dir.path().to_owned()).expect("workspace"),
     );
-    // The settings frame the socket pushes on attach carries a build, and the
-    // fixture names a stand-in so every connection is handed one.
-    workspace.set_settings_version("test-build");
+    // The settings frame the socket pushes on attach: the fixture publishes
+    // one so every connection is handed it.
+    workspace.publish_settings_document();
     workspace.seed_test_user_preferences(serde_json::json!({}));
     workspace.register_domain_session(orchestrator_seat(), None);
     let other = SessionSlot::orchestrator("OtherOrg", "other");

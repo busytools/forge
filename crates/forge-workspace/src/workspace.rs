@@ -178,23 +178,6 @@ fn departures_from_edits(
         }
     }
     for edit in rest.into_iter().chain(nested_renames).chain(entry_renames) {
-        if edit.op == SettingsEditOp::Remove && edit.pattern.is_empty() {
-            if edit.area == "accounts" {
-                if let Some(name) = edit.key_path.strip_prefix("accounts.") {
-                    accounts.remove(name);
-                }
-            } else if edit.area == "projects"
-                && let Some(project) = before.projects.iter().find(|project| {
-                    edit.key_path == format!("orgs.{}.projects.{}", project.org, project.name)
-                })
-            {
-                projects.remove(&(project.org.clone(), project.name.clone()));
-            }
-            continue;
-        }
-        if edit.op != SettingsEditOp::Set {
-            continue;
-        }
         let pattern = if edit.pattern.is_empty() {
             row(&edit.key_path).map(|key| key.pattern.clone())
         } else {
@@ -646,12 +629,9 @@ pub struct Workspace {
     pub(crate) evidence_verifier:
         parking_lot::RwLock<Arc<dyn crate::env::evidence::EvidenceVerifier>>,
     /// The effective-config document, rebuilt on every applied reload and
-    /// shared by every socket connection. `None` until the server names the
-    /// build that carries it.
+    /// shared by every socket connection. `None` until the server publishes
+    /// the first one.
     settings: tokio::sync::watch::Sender<Option<Arc<forge_primitives::SettingsDocument>>>,
-    /// The forge version the document carries, set once by the server at
-    /// boot. A workspace with no server (tests) leaves it empty.
-    settings_version: std::sync::OnceLock<String>,
     /// One settings save at a time: the file is read, edited, validated and
     /// replaced under this lock, so two saves cannot interleave.
     settings_write: parking_lot::Mutex<()>,
@@ -2819,7 +2799,6 @@ impl Workspace {
                 crate::env::evidence::GitEvidence,
             )),
             settings,
-            settings_version: std::sync::OnceLock::new(),
             settings_write: parking_lot::Mutex::new(()),
             reload_generation: std::sync::atomic::AtomicU64::new(0),
             reload_gate: std::sync::Mutex::new(()),
@@ -3174,13 +3153,10 @@ impl Workspace {
         self.config_arc().client.clone()
     }
 
-    /// Name the build the settings frame carries, and publish the first
-    /// document. The server calls this once at boot, before the socket
-    /// serves; a second call keeps the first name.
-    pub fn set_settings_version(&self, version: &str) {
-        if self.settings_version.set(version.to_owned()).is_ok() {
-            self.publish_settings();
-        }
+    /// Publish the first settings document. The server calls this once at
+    /// boot, before the socket serves; a reload publishes its own.
+    pub fn publish_settings_document(&self) {
+        self.publish_settings();
     }
 
     /// The effective-config document as it stood at the last load. Every
@@ -3264,11 +3240,10 @@ impl Workspace {
             return Err(SettingsSaveError::Stale);
         }
         let config = self.config_arc();
-        let version = self.settings_version.get().map(String::as_str).unwrap_or_default();
-        let document = crate::settings::document(&config, version, path);
+        let document = crate::settings::document(&config);
 
         // **The live-session and loading-account guards run before the
-        // loader.** A removal that empties an org fails the loader's own
+        // loader.** A rename that empties an org fails the loader's own
         // "no projects" rule, and the guard's refusal owes the reader first;
         // the departures are read off the batch itself here, then read again
         // from the loaded candidate below.
@@ -3282,9 +3257,6 @@ impl Workspace {
         // on the key replaces it. `~` expands as the loader expands it.
         for edit in edits {
             let path_value = match edit.op {
-                SettingsEditOp::Add if edit.area == "projects" => {
-                    edit.value.as_ref().and_then(|value| value.get("path"))
-                }
                 SettingsEditOp::Set
                     if document.areas.iter().flat_map(|area| &area.keys).any(|key| {
                         key.path == edit.key_path && key.pattern == "orgs[].projects[].path"
@@ -3451,16 +3423,14 @@ impl Workspace {
         &self,
         config: &crate::config::LoadedConfig,
     ) -> Arc<forge_primitives::SettingsDocument> {
-        let version = self.settings_version.get().map(String::as_str).unwrap_or_default();
-        Arc::new(crate::settings::document(config, version, &self.config_path()))
+        Arc::new(crate::settings::document(config))
     }
 
     /// Build the document from the live config and publish it when it
     /// differs from what the socket already holds.
     fn publish_settings(&self) {
-        let version = self.settings_version.get().map(String::as_str).unwrap_or_default();
         let config = self.config_arc();
-        let document = Arc::new(crate::settings::document(&config, version, &self.config_path()));
+        let document = Arc::new(crate::settings::document(&config));
         if self.settings.borrow().as_ref() != Some(&document) {
             self.settings.send_replace(Some(document));
         }
@@ -7593,55 +7563,6 @@ impl Workspace {
                         self.update_sender().send(SessionUpdate::VoiceModeState { key, listeners });
                     return Ok(());
                 }
-                // The refusals a page acts on are answered here, and the
-                // render itself rides the seat's queue rather than holding
-                // this dispatch for a model load.
-                Command::VoicePreview { key, voice } => {
-                    let service = self.voice_service();
-                    if !service.enabled() {
-                        return Err(crate::DispatchError::VoiceOff {
-                            reason: "[tts] enabled is false".to_owned(),
-                        });
-                    }
-                    if service.listeners(&key) == 0 {
-                        return Err(crate::DispatchError::VoiceOff {
-                            reason: "that seat's speaker switch is off".to_owned(),
-                        });
-                    }
-                    let Some(files) = self.speaking_files() else {
-                        return Err(crate::DispatchError::VoiceOff {
-                            reason: "the speaking model is not installed".to_owned(),
-                        });
-                    };
-                    let installed = files.installed_voices().map_err(|error| {
-                        crate::DispatchError::VoiceOff { reason: error.to_string() }
-                    })?;
-                    forge_tts::select_voice(Some(&voice), &installed).map_err(|error| {
-                        crate::DispatchError::VoiceOff { reason: error.to_string() }
-                    })?;
-                    // A failure the client is still drawing is cleared here, and
-                    // the read pushed: an accepted press is the promise the old
-                    // error no longer stands, whatever this render does.
-                    if self.voice_preview_error.lock().is_ok_and(|mut slot| slot.take().is_some()) {
-                        self.push_models();
-                    }
-                    let this = Arc::clone(self);
-                    tokio::spawn(async move {
-                        if let Err(error) = service.preview(&key, voice).await {
-                            tracing::warn!(
-                                event_name = "voice_preview_failed",
-                                slot = %key.display(),
-                                %error,
-                                "the voice preview did not render"
-                            );
-                            if let Ok(mut slot) = this.voice_preview_error.lock() {
-                                *slot = Some(error.to_string());
-                            }
-                            this.push_models();
-                        }
-                    });
-                    return Ok(());
-                }
                 _ => {}
             }
             let key = key.clone();
@@ -8865,17 +8786,6 @@ impl Workspace {
                     };
                     self.push_task(task);
                 }
-                Command::BiometricEnrol { enrolment, device, purpose, blob, respond } => {
-                    // The write's own answer rides the reply: `false` is what
-                    // a rotation rewrite turns into a lock (decision 15), and
-                    // a refusal is a dispatch error so the two cannot be
-                    // mistaken for each other.
-                    self.enrol_biometric(enrolment, &device, &purpose, &blob)
-                        .map_err(|reason| DispatchError::BiometricRefused { reason })?;
-                    if let Some(respond) = respond {
-                        let _ = respond.send(true);
-                    }
-                }
                 Command::BiometricRewrite { enrolment, purpose, blob, respond } => {
                     // **Update-only**: an unknown id or purpose answers
                     // `false`, which the rotation turns into a lock rather
@@ -8899,29 +8809,11 @@ impl Workspace {
                         let _ = respond.send(answer);
                     }
                 }
-                Command::BiometricRevoke { enrolment, purpose } => {
-                    self.revoke_biometric(enrolment, purpose.as_deref())
-                        .map_err(|reason| DispatchError::BiometricRefused { reason })?;
-                }
                 // The shared vault's lock is workspace state, never agent
                 // traffic; the dispatch is answered by the re-stamped cards,
                 // and the change is carried on the home read.
                 Command::VaultLock => {
                     self.lock_vault();
-                }
-                Command::VaultEnrolmentMaterial { respond } => {
-                    // The material rides the reply alone: a locked session
-                    // answers `null`, which is the state a device cannot
-                    // enrol from.
-                    let material = self.vault_enrolment_material();
-                    if let Some(respond) = respond {
-                        let _ = respond.send(material);
-                    }
-                }
-                // The client's own direct unlock: the session's network work
-                // runs in its spawned task and the outcome rides the reply.
-                Command::VaultUnlock { password, two_factor, released, respond } => {
-                    self.start_vault_unlock(password, two_factor, released, respond);
                 }
                 // **The socket's own.** A file upload's registry, its
                 // partials and its inbox write live on the transport,
@@ -18360,8 +18252,7 @@ provider = "anthropic"
     }
 
     fn settings_key(workspace: &Workspace, path: &str) -> (String, String, String) {
-        let document =
-            crate::settings::document(&workspace.config_arc(), "", &workspace.config_path());
+        let document = crate::settings::document(&workspace.config_arc());
         let key = document
             .areas
             .iter()
@@ -18950,21 +18841,19 @@ provider = "anthropic"
         assert_eq!(fs::read_to_string(&path).expect("read"), before, "the file did not move");
     }
 
-    /// Removing a project that has a live session is refused, and the refusal
-    /// names the session.
+    /// Renaming a project that has a live session is refused, and the
+    /// refusal names the session.
     #[tokio::test]
-    async fn a_project_removal_with_a_live_session_is_refused() {
+    async fn a_project_departure_with_a_live_session_is_refused() {
         let dir = make_workspace_dir();
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
         workspace.register_domain_session(SessionSlot::orchestrator("Default", "forge"), None);
         let fingerprint = settings_fingerprint(&workspace);
-        let edit = SettingsEditRequest {
-            area: "projects".to_owned(),
-            key_path: "orgs.Default.projects.forge".to_owned(),
-            pattern: String::new(),
-            op: SettingsEditOp::Remove,
-            value: None,
-        };
+        let edit = set_edit(
+            &workspace,
+            "orgs.Default.projects.forge.name",
+            serde_json::json!("elsewhere"),
+        );
         let error =
             workspace.save_settings(&fingerprint, &[edit]).expect_err("a live project is refused");
         match error {
@@ -18978,22 +18867,17 @@ provider = "anthropic"
         }
     }
 
-    /// Removing an account whose usage probe has not settled is refused
+    /// Renaming an account whose usage probe has not settled is refused
     /// (#2681), and the refusal names the account.
     #[tokio::test]
-    async fn an_account_removal_while_loading_is_refused() {
+    async fn an_account_departure_while_loading_is_refused() {
         let dir = make_workspace_dir();
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
         let path = workspace.config_path();
         let before = fs::read_to_string(&path).expect("read");
         let fingerprint = settings_fingerprint(&workspace);
-        let edit = SettingsEditRequest {
-            area: "accounts".to_owned(),
-            key_path: "accounts.Stargate".to_owned(),
-            pattern: String::new(),
-            op: SettingsEditOp::Remove,
-            value: None,
-        };
+        let edit =
+            set_edit(&workspace, "accounts.Stargate.display_name", serde_json::json!("Elsewhere"));
         let error = workspace
             .save_settings(&fingerprint, &[edit])
             .expect_err("a loading account is refused");

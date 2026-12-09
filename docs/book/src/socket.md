@@ -189,15 +189,10 @@ again to every connection after each applied reload:
 {
   "kind": "settings",
   "document": {
-    "version": "1.1.34+abc1234",
-    "source": "/home/me/.claude/forge/forge.toml",
     "fingerprint": "0123456789abcdef",
-    "totals": { "keys": 232, "areas": 13 },
     "areas": [
       {
         "id": "server",
-        "name": "server",
-        "note": "the socket a client reads through, the browser the server hosts, the seat's terminal, and the gate the boot runs first",
         "keys": [
           {
             "path": "server.port",
@@ -228,7 +223,7 @@ because a name can contain dots (a model slug, an env var, a display name)
 and a reader cannot cut one from `path`. `pattern` is the catalogue pattern
 the key fills (`accounts[].token`), which the writer uses to locate the
 TOML item without re-parsing a display path. `kind` is the value's shape:
-`string`, `number`, `bool`, `list`, `table` or `set`. `class` is one of `live` (read on its next use), `next_session`
+`string`, `number`, `bool` or `list`. `class` is one of `live` (read on its next use), `next_session`
 (read when a session or a connection opens), `restart` (built once at
 boot) or `not_read_yet` (the loader accepts the key and nothing consumes
 it). The class catalogue in `crates/forge-workspace/src/settings.rs` is
@@ -305,25 +300,24 @@ over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
 network the config names.
 
-**A device enrols on the same session, with material the core hands out.**
-`vault_enrolment_material` answers through `reply_to` with the session's
-current refresh token and the account's user key, or `null` while it is
-locked; the client wraps them under its platform authenticator and registers
-the blob with `biometric_enrol`. When the session's refresh token rotates -
-the release redemption or the session's own refresh - it pushes the
-slot-less `vault_rotated` with the new token to **claimed connections only**:
-a client that holds an enrolment sends `vault_enrolment_claim` with the
-device id and purpose it sealed, the core checks the row, marks the
-connection even while the vault is locked, and hands it the token the session
-holds now when it has one. A client holding this run's material rewrites its
-blob through the update-only `biometric_rewrite` (a row the person created,
-never a new one); one that restarted without material keeps the token for its
-next release, which seals the blob it opens; one that never releases falls
-back to the password once. The claim is a routing signal inside the socket's
-trust boundary, not proof of possession: the enrolment id rides the home
-snapshot to every view, and the pre-existing `vault_enrolment_material`
-command already answers the token to any socket client while the session is
-unlocked.
+**A device's enrolment is kept current, not created, over the socket.** The
+enrol and direct-unlock commands went with the settings page's residue
+(2026-12-04, removed 2026-12-09): nothing asks the core for
+`vault_enrolment_material` or registers a blob any more, so a client that
+already holds a sealed row keeps it current and one that never enrolled
+falls back to the password. When the session's refresh token rotates - the
+release redemption or the session's own refresh - it pushes the slot-less
+`vault_rotated` with the new token to **claimed connections only**: a client
+that holds an enrolment sends `vault_enrolment_claim` with the device id and
+purpose it sealed, the core checks the row, marks the connection even while
+the vault is locked, and hands it the token the session holds now when it has
+one. A client holding this run's material rewrites its blob through the
+update-only `biometric_rewrite` (a row the person created, never a new one);
+one that restarted without material keeps the token for its next release,
+which seals the blob it opens; one that never releases falls back to the
+password once. The claim is a routing signal inside the socket's trust
+boundary, not proof of possession: any peer that holds the id can name it,
+and the core's purpose-row check is what bounds what a claim earns.
 
 ## Subjects
 
@@ -356,8 +350,8 @@ variant's own name rather than on `kind`:
 }
 ```
 
-A command's variant is its name around its field bag - `Command` has 79
-variants, 72 of them struct variants; the seven unit variants,
+A command's variant is its name around its field bag - `Command` has 74
+variants, 67 of them struct variants; the seven unit variants,
 `dictate_catalogue_check`, `dictate_bench_stop`, `voice_bench_start`,
 `voice_bench_stop`, `plugin_update_all`, `plugin_check_updates` and
 `vault_lock`, cross as the name alone. An update is the same
@@ -992,14 +986,6 @@ the seat pauses without toggling the agent and a return reconnects. The note
 rides a `[Voice]` envelope, so the transcript draws it as a delivery row
 rather than as the reader's turn.
 
-**`voice_preview {key, voice}`** - the speaking preview's audition: one fixed
-line rendered in `voice` on that seat's own voice stream, through the same
-`voice_audio` frames speech uses. It needs a client with voice on for the
-seat, and the core refuses it in its own words when none is on, so the caller
-tells the person to turn the speaker on rather than opening a second playback
-path. No shipped client sends it since the settings page's removal; the
-command stays with the resting voice service.
-
 **`voice_audio {key, seq, sample_rate, pcm}`** - one rendered clip of the
 seat's speech, mono 16-bit samples at `sample_rate`. Clips arrive in `seq`
 order, numbered per seat in render order, and every connection subscribed
@@ -1014,13 +1000,11 @@ writes it at all - because the command is fire-and-forget: its effect
 arrives through the subscription, which is why a client subscribes before
 it acts.
 
-**`reply_to` is required on exactly ten of them**: a thread spawn, a
-despawn, the three review writes, and the five vault and biometric commands -
-a release, an enrolment, a rotation's update-only rewrite, the vault's
-material request, and the client's vault unlock. Their outcome rides
-the reply and no update carries it, so a client that omitted `reply_to`
-would not be declining a reply - it would be declining to learn whether the
-work happened.
+**`reply_to` is required on exactly seven of them**: a thread spawn, a
+despawn, the three review writes, and the vault's two - a release, and a
+rotation's update-only rewrite. Their outcome rides the reply and no update
+carries it, so a client that omitted `reply_to` would not be declining a
+reply - it would be declining to learn whether the work happened.
 
 **Both mismatches are refused, with a sentence naming the field**, and
 refused before the command runs: a required field left off, and a
@@ -1028,16 +1012,14 @@ refused before the command runs: a required field left off, and a
 for the same reason the first does - a client that set it is waiting on a
 channel nothing will ever come down.
 
-**Each of the ten answers with its own type**: a spawn with a
+**Each of the seven answers with its own type**: a spawn with a
 thread-spawn reply, a despawn with a despawn result, the review writes with a
-`bool` and a review set, and the five vault and biometric commands with the
-released blob, the enrolment's `true`, the rewrite's `true`/`false`, the
-vault's released material, and the unlock's `VaultUnlockOutcome`. One channel
-cannot carry ten different answers, so the reply type follows the command. A
-refusal arrives in that same reply, as the body of the answer rather than as
-an `error` - which is what the ten are for. A command that is _not_ one of
-the ten refuses as an `error` like anything else the core declines, whether
-or not a reply was asked for.
+`bool` and a review set, and the vault's two with the released blob and the
+rewrite's `true`/`false`. One channel cannot carry seven different answers,
+so the reply type follows the command. A refusal arrives in that same reply,
+as the body of the answer rather than as an `error` - which is what the seven
+are for. A command that is _not_ one of the seven refuses as an `error` like
+anything else the core declines, whether or not a reply was asked for.
 
 **`read_call_output` answers a call's own output**: the newest lines of
 the file the CLI streamed the task's output to, or a named reason there is
@@ -1265,8 +1247,6 @@ facts a row is drawn from.
 | `unseen`                               | The seats whose last turn finished while nobody was showing them. A mark is drawn from this, and nothing else can reconstruct it.                                                                                                                                                                                                                                                                            |
 | `accounts`                             | Loading state per account, whether all of them settled, the gateway listener's ready state and port, and each account's cached usage snapshot.                                                                                                                                                                                                                                                              |
 | `connectors`                           | The connector liveness: Gotify's connection, Slack's workspaces and whether the stored subscription set failed to load. **What a project is subscribed to is not here** - those sets are per project and ride the `board` subject's project row.                                                                                                                                                            |
-| `biometric`                            | The device enrolments the home read carries: each device, the purposes it enrolled, and each purpose's enrol and last-release stamps. **No wrapped blob is here** - the bytes stay behind `biometric_release`, which answers the client that unwraps them. No shipped client draws the list since the settings page's removal.                                                                                                                                              |
-| `vault`                                | The shared vault session's lock state and idle bound, and `null` when the config declares no `[vault]`.                                                                                                                                                                                                                                                    |
 | `dictate`                              | Whether dictation is on, the per-model fetch and load state, and where the models land.                                                                                                                                                                                                                                                                                                                      |
 | `voice`                                | Whether `[tts] enabled` is set, and where the speaking model's files land.                                                                                                                                                                                                                                                                                                                                    |
 | `cli_version`                          | The installed and latest `claude` versions.                                                                                                                                                                                                                                                                                                                                                                  |

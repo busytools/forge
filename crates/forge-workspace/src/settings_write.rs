@@ -9,7 +9,7 @@
 use forge_primitives::settings::{
     EditKind, SettingsDocument, SettingsEdit, SettingsEditOp, SettingsEditRequest, SettingsKey,
 };
-use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
 /// Why an edit could not be applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,9 +108,6 @@ fn apply_one(
 ) -> Result<(), WriteError> {
     match edit.op {
         SettingsEditOp::Set => set_key(doc, edit, document),
-        SettingsEditOp::Remove if edit.pattern.is_empty() => remove_entry(doc, edit),
-        SettingsEditOp::Remove => remove_key(doc, edit, document),
-        SettingsEditOp::Add => add_entry(doc, edit),
     }
 }
 
@@ -173,20 +170,6 @@ fn set_key(
     })?;
     parent.set(&leaf, toml);
     Ok(())
-}
-
-fn remove_key(
-    doc: &mut DocumentMut,
-    edit: &SettingsEditRequest,
-    document: &SettingsDocument,
-) -> Result<(), WriteError> {
-    let key = find_key(document, &edit.key_path).ok_or_else(|| {
-        invalid(
-            format!("`{}` is no longer in this config", edit.key_path),
-            Some(edit.key_path.clone()),
-        )
-    })?;
-    remove_leaf(doc, key)
 }
 
 fn remove_leaf(doc: &mut DocumentMut, key: &SettingsKey) -> Result<(), WriteError> {
@@ -529,82 +512,11 @@ fn item_suffix(item: &Item) -> String {
     }
 }
 
-/// Remove one table from an array of tables, moving its comments onto the
-/// entry that follows (or the previous entry's trailing text when it was
-/// last) so a removal does not take the reader's notes with it. A prefix
-/// with nowhere to go - the array's only entry - is handed back for the
-/// parent table to carry.
-fn remove_entry_at(array: &mut ArrayOfTables, index: usize) -> Option<String> {
-    let prefix = array
-        .get(index)
-        .and_then(|table| table.decor().prefix().and_then(|raw| raw.as_str()).map(str::to_owned));
-    let Some(prefix) = prefix.filter(|text| !text.trim().is_empty()) else {
-        array.remove(index);
-        return None;
-    };
-    array.remove(index);
-    if let Some(next) = array.get_mut(index) {
-        let existing = next
-            .decor()
-            .prefix()
-            .and_then(|raw| raw.as_str())
-            .map(str::to_owned)
-            .unwrap_or_default();
-        next.decor_mut().set_prefix(format!("{prefix}{existing}"));
-        return None;
-    }
-    if index > 0
-        && let Some(previous) = array.get_mut(index - 1)
-    {
-        let existing = previous
-            .decor()
-            .suffix()
-            .and_then(|raw| raw.as_str())
-            .map(str::to_owned)
-            .unwrap_or_default();
-        previous.decor_mut().set_suffix(format!("{existing}{prefix}"));
-        return None;
-    }
-    Some(prefix)
-}
-
-/// Put a leftover entry's comments at the end of the table that held the
-/// array, so an only-entry removal keeps them.
-fn keep_prefix(table: &mut Table, prefix: Option<String>) {
-    if let Some(prefix) = prefix {
-        keep_suffix(table, &prefix);
-    }
-}
-
 /// Append text to a table's own trailing decor.
 fn keep_suffix(table: &mut Table, prefix: &str) {
     let existing =
         table.decor().suffix().and_then(|raw| raw.as_str()).map(str::to_owned).unwrap_or_default();
     table.decor_mut().set_suffix(format!("{existing}{prefix}"));
-}
-
-/// Put a departed table's comments above the next root entry, or at the
-/// document's end when it was the last one.
-fn place_root_prefix(doc: &mut DocumentMut, next: Option<String>, prefix: &str) {
-    if prefix.trim().is_empty() {
-        return;
-    }
-    if let Some(next) = next
-        && let Some((mut key, _)) = doc.as_table_mut().get_key_value_mut(&next)
-    {
-        let existing = key
-            .leaf_decor()
-            .prefix()
-            .and_then(|raw| raw.as_str())
-            .map(str::to_owned)
-            .unwrap_or_default();
-        key.leaf_decor_mut().set_prefix(format!("{prefix}{existing}"));
-        return;
-    }
-    let root = doc.as_table_mut();
-    let existing =
-        root.decor().suffix().and_then(|raw| raw.as_str()).map(str::to_owned).unwrap_or_default();
-    root.decor_mut().set_suffix(format!("{existing}{prefix}"));
 }
 
 fn set_item_value(item: &mut Item, value: Value) {
@@ -805,361 +717,8 @@ fn wants_whole_number_interval(path: &str) -> WriteError {
     )
 }
 
-/// Apply an entry's fields to a fresh table.
-fn entry_table(
-    value: &serde_json::Value,
-    name_field: Option<&str>,
-    name: &str,
-) -> Result<Table, WriteError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| invalid("an entry is added with its fields", Some(name.to_owned())))?;
-    let mut table = Table::new();
-    for (key, held) in object {
-        let Some(item) = json_item(held, &format!("{name}.{key}"))? else { continue };
-        table.insert(key, item);
-    }
-    if let Some(field) = name_field
-        && table.get(field).is_none()
-    {
-        table.insert(field, Item::Value(Value::from(name.to_owned())));
-    }
-    Ok(table)
-}
-
-fn json_item(value: &serde_json::Value, path: &str) -> Result<Option<Item>, WriteError> {
-    match value {
-        serde_json::Value::Null => Ok(None),
-        serde_json::Value::Bool(value) => Ok(Some(Item::Value(Value::from(*value)))),
-        serde_json::Value::Number(number) => {
-            if let Some(value) = number.as_i64() {
-                Ok(Some(Item::Value(Value::from(value))))
-            } else if let Some(value) = number.as_u64() {
-                i64::try_from(value)
-                    .map(|value| Some(Item::Value(Value::from(value))))
-                    .map_err(|_| wants_whole_number_range(path))
-            } else {
-                Err(wants_whole_number(path, value))
-            }
-        }
-        serde_json::Value::String(value) => Ok(Some(Item::Value(Value::from(value.clone())))),
-        serde_json::Value::Array(items) => {
-            let mut array = Array::new();
-            for item in items {
-                let text = item.as_str().ok_or_else(|| {
-                    invalid(format!("`{path}` wants a list of strings"), Some(path.to_owned()))
-                })?;
-                array.push(Value::from(text.to_owned()));
-            }
-            Ok(Some(Item::Value(Value::Array(array))))
-        }
-        serde_json::Value::Object(fields) => {
-            let mut table = Table::new();
-            for (key, held) in fields {
-                if let Some(item) = json_item(held, &format!("{path}.{key}"))? {
-                    table.insert(key, item);
-                }
-            }
-            Ok(Some(Item::Table(table)))
-        }
-    }
-}
-
-/// Add a whole entry: an account, a project under an org, a Slack workspace,
-/// or a model table.
-fn add_entry(doc: &mut DocumentMut, edit: &SettingsEditRequest) -> Result<(), WriteError> {
-    let value = edit
-        .value
-        .as_ref()
-        .ok_or_else(|| invalid("an entry is added with its fields", Some(edit.key_path.clone())))?;
-    match edit.area.as_str() {
-        "accounts" => {
-            let name = strip_prefix(&edit.key_path, "accounts.").ok_or_else(|| {
-                invalid("an account's path names the account", Some(edit.key_path.clone()))
-            })?;
-            let table = entry_table(value, Some("display_name"), name)?;
-            let exists =
-                doc.as_table().get("accounts").and_then(Item::as_array_of_tables).is_some_and(
-                    |array| {
-                        array.iter().any(|held| {
-                            held.get("display_name").and_then(Item::as_str) == Some(name)
-                        })
-                    },
-                );
-            if exists {
-                return Err(invalid(
-                    format!("an account named `{name}` already exists"),
-                    Some(edit.key_path.clone()),
-                ));
-            }
-            let accounts = doc
-                .as_table_mut()
-                .entry("accounts")
-                .or_insert(Item::ArrayOfTables(ArrayOfTables::default()));
-            let array = accounts.as_array_of_tables_mut().ok_or_else(|| {
-                invalid("`accounts` is not an array of tables", Some(edit.key_path.clone()))
-            })?;
-            array.push(table);
-            Ok(())
-        }
-        "connectors" => {
-            let name = strip_prefix(&edit.key_path, "slack.").ok_or_else(|| {
-                invalid("a Slack entry's path names the workspace", Some(edit.key_path.clone()))
-            })?;
-            let table = entry_table(value, Some("workspace"), name)?;
-            // **The entry's identity is the workspace its value names**, not
-            // the path's tail: entry_table keeps a value that carries its own
-            // `workspace`, and the exists check has to compare the same name
-            // the file will hold.
-            let identity = value.get("workspace").and_then(|held| held.as_str()).unwrap_or(name);
-            let exists =
-                doc.as_table().get("slack").and_then(Item::as_array_of_tables).is_some_and(
-                    |array| {
-                        array.iter().any(|held| {
-                            held.get("workspace").and_then(Item::as_str) == Some(identity)
-                        })
-                    },
-                );
-            if exists {
-                return Err(invalid(
-                    format!("a Slack workspace named `{identity}` already exists"),
-                    Some(edit.key_path.clone()),
-                ));
-            }
-            let slack = doc
-                .as_table_mut()
-                .entry("slack")
-                .or_insert(Item::ArrayOfTables(ArrayOfTables::default()));
-            let array = slack.as_array_of_tables_mut().ok_or_else(|| {
-                invalid("`slack` is not an array of tables", Some(edit.key_path.clone()))
-            })?;
-            array.push(table);
-            Ok(())
-        }
-        "models" => {
-            let name = strip_prefix(&edit.key_path, "models.").ok_or_else(|| {
-                invalid("a model's path names the model", Some(edit.key_path.clone()))
-            })?;
-            let table = entry_table(value, None, name)?;
-            let exists = doc
-                .as_table()
-                .get("models")
-                .and_then(Item::as_table)
-                .is_some_and(|models| models.contains_key(name));
-            if exists {
-                return Err(invalid(
-                    format!("a model named `{name}` already exists"),
-                    Some(edit.key_path.clone()),
-                ));
-            }
-            let models = doc.as_table_mut().entry("models").or_insert(Item::Table(Table::new()));
-            let models = models
-                .as_table_mut()
-                .ok_or_else(|| invalid("`models` is not a table", Some(edit.key_path.clone())))?;
-            models.insert(name, Item::Table(table));
-            Ok(())
-        }
-        "projects" => {
-            let Some((org, project)) = project_path(doc, &edit.key_path) else {
-                return Err(invalid(
-                    "a project's path names its org and the project",
-                    Some(edit.key_path.clone()),
-                ));
-            };
-            let table = entry_table(value, Some("name"), &project)?;
-            let orgs = doc
-                .as_table_mut()
-                .get_mut("orgs")
-                .ok_or_else(|| invalid("this config has no orgs", Some(edit.key_path.clone())))?;
-            let Item::ArrayOfTables(orgs) = orgs else {
-                return Err(invalid(
-                    "`orgs` is not an array of tables",
-                    Some(edit.key_path.clone()),
-                ));
-            };
-            let index = orgs
-                .iter()
-                .position(|table| table.get("name").and_then(Item::as_str) == Some(org.as_str()))
-                .ok_or_else(|| {
-                    invalid(format!("no org named `{org}`"), Some(edit.key_path.clone()))
-                })?;
-            let org_table = orgs
-                .get_mut(index)
-                .ok_or_else(|| invalid("the org went away", Some(edit.key_path.clone())))?;
-            let projects = org_table
-                .entry("projects")
-                .or_insert(Item::ArrayOfTables(ArrayOfTables::default()));
-            let array = projects.as_array_of_tables_mut().ok_or_else(|| {
-                invalid("`projects` is not an array of tables", Some(edit.key_path.clone()))
-            })?;
-            let exists = array
-                .iter()
-                .any(|held| held.get("name").and_then(Item::as_str) == Some(project.as_str()));
-            if exists {
-                return Err(invalid(
-                    format!("a project named `{project}` already exists under `{org}`"),
-                    Some(edit.key_path.clone()),
-                ));
-            }
-            array.push(table);
-            Ok(())
-        }
-        area => {
-            Err(invalid(format!("`{area}` does not add entries here"), Some(edit.key_path.clone())))
-        }
-    }
-}
-
-/// Remove a whole entry.
-fn remove_entry(doc: &mut DocumentMut, edit: &SettingsEditRequest) -> Result<(), WriteError> {
-    let not_found = || invalid("that entry is not in this file", Some(edit.key_path.clone()));
-    match edit.area.as_str() {
-        "accounts" => {
-            let name = strip_prefix(&edit.key_path, "accounts.").ok_or_else(not_found)?;
-            let accounts = doc
-                .as_table_mut()
-                .get_mut("accounts")
-                .and_then(Item::as_array_of_tables_mut)
-                .ok_or_else(not_found)?;
-            let index = accounts
-                .iter()
-                .position(|table| table.get("display_name").and_then(Item::as_str) == Some(name))
-                .ok_or_else(not_found)?;
-            let left = remove_entry_at(accounts, index);
-            keep_prefix(doc.as_table_mut(), left);
-            Ok(())
-        }
-        "connectors" => {
-            let name = strip_prefix(&edit.key_path, "slack.").ok_or_else(not_found)?;
-            let slack = doc
-                .as_table_mut()
-                .get_mut("slack")
-                .and_then(Item::as_array_of_tables_mut)
-                .ok_or_else(not_found)?;
-            let index = slack
-                .iter()
-                .position(|table| table.get("workspace").and_then(Item::as_str) == Some(name))
-                .ok_or_else(not_found)?;
-            let left = remove_entry_at(slack, index);
-            keep_prefix(doc.as_table_mut(), left);
-            Ok(())
-        }
-        "models" => {
-            let name = strip_prefix(&edit.key_path, "models.").ok_or_else(not_found)?;
-            let models = doc
-                .as_table_mut()
-                .get_mut("models")
-                .and_then(Item::as_table_mut)
-                .ok_or_else(not_found)?;
-            // The comment above `[models.foo]` lives on that sub-table's own
-            // decor, so the removal moves it like any other key's.
-            let removed_comments = Container::Table(models).remove(name);
-            let emptied =
-                doc.as_table().get("models").and_then(Item::as_table).is_some_and(Table::is_empty);
-            let next = next_key_after(doc.as_table(), "models");
-            let mut prefix = removed_comments.unwrap_or_default();
-            if emptied {
-                // `[models]` may be an explicit header: its own comment lives
-                // on the root key and the table's decor, and removing the
-                // emptied key would take it.
-                if let Some((key, item)) = doc.as_table().get_key_value("models") {
-                    prefix.push_str(&key_text(key));
-                    if let Item::Table(table) = item
-                        && let Some(raw) = table.decor().prefix().and_then(|raw| raw.as_str())
-                    {
-                        prefix.push_str(raw);
-                    }
-                }
-                doc.as_table_mut().remove("models");
-            }
-            // An implicit `[models]` never renders its suffix, so anything
-            // freed - the last model's comment, or the header's - moves to
-            // the next root entry (or the document's own end).
-            place_root_prefix(doc, next, &prefix);
-            Ok(())
-        }
-        "projects" => {
-            let (org, project) = project_path(doc, &edit.key_path).ok_or_else(not_found)?;
-            let orgs = doc
-                .as_table_mut()
-                .get_mut("orgs")
-                .and_then(Item::as_array_of_tables_mut)
-                .ok_or_else(not_found)?;
-            let org_index = orgs
-                .iter()
-                .position(|table| table.get("name").and_then(Item::as_str) == Some(org.as_str()))
-                .ok_or_else(not_found)?;
-            let org_table = orgs.get_mut(org_index).ok_or_else(not_found)?;
-            let projects = org_table
-                .get_mut("projects")
-                .and_then(Item::as_array_of_tables_mut)
-                .ok_or_else(not_found)?;
-            let index = projects
-                .iter()
-                .position(|table| {
-                    table.get("name").and_then(Item::as_str) == Some(project.as_str())
-                })
-                .ok_or_else(not_found)?;
-            let left = remove_entry_at(projects, index);
-            if let Some(org_table) = doc
-                .as_table_mut()
-                .get_mut("orgs")
-                .and_then(Item::as_array_of_tables_mut)
-                .and_then(|orgs| orgs.get_mut(org_index))
-            {
-                keep_prefix(org_table, left);
-            }
-            Ok(())
-        }
-        _ => Err(not_found()),
-    }
-}
-
-fn strip_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
-    path.strip_prefix(prefix)
-}
-
-/// The org and project a project entry path names, matched against the
-/// document's own org names: an org name containing dots (or the literal
-/// `.projects.`) cannot be cut short by a split.
-fn project_path(doc: &DocumentMut, path: &str) -> Option<(String, String)> {
-    let rest = path.strip_prefix("orgs.")?;
-    let orgs = doc.as_table().get("orgs")?.as_array_of_tables()?;
-    // **An exact identity comes first.** A project named `Team.projects.api`
-    // under org `Acme` and a project `api` under org `Acme.projects.Team`
-    // spell the same path, so the document's own pairs decide before any
-    // cut - only an entry that does not exist yet falls through to the
-    // longest org the path parses against.
-    for org_table in orgs {
-        let Some(org) = org_table.get("name").and_then(Item::as_str) else { continue };
-        let Some(projects) = org_table.get("projects").and_then(Item::as_array_of_tables) else {
-            continue;
-        };
-        for project_table in projects {
-            let Some(project) = project_table.get("name").and_then(Item::as_str) else { continue };
-            if path == format!("orgs.{org}.projects.{project}") {
-                return Some((org.to_owned(), project.to_owned()));
-            }
-        }
-    }
-    let mut best: Option<(String, String)> = None;
-    for table in orgs {
-        let Some(org) = table.get("name").and_then(Item::as_str) else { continue };
-        let Some(tail) = rest.strip_prefix(org).and_then(|tail| tail.strip_prefix(".projects."))
-        else {
-            continue;
-        };
-        if best.as_ref().is_none_or(|(held, _)| org.len() > held.len()) {
-            best = Some((org.to_owned(), tail.to_owned()));
-        }
-    }
-    best
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use forge_primitives::settings::{SettingsDocument, SettingsEditOp, SettingsEditRequest};
 
     use super::*;
@@ -1220,7 +779,7 @@ token = "xoxp-example"
         let config =
             crate::config::load_from_text(std::path::PathBuf::from("/tmp/forge.toml"), raw)
                 .expect("the fixture loads");
-        crate::settings::document(&config, "v", Path::new("/tmp/forge.toml"))
+        crate::settings::document(&config)
     }
 
     fn key(document: &SettingsDocument, path: &str) -> (String, String) {
@@ -1246,21 +805,6 @@ token = "xoxp-example"
             .map(|area| area.id.clone())
             .expect("the key has an area");
         SettingsEditRequest { area, key_path, pattern, op: SettingsEditOp::Set, value: Some(value) }
-    }
-
-    fn entry_edit(
-        area: &str,
-        key_path: &str,
-        op: SettingsEditOp,
-        value: Option<serde_json::Value>,
-    ) -> SettingsEditRequest {
-        SettingsEditRequest {
-            area: area.to_owned(),
-            key_path: key_path.to_owned(),
-            pattern: String::new(),
-            op,
-            value,
-        }
     }
 
     /// The key's value is replaced, and every comment and every line that
@@ -1362,25 +906,6 @@ token = "xoxp-example"
         }
     }
 
-    /// An entry field holding a decimal is refused the same way a key is: the
-    /// message names the JSON value to send instead.
-    #[test]
-    fn a_decimal_entry_field_is_refused_naming_what_to_send() {
-        let document = document(FIXTURE);
-        let edit = entry_edit(
-            "models",
-            "models.new-model",
-            SettingsEditOp::Add,
-            Some(serde_json::json!({ "auto_compact_window": 1.5 })),
-        );
-        let error = apply(FIXTURE, &[edit], &document).expect_err("a decimal is not whole");
-        assert_eq!(
-            error.message,
-            "`new-model.auto_compact_window` wants a whole number: send it as a JSON number such \
-             as `13`, not as a decimal such as `13.5`",
-        );
-    }
-
     /// **A batch naming one key twice is refused whole.** Two edits for one
     /// path have no defined winner, and the second would silently undo the
     /// first while the save still reported a change.
@@ -1427,8 +952,8 @@ token = "xoxp-example"
         assert!(out.contains("display_name = \"One\""), "the account stayed: {out}");
     }
 
-    /// An optional key removed from the file is gone, and its neighbours are
-    /// untouched.
+    /// An optional key cleared by `settings__unset` is gone, and its
+    /// neighbours are untouched.
     #[test]
     fn a_leaf_removal_takes_only_that_key() {
         let document = document(FIXTURE);
@@ -1437,59 +962,12 @@ token = "xoxp-example"
             area: "accounts".to_owned(),
             key_path,
             pattern,
-            op: SettingsEditOp::Remove,
+            op: SettingsEditOp::Set,
             value: None,
         };
         let out = apply(FIXTURE, &[edit], &document).expect("the removal applies");
         assert!(!out.contains("FLAG = \"1\""), "the key went: {out}");
         assert!(out.contains("[accounts.env]"), "the empty table stays: {out}");
-    }
-
-    /// A new project is added under its org with the fields the caller sent.
-    #[test]
-    fn a_project_is_added_under_its_org() {
-        let document = document(FIXTURE);
-        let edit = entry_edit(
-            "projects",
-            "orgs.Acme.Corp.projects.new-one",
-            SettingsEditOp::Add,
-            Some(serde_json::json!({
-                "name": "new-one",
-                "path": "/tmp/new-one",
-                "model": "deepseek-v4.1-flash",
-            })),
-        );
-        let out = apply(FIXTURE, &[edit], &document).expect("the project adds");
-        assert!(out.contains("name = \"new-one\""), "the project is in the text: {out}");
-        assert!(out.contains("path = \"/tmp/new-one\""), "{out}");
-    }
-
-    /// An account is removed whole.
-    #[test]
-    fn an_account_is_removed_whole() {
-        let document = document(FIXTURE);
-        let edit = entry_edit("accounts", "accounts.Two", SettingsEditOp::Remove, None);
-        let out = apply(FIXTURE, &[edit], &document).expect("the account removes");
-        assert!(!out.contains("\"Two\""), "the account went: {out}");
-        assert!(out.contains("display_name = \"One\""), "the other stayed: {out}");
-    }
-
-    /// A model table is added and removed by name.
-    #[test]
-    fn a_model_table_is_added_and_removed() {
-        let document = document(FIXTURE);
-        let add = entry_edit(
-            "models",
-            "models.new-model",
-            SettingsEditOp::Add,
-            Some(serde_json::json!({ "auto_compact_window": 1024 })),
-        );
-        let out = apply(FIXTURE, &[add], &document).expect("the model adds");
-        assert!(out.contains("[models.new-model]"), "{out}");
-        let remove = entry_edit("models", "models.new-model", SettingsEditOp::Remove, None);
-        let out = apply(&out, &[remove], &document).expect("the model removes");
-        assert!(!out.contains("[models.new-model]"), "{out}");
-        assert!(out.contains("[models.\"deepseek-v4.1-flash\"]"), "the other stayed: {out}");
     }
 
     /// A Slack workspace's pump token changes in place.
@@ -1512,7 +990,7 @@ token = "xoxp-example"
             area: "server".to_owned(),
             key_path,
             pattern,
-            op: SettingsEditOp::Remove,
+            op: SettingsEditOp::Set,
             value: None,
         };
         let out = apply(FIXTURE, &[edit], &document).expect("the key removes");
@@ -1532,22 +1010,12 @@ token = "xoxp-example"
             area: "server".to_owned(),
             key_path,
             pattern,
-            op: SettingsEditOp::Remove,
+            op: SettingsEditOp::Set,
             value: None,
         };
         let out = apply(&raw, &[edit], &document).expect("the key removes");
         assert!(!out.contains("bind = "), "the key is gone: {out}");
         assert!(out.contains("# the bind address"), "its note stayed: {out}");
-    }
-
-    /// **A removal keeps the comments above the entry** it takes.
-    #[test]
-    fn an_entry_removal_keeps_its_comments() {
-        let document = document(FIXTURE);
-        let edit = entry_edit("accounts", "accounts.One", SettingsEditOp::Remove, None);
-        let out = apply(FIXTURE, &[edit], &document).expect("the account removes");
-        assert!(!out.contains("display_name = \"One\""), "the entry is gone: {out}");
-        assert!(out.contains("# the first account"), "its note stayed: {out}");
     }
 
     /// **A CRLF config keeps its line endings.** toml_edit renders `\n`; the
@@ -1616,73 +1084,6 @@ enabled = true
         assert!(sibling_block.contains("enabled = true"), "the sibling kept its value: {out}");
     }
 
-    /// **The last model's comment survives its removal.** An implicit
-    /// `[models]` never renders a suffix, so the note moves above the next
-    /// root entry.
-    #[test]
-    fn a_last_model_removal_keeps_its_comments() {
-        let raw = r#"
-[models."a"]
-auto_compact_window = 1
-
-# the bee model
-[models."b"]
-auto_compact_window = 2
-
-[[accounts]]
-display_name = "One"
-provider = "anthropic"
-token = "t"
-models = ["a"]
-
-[[orgs]]
-name = "Acme"
-accounts = ["One"]
-
-[[orgs.projects]]
-name = "api"
-path = "/tmp/api"
-model = "a"
-"#;
-        let document = document(raw);
-        let edit = entry_edit("models", "models.b", SettingsEditOp::Remove, None);
-        let out = apply(raw, &[edit], &document).expect("the model removes");
-        assert!(!out.contains("models.\"b\""), "the model went: {out}");
-        assert!(out.contains("# the bee model"), "its note stayed: {out}");
-    }
-
-    /// **An explicit `[models]` header's comment survives its last model.**
-    #[test]
-    fn an_explicit_models_header_keeps_its_comment() {
-        let raw = r#"
-# the models
-[models]
-
-[models."a"]
-auto_compact_window = 1
-
-[[accounts]]
-display_name = "One"
-provider = "anthropic"
-token = "t"
-models = ["a"]
-
-[[orgs]]
-name = "Acme"
-accounts = ["One"]
-
-[[orgs.projects]]
-name = "api"
-path = "/tmp/api"
-model = "a"
-"#;
-        let document = document(raw);
-        let edit = entry_edit("models", "models.a", SettingsEditOp::Remove, None);
-        let out = apply(raw, &[edit], &document).expect("the model removes");
-        assert!(!out.contains("models.\"a\""), "the model went: {out}");
-        assert!(out.contains("# the models"), "the header's note stayed: {out}");
-    }
-
     /// **An LF file stays LF when a multi-line string carries a CRLF.** The
     /// string's newline is content; the layout is the file's first newline.
     #[test]
@@ -1708,21 +1109,6 @@ model = "a"
         let out = apply(FIXTURE, &[rename, edit], &document).expect("both apply");
         assert!(out.contains("name = \"api.v3\""), "the rename landed: {out}");
         assert!(out.contains("max_threads = 4"), "the edit landed: {out}");
-    }
-
-    /// **An add cannot replace an existing entry.** A model table already in
-    /// the file is refused rather than silently overwritten.
-    #[test]
-    fn adding_an_existing_model_is_refused() {
-        let document = document(FIXTURE);
-        let edit = entry_edit(
-            "models",
-            "models.deepseek-v4.1-flash",
-            SettingsEditOp::Add,
-            Some(serde_json::json!({ "auto_compact_window": 1 })),
-        );
-        let error = apply(FIXTURE, &[edit], &document).expect_err("the add is refused");
-        assert!(error.message.contains("already exists"), "{}", error.message);
     }
 
     /// **A dotted org's project is located by the row's own names.** A path
@@ -1753,47 +1139,6 @@ model = "a"
         assert!(out.contains("xoxp-new"), "{out}");
     }
 
-    /// **A Slack add's identity is the workspace its value names.** A value
-    /// naming an existing workspace is refused even under a different path,
-    /// or the file holds two entries the pump cannot tell apart.
-    #[test]
-    fn adding_a_slack_entry_under_an_existing_workspace_is_refused() {
-        let document = document(FIXTURE);
-        let edit = entry_edit(
-            "connectors",
-            "slack.Other",
-            SettingsEditOp::Add,
-            Some(serde_json::json!({ "workspace": "Work", "token": "xoxp-other" })),
-        );
-        let error = apply(FIXTURE, &[edit], &document).expect_err("the duplicate is refused");
-        assert!(error.message.contains("already exists"), "{}", error.message);
-    }
-
-    /// **A model's removal keeps the comment above its header.**
-    #[test]
-    fn a_model_removal_keeps_its_comments() {
-        let raw = FIXTURE.replace(
-            "[models.\"deepseek-v4.1-flash\"]",
-            "# the flash model\n[models.\"deepseek-v4.1-flash\"]",
-        );
-        let document = document(&raw);
-        let edit = entry_edit("models", "models.deepseek-v4.1-flash", SettingsEditOp::Remove, None);
-        let out = apply(&raw, &[edit], &document).expect("the model removes");
-        assert!(!out.contains("[models."), "the table went: {out}");
-        assert!(out.contains("# the flash model"), "its note stayed: {out}");
-    }
-
-    /// **An array's only entry takes its comment with it when removed.**
-    #[test]
-    fn an_only_entry_removal_keeps_its_comments() {
-        let raw = FIXTURE.replace("[[slack]]", "# the only workspace\n[[slack]]");
-        let document = document(&raw);
-        let edit = entry_edit("connectors", "slack.Work", SettingsEditOp::Remove, None);
-        let out = apply(&raw, &[edit], &document).expect("the entry removes");
-        assert!(!out.contains("[[slack]]"), "the entry went: {out}");
-        assert!(out.contains("# the only workspace"), "its note stayed: {out}");
-    }
-
     /// **A CRLF file keeps its endings inside a multi-line string too,**
     /// where the newline is content rather than layout.
     #[test]
@@ -1817,22 +1162,5 @@ model = "a"
         let out = apply(FIXTURE, &[org, project], &document).expect("both renames apply");
         assert!(out.contains("name = \"Acme.Labs\""), "{out}");
         assert!(out.contains("name = \"api.v3\""), "{out}");
-    }
-
-    /// **A dotted org is matched from the document's own names.** An org
-    /// whose name contains `.projects.` cannot be cut short by a split.
-    #[test]
-    fn a_project_under_a_dotted_org_is_removed_by_its_own_org() {
-        let raw = FIXTURE.replace("name = \"Acme.Corp\"", "name = \"Acme.projects.Team\"");
-        let document = document(&raw);
-        let edit = entry_edit(
-            "projects",
-            "orgs.Acme.projects.Team.projects.api.v2",
-            SettingsEditOp::Remove,
-            None,
-        );
-        let out = apply(&raw, &[edit], &document).expect("the right project removes");
-        assert!(!out.contains("name = \"api.v2\""), "the project is gone: {out}");
-        assert!(out.contains("name = \"site\""), "its sibling stayed: {out}");
     }
 }

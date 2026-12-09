@@ -203,10 +203,10 @@ pub fn start_core(config_dir: &Path, project: Option<&str>) -> anyhow::Result<Ar
     // path alone, so nothing that responds to a request or a config reload
     // can run it again once serving has started.
     run_startup_gate(&workspace.server_config())?;
-    // The settings document carries the build that made it; this is the one
-    // place the server's own version reaches the workspace. The short stamp
-    // is the one the home's header draws as `server`.
-    workspace.set_settings_version(crate::FORGE_VERSION_SHORT);
+    // The first settings document is published before the socket serves, so
+    // a connection that attaches early is handed one rather than waiting for
+    // a reload that may never come.
+    workspace.publish_settings_document();
 
     // Validate the CLI's positional `<PROJECT>` arg, if any, before any
     // view or spawn wave. This turns `forge xyz` (where `xyz` isn't in
