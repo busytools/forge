@@ -35,16 +35,6 @@ pub fn parse_export(text: &str) -> Result<Vec<DriverTab>, String> {
         .map_err(|why| format!("the driver's tab export did not parse: {why}"))
 }
 
-/// The listing with the export line removed.
-pub fn strip_export(text: &str) -> String {
-    let mut listing = String::new();
-    for line in text.lines().filter(|line| !line.starts_with(EXPORT)) {
-        listing.push_str(line);
-        listing.push('\n');
-    }
-    listing
-}
-
 /// The pages the driver lists that no tab claims. **A page the driver made
 /// for itself is not a host tab**, and it is closed by its target so the
 /// listing cannot grow pages nothing paints.
@@ -409,7 +399,7 @@ impl TabRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::{DriverTab, TabRegistry, orphan_targets, parse_export, strip_export};
+    use super::{DriverTab, TabRegistry, orphan_targets, parse_export};
     use forge_primitives::SessionSlot;
     use forge_primitives::browser::{BrowserTabDialog, BrowserTabState};
     use std::collections::{HashMap, HashSet};
@@ -755,13 +745,5 @@ mod tests {
             parse_export("- 0: [one](http://a/)\n").is_err(),
             "a listing with no export is refused"
         );
-    }
-
-    /// **The line and its raw text do not both reach the agent.** The caller
-    /// drops the export before the parts are returned.
-    #[test]
-    fn the_export_is_stripped_from_the_agent_visible_text() {
-        let text = "FORGE-TABS []\n- 0: (current) [one](http://a/)\n";
-        assert_eq!(strip_export(text), "- 0: (current) [one](http://a/)\n");
     }
 }

@@ -214,12 +214,6 @@ impl AccountPool {
         Some((account.provider, account.env.clone()))
     }
 
-    /// Replace the whole state map. Test fixture setup only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn replace_state_for_test(&self, map: AccountStateMap) {
-        *self.accounts.lock() = map;
-    }
-
     /// Replace the account set with one a config reload produced.
     ///
     /// Health for an account present in both sets is carried across: a

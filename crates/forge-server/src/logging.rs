@@ -12,10 +12,6 @@ pub mod targets {
     pub const APP_LIFECYCLE: &str = "app.lifecycle";
     pub const APP_PERMISSION: &str = "app.permission";
     pub const BRIDGE_LIFECYCLE: &str = "bridge.lifecycle";
-    pub const BRIDGE_MCP: &str = "bridge.mcp";
-    pub const BRIDGE_PERMISSION: &str = "bridge.permission";
-    pub const BRIDGE_PROTOCOL: &str = "bridge.protocol";
-    pub const BRIDGE_SDK: &str = "bridge.sdk";
 }
 
 const DEFAULT_LOG_DIR: &str = "forge";

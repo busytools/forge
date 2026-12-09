@@ -218,11 +218,6 @@ impl TtsSettings {
         }
     }
 
-    /// The directory the style files live in.
-    pub fn voices_dir(&self) -> Option<PathBuf> {
-        self.models_dir().map(|dir| dir.join("voices"))
-    }
-
     /// The model a role runs before anything is installed: the configured
     /// variant, else the pin.
     pub fn pin(&self) -> ModelSpec {

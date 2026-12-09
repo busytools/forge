@@ -3544,13 +3544,6 @@ impl Workspace {
         self.config_arc().dictate.enabled
     }
 
-    /// The `[plugins]` auto-update policy from forge.toml. Read by the
-    /// plugins pane for the boot auto-update gate and the pane's
-    /// auto-update state display.
-    pub fn plugin_settings(&self) -> crate::config::PluginSettings {
-        self.config_arc().plugins.clone()
-    }
-
     /// Remember plugin updates applied by a pane run or by boot
     /// auto-update: the visible record of what moved, from where, and
     /// the ref a rollback restores. One transaction for the whole
@@ -3577,21 +3570,6 @@ impl Workspace {
             .and_then(|db| crate::store::plugins::update_records(db).ok())
             .map(|records| records.into_values().collect())
             .unwrap_or_default()
-    }
-
-    /// Forget the record for one installed entry after its rollback
-    /// ran: the previous version it named is now current.
-    pub fn clear_plugin_update_record(&self, plugin_id: &str, scope: &str) {
-        if let Some(db) = self.db.lock().as_ref()
-            && let Err(error) = crate::store::plugins::clear_update_record(db, plugin_id, scope)
-        {
-            tracing::warn!(
-                target: "forge_workspace::workspace",
-                plugin = %plugin_id,
-                error = %error,
-                "failed to clear a plugin update record",
-            );
-        }
     }
 
     /// The projects a boot opens, in forge.toml order.
@@ -4601,13 +4579,6 @@ impl Workspace {
         }
     }
 
-    /// How the account called `display_name` authenticates - the input
-    /// the auth-repair hints branch on. `None` when the name isn't a
-    /// configured account.
-    pub fn account_auth_for(&self, display_name: &str) -> Option<crate::views::AccountAuth> {
-        self.accounts.auth(display_name)
-    }
-
     /// The account name back, when that account is saturated or bailed:
     /// the walk takes one of those only when nothing else in the pin
     /// declares the project's model, so a spawn landing there is worth
@@ -4722,14 +4693,6 @@ impl Workspace {
     pub fn dictate_push(&self, key: &SessionSlot, samples: &[f32], initiator: Option<u64>) -> bool {
         let runtime = self.dictate.runtime.lock();
         runtime.frame_sink_for(key, initiator).is_some_and(|sink| sink.push_mono(samples))
-    }
-
-    /// Stop the in-flight model fetch. Whatever reached the disk stays
-    /// there as a `.part`, so the next run resumes; the snapshot then
-    /// carries [`crate::DictateFailure::Cancelled`] and forge quits,
-    /// because there is no dictation-less runtime to fall back to.
-    pub fn cancel_dictate_preflight(&self) {
-        self.dictate.state.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Fetch, verify and load the dictation models. One task per forge
@@ -5575,15 +5538,6 @@ impl Workspace {
             &replaced,
             &self.gateway_listener_url(),
         );
-    }
-
-    /// Read the last poll-attempt failure for an account, if any.
-    /// `None` when the most recent poll succeeded (or no attempt
-    /// has been made yet). The class is what tells an empty bar apart
-    /// from an upstream failure (the HTTP 429 case is especially common
-    /// when multiple forge instances poll the same Anthropic account).
-    pub fn usage_error_for(&self, display_name: &str) -> Option<forge_gateway::UsageFetchStatus> {
-        self.accounts.usage_error(display_name)
     }
 
     /// Resolves a `SessionTarget` to the slot it names. A

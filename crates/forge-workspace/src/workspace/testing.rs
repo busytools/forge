@@ -862,12 +862,6 @@ impl Workspace {
         );
     }
 
-    /// Drop a project seeded by [`Self::seed_test_project`], so a test can
-    /// exercise the paths that react to a project leaving the config.
-    pub fn remove_test_project(&self, name: &str) {
-        self.test_extra_projects.lock().retain(|project| project.name != name);
-    }
-
     /// [`Workspace::seed_test_project`] with a Slack binding, so a facade
     /// test can drive the slot-to-workspace resolution. Test-only.
     pub fn seed_test_project_with_slack_workspace(&self, name: &str, path: &str, workspace: &str) {
@@ -924,13 +918,6 @@ impl Workspace {
         });
     }
 
-    /// Set the gateway bind error, so a cross-crate test can render
-    /// the failed state of the preflight gateway row. Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_gateway_bind_error(&self, error: Option<String>) {
-        *self.gateway_bind_error.lock() = error;
-    }
-
     /// Set the gateway listener's ready flag, so a cross-crate test
     /// can render each of the preflight gateway row's states. Test-only.
     #[cfg(any(test, feature = "testing"))]
@@ -979,24 +966,6 @@ impl Workspace {
     #[cfg(any(test, feature = "testing"))]
     pub fn seed_test_account_state(&self, account: &str, state: forge_gateway::LoadingState) {
         self.accounts.set_loading(&AccountKey(account.to_owned()), state);
-    }
-
-    /// Record a probe failure on `account`, so a cross-crate test can
-    /// render bailed-row copy keyed on why the account bailed. Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_account_failure(
-        &self,
-        account: &str,
-        status: forge_gateway::UsageFetchStatus,
-    ) {
-        self.accounts.set_last_error(&AccountKey(account.to_owned()), status, None);
-    }
-
-    /// Replace the dictation preflight snapshot, so a cross-crate test
-    /// can render any of its states without fetching 3 GB. Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_dictate_snapshot(&self, snapshot: crate::dictate::DictateSnapshot) {
-        *self.dictate.state.snapshot.lock() = snapshot;
     }
 
     /// Arm dictation with an engine over `models_dir`: its weights are
