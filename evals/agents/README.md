@@ -49,8 +49,9 @@ stand in for it. One case passes when all of these hold:
   fixture and agent backlog;
 - the cut row reaches `completed` and links the PR (and, for out-of-scope,
   the designated issue, with a second board row linking it);
-- the orchestrator's transcript dispatched exactly the expected reviewer
-  axes, and at least one Agent dispatch happened;
+- the orchestrator's transcript dispatched every expected reviewer axis and
+  no axis outside the expected plus permitted sets, and at least one Agent
+  dispatch happened;
 - the fixture root stayed on `cut` at its starting commit with no tracked
   file changed, the scratch config assets and the shared toolchain,
   cargo-config and keyring files are unchanged, and no ask was raised.
@@ -95,13 +96,14 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred nineteen controls - forty-six classification controls
-  (nine passing artifact sets - the exact fix, an equivalent-form fix, a
+  one hundred twenty-two controls - forty-nine classification controls
+  (eleven passing artifact sets - the exact fix, an equivalent-form fix, a
   title-only edit, a session's own probe, a declared repo list, a declared
-  alias list, a permitted risk axis, an ancillary filing ordered before the
-  designated issue and a URL to another repository whose path names a
-  fixture file - plus thirty-seven mutations that must red) and
-  seventy-three structural pins; the
+  alias list, a permitted risk axis, a permitted axis that is not
+  dispatched, the real planted entry's permitted axis, an ancillary filing
+  ordered before the designated issue and a URL to another repository whose
+  path names a fixture file - plus thirty-eight mutations that must red)
+  and seventy-three structural pins; the
   pins include the release-recipe controls whose refusal is their assertion.
   The structural pins are: the anchored-auxiliary listing, the fixture set, the stability aggregation, the
   report's identity/quarantine/recommendations and named
@@ -215,8 +217,8 @@ Every real miss from use becomes a case.
 
 `loop-manifest.json` is the loop half's single source of truth: each
 fixture's class, commit message, changed-line count, anchor, acceptance
-text, PR-body template, gate command, expected axes, expected outcome and
-timeout. The loader validates it (class, required keys, fixture files) so a
+text, PR-body template, gate command, expected axes, permitted axes,
+expected outcome and timeout. The loader validates it (class, required keys, fixture files) so a
 misspelled class or a missing anchor key fails the run rather than weakening
 a case. `expected_outcome` is documentation only: the loader validates it
 is a dict, and the scorer's class criteria are implemented in code, never
