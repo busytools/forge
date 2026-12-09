@@ -379,7 +379,7 @@ export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
   'delete_review_thread',
   'submit_review',
   // A biometric release's blob rides the reply, which the web gate fetches
-  // before it wraps or unwraps. The rotation's update-only rewrite answers
+  // before it unwraps. The rotation's update-only rewrite answers
   // `true`/`false`, which decides whether the vault locks.
   'biometric_release',
   'biometric_rewrite',
