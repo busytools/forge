@@ -1534,35 +1534,52 @@ impl Default for OrderedAnswers {
     }
 }
 
+/// Which bound refused an answer the order queue could not hold.
+#[derive(Clone, Copy)]
+enum OrderedBound {
+    /// [`MAX_ORDERED_ANSWERS`] answers are already waiting.
+    Count,
+    /// The waiting answers already weigh [`MAX_ORDERED_BYTES`].
+    Bytes,
+}
+
 impl OrderedAnswers {
-    /// Hold one answer for its turn. False when the wire order is already at
-    /// its bound: the connection is ended rather than grown without bound.
+    /// Hold one answer for its turn. `Err` when a bound refused it: the
+    /// connection is ended rather than grown without bound, and the bound that
+    /// ended it is named so the ending states its own cause.
     ///
     /// **The number the queue is waiting for is always taken**, even at the
     /// bound: it is the one that drains, and refusing it would end a
     /// connection that could have released everything behind it.
     ///
-    /// **The depth is bounded twice**: by count, and - once the queue is deep
-    /// enough that memory matters - by the encoded bytes an answer weighs, so
-    /// a missing front cannot park half a gigabyte of pages behind it.
-    fn push(&mut self, seq: u64, message: ServerMessage) -> bool {
+    /// **The depth is bounded twice**: by count, and by the encoded bytes
+    /// every answer held behind the front weighs, so a missing front cannot
+    /// park half a gigabyte of pages behind it. An in-order answer is taken
+    /// at once and is not measured, so the extra encode happens exactly when
+    /// answers are out of order - the case the budget exists for.
+    fn push(&mut self, seq: u64, message: ServerMessage) -> Result<(), OrderedBound> {
         if seq != self.next && self.held.len() >= MAX_ORDERED_ANSWERS {
-            return false;
+            return Err(OrderedBound::Count);
         }
-        let measured = if self.held.len() >= ORDERED_BYTES_CHECK_FROM {
-            serde_json::to_vec(&message).map_or(usize::MAX, |bytes| bytes.len())
-        } else {
+        let measured = if seq == self.next {
             0
+        } else {
+            serde_json::to_vec(&message).map_or(usize::MAX, |bytes| bytes.len())
         };
         if seq != self.next && self.bytes.saturating_add(measured) > self.byte_cap {
-            return false;
+            return Err(OrderedBound::Bytes);
         }
         if measured != 0 {
             self.bytes = self.bytes.saturating_add(measured);
             self.sizes.insert(seq, measured);
         }
         self.held.insert(seq, message);
-        true
+        Ok(())
+    }
+
+    /// How many answers are held behind the front.
+    fn held_len(&self) -> usize {
+        self.held.len()
     }
 
     /// The next answer in ask order, when every ask before it has answered.
@@ -1807,15 +1824,10 @@ const MAX_ORDERED_ANSWERS: usize = 1024;
 /// How many bytes the answers waiting for a missing number may weigh.
 ///
 /// **The count bound alone does not bound memory**: 1024 answers of a More
-/// page's 512 KB cap is half a gigabyte. The byte budget is measured only
-/// once the queue is deep enough for memory to matter, so the common path
-/// never encodes an answer twice.
+/// page's 512 KB cap is half a gigabyte. Every answer held behind the front
+/// is measured against this budget; an in-order one is taken at once and is
+/// not measured, so the common path never encodes an answer twice.
 const MAX_ORDERED_BYTES: usize = 64 * 1024 * 1024;
-
-/// The queue depth from which each held answer is measured against
-/// [`MAX_ORDERED_BYTES`]. Below it the count bound holds the queue to a small
-/// multiple of one answer's own cap.
-const ORDERED_BYTES_CHECK_FROM: usize = 64;
 
 /// The bound one id-less read may take before it answers as unfinished.
 ///
@@ -2106,11 +2118,24 @@ where
                     // queue is what keeps the wire's delivery order the ask
                     // order, and it holds here rather than on the loop.
                     Answer::Ordered { seq, message } => {
-                        if !ordered.push(seq, *message) {
+                        if let Err(bound) = ordered.push(seq, *message) {
+                            // **The ending names the bound that fired**: a
+                            // byte-budget refusal reported as the count bound
+                            // would send a reader after answers that were
+                            // never held.
+                            let bound = match bound {
+                                OrderedBound::Count => {
+                                    format!("the {MAX_ORDERED_ANSWERS}-answer bound")
+                                }
+                                OrderedBound::Bytes => {
+                                    format!("the {MAX_ORDERED_BYTES}-byte bound")
+                                }
+                            };
                             anyhow::bail!(
                                 "more client read answers are waiting in wire order than the \
-                                 transport holds ({MAX_ORDERED_ANSWERS}); the connection is ended \
-                                 rather than grown without bound"
+                                 transport holds ({bound}; {} held); the connection is ended \
+                                 rather than grown without bound",
+                                ordered.held_len(),
                             );
                         }
                         while let Some(message) = ordered.take_ready() {
@@ -3068,9 +3093,10 @@ fn more_unanswered(why: ReadUnanswered, seat: &SessionSlot) -> ServerMessage {
 /// re-reads the whole seat. A busy or unfinished read has not learned that -
 /// answering its error shape would reset a healthy stream over a transient
 /// condition - so it answers nothing for the range instead: no frame claims
-/// anything was delivered, and the client's repair gate renews its deadline
-/// and asks again. The real occupant change still arrives as the read's own
-/// Error (see `seat_range`).
+/// anything was delivered, and the client's repair gate renews its hold
+/// deadline, the hole re-opening on that deadline or on the next live frame.
+/// The real occupant change still arrives as the read's own Error (see
+/// `seat_range`).
 fn seat_range_unanswered(
     slot: &SessionSlot,
     epoch: Option<&forge_primitives::SessionId>,
@@ -6484,6 +6510,8 @@ async fn more_page(
     before: Option<String>,
     turns: u32,
 ) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
     let cap = state.surface.tool_record_cap_bytes();
     let roster = state.surface.roster();
     // A seat forge holds no session for is an ANSWER rather than an empty
@@ -8702,6 +8730,18 @@ mod tests {
         .await;
     }
 
+    /// **A page read runs off the loop**, closing the last family whose
+    /// inline await could reintroduce the 25.7 s loop silence of row
+    /// a40b8164 (the page-lock liveness test deferred as #3306).
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_more_page_read_runs() {
+        a_ping_crosses_while_this_read_waits(
+            ClientMessage::More { conversation: orchestrator(), before: None, turns: 20 },
+            "more",
+        )
+        .await;
+    }
+
     /// **An id-less answer keeps its ask's place on the wire while the loop
     /// stays free.** Two call-output polls are asked in order; the first
     /// waits on its seat's conversation lock, the second answers at once.
@@ -9083,6 +9123,25 @@ mod tests {
                 .into(),
             )
         };
+        let pongs = || {
+            let frames = fed.lock().expect("the frame log");
+            frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        Message::Text(text)
+                            if serde_json::from_str::<ServerMessage>(text)
+                                .is_ok_and(|message| is_pong(&message))
+                    )
+                })
+                .count()
+        };
+        let ping = || {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            )
+        };
         // The seat's read parks, so everything Home asks next is queued.
         to_server.send(subscribe(Subject::Session(orchestrator()))).expect("the seat goes");
         tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
@@ -9090,9 +9149,11 @@ mod tests {
             .expect("the seat read is in flight at its page hold");
         to_server.send(subscribe(Subject::Home)).expect("the first home ask goes");
         to_server.send(subscribe(Subject::Home)).expect("the second home ask goes");
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
+        // **A fence, not a pause**: a ping is answered in message order, so
+        // its pong proves both Home asks were queued before the release.
+        let fenced = pongs();
+        to_server.send(ping()).expect("the fence goes");
+        until(|| pongs() > fenced, "both home asks were queued").await;
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Unsubscribe { what: Subject::Home })
@@ -9100,9 +9161,11 @@ mod tests {
                     .into(),
             ))
             .expect("the release goes");
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
+        // The release gets the same fence, so it is taken before the seat's
+        // read is let go.
+        let fenced = pongs();
+        to_server.send(ping()).expect("the fence goes");
+        until(|| pongs() > fenced, "the release was taken").await;
 
         // **The kept ask is served once the seat's read frees the lane.**
         page_hold.release.add_permits(1);
@@ -9262,9 +9325,30 @@ mod tests {
             .await
             .expect("the seat read is in flight at its page hold");
         to_server.send(subscribe(Subject::Home)).expect("the second home ask goes");
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
+        // **A fence, not a pause**: a ping is answered in message order, so
+        // its pong proves the second ask was queued before the release.
+        let pongs = || {
+            let frames = fed.lock().expect("the frame log");
+            frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        Message::Text(text)
+                            if serde_json::from_str::<ServerMessage>(text)
+                                .is_ok_and(|message| is_pong(&message))
+                    )
+                })
+                .count()
+        };
+        let ping = || {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            )
+        };
+        let fenced = pongs();
+        to_server.send(ping()).expect("the fence goes");
+        until(|| pongs() > fenced, "the second home ask was queued").await;
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Unsubscribe { what: Subject::Home })
@@ -9272,9 +9356,11 @@ mod tests {
                     .into(),
             ))
             .expect("the release goes");
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
+        // The release gets the same fence, so it is taken before the seat's
+        // read is let go.
+        let fenced = pongs();
+        to_server.send(ping()).expect("the fence goes");
+        until(|| pongs() > fenced, "the release was taken").await;
         // **The kept ask is served once the seat's read frees the lane.**
         page_hold.release.add_permits(1);
         until(|| home_snapshots() >= 2, "the kept home ask was served").await;
@@ -9472,10 +9558,10 @@ mod tests {
             dispatch_id: None,
         };
         let mut ordered = OrderedAnswers::default();
-        ordered.push(2, frame(2));
-        ordered.push(1, frame(1));
+        assert!(ordered.push(2, frame(2)).is_ok(), "a held answer fits");
+        assert!(ordered.push(1, frame(1)).is_ok(), "a held answer fits");
         assert!(ordered.take_ready().is_none(), "answers waited for the missing ask");
-        ordered.push(0, frame(0));
+        assert!(ordered.push(0, frame(0)).is_ok(), "the front is taken");
         for n in 0..3_u64 {
             let Some(ServerMessage::Error { what, .. }) = ordered.take_ready() else {
                 panic!("the next answer in ask order");
@@ -9531,7 +9617,7 @@ mod tests {
             let Answer::Ordered { seq, message } = answer else {
                 panic!("an ordered answer");
             };
-            ordered.push(seq, *message);
+            assert!(ordered.push(seq, *message).is_ok(), "both answers are held");
         }
         let Some(ServerMessage::Error { what, why, seat: refused, .. }) = ordered.take_ready()
         else {
@@ -9669,17 +9755,17 @@ mod tests {
         let bound = u64::try_from(MAX_ORDERED_ANSWERS).expect("the bound fits in u64");
         for seq in 1..=bound {
             assert!(
-                ordered.push(seq, ServerMessage::Pong),
+                ordered.push(seq, ServerMessage::Pong).is_ok(),
                 "a later answer is held under the bound",
             );
         }
         assert!(ordered.take_ready().is_none(), "the front is still missing");
         assert!(
-            !ordered.push(bound + 1, ServerMessage::Pong),
-            "a later answer is refused while the queue is full, rather than grown",
+            matches!(ordered.push(bound + 1, ServerMessage::Pong), Err(OrderedBound::Count)),
+            "a later answer is refused by the count bound while the queue is full",
         );
         assert!(
-            ordered.push(0, ServerMessage::Pong),
+            ordered.push(0, ServerMessage::Pong).is_ok(),
             "the front answer is taken at the bound, where it drains the queue",
         );
         for expected in 0..=bound {
@@ -9688,16 +9774,16 @@ mod tests {
         assert!(ordered.take_ready().is_none(), "nothing answers out of turn");
     }
 
-    /// **The queue is bounded in bytes as well as count**: once it is deep
-    /// enough to measure, an answer past the byte budget is refused rather
+    /// **The queue is bounded in bytes as well as count**: every answer held
+    /// behind the front is measured, so one past the budget is refused rather
     /// than parking half a gigabyte of pages behind a missing number.
     #[test]
     fn the_order_queue_refuses_a_later_answer_past_its_byte_budget() {
-        let depth = u64::try_from(ORDERED_BYTES_CHECK_FROM).expect("the depth fits in u64");
         let mut ordered = OrderedAnswers { byte_cap: 8 * 1024, ..OrderedAnswers::default() };
-        for seq in 1..=depth {
-            assert!(ordered.push(seq, ServerMessage::Pong), "a small answer fills the queue");
-        }
+        assert!(
+            ordered.push(1, ServerMessage::Pong).is_ok(),
+            "a small held answer fits the budget",
+        );
         let big = ServerMessage::Error {
             what: "x".repeat(9 * 1024),
             why: String::new(),
@@ -9705,12 +9791,12 @@ mod tests {
             dispatch_id: None,
         };
         assert!(
-            !ordered.push(depth + 1, big),
+            matches!(ordered.push(2, big), Err(OrderedBound::Bytes)),
             "an answer past the byte budget is refused while the front is missing",
         );
         // **The front is taken at any bound**: it is the answer that drains.
-        assert!(ordered.push(0, ServerMessage::Pong), "the front is accepted");
-        for expected in 0..=depth {
+        assert!(ordered.push(0, ServerMessage::Pong).is_ok(), "the front is accepted");
+        for expected in 0..=1 {
             assert!(ordered.take_ready().is_some(), "answer {expected} drains in order");
         }
         assert!(ordered.take_ready().is_none(), "nothing answers out of turn");
