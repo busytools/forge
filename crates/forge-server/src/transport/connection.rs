@@ -1232,6 +1232,44 @@ where
         + Unpin
         + Send,
 {
+    // Answers the read loop hands off rather than awaiting, so a slow handler
+    // holds nothing behind it (#2445): a reply-carrying command's answer, or a
+    // subscribe's record when that read ran off the loop.
+    let lane = AnswerChannel::open();
+    drive_with_replies(socket, state, peer, settings, sent_settings, life, lane).await
+}
+
+/// The answer lane's two ends, handed to a connection whole so a test can hold
+/// the sending side and answer as a released read would.
+struct AnswerChannel {
+    reply: mpsc::UnboundedSender<Answer>,
+    answers: mpsc::UnboundedReceiver<Answer>,
+}
+
+impl AnswerChannel {
+    fn open() -> Self {
+        let (reply, answers) = mpsc::unbounded_channel();
+        Self { reply, answers }
+    }
+}
+
+/// [`drive`] with its answer lane supplied, so a test can answer it by hand.
+async fn drive_with_replies<S>(
+    socket: &mut ClientSocket<S>,
+    state: &Arc<TransportState>,
+    peer: std::net::SocketAddr,
+    settings: tokio::sync::watch::Receiver<Option<Arc<str>>>,
+    sent_settings: Option<Arc<str>>,
+    life: &mut ConnectionLife,
+    lane: AnswerChannel,
+) -> anyhow::Result<()>
+where
+    S: futures_util::Stream<Item = Result<Message, axum::Error>>
+        + futures_util::Sink<Message, Error = axum::Error>
+        + Unpin
+        + Send,
+{
+    let AnswerChannel { reply, mut answers } = lane;
     // This connection's own number: the stamp that names which take is
     // this connection's, on the commands that start and stop one and on
     // the updates that come back. Minted where the connection starts, so the
@@ -1255,17 +1293,21 @@ where
     // The browser tab this connection is viewing (and the seat's tab rows it
     // follows) and the terminal it is attached to, each once the client asks.
     let mut viewers = Viewers::default();
-    // Answers the read loop hands off rather than awaiting, so a slow handler
-    // holds nothing behind it (#2445): a reply-carrying command's answer, or a
-    // subscribe's record when that read ran off the loop.
-    let (reply_tx, mut answers) = mpsc::unbounded_channel();
     // The one subscribe read in flight off this loop, and the subscribes that
-    // arrived behind it. A subscribe is answered in the order it was asked,
+    // arrived behind it. **Every subscribe is served this way, not only a
+    // review's**, and a subscribe is answered in the order it was asked,
     // because a client attributes a refusal to the oldest ask it still holds;
     // everything else - updates, commands, pings, a disconnect - keeps moving
-    // while a review read waits for its base.
-    let mut reads =
-        Reads { one: None, waiting: std::collections::VecDeque::new(), reply: reply_tx };
+    // while a read waits for its record.
+    let mut reads = Reads {
+        one: None,
+        waiting: std::collections::VecDeque::new(),
+        reply,
+        last_ask: 0,
+        last_read: 0,
+        in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        tasks: Vec::new(),
+    };
 
     run_connection(
         socket,
@@ -1450,16 +1492,174 @@ enum Answer {
     Reply(Box<ServerMessage>),
     /// The record, or the refusal, of a subscribe read served off the loop.
     Read(Box<ReadAnswer>),
+    /// An answer to one of the client's id-less reads, held until every
+    /// earlier such ask has been written.
+    ///
+    /// **The wire's order is the ask order** for everything a client asks
+    /// without a reply id - a page, a diff, a file, a range, a call output's
+    /// tail - because those answers carry no number to be matched by, and the
+    /// protocol's own walk pins the delivery order (tests/protocol.rs). A
+    /// read served from a task can finish in any order, so its answer parks
+    /// in [`OrderedAnswers`] until every earlier ask's has crossed.
+    Ordered { seq: u64, message: Box<ServerMessage> },
 }
 
-/// The connection's subscribe reads: the one served off the loop, the asks
-/// that queued behind it, and the channel its task answers on.
+/// Answers to the client's id-less reads, released in ask order.
+///
+/// **The loop stays free while the order holds.** An answer that finished
+/// early waits here, not on the connection's loop: the keepalive keeps
+/// beating and the socket keeps being read, which is the whole point of
+/// serving the reads from tasks.
+struct OrderedAnswers {
+    next: u64,
+    held: std::collections::BTreeMap<u64, ServerMessage>,
+    /// The measured size of each held answer that was measured.
+    sizes: std::collections::BTreeMap<u64, usize>,
+    /// The sum of [`OrderedAnswers::sizes`].
+    bytes: usize,
+    /// What those answers may weigh together; a test hands in a smaller
+    /// budget than [`MAX_ORDERED_BYTES`].
+    byte_cap: usize,
+}
+
+impl Default for OrderedAnswers {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            held: std::collections::BTreeMap::new(),
+            sizes: std::collections::BTreeMap::new(),
+            bytes: 0,
+            byte_cap: MAX_ORDERED_BYTES,
+        }
+    }
+}
+
+/// Which bound refused an answer the order queue could not hold.
+#[derive(Clone, Copy)]
+enum OrderedBound {
+    /// [`MAX_ORDERED_ANSWERS`] answers are already waiting.
+    Count,
+    /// The held answers plus this one would pass the queue's byte budget
+    /// ([`MAX_ORDERED_BYTES`] in production).
+    Bytes,
+}
+
+/// The sentence fragment naming the bound that refused an ordered answer.
+///
+/// **The ending states its own cause**: a byte-budget refusal reported as the
+/// count bound would send a reader after answers that were never held.
+fn bound_sentence(bound: OrderedBound) -> String {
+    match bound {
+        OrderedBound::Count => format!("the {MAX_ORDERED_ANSWERS}-answer bound"),
+        OrderedBound::Bytes => format!("the {MAX_ORDERED_BYTES}-byte bound"),
+    }
+}
+
+impl OrderedAnswers {
+    /// Hold one answer for its turn. `Err` when a bound refused it: the
+    /// connection is ended rather than grown without bound, and the bound that
+    /// ended it is named so the ending states its own cause.
+    ///
+    /// **The number the queue is waiting for is always taken**, even at the
+    /// bound: it is the one that drains, and refusing it would end a
+    /// connection that could have released everything behind it.
+    ///
+    /// **The depth is bounded twice**: by count, and by the encoded bytes
+    /// every answer held behind the front weighs, so a missing front cannot
+    /// park half a gigabyte of pages behind it. An in-order answer is taken
+    /// at once and is not measured, so the extra encode happens exactly when
+    /// answers are out of order - the case the budget exists for.
+    fn push(&mut self, seq: u64, message: ServerMessage) -> Result<(), OrderedBound> {
+        if seq != self.next && self.held.len() >= MAX_ORDERED_ANSWERS {
+            return Err(OrderedBound::Count);
+        }
+        let measured = if seq == self.next {
+            0
+        } else {
+            serde_json::to_vec(&message).map_or(usize::MAX, |bytes| bytes.len())
+        };
+        if seq != self.next && self.bytes.saturating_add(measured) > self.byte_cap {
+            return Err(OrderedBound::Bytes);
+        }
+        if measured != 0 {
+            self.bytes = self.bytes.saturating_add(measured);
+            self.sizes.insert(seq, measured);
+        }
+        self.held.insert(seq, message);
+        Ok(())
+    }
+
+    /// How many answers are held behind the front.
+    fn held_len(&self) -> usize {
+        self.held.len()
+    }
+
+    /// The next answer in ask order, when every ask before it has answered.
+    fn take_ready(&mut self) -> Option<ServerMessage> {
+        let message = self.held.remove(&self.next)?;
+        if let Some(size) = self.sizes.remove(&self.next) {
+            self.bytes = self.bytes.saturating_sub(size);
+        }
+        self.next += 1;
+        Some(message)
+    }
+}
+
+/// The connection's subscribe reads: the one in flight off the loop (every
+/// subscribe, not only a review's), the asks that queued behind it, and the
+/// channel its task answers on.
 struct Reads {
     one: Option<Reading>,
     /// The arrival instant rides with each queued ask, so the open it reports
     /// includes the wait it spent here.
     waiting: std::collections::VecDeque<Queued>,
     reply: mpsc::UnboundedSender<Answer>,
+    /// The last id-less read this connection handed to a task. Minted on the
+    /// loop, so it is the ask order [`OrderedAnswers`] releases by.
+    last_ask: u64,
+    /// The last subscribe read installed in [`Reads::one`]. **An answer names
+    /// the read it belongs to**: a read the client released while its task had
+    /// already answered leaves a stale answer in the lane, and applying that to
+    /// whatever read is installed now would write the wrong subject's record
+    /// and abort the real read.
+    last_read: u64,
+    /// The id-less reads in flight, shared with their tasks so the count comes
+    /// back when one ends however it ends.
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    /// The tasks the id-less reads run in, kept so the connection's end
+    /// aborts them: an answer nobody can receive is work left running for up
+    /// to `READ_BOUND` after the socket is gone.
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Reads {
+    fn drop(&mut self) {
+        // **A connection's end ends its reads.** The order queue dies with
+        // the loop, so a task still working could only send into a lane
+        // nobody reads; its blocking work outlives the abort (a join future
+        // is dropped, not its closure), but the task and its guard end here.
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+impl Reads {
+    /// The sequence number of one more id-less read, in ask order. The first
+    /// ask is zero, so the order queue's own counter starts where it does.
+    fn next_ask(&mut self) -> u64 {
+        let ask = self.last_ask;
+        self.last_ask += 1;
+        ask
+    }
+
+    /// The identity of one more subscribe read, in the order they were
+    /// installed.
+    fn next_read(&mut self) -> u64 {
+        let read = self.last_read;
+        self.last_read += 1;
+        read
+    }
 }
 
 /// An ask waiting behind the connection's read.
@@ -1480,6 +1680,8 @@ const MAX_HELD_READ_FRAMES: usize = 1024;
 
 /// One subscribe read finished off the loop.
 struct ReadAnswer {
+    /// The read this answer belongs to: the one [`Reads::one`] installed.
+    generation: u64,
     subject: Subject,
     seat: Option<SessionSlot>,
     peer: std::net::SocketAddr,
@@ -1503,6 +1705,9 @@ struct ReadAnswer {
 /// page that has not arrived. The seq each carries is what tells the client
 /// which the snapshot already covers.
 struct Reading {
+    /// The identity its answer will carry; only an answer naming this reading
+    /// may seed it.
+    generation: u64,
     subject: Subject,
     frames: Vec<SeatUpdate>,
     /// Held for its drop: dropping the reading aborts the task, which is what
@@ -1516,6 +1721,7 @@ struct Reading {
 /// subscribe queues behind it in silence.
 struct ReadAnswerGuard {
     reply: mpsc::UnboundedSender<Answer>,
+    generation: u64,
     subject: Subject,
     seat: Option<SessionSlot>,
     peer: std::net::SocketAddr,
@@ -1531,6 +1737,7 @@ impl ReadAnswerGuard {
     fn answer(&mut self, outcome: anyhow::Result<(serde_json::Value, OpenTimings)>) {
         self.answered = true;
         let _ = self.reply.send(Answer::Read(Box::new(ReadAnswer {
+            generation: self.generation,
             subject: self.subject.clone(),
             seat: self.seat.clone(),
             peer: self.peer,
@@ -1576,9 +1783,219 @@ fn spawn_read(
     + 'static,
 ) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(async move {
-        let outcome = encode.await;
+        // **The lane has the same bound as an id-less read.** This cut is what
+        // moved every subscribe here, and without a bound a read that never
+        // returns would hold the lane and every subscribe behind it in
+        // silence while the keepalive kept the wedge watchdog satisfied. The
+        // refusal clears the read, gives its hold back and the drain serves
+        // the queue (finish_read's Err arm).
+        let subject = subject_label(&answer.subject);
+        let outcome = if let Ok(outcome) = tokio::time::timeout(READ_BOUND, encode).await {
+            outcome
+        } else {
+            tracing::warn!(
+                target: "forge_server::transport",
+                event_name = "record_read_unfinished",
+                subject = %subject,
+                family = "subscribe",
+                bound_seconds = READ_BOUND.as_secs(),
+                "a client's subscribe read did not finish inside its bound, so it is \
+                 answered as a refusal",
+            );
+            Err(anyhow::anyhow!(
+                "the record read did not finish inside its bound; asking again may serve it"
+            ))
+        };
         answer.answer(outcome);
     }))
+}
+
+/// The most id-less reads one connection may have in flight at once.
+///
+/// **A share of the connection's own reads, not a queue**: a page asks one at
+/// a time, so a client past this has a bug or is retry-storming, and a
+/// refusal in the ask's own words is an answer it can act on. The refusal
+/// rides the ask's number, so the wire order still holds.
+const MAX_IN_FLIGHT_READS: usize = 64;
+
+/// The most subscribes one connection may queue behind the read in flight.
+///
+/// **A client this far behind is not making progress**: the read is bounded,
+/// and a reconnect re-asks what the page still needs, where growing the queue
+/// without bound would let a retry storm spend memory behind one slow read.
+const MAX_WAITING_SUBSCRIBES: usize = 64;
+
+/// The most id-less answers the wire order may hold while a missing number has
+/// not answered.
+///
+/// **A client this far behind is not making progress**: its reconnect re-asks
+/// what it still needs, where growing the map without bound would let one
+/// stuck number spend memory on every poll for the connection's life.
+const MAX_ORDERED_ANSWERS: usize = 1024;
+
+/// How many bytes the answers waiting for a missing number may weigh.
+///
+/// **The count bound alone does not bound memory**: 1024 answers of a More
+/// page's 512 KB cap is half a gigabyte. Every answer held behind the front
+/// is measured against this budget; an in-order one is taken at once and is
+/// not measured, so the common path never encodes an answer twice.
+const MAX_ORDERED_BYTES: usize = 64 * 1024 * 1024;
+
+/// The bound one id-less read may take before it answers as unfinished.
+///
+/// **The reconnect used to be the recovery.** A read awaited on the loop froze
+/// its writes, and the wedge watchdog ended the connection at [`WEDGE_DEAD`],
+/// which the client survives by dialling again. Served from a task, a read
+/// that never returns would hold its place in the wire order for the
+/// connection's life while the keepalive kept the watchdog satisfied; the
+/// same bound answers it in the ask's own words instead. Far above the
+/// slowest legitimate read measured (a cold open's catch-up waited 104 s
+/// behind eviction on a loaded box).
+const READ_BOUND: Duration = WEDGE_DEAD;
+
+/// One id-less read counted while it runs, given back when it ends.
+struct Counted(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Why an id-less read did not answer, as its family's own words state it.
+///
+/// **The two read differently on purpose**: a read the connection had no
+/// room to start says so, where a read that ran and did not finish names the
+/// wait - a client acts differently on each.
+#[derive(Clone, Copy)]
+enum ReadUnanswered {
+    /// The connection already had its share of reads in flight; nothing ran.
+    Busy,
+    /// The read ran and did not finish inside its bound, or its task died.
+    Unfinished,
+}
+
+impl Reads {
+    /// Serve one of the client's own id-less reads from a task, so the loop
+    /// keeps reading the socket and beating its keepalive while the core
+    /// works.
+    ///
+    /// **The loop is the connection's liveness.** It is the only code that
+    /// enqueues the keepalive's ping and a probe's pong, so anything it awaits
+    /// directly is silence on the wire: a core read that joins a blocking task
+    /// (a tool call's output tail, a transcript page) measured 25.7 s on a
+    /// loaded box on 2026-12-09, and the peer - whose own liveness is 15 s
+    /// quiet plus a 10 s unanswered probe - reaped a healthy connection (row
+    /// a40b8164). The answer rides [`Answer::Ordered`] under the ask's own
+    /// number, so the wire's delivery order stays the ask order however the
+    /// tasks interleave.
+    ///
+    /// **A read that cannot start, dies, or outlives its bound still
+    /// answers**, in the answer its family builds for the cause: an
+    /// unanswered number would hold every later answer in ask order behind
+    /// it.
+    fn serve(
+        &mut self,
+        seq: u64,
+        seat: Option<SessionSlot>,
+        family: &'static str,
+        unanswered: impl Fn(ReadUnanswered) -> ServerMessage + Send + 'static,
+        work: impl std::future::Future<Output = ServerMessage> + Send + 'static,
+    ) {
+        // **A finished read gives its handle back**: the list only holds what
+        // can still run, so a connection open for days does not remember
+        // every poll it ever served.
+        self.tasks.retain(|task| !task.is_finished());
+        let in_flight = self.in_flight.load(std::sync::atomic::Ordering::Relaxed);
+        if in_flight >= MAX_IN_FLIGHT_READS {
+            // **The refusal rides the ask's own number**, so the order holds,
+            // and it says what happened: nothing ran. The line is debug - a
+            // cap hit can be a client's own cadence rather than forge's
+            // health - and it names the family a reader acts on.
+            let slot = seat.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+            tracing::debug!(
+                target: "forge_server::transport",
+                event_name = "record_read_refused",
+                slot = %slot,
+                family,
+                in_flight,
+                cap = MAX_IN_FLIGHT_READS,
+                "a client's read was refused because the connection already had its share in \
+                 flight",
+            );
+            let message = unanswered(ReadUnanswered::Busy);
+            let _ = self.reply.send(Answer::Ordered { seq, message: Box::new(message) });
+            return;
+        }
+        self.in_flight.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let reply = self.reply.clone();
+        let in_flight = Arc::clone(&self.in_flight);
+        let task = tokio::spawn(async move {
+            let _counted = Counted(in_flight);
+            // **Armed inside the task**, so a read that panics still answers.
+            let mut answer =
+                AnswerOnce { reply, seq, unanswered: Some(Box::new(unanswered)), answered: false };
+            if let Ok(message) = tokio::time::timeout(READ_BOUND, work).await {
+                answer.send(message);
+            } else {
+                // **A read past its bound is forge's own problem**, and the
+                // line names the seat and the family a reader acts on. The
+                // answer itself is the family's, in its own words.
+                let slot = seat.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+                tracing::warn!(
+                    target: "forge_server::transport",
+                    event_name = "record_read_unfinished",
+                    slot = %slot,
+                    family,
+                    bound_seconds = READ_BOUND.as_secs(),
+                    "a client's record read did not finish inside its bound, so it is answered \
+                     as unfinished",
+                );
+                answer.unfinished();
+            }
+        });
+        self.tasks.push(task);
+    }
+}
+
+/// One id-less read's answer, answered exactly once however its task ends.
+struct AnswerOnce {
+    reply: mpsc::UnboundedSender<Answer>,
+    seq: u64,
+    /// The family's answer when the read cannot produce one: a shape that
+    /// names the seat, key or path the ask named, in that family's words.
+    unanswered: Option<Box<dyn FnOnce(ReadUnanswered) -> ServerMessage + Send>>,
+    answered: bool,
+}
+
+impl AnswerOnce {
+    fn send(&mut self, message: ServerMessage) {
+        self.answered = true;
+        // A send that fails is a connection that ended first; its own
+        // teardown owns the ending, so there is nothing to say here.
+        let _ = self.reply.send(Answer::Ordered { seq: self.seq, message: Box::new(message) });
+    }
+
+    /// The family's answer for a read that could not finish, once.
+    fn unfinished(&mut self) {
+        if let Some(unanswered) = self.unanswered.take() {
+            self.send(unanswered(ReadUnanswered::Unfinished));
+        }
+    }
+}
+
+impl Drop for AnswerOnce {
+    fn drop(&mut self) {
+        // A cancellation is the connection's end, which drops the order
+        // queue with it; only a panic needs an answer from here.
+        if self.answered || !std::thread::panicking() {
+            return;
+        }
+        // A panic is forge's own bug (the panic hook makes the record), not a
+        // silence: the client is answered in its own ask's words so the
+        // numbers behind it are not held behind one that will never come.
+        self.unfinished();
+    }
 }
 
 /// The connection's own loop, so that every way out of it runs the detach
@@ -1619,6 +2036,9 @@ where
     let SettingsPush { receiver: settings, sent: sent_settings } = settings_push;
     let me = caller.id;
     let mut held = Batch::default();
+    // The client's id-less answers, released in the order their asks were
+    // read however the tasks serving them interleave.
+    let mut ordered = OrderedAnswers::default();
     // The tracked flush that marks a seal's write, while it is still owed;
     // see the update branch for why a take waits on it.
     let mut seal_pending: Option<oneshot::Receiver<()>> = None;
@@ -1705,6 +2125,23 @@ where
                 batch::flush(socket, held.take()).await?;
                 match answer {
                     Answer::Reply(message) => send(socket, *message)?,
+                    // **An id-less answer waits its turn in ask order.** The
+                    // task may have finished before an earlier ask's; the
+                    // queue is what keeps the wire's delivery order the ask
+                    // order, and it holds here rather than on the loop.
+                    Answer::Ordered { seq, message } => {
+                        if let Err(bound) = ordered.push(seq, *message) {
+                            anyhow::bail!(
+                                "the order queue refused an id-less answer ({}; {} held); the \
+                                 connection is ended rather than grown without bound",
+                                bound_sentence(bound),
+                                ordered.held_len(),
+                            );
+                        }
+                        while let Some(message) = ordered.take_ready() {
+                            send(socket, message)?;
+                        }
+                    }
                     Answer::Read(read) => {
                         finish_read(socket, state, watching, holds, &mut reads.one, &mut held, *read)?;
                         // **And the asks that queued behind it**, in the order
@@ -2388,6 +2825,16 @@ fn subject_label(subject: &Subject) -> String {
     }
 }
 
+/// **`frame_write` is a subscribe handoff's record, and nothing else.** Only
+/// this path emits it: a ping, a pong, a patch and a stream update cross the
+/// socket with no line at all, and a REFUSED subscribe is an answer that
+/// writes none either. So a log window holding no `frame_write` says a
+/// connection served no new whole read; it never says the connection's writer
+/// was idle. The 2026-12-09 investigation read the absence the other way and
+/// spent an hour on a writer that was healthy the whole time, while the
+/// actual park was the connection loop waiting on a core read (row a40b8164).
+/// Read write liveness from the writer's own records - a stalled write and a
+/// wedge both have one - never from this line's absence.
 fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
     let Some(slot) = &report.seat else {
         // **A string subject's whole read is measured too.** The home and the
@@ -2538,6 +2985,16 @@ fn finish_read<S>(
 where
     S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
 {
+    // **The answer belongs to the read it names.** A read the client released
+    // while its task had already answered leaves a stale answer in the lane;
+    // applying that to whatever read is installed now would write the
+    // released subject's record and abort the live read, whose subscribe
+    // would then never be answered. The stale answer is dropped whole: the
+    // release already removed the subject's reading mark and gave its hold
+    // back.
+    if reads.as_ref().map(|read| read.generation) != Some(done.generation) {
+        return Ok(());
+    }
     let Some(read) = reads.take() else { return Ok(()) };
     // **The read is over whatever the outcome**, so the deferral ends with it:
     // an answer seeds the base (and any mark crosses next), and a refusal has
@@ -2588,6 +3045,111 @@ where
                 },
             )
         }
+    }
+}
+
+/// The answer a call-output poll gives when its read could not produce one.
+///
+/// NoPath is this family's only "the tail is not here" shape, and the client
+/// re-asks on its own poll; the cause stays in the log, not the frame.
+fn call_output_unanswered(key: &SessionSlot, call_id: &str) -> ServerMessage {
+    ServerMessage::Update {
+        update: Box::new(SessionUpdate::CallOutput {
+            key: key.clone(),
+            call_id: call_id.to_owned(),
+            output: forge_primitives::CallOutput::NoPath,
+        }),
+        seq: None,
+        span: 1,
+    }
+}
+
+/// A page read's refusal, in its family's own words.
+///
+/// **The two causes read differently on purpose**: a read the connection had
+/// no room to start says so, where one that ran and did not finish names the
+/// wait - a client acts differently on each.
+fn more_unanswered(why: ReadUnanswered, seat: &SessionSlot) -> ServerMessage {
+    ServerMessage::Error {
+        what: "more".to_owned(),
+        why: match why {
+            ReadUnanswered::Busy => {
+                "too many reads are in flight on this connection; ask again".to_owned()
+            }
+            ReadUnanswered::Unfinished => {
+                "the page read did not finish; asking again may find it".to_owned()
+            }
+        },
+        seat: Some(seat.clone()),
+        dispatch_id: None,
+    }
+}
+
+/// A range read's refusal is **an empty stretch for the epoch it asked
+/// about**, never the family's error.
+///
+/// The `seat_range` error means one thing to its client: those numbers belong
+/// to a run that has moved on, so the client drops the frames it held and
+/// re-reads the whole seat. A busy or unfinished read has not learned that -
+/// answering its error shape would reset a healthy stream over a transient
+/// condition - so it answers nothing for the range instead: no frame claims
+/// anything was delivered, and the client's repair gate renews its hold
+/// deadline, the hole re-opening on that deadline or on the next live frame.
+/// The real occupant change still arrives as the read's own Error (see
+/// `seat_range`).
+fn seat_range_unanswered(
+    slot: &SessionSlot,
+    epoch: Option<&forge_primitives::SessionId>,
+) -> ServerMessage {
+    ServerMessage::SeatFrames { slot: slot.clone(), epoch: epoch.cloned(), frames: Vec::new() }
+}
+
+/// A document read's refusal, in its family's own words.
+fn document_read_unanswered(why: ReadUnanswered, session: &SessionSlot) -> ServerMessage {
+    ServerMessage::Error {
+        what: "document_read".to_owned(),
+        why: match why {
+            ReadUnanswered::Busy => {
+                "too many reads are in flight on this connection; ask again".to_owned()
+            }
+            ReadUnanswered::Unfinished => {
+                "the document read did not finish; asking again may find it".to_owned()
+            }
+        },
+        seat: Some(session.clone()),
+        dispatch_id: None,
+    }
+}
+
+/// A commit scan's refusal is the scan's own failed layer, the same shape a
+/// sha git cannot read takes; the canvas draws it as the failure it is.
+fn commit_diff_unanswered(sha: &str) -> ServerMessage {
+    ServerMessage::CommitDiff {
+        sha: sha.to_owned(),
+        files: forge_primitives::git_diff::LayerState::ScanFailed,
+        truncated: false,
+    }
+}
+
+/// A file read's refusal, in its family's own words.
+fn file_content_unanswered(
+    why: ReadUnanswered,
+    session: &SessionSlot,
+    path: &str,
+    sha: Option<&str>,
+) -> ServerMessage {
+    ServerMessage::FileContent {
+        session: session.clone(),
+        path: path.to_owned(),
+        sha: sha.map(str::to_owned),
+        content: FileContentWire::Failed {
+            why: match why {
+                ReadUnanswered::Busy => {
+                    "too many reads are in flight on this connection; ask again".to_owned()
+                }
+                ReadUnanswered::Unfinished => "the file read did not finish".to_owned(),
+            },
+        },
     }
 }
 
@@ -2918,9 +3480,6 @@ where
     let viewing = &mut browser.viewing;
     let tabs = &mut browser.tabs;
     let me = caller.id;
-    // The served-record bound every frame to a client takes (#2374), read once
-    // rather than per frame.
-    let cap = state.surface.tool_record_cap_bytes();
     match client {
         ClientMessage::Subscribe { what, answering, review } => {
             // **The open path's own clock (#2374).** From this message being
@@ -2945,12 +3504,34 @@ where
                     "a client subscribed a seat, from the address it is attached on",
                 );
             }
-            // **A subscribe that arrives while a review read is in flight
-            // waits its turn.** Answers keep the order the asks were made in,
-            // because a client attributes a refusal to the oldest ask it still
-            // holds, and the loop above answers these in that order; every
-            // other message on this connection keeps moving.
+            // **A subscribe that arrives while a read is in flight waits its
+            // turn.** Answers keep the order the asks were made in, because a
+            // client attributes a refusal to the oldest ask it still holds,
+            // and the loop above answers these in that order; every other
+            // message on this connection keeps moving.
             if reads.one.is_some() {
+                if reads.waiting.len() >= MAX_WAITING_SUBSCRIBES {
+                    // **The backlog is the client's own**, so the line is
+                    // debug beside `connection_ended` - and named by its own
+                    // event, because a bail repeated across reconnects is
+                    // found by event rather than by reading the ending's
+                    // prose.
+                    tracing::debug!(
+                        target: "forge_server::transport",
+                        event_name = "subscribe_queue_overflow",
+                        client = caller.id,
+                        peer = %caller.peer,
+                        queued = reads.waiting.len(),
+                        cap = MAX_WAITING_SUBSCRIBES,
+                        "a client queued more subscribes behind one read than the transport \
+                         holds, so its connection is ended",
+                    );
+                    anyhow::bail!(
+                        "more subscribes are queued behind a read than the transport holds \
+                         ({MAX_WAITING_SUBSCRIBES}); the connection is ended rather than grown \
+                         without bound"
+                    );
+                }
                 reads.waiting.push_back(Queued::Ask(
                     arrived_at,
                     ClientMessage::Subscribe { what, answering, review },
@@ -2996,98 +3577,49 @@ where
             // arrival would count it twice.
             let prelude_ms =
                 queued_at.saturating_duration_since(open_at).as_secs_f64() * 1000.0 - wait_ms;
-            // **The review read runs off this loop.** It can still wait - a
-            // seat with no session carries its own base check, and every
-            // review read's pinned scan waits on the seat's gate - and
-            // awaiting either here would stop this connection reading
-            // updates, commands, or even the client going away. The record is
-            // built by a task and answered through the same channel the
-            // reply-carrying commands use, and the asks behind it wait in
-            // `waiting`.
-            if review {
-                let seat = match &what {
-                    Subject::Session(slot) => Some(slot.clone()),
-                    _ => None,
-                };
-                // **The subject is in flight from here**, so any update that
-                // lands before its answer is deferred behind the answer
-                // (`mark_patches` walks this set) rather than patched against
-                // the base the answer is about to replace.
-                watching.reading.insert(what.clone());
-                let state = Arc::clone(state);
-                let encode_subject = what.clone();
-                let task = spawn_read(
-                    ReadAnswerGuard {
-                        reply: reads.reply.clone(),
-                        subject: what.clone(),
-                        seat,
-                        peer: caller.peer,
-                        open_at,
-                        queue_ms: wait_ms,
-                        prelude_ms,
-                        queued_ms,
-                        hold_ms,
-                        answered: false,
-                    },
-                    async move { encode_subject_timed(&state, &encode_subject, true).await },
-                );
-                reads.one = Some(Reading { subject: what, frames: Vec::new(), _task: task });
-                return Ok(());
-            }
-            match encode_subject_timed(state, &what, review).await {
-                Ok((data, timings)) => {
-                    let seat = match &what {
-                        Subject::Session(slot) => Some(slot.clone()),
-                        _ => None,
-                    };
-                    write_snapshot(
-                        socket,
-                        state,
-                        watching,
-                        what,
-                        data,
-                        Some(OpenReport {
-                            seat,
-                            peer: caller.peer,
-                            open_at,
-                            queue_ms: wait_ms,
-                            prelude_ms,
-                            queued_ms,
-                            hold_ms,
-                            timings,
-                        }),
-                    )
-                }
-                // A seat nobody has started is an ANSWER rather than a
-                // silence: the client learns why, and never draws an empty
-                // snapshot as a broken page.
-                Err(refusal) => {
-                    // The hold every session subscribe takes goes back with
-                    // the refusal, or a view of a seat that does not exist
-                    // would keep its loop running behind nothing.
-                    if let Subject::Session(slot) = &what {
-                        holds.give_back(slot);
-                    }
-                    // **The refusal names the seat it refused** (#2420): the
-                    // error has no subject of its own, and a client holding
-                    // several seats has to tell its own refused read from
-                    // another's. A `more` refusal carries the same field.
-                    let seat = match &what {
-                        Subject::Session(slot) => Some(slot.clone()),
-                        _ => None,
-                    };
-                    send(
-                        socket,
-                        ServerMessage::Error {
-                            what: "subscribe".to_owned(),
-                            why: refusal.to_string(),
-                            seat,
-                            dispatch_id: None,
-                        },
-                    )?;
-                    Ok(())
-                }
-            }
+            // **Every read runs off this loop, not only the review one.**
+            // A record read can wait: a seat with no session carries its own
+            // base check, a review's pinned scan waits on the seat's gate, and
+            // a cold or huge record is store work and serde. Awaiting it here
+            // would stop this connection reading updates, commands, or even
+            // the client going away - and the loop is also what enqueues the
+            // keepalive, so the peer would be reaped while its record was
+            // built. On 2026-12-09 a plain named-subject read parked the loop
+            // for 25.9 s on a loaded box and the shell dropped the link
+            // (row a40b8164). The record is built by a task and answered
+            // through the same channel the reply-carrying commands use, and
+            // the asks behind it wait in `waiting`.
+            let seat = match &what {
+                Subject::Session(slot) => Some(slot.clone()),
+                _ => None,
+            };
+            // **The subject is in flight from here**, so any update that
+            // lands before its answer is deferred behind the answer
+            // (`mark_patches` walks this set) rather than patched against
+            // the base the answer is about to replace.
+            watching.reading.insert(what.clone());
+            let generation = reads.next_read();
+            let state = Arc::clone(state);
+            let encode_subject = what.clone();
+            let task = spawn_read(
+                ReadAnswerGuard {
+                    reply: reads.reply.clone(),
+                    generation,
+                    subject: what.clone(),
+                    seat,
+                    peer: caller.peer,
+                    open_at,
+                    queue_ms: wait_ms,
+                    prelude_ms,
+                    queued_ms,
+                    hold_ms,
+                    answered: false,
+                },
+                async move { encode_subject_timed(&state, &encode_subject, review).await },
+            );
+            reads.one =
+                Some(Reading { generation, subject: what, frames: Vec::new(), _task: task });
+            Ok(())
         }
         ClientMessage::Command { command, reply_to } => {
             let command = stamp(*command, me);
@@ -3165,20 +3697,48 @@ where
                     // `ChatAppended` and are folded into the seat's held
                     // conversation, which is the copy a read needs; the
                     // session task keeps none of its own.
+                    //
+                    // **Off the loop**: the read joins a blocking task on the
+                    // seat's conversation lock and tails a file, and the
+                    // shipped client polls an open, running call every second
+                    // (`LIVE_TAIL_MS` in client/src/chat/Call.svelte). On a
+                    // loaded box that wait held the loop 25.7 s with no
+                    // keepalive and no pong, and the shell reaped the link
+                    // (row a40b8164). The in-flight read cap is what bounds
+                    // the cost of the fast poll: a stalled fold fills the
+                    // connection's 64 slots in about a minute, the rest are
+                    // refused busy, and a NoPath poll re-asks on its next
+                    // tick.
                     if let Command::ReadCallOutput { key, call_id } = &command {
-                        let output = call_output(state, key, call_id).await;
-                        return send(
-                            socket,
-                            ServerMessage::Update {
-                                update: Box::new(SessionUpdate::CallOutput {
-                                    key: key.clone(),
-                                    call_id: call_id.clone(),
-                                    output,
-                                }),
-                                seq: None,
-                                span: 1,
+                        let seq = reads.next_ask();
+                        let state = Arc::clone(state);
+                        let key = key.clone();
+                        let call_id = call_id.clone();
+                        // **A read that cannot answer says so in its own
+                        // frame**: the poll's answer is a call-output update,
+                        // and NoPath is its family's only "the tail is not
+                        // here" shape - the client re-asks on its own poll.
+                        let refused_key = key.clone();
+                        let refused_call = call_id.clone();
+                        reads.serve(
+                            seq,
+                            Some(key.clone()),
+                            "call_output",
+                            move |_| call_output_unanswered(&refused_key, &refused_call),
+                            async move {
+                                let output = call_output(&state, &key, &call_id).await;
+                                ServerMessage::Update {
+                                    update: Box::new(SessionUpdate::CallOutput {
+                                        key,
+                                        call_id,
+                                        output,
+                                    }),
+                                    seq: None,
+                                    span: 1,
+                                }
                             },
                         );
+                        return Ok(());
                     }
                     match state.surface.dispatch(command) {
                         Ok(()) => {
@@ -3212,320 +3772,97 @@ where
             // that opens nowhere, whose cursor names the message it was asked
             // with - a client asking for it forever.
             let turns = turns.clamp(1, crate::transport::wire::SUBSCRIBE_TURNS);
-            let roster = state.surface.roster();
-            // A seat forge holds no session for is an ANSWER rather than an
-            // empty page: a client drawing nothing would read the second as a
-            // broken conversation rather than as a seat nobody has started.
-            let Some(cwd) = roster.cwd_for(&conversation) else {
-                return send(
-                    socket,
-                    ServerMessage::Error {
-                        what: "more".to_owned(),
-                        why: format!("forge holds no session for {}", conversation.display()),
-                        // **Named, so a client holding several seats' asks
-                        // drains only its own**: the connection is shared and an
-                        // error carries no other seat.
-                        seat: Some(conversation.clone()),
-                        dispatch_id: None,
-                    },
-                );
-            };
-            // Paging walks nothing: the walk belongs to the seat's hold and
-            // its loop now, so a page reads the store the way every other read
-            // does - and a seat nobody held is a seat nothing walks.
-            // The window slices the boundaries the fold reported, so a page
-            // cuts on turns - and inside one only where a turn alone is over
-            // the byte budget, each piece opening exactly where the page
-            // above ended. Slicing on a count of messages instead is what
-            // would hand a client a piece with no handle to the rest of it.
-            //
-            // The fold runs in a blocking task and NOT under the lock: the
-            // socket folds the core's stream in one task for every seat, so a
-            // fold holding a seat's lock would stall update delivery for every
-            // client on every seat rather than for a second reader of this one.
-            // A page is not the open path, so the timings a subscribing read
-            // reports are not this one's to gather: the throwaway goes with
-            // the call.
-            // **A seed says how far the seat's stream stood when it was read**,
-            // so a seat the budget evicted seeds with the number its answer
-            // would carry and a later fill does not re-apply the same rows.
-            // **No read guard here**: this path holds the `Arc` it is handed,
-            // and an eviction can drop the map entry without touching the copy
-            // the page is built from.
-            let cover = state.surface.seat_next_seq(&conversation).saturating_sub(1);
-            let Some(held) =
-                conversation_for(state, &conversation, &mut OpenTimings::default(), cover).await
-            else {
-                // **A question that cannot be answered is REFUSED rather than
-                // answered with a value that looks like one.** An empty page
-                // carries `cursor: null`, and a client reads that as "nothing
-                // above" and stops asking - so a copy that did not become
-                // current would make the seat's history unreachable rather
-                // than merely late, and a plausible `compaction_count: 0`
-                // would ride along with it.
-                return send(
-                    socket,
-                    ServerMessage::Error {
-                        what: "more".to_owned(),
-                        why: format!(
-                            "the conversation for {} is not held yet, so this page cannot be \
-                             answered; asking again may find it",
-                            conversation.display()
-                        ),
-                        seat: Some(conversation.clone()),
-                        dispatch_id: None,
-                    },
-                );
-            };
+            // **Off the loop**: the walk joins a blocking fold, and below the
+            // window's floor it reads the transcript's file, so it answers
+            // through the lane like every other core read (row a40b8164).
+            let seq = reads.next_ask();
+            let state = Arc::clone(state);
             let seat = conversation.clone();
-            // **A cursor at or below the window's floor is a page the
-            // transcript answers.** The held conversation stops at its oldest
-            // frame, and a client walking back past it asks for rows this seat
-            // no longer keeps: the workspace reads a bounded page of the
-            // session's file off this thread, by the file's own bytes - the
-            // only numbering that survives a window whose front is a cut
-            // inside a running turn.
-            let ask = below_the_floor(before.as_deref(), &held);
-            if matches!(ask, Ask::Below(_) | Ask::BelowWindow) {
-                // **A page is tried from each boundary the window names, in
-                // turn** (#2280): a front frame the file never wrote passes
-                // every rule and still has no row to resolve, and answering
-                // the whole page empty for it reads as the end of the
-                // history. A window holding no namable row names nothing,
-                // and the read answers with the file's own newest rows,
-                // which cannot overlap anything the client holds.
-                let anchors: Vec<Option<forge_primitives::TranscriptAnchor>> = match ask {
-                    Ask::Below(anchor) => vec![Some(anchor)],
-                    Ask::BelowWindow => match boundary_candidates(&held.lock()) {
-                        candidates if candidates.is_empty() => vec![None],
-                        candidates => candidates.into_iter().map(Some).collect(),
-                    },
-                    Ask::Held | Ask::Newest => Vec::new(),
-                };
-                for anchor in anchors {
-                    match rows_below_floor(state, &seat, &cwd, anchor, turns).await {
-                        BelowFloor::Page(page) => {
-                            return send(
-                                socket,
-                                ServerMessage::Page {
-                                    conversation,
-                                    turns: page.turns,
-                                    cursor: page.cursor,
-                                },
-                            );
-                        }
-                        BelowFloor::Refused => {
-                            return send(
-                                socket,
-                                ServerMessage::Error {
-                                    what: "more".to_owned(),
-                                    why: format!(
-                                        "the fold over {} did not finish, so this page cannot be \
-                                         answered; asking again may find it",
-                                        seat.display()
-                                    ),
-                                    seat: Some(seat),
-                                    dispatch_id: None,
-                                },
-                            );
-                        }
-                        BelowFloor::Empty => {
-                            tracing::debug!(
-                                event_name = "page_boundary_unresolved",
-                                slot = %seat.display(),
-                                "a boundary row the transcript does not carry; the walk steps to \
-                                 the next stop the window names"
-                            );
-                        }
-                    }
-                }
-                return send(
-                    socket,
-                    ServerMessage::Page { conversation, turns: Vec::new(), cursor: None },
-                );
-            }
-            let opening = before.clone();
-            let floor = held.lock().dropped();
-            let capped = seat.clone();
-            let budget = state.surface.more_page_cap_bytes();
-            let folded = tokio::task::spawn_blocking(move || {
-                let mut page = held.read(|held| {
-                    page_within(
-                        held.messages(),
-                        held.rendered(),
-                        held.dropped(),
-                        held.dropped_thinking(),
-                        opening.as_deref(),
-                        turns,
-                        budget,
-                        "more_page_cap_kb",
-                        Some((cap, &capped)),
-                    )
-                });
-                // The bound runs in the same blocking task as the fold: a page
-                // is what a client is served, and the cap is part of building
-                // it rather than a pass over the socket's thread (#2374). A
-                // page cut to a byte budget was capped as it was measured, so
-                // only an uncut page still needs the pass - the seed's rule.
-                if budget == usize::MAX {
-                    cap_tool_records(&mut page.turns, cap, &capped);
-                }
-                page
-            })
-            .await;
-            // **A fold that did not finish is refused for the reason the arm
-            // above refuses.** An empty page carries `cursor: null`, which a
-            // client reads as the end of the history - so answering one here
-            // would make the seat unreachable rather than merely unread this
-            // time.
-            let page = match folded {
-                // **The window's own start is not the history's.** A page cut
-                // there with a floor above it hands the floor back as the
-                // cursor - the rule the session record shares (`floor_cursor`)
-                // - so an uninterrupted walk crosses into the transcript
-                // instead of stopping; with no floor above it, the `None` is
-                // the honest end of the history.
-                Ok(mut page) => {
-                    floor_cursor(&mut page, floor);
-                    page
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        event_name = "transcript_fold_failed",
-                        slot = %seat.display(),
-                        error = %err,
-                        "the fold did not finish; this page is refused rather than answered empty",
-                    );
-                    return send(
-                        socket,
-                        ServerMessage::Error {
-                            what: "more".to_owned(),
-                            why: format!(
-                                "the fold over {} did not finish, so this page cannot be \
-                                 answered; asking again may find it",
-                                seat.display()
-                            ),
-                            seat: Some(seat.clone()),
-                            dispatch_id: None,
-                        },
-                    );
-                }
-            };
-            send(
-                socket,
-                ServerMessage::Page { conversation, turns: page.turns, cursor: page.cursor },
-            )
+            let refused = conversation.clone();
+            reads.serve(
+                seq,
+                Some(seat),
+                "more",
+                move |why| more_unanswered(why, &refused),
+                async move { more_page(&state, conversation, before, turns).await },
+            );
+            Ok(())
         }
         // One stretch of a seat's own stream, for a client that read a gap in
         // the numbers.
         ClientMessage::SeatRange { slot, epoch, from, to } => {
-            let Some(cwd) = state.surface.roster().cwd_for(&slot) else {
-                return send(
-                    socket,
-                    ServerMessage::Error {
-                        what: "seat_range".to_owned(),
-                        why: format!("forge holds no session for {}", slot.display()),
-                        seat: Some(slot),
-                        dispatch_id: None,
-                    },
-                );
-            };
-            // **The numbers belong to an occupant.** A seat whose occupant has
-            // changed started counting again from one, so a repair across the
-            // two would splice one conversation onto another: the client is
-            // told to read the seat again rather than handed frames that look
-            // like an answer.
-            if state.surface.header(&slot).session_id != epoch {
-                return send(
-                    socket,
-                    ServerMessage::Error {
-                        what: "seat_range".to_owned(),
-                        why: "the seat's occupant has changed since those numbers were minted"
-                            .to_owned(),
-                        seat: Some(slot),
-                        dispatch_id: None,
-                    },
-                );
-            }
-            let frames = match state.surface.seat_oldest_kept_seq(&slot) {
-                // The window still holds the range's front, so it holds all of
-                // it: the frames cross as they were emitted.
-                Some(oldest) if oldest <= from => state
-                    .surface
-                    .seat_frames_between(&slot, from, to)
-                    .into_iter()
-                    .filter_map(|frame| {
-                        // **The same stripper every other path to a client goes
-                        // through.** The ring holds what the fanout emitted,
-                        // and a frame that carries the history an epoch hands
-                        // over must not ride a client frame (#2157) - nor lean
-                        // on the socket's size bound. The transcript branch
-                        // builds only `ChatAppended`, so this is the branch
-                        // that can hold one.
-                        Some(SeatFrameWire {
-                            seq: frame.seq?,
-                            update: for_a_client(Arc::unwrap_or_clone(frame.update), cap),
-                        })
-                    })
-                    .collect(),
-                // The window has shed it, so the transcript answers.
-                _ => transcript_frames(state, &slot, &cwd, from, to).await,
-            };
-            send(socket, ServerMessage::SeatFrames { slot, epoch, frames })
+            // **Off the loop**: a range the window shed is read from the
+            // transcript's file, so it answers through the lane (a40b8164).
+            let seq = reads.next_ask();
+            let state = Arc::clone(state);
+            let refused_slot = slot.clone();
+            let refused_epoch = epoch.clone();
+            reads.serve(
+                seq,
+                Some(slot.clone()),
+                "seat_range",
+                move |_| seat_range_unanswered(&refused_slot, refused_epoch.as_ref()),
+                async move { seat_range(&state, slot, epoch, from, to).await },
+            );
+            Ok(())
         }
         ClientMessage::DocumentRead { session, path, reviewable } => {
             // A file off disk takes as long as it takes, so the read runs in
-            // a blocking task rather than inline. Nothing parks on the
-            // reader's pace: the answer is the read, and the review's finish
-            // is its own event.
-            let surface = Arc::clone(&state.surface);
-            let seat = session.clone();
-            let outcome = tokio::task::spawn_blocking(move || {
-                surface.read_document(&seat, &path, reviewable)
-            })
-            .await
-            .unwrap_or_else(|join| Err(join.to_string()));
-            send(socket, document_answer(&state.surface, &session, outcome))
+            // a blocking task - and the answer is awaited by a task of its
+            // own rather than the loop: a hand-off's document loading must not
+            // stop the connection's keepalive (row a40b8164).
+            let seq = reads.next_ask();
+            let state = Arc::clone(state);
+            let refused = session.clone();
+            reads.serve(
+                seq,
+                Some(session.clone()),
+                "document_read",
+                move |why| document_read_unanswered(why, &refused),
+                async move { document_read(&state, session, path, reviewable).await },
+            );
+            Ok(())
         }
         ClientMessage::CommitDiff { session, sha } => {
-            // The same seat resolution the session record takes, so a
-            // commit scope reads the tree the record's own content read.
-            let Some(cwd) = state.surface.roster().cwd_for(&session) else {
-                return send(
-                    socket,
-                    ServerMessage::Error {
-                        what: "commit_diff".to_owned(),
-                        why: format!("forge holds no session for {}", session.display()),
-                        seat: Some(session),
-                        dispatch_id: None,
-                    },
-                );
-            };
-            // A `sha` git cannot read answers the scan's own `scan_failed`
-            // layer, not an error: a read that could not run is not a read
-            // that answered empty, and the client draws each as itself.
-            let content = forge_workspace::env::git_diff::content::scan_commit(&cwd, &sha).await;
-            send(
-                socket,
-                ServerMessage::CommitDiff {
-                    sha,
-                    files: content.files,
-                    truncated: content.truncated,
-                },
-            )
+            // A commit scan is git I/O on a whole tree; it answers off the
+            // loop like every other core read (row a40b8164). **A scan that
+            // could not run answers as the scan's own failure**, the layer the
+            // canvas draws - the same shape a sha git cannot read takes.
+            let seq = reads.next_ask();
+            let state = Arc::clone(state);
+            let refused_sha = sha.clone();
+            reads.serve(
+                seq,
+                Some(session.clone()),
+                "commit_diff",
+                move |_| commit_diff_unanswered(&refused_sha),
+                async move { commit_diff(&state, session, sha).await },
+            );
+            Ok(())
         }
         ClientMessage::FileContent { session, path, sha } => {
-            // The seat resolution the document read takes, so a file reads
-            // out of the tree the record's own content read describes. A
-            // read that could not run answers as itself rather than as an
-            // error - the refusal's own sentence rides the `failed` arm, and
-            // a page draws that arm as the absence of a control rather than
-            // as a broken file.
-            let content = match state.surface.file_content(&session, &path, sha.as_deref()).await {
-                Ok(read) => FileContentWire::Read { lines: read.lines, truncated: read.truncated },
-                Err(why) => FileContentWire::Failed { why },
-            };
-            send(socket, ServerMessage::FileContent { session, path, sha, content })
+            // A file's content is a read out of the tree scope; it answers
+            // off the loop like every other core read (row a40b8164).
+            let seq = reads.next_ask();
+            let state = Arc::clone(state);
+            let refused_session = session.clone();
+            let refused_path = path.clone();
+            let refused_sha = sha.clone();
+            reads.serve(
+                seq,
+                Some(session.clone()),
+                "file_content",
+                move |why| {
+                    file_content_unanswered(
+                        why,
+                        &refused_session,
+                        &refused_path,
+                        refused_sha.as_deref(),
+                    )
+                },
+                async move { file_content(&state, session, path, sha).await },
+            );
+            Ok(())
         }
         ClientMessage::BrowserView { seat, tab, reply_to } => {
             attach_view(socket, state, viewing, me, seat, reply_to, tab, None).await
@@ -3922,24 +4259,29 @@ where
         ClientMessage::ClientPerf { records } => {
             // **A page's own instrument, not forge's health**: a batch that
             // could not be written is one client's lost diagnostic, so it is
-            // read at `debug` and names where it went. The write runs on the
-            // blocking pool - a file append has no business on a socket's
-            // async task.
+            // read at `debug` and names where it went. The batch goes to the
+            // log's one writer, which bounds what a slow disk can queue and
+            // keeps arrival order; the loop does not wait for it, because a
+            // page flushes its records on its own clock and a disk that is
+            // slow behind a loaded box must not stop this connection's
+            // keepalive.
             let count = records.len();
-            match tokio::task::spawn_blocking(move || crate::perf_log::append(&records)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(why)) => tracing::debug!(
-                    event_name = "client_perf_write_failed",
+            if count > crate::perf_log::MAX_PERF_BATCH_RECORDS {
+                tracing::debug!(
+                    event_name = "client_perf_write_dropped",
+                    client = me,
                     records = count,
-                    %why,
-                    "a client's perf batch could not be written",
-                ),
-                Err(why) => tracing::debug!(
-                    event_name = "client_perf_write_failed",
+                    cap = crate::perf_log::MAX_PERF_BATCH_RECORDS,
+                    "a client's perf batch was dropped: it carries more records than one batch \
+                     holds",
+                );
+            } else if !crate::perf_log::enqueue(records) {
+                tracing::debug!(
+                    event_name = "client_perf_write_dropped",
+                    client = me,
                     records = count,
-                    %why,
-                    "a client's perf batch could not be written",
-                ),
+                    "a client's perf batch was dropped: the log's writer is at its bound",
+                );
             }
             Ok(())
         }
@@ -3955,6 +4297,25 @@ where
             // **The showing is not the subscription's to end**: a client that
             // drops a seat still showing it sends `Showing { seat: null }` or
             // closes, and that is what detaches it.
+            // **One release gives back one want, the oldest outstanding.**
+            // The wire's unsubscribe names a subject, not a subscription, and
+            // the client pairs answers oldest-first, so an in-flight read -
+            // the oldest unanswered ask for the subject - is what a release
+            // takes first: the read ends, its ask is answered, and exactly
+            // its own hold comes back. A completed subscription of the same
+            // subject stays watched (tests/transport.rs
+            // `a_release_during_a_review_read_ends_it...` pins that a
+            // matching read ends while an older completed copy is already
+            // gone by then).
+            if reads.one.as_ref().is_some_and(|read| read.subject == what) {
+                let _ = reads.one.take();
+                watching.reading.remove(&what);
+                if let Subject::Session(slot) = &what {
+                    holds.give_back(slot);
+                }
+                send(socket, released_subscribe(&what))?;
+                return Ok(());
+            }
             if let Some(at) = watching.subjects.iter().position(|held| held == &what) {
                 watching.subjects.remove(at);
                 // **The patch base goes with the last hold.** A subject this
@@ -3973,40 +4334,30 @@ where
                 if let Subject::Session(slot) = &what {
                     // Only a hold THIS connection took is given back here,
                     // for the same reason the clean-up gives back only those:
-                    // a count decremented twice is another viewer's seat.
+                    // a count decremented twice is another viewer's seat, and
+                    // **one release gives back exactly one hold**.
                     holds.give_back(slot);
                 }
+                return Ok(());
             }
-            // **A read off the loop for this subject ends with the release.**
-            // Three things go wrong if it is merely marked: the task runs an
-            // unbounded fetch for a page that has left, every later subscribe
-            // queues behind it, and the subscribe it owed is never answered,
-            // which strands the client's oldest-first refusal bookkeeping.
-            // Dropping the reading aborts the task, its held frames go with
-            // it, the hold it took goes back here, and the ask it owed is
-            // answered so the client is not left waiting on it.
-            if reads.one.as_ref().is_some_and(|read| read.subject == what) {
-                let _ = reads.one.take();
-                watching.reading.remove(&what);
-                if let Subject::Session(slot) = &what {
-                    holds.give_back(slot);
-                }
-                send(socket, released_subscribe(&what))?;
-            }
-            // **An ask queued for this subject is withdrawn with it**, and
-            // answered in its turn by the drain: the page that wanted it has
-            // let the subject go, and an ask left answering nothing would
-            // strand the client's oldest-first bookkeeping - or take a hold
-            // nobody wants. It keeps its place rather than answering here: the
+            // **With nothing completed and no read, one queued ask is what
+            // this release gives back** - the oldest, the first matching in
+            // the deque - and it is answered in its turn by the drain: an ask
+            // left answering nothing would strand the client's oldest-first
+            // bookkeeping. **Later asks for the subject are other wants the
+            // client still holds** and stay queued to be served. The
+            // withdrawn ask keeps its place rather than answering here: the
             // asks ahead of it are still waiting, and the client would take
             // this refusal as theirs.
+            let mut withdrawn = false;
             let mut kept = std::collections::VecDeque::with_capacity(reads.waiting.len());
             while let Some(entry) = reads.waiting.pop_front() {
                 match entry {
                     Queued::Ask(_, ClientMessage::Subscribe { what: queued, .. })
-                        if queued == what =>
+                        if queued == what && !withdrawn =>
                     {
                         kept.push_back(Queued::Withdrawn(what.clone()));
+                        withdrawn = true;
                     }
                     other => kept.push_back(other),
                 }
@@ -5569,11 +5920,17 @@ async fn rows_below_floor(
     // now - and a mid-call delivery inside this span has to be foldable the
     // same way the held window folds it (#2379), so the seat's own state
     // travels with the read.
-    let live = state.conversations.live_of(seat);
     let cap = state.surface.tool_record_cap_bytes();
     let budget = state.surface.more_page_cap_bytes();
     let capped = seat.clone();
+    let conversations = Arc::clone(&state.conversations);
+    let live_seat = seat.clone();
     let folded = tokio::task::spawn_blocking(move || {
+        // **The copy's lock waits on a fold's condvar**, so the liveness
+        // check is taken here, on the blocking pool, with the rest of the
+        // wait: a runtime worker parked here is the starvation this cut
+        // exists to end, through a narrower door (row a40b8164).
+        let live = conversations.live_of(&live_seat);
         let mut page = page_of_span(&span, turns, live, budget, Some((cap, &capped)));
         // A page cut to a byte budget was capped as it was measured; only an
         // uncut page still needs the pass, as the held window's does.
@@ -6025,6 +6382,374 @@ async fn upload_answer(
         // does: a client that awaited it learns why in the core's words.
         Err(why) => serde_json::Value::String(why),
     })
+}
+
+/// One stretch of a seat's own stream, read off the connection loop.
+async fn seat_range(
+    state: &Arc<TransportState>,
+    slot: SessionSlot,
+    epoch: Option<forge_primitives::SessionId>,
+    from: u64,
+    to: u64,
+) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
+    let cap = state.surface.tool_record_cap_bytes();
+    let Some(cwd) = state.surface.roster().cwd_for(&slot) else {
+        return ServerMessage::Error {
+            what: "seat_range".to_owned(),
+            why: format!("forge holds no session for {}", slot.display()),
+            seat: Some(slot),
+            dispatch_id: None,
+        };
+    };
+    // **The numbers belong to an occupant.** A seat whose occupant has
+    // changed started counting again from one, so a repair across the two
+    // would splice one conversation onto another: the client is told to read
+    // the seat again rather than handed frames that look like an answer.
+    if state.surface.header(&slot).session_id != epoch {
+        return ServerMessage::Error {
+            what: "seat_range".to_owned(),
+            why: "the seat's occupant has changed since those numbers were minted".to_owned(),
+            seat: Some(slot),
+            dispatch_id: None,
+        };
+    }
+    let frames = match state.surface.seat_oldest_kept_seq(&slot) {
+        // The window still holds the range's front, so it holds all of it:
+        // the frames cross as they were emitted.
+        Some(oldest) if oldest <= from => state
+            .surface
+            .seat_frames_between(&slot, from, to)
+            .into_iter()
+            .filter_map(|frame| {
+                // **The same stripper every other path to a client goes
+                // through.** The ring holds what the fanout emitted, and a
+                // frame that carries the history an epoch hands over must not
+                // ride a client frame (#2157) - nor lean on the socket's size
+                // bound. The transcript branch builds only `ChatAppended`, so
+                // this is the branch that can hold one.
+                Some(SeatFrameWire {
+                    seq: frame.seq?,
+                    update: for_a_client(Arc::unwrap_or_clone(frame.update), cap),
+                })
+            })
+            .collect(),
+        // The window has shed it, so the transcript answers.
+        _ => transcript_frames(state, &slot, &cwd, from, to).await,
+    };
+    ServerMessage::SeatFrames { slot, epoch, frames }
+}
+
+/// One document read, served off the connection loop.
+async fn document_read(
+    state: &Arc<TransportState>,
+    session: SessionSlot,
+    path: String,
+    reviewable: bool,
+) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
+    let surface = Arc::clone(&state.surface);
+    let seat = session.clone();
+    let outcome =
+        tokio::task::spawn_blocking(move || surface.read_document(&seat, &path, reviewable))
+            .await
+            .unwrap_or_else(|join| Err(join.to_string()));
+    document_answer(&state.surface, &session, outcome)
+}
+
+/// One commit's diff scan, served off the connection loop.
+async fn commit_diff(
+    state: &Arc<TransportState>,
+    session: SessionSlot,
+    sha: String,
+) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
+    // The same seat resolution the session record takes, so a commit scope
+    // reads the tree the record's own content read.
+    let Some(cwd) = state.surface.roster().cwd_for(&session) else {
+        return ServerMessage::Error {
+            what: "commit_diff".to_owned(),
+            why: format!("forge holds no session for {}", session.display()),
+            seat: Some(session),
+            dispatch_id: None,
+        };
+    };
+    // A `sha` git cannot read answers the scan's own `scan_failed` layer, not
+    // an error: a read that could not run is not a read that answered empty,
+    // and the client draws each as itself.
+    let content = forge_workspace::env::git_diff::content::scan_commit(&cwd, &sha).await;
+    ServerMessage::CommitDiff { sha, files: content.files, truncated: content.truncated }
+}
+
+/// One file's content at a scope, served off the connection loop.
+async fn file_content(
+    state: &Arc<TransportState>,
+    session: SessionSlot,
+    path: String,
+    sha: Option<String>,
+) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
+    // The seat resolution the document read takes, so a file reads out of the
+    // tree the record's own content read describes. A read that could not run
+    // answers as itself rather than as an error - the refusal's own sentence
+    // rides the `failed` arm, and a page draws that arm as the absence of a
+    // control rather than as a broken file.
+    let content = match state.surface.file_content(&session, &path, sha.as_deref()).await {
+        Ok(read) => FileContentWire::Read { lines: read.lines, truncated: read.truncated },
+        Err(why) => FileContentWire::Failed { why },
+    };
+    ServerMessage::FileContent { session, path, sha, content }
+}
+
+/// One `More` page, read off the connection loop so the loop keeps beating.
+///
+/// Paging walks nothing: the walk belongs to the seat's hold and its loop
+/// now, so a page reads the store the way every other read does - and a seat
+/// nobody held is a seat nothing walks. The window slices the boundaries the
+/// fold reported, so a page cuts on turns - and inside one only where a turn
+/// alone is over the byte budget, each piece opening exactly where the page
+/// above ended. Slicing on a count of messages instead is what would hand a
+/// client a piece with no handle to the rest of it.
+async fn more_page(
+    state: &Arc<TransportState>,
+    conversation: SessionSlot,
+    before: Option<String>,
+    turns: u32,
+) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
+    let cap = state.surface.tool_record_cap_bytes();
+    let roster = state.surface.roster();
+    // A seat forge holds no session for is an ANSWER rather than an empty
+    // page: a client drawing nothing would read the second as a broken
+    // conversation rather than as a seat nobody has started.
+    let Some(cwd) = roster.cwd_for(&conversation) else {
+        return ServerMessage::Error {
+            what: "more".to_owned(),
+            why: format!("forge holds no session for {}", conversation.display()),
+            // **Named, so a client holding several seats' asks drains only
+            // its own**: the connection is shared and an error carries no
+            // other seat.
+            seat: Some(conversation),
+            dispatch_id: None,
+        };
+    };
+    // The fold runs in a blocking task and NOT under the lock: the socket
+    // folds the core's stream in one task for every seat, so a fold holding
+    // a seat's lock would stall update delivery for every client on every
+    // seat rather than for a second reader of this one. A page is not the
+    // open path, so the timings a subscribing read reports are not this
+    // one's to gather: the throwaway goes with the call.
+    // **A seed says how far the seat's stream stood when it was read**, so a
+    // seat the budget evicted seeds with the number its answer would carry
+    // and a later fill does not re-apply the same rows. **No read guard
+    // here**: this path holds the `Arc` it is handed, and an eviction can
+    // drop the map entry without touching the copy the page is built from.
+    let cover = state.surface.seat_next_seq(&conversation).saturating_sub(1);
+    let Some(held) =
+        conversation_for(state, &conversation, &mut OpenTimings::default(), cover).await
+    else {
+        // **A question that cannot be answered is REFUSED rather than
+        // answered with a value that looks like one.** An empty page carries
+        // `cursor: null`, and a client reads that as "nothing above" and
+        // stops asking - so a copy that did not become current would make
+        // the seat's history unreachable rather than merely late, and a
+        // plausible `compaction_count: 0` would ride along with it.
+        return ServerMessage::Error {
+            what: "more".to_owned(),
+            why: format!(
+                "the conversation for {} is not held yet, so this page cannot be answered; \
+                 asking again may find it",
+                conversation.display()
+            ),
+            seat: Some(conversation),
+            dispatch_id: None,
+        };
+    };
+    let seat = conversation.clone();
+    // **A cursor at or below the window's floor is a page the transcript
+    // answers.** The held conversation stops at its oldest frame, and a
+    // client walking back past it asks for rows this seat no longer keeps:
+    // the workspace reads a bounded page of the session's file off this
+    // thread, by the file's own bytes - the only numbering that survives a
+    // window whose front is a cut inside a running turn.
+    // **The copy's lock waits on a fold's condvar**, so every wait for it is
+    // taken on the blocking pool: a runtime worker parked here is the
+    // starvation this cut exists to end, through a narrower door (row
+    // a40b8164).
+    let ask = {
+        let held = Arc::clone(&held);
+        let before = before.clone();
+        tokio::task::spawn_blocking(move || below_the_floor(before.as_deref(), &held)).await
+    };
+    // **A probe that did not finish is refused, not answered as the newest.**
+    // `Ask::Newest` would read a cursor below the floor as the end of the
+    // history; the sibling fold failure refuses in this same shape.
+    let ask = match ask {
+        Ok(ask) => ask,
+        Err(join) => {
+            tracing::warn!(
+                event_name = "more_floor_probe_failed",
+                slot = %conversation.display(),
+                error = %join,
+                "the page boundary probe did not finish; this page is refused rather than \
+                 answered as the newest",
+            );
+            return ServerMessage::Error {
+                what: "more".to_owned(),
+                why: format!(
+                    "the page boundary for {} could not be read, so this page cannot be \
+                     answered; asking again may find it",
+                    conversation.display()
+                ),
+                seat: Some(conversation),
+                dispatch_id: None,
+            };
+        }
+    };
+    if matches!(ask, Ask::Below(_) | Ask::BelowWindow) {
+        // **A page is tried from each boundary the window names, in turn**
+        // (#2280): a front frame the file never wrote passes every rule and
+        // still has no row to resolve, and answering the whole page empty
+        // for it reads as the end of the history. A window holding no
+        // namable row names nothing, and the read answers with the file's
+        // own newest rows, which cannot overlap anything the client holds.
+        let anchors: Vec<Option<forge_primitives::TranscriptAnchor>> = match ask {
+            Ask::Below(anchor) => vec![Some(anchor)],
+            Ask::BelowWindow => {
+                let held = Arc::clone(&held);
+                match tokio::task::spawn_blocking(move || boundary_candidates(&held.lock())).await {
+                    Ok(candidates) if candidates.is_empty() => vec![None],
+                    Ok(candidates) => candidates.into_iter().map(Some).collect(),
+                    // A candidate list that could not be read is refused for
+                    // the same reason the probe above is: the newest page
+                    // would read as the end of a history it never checked.
+                    Err(join) => {
+                        tracing::warn!(
+                            event_name = "more_boundary_probe_failed",
+                            slot = %conversation.display(),
+                            error = %join,
+                            "the page boundary candidates did not finish; this page is refused \
+                             rather than answered as the newest",
+                        );
+                        return ServerMessage::Error {
+                            what: "more".to_owned(),
+                            why: format!(
+                                "the page boundary for {} could not be read, so this page \
+                                 cannot be answered; asking again may find it",
+                                conversation.display()
+                            ),
+                            seat: Some(conversation),
+                            dispatch_id: None,
+                        };
+                    }
+                }
+            }
+            Ask::Held | Ask::Newest => Vec::new(),
+        };
+        for anchor in anchors {
+            match rows_below_floor(state, &seat, &cwd, anchor, turns).await {
+                BelowFloor::Page(page) => {
+                    return ServerMessage::Page {
+                        conversation,
+                        turns: page.turns,
+                        cursor: page.cursor,
+                    };
+                }
+                BelowFloor::Refused => {
+                    return ServerMessage::Error {
+                        what: "more".to_owned(),
+                        why: format!(
+                            "the fold over {} did not finish, so this page cannot be answered; \
+                             asking again may find it",
+                            seat.display()
+                        ),
+                        seat: Some(seat),
+                        dispatch_id: None,
+                    };
+                }
+                BelowFloor::Empty => {
+                    tracing::debug!(
+                        event_name = "page_boundary_unresolved",
+                        slot = %seat.display(),
+                        "a boundary row the transcript does not carry; the walk steps to the \
+                         next stop the window names"
+                    );
+                }
+            }
+        }
+        return ServerMessage::Page { conversation, turns: Vec::new(), cursor: None };
+    }
+    let opening = before.clone();
+    let capped = seat.clone();
+    let budget = state.surface.more_page_cap_bytes();
+    let folded = tokio::task::spawn_blocking(move || {
+        // **The floor is read here, on the blocking pool**, for the same
+        // reason as the walk above: the lock waits on the fold's condvar.
+        let floor = held.lock().dropped();
+        let mut page = held.read(|held| {
+            page_within(
+                held.messages(),
+                held.rendered(),
+                held.dropped(),
+                held.dropped_thinking(),
+                opening.as_deref(),
+                turns,
+                budget,
+                "more_page_cap_kb",
+                Some((cap, &capped)),
+            )
+        });
+        // The bound runs in the same blocking task as the fold: a page is
+        // what a client is served, and the cap is part of building it rather
+        // than a pass over the socket's thread (#2374). A page cut to a byte
+        // budget was capped as it was measured, so only an uncut page still
+        // needs the pass - the seed's rule.
+        if budget == usize::MAX {
+            cap_tool_records(&mut page.turns, cap, &capped);
+        }
+        (page, floor)
+    })
+    .await;
+    // **A fold that did not finish is refused for the reason the arm above
+    // refuses.** An empty page carries `cursor: null`, which a client reads
+    // as the end of the history - so answering one here would make the seat
+    // unreachable rather than merely unread this time.
+    let page = match folded {
+        // **The window's own start is not the history's.** A page cut there
+        // with a floor above it hands the floor back as the cursor - the
+        // rule the session record shares (`floor_cursor`) - so an
+        // uninterrupted walk crosses into the transcript instead of
+        // stopping; with no floor above it, the `None` is the honest end of
+        // the history.
+        Ok((mut page, floor)) => {
+            floor_cursor(&mut page, floor);
+            page
+        }
+        Err(err) => {
+            tracing::warn!(
+                event_name = "transcript_fold_failed",
+                slot = %seat.display(),
+                error = %err,
+                "the fold did not finish; this page is refused rather than answered empty",
+            );
+            return ServerMessage::Error {
+                what: "more".to_owned(),
+                why: format!(
+                    "the fold over {} did not finish, so this page cannot be answered; asking \
+                     again may find it",
+                    seat.display()
+                ),
+                seat: Some(seat),
+                dispatch_id: None,
+            };
+        }
+    };
+    ServerMessage::Page { conversation, turns: page.turns, cursor: page.cursor }
 }
 
 /// A call's own output, read from the transport's held copy of its seat.
@@ -6560,6 +7285,7 @@ mod tests {
         // the task's own future is.
         let guard = ReadAnswerGuard {
             reply,
+            generation: 0,
             subject: Subject::Home,
             seat: None,
             peer: "127.0.0.1:1".parse().expect("a peer"),
@@ -6588,6 +7314,7 @@ mod tests {
         let (reply, mut answers) = mpsc::unbounded_channel();
         let cancelled = ReadAnswerGuard {
             reply,
+            generation: 0,
             subject: Subject::Home,
             seat: None,
             peer: "127.0.0.1:1".parse().expect("a peer"),
@@ -7298,6 +8025,38 @@ mod tests {
         (to_server, fed, driven)
     }
 
+    /// [`a_driven_connection`] with its answer lane's sending end in hand, so
+    /// a test can answer as a released read would.
+    fn a_driven_connection_with_answers(
+        state: &Arc<TransportState>,
+    ) -> (ClaimConnection, mpsc::UnboundedSender<Answer>) {
+        let (to_server, inbound) = mpsc::unbounded_channel();
+        let fed = Arc::new(Mutex::new(Vec::new()));
+        let mut socket = ClientSocket::new(
+            Feeding { inbound, fed: Arc::clone(&fed) },
+            false,
+            Arc::new(Progress::new()),
+        );
+        let settings = crate::transport::settings_channel();
+        let lane = AnswerChannel::open();
+        let reply = lane.reply.clone();
+        let state = Arc::clone(state);
+        let driven = tokio::spawn(async move {
+            let receiver = settings.subscribe();
+            drive_with_replies(
+                &mut socket,
+                &state,
+                attached_from(),
+                receiver,
+                None,
+                &mut ConnectionLife::new(mint_connection_id()),
+                lane,
+            )
+            .await
+        });
+        ((to_server, fed, driven), reply)
+    }
+
     /// Wait until the log holds a frame matching `wanted`, bounded by a
     /// deadline: a condition that never arrives fails the caller's assertion
     /// instead of hanging the run.
@@ -7741,6 +8500,1380 @@ mod tests {
 
         drop(to_server);
         let _ = driven.await;
+    }
+
+    /// Hold a seat's conversation lock on a blocking thread until the test
+    /// releases it.
+    ///
+    /// **Not a guard in the test's own hand**: holding one across an await is
+    /// clippy's `await_holding_lock`, and the whole point here is to await
+    /// while the lock is held. The guard lives on a blocking task, and the
+    /// test keeps only the release.
+    async fn hold_conversation(
+        state: &Arc<TransportState>,
+        seat: &SessionSlot,
+    ) -> (tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+        let held = state.conversations.get(seat).expect("the seat is held");
+        let (locked_tx, locked) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let holding = tokio::task::spawn_blocking(move || {
+            let _guard = held.lock();
+            let _ = locked_tx.send(());
+            let _ = released.blocking_recv();
+        });
+        locked.await.expect("the conversation lock is held");
+        (release, holding)
+    }
+
+    /// **A core read that waits must not stop the connection's liveness.**
+    ///
+    /// The page polls `ReadCallOutput` while a tool call is open, and its
+    /// answer is a read that takes the seat's conversation lock before it can
+    /// even find the file to tail. The handler joins that read on the
+    /// connection loop, so a lock held anywhere behind it - the fold applying
+    /// a burst, a backlogged blocking pool - stops the loop reading or writing
+    /// anything. Measured 2026-12-09 on a loaded box: polls taken 20-26 s
+    /// apart with no frame between them, while the desktop shell calls a link
+    /// with no byte in 15 s quiet plus a 10 s unanswered probe dead, loses it,
+    /// and drops the seat read the page was waiting on ("reading
+    /// conversation"). The probe here is that deadline in small: a ping sent
+    /// while the read waits is answered while it still waits.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_call_output_read_waits() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        // The lock the read's blocking task queues on, held for as long as the
+        // connection is asked to prove it is still alive.
+        let (release, holding) = hold_conversation(&state, &seat).await;
+
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Command {
+                    command: Box::new(Command::ReadCallOutput {
+                        key: seat.clone(),
+                        call_id: "call-waiting".to_owned(),
+                    }),
+                    reply_to: None,
+                })
+                .expect("the command encodes")
+                .into(),
+            ))
+            .expect("the command goes");
+        // The page's poll cadence gives the loop a turn to take it.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the ping goes");
+
+        // **The acceptance is the dispatch gap, not the absence of a reap**:
+        // the pong crosses while the read is still in flight, which no wall
+        // clock has to agree with - the lock stays held until the assertions
+        // below pass, so the ping cannot have waited for the read. Live, the
+        // same gap was 25.7 s of `command_dispatched` silence before the fix.
+        until(
+            || written_frame(&fed.lock().expect("the frame log"), is_pong).is_some(),
+            "the ping was answered while the core read waited",
+        )
+        .await;
+        // **And the read is still the one waiting**: no call-output answer
+        // has crossed, so the pong was served while the core read was in
+        // flight, not after it.
+        assert!(
+            written_frame(&fed.lock().expect("the frame log"), |message| {
+                matches!(
+                    message,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::CallOutput { .. })
+                )
+            })
+            .is_none(),
+            "the call-output answer crossed while its read was still locked",
+        );
+
+        let _ = release.send(());
+        let _ = holding.await;
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// The control for the test above: the same command and the same ping,
+    /// with the seat's lock free. The ping is answered while the command is
+    /// in flight, so the wait is what the failing test measures - not the
+    /// probe's own plumbing.
+    #[tokio::test]
+    async fn the_ping_probe_answers_while_an_unblocked_call_output_read_runs() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Command {
+                    command: Box::new(Command::ReadCallOutput {
+                        key: seat.clone(),
+                        call_id: "call-waiting".to_owned(),
+                    }),
+                    reply_to: None,
+                })
+                .expect("the command encodes")
+                .into(),
+            ))
+            .expect("the command goes");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the ping goes");
+
+        until(
+            || written_frame(&fed.lock().expect("the frame log"), is_pong).is_some(),
+            "the ping was answered",
+        )
+        .await;
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// Drive a connection with one id-less read parked at the test hold, and
+    /// prove the loop still answers a ping while the read waits.
+    ///
+    /// **The partition this pins is the handler's**: a family that awaits its
+    /// read inline never reaches the task, so the hold never parks and the
+    /// ping waits behind the read - the 25.7 s silence of row a40b8164
+    /// through that family's door.
+    async fn a_ping_crosses_while_this_read_waits(message: ClientMessage, what: &str) {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        to_server
+            .send(Message::Text(serde_json::to_string(&message).expect("the read encodes").into()))
+            .expect("the read goes");
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .unwrap_or_else(|_| panic!("the {what} read never reached its task"));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the ping goes");
+        until(
+            || written_frame(&fed.lock().expect("the frame log"), is_pong).is_some(),
+            &format!("the ping was answered while the {what} read waited"),
+        )
+        .await;
+        hold.release.add_permits(1);
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A seat_range read runs off the loop**: the range is read from a task,
+    /// so the connection keeps beating while it waits; an inline await would
+    /// stall the loop and the ping would wait behind it.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_seat_range_read_runs() {
+        a_ping_crosses_while_this_read_waits(
+            ClientMessage::SeatRange { slot: orchestrator(), epoch: None, from: 1, to: 2 },
+            "seat_range",
+        )
+        .await;
+    }
+
+    /// **A document read runs off the loop**: a hand-off's document loading
+    /// must not stop the connection's keepalive.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_document_read_runs() {
+        a_ping_crosses_while_this_read_waits(
+            ClientMessage::DocumentRead {
+                session: orchestrator(),
+                path: "doc.md".to_owned(),
+                reviewable: false,
+            },
+            "document_read",
+        )
+        .await;
+    }
+
+    /// **A commit scan runs off the loop**: git I/O over a whole tree must not
+    /// stop the connection's keepalive.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_commit_diff_read_runs() {
+        a_ping_crosses_while_this_read_waits(
+            ClientMessage::CommitDiff { session: orchestrator(), sha: "0bde6a8d2".to_owned() },
+            "commit_diff",
+        )
+        .await;
+    }
+
+    /// **A file read runs off the loop**: a read out of the tree scope must
+    /// not stop the connection's keepalive.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_file_content_read_runs() {
+        a_ping_crosses_while_this_read_waits(
+            ClientMessage::FileContent {
+                session: orchestrator(),
+                path: "src/main.rs".to_owned(),
+                sha: None,
+            },
+            "file_content",
+        )
+        .await;
+    }
+
+    /// **A page read runs off the loop**, closing the last family whose
+    /// inline await could reintroduce the 25.7 s loop silence of row
+    /// a40b8164 (the page-lock liveness test deferred as #3306).
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_more_page_read_runs() {
+        a_ping_crosses_while_this_read_waits(
+            ClientMessage::More { conversation: orchestrator(), before: None, turns: 20 },
+            "more",
+        )
+        .await;
+    }
+
+    /// **An id-less answer keeps its ask's place on the wire while the loop
+    /// stays free.** Two call-output polls are asked in order; the first
+    /// waits on its seat's conversation lock, the second answers at once.
+    /// The second must not overtake the first (the protocol's own walk pins
+    /// answer order for asks that carry no reply id), and the peer's ping
+    /// must still be answered while the first read waits - the loop is free
+    /// even though the wire order is held.
+    #[tokio::test]
+    async fn id_less_answers_cross_in_ask_order_while_the_loop_stays_free() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let waiting_seat = orchestrator();
+        let quick_seat = SessionSlot::orchestrator("TestOrg", "proj-unheld");
+        state.conversations.insert(
+            &waiting_seat,
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let (release, holding) = hold_conversation(&state, &waiting_seat).await;
+
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        let ask = |key: &SessionSlot, call_id: &str| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Command {
+                    command: Box::new(Command::ReadCallOutput {
+                        key: key.clone(),
+                        call_id: call_id.to_owned(),
+                    }),
+                    reply_to: None,
+                })
+                .expect("the command encodes")
+                .into(),
+            )
+        };
+        to_server.send(ask(&waiting_seat, "first")).expect("the first ask goes");
+        to_server.send(ask(&quick_seat, "second")).expect("the second ask goes");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the ping goes");
+
+        // The loop is free: the pong crosses while the first read waits.
+        until(
+            || written_frame(&fed.lock().expect("the frame log"), is_pong).is_some(),
+            "the loop answered the ping while the first read waited",
+        )
+        .await;
+        // And nothing of the second ask crossed ahead of the first.
+        assert!(
+            written_frame(&fed.lock().expect("the frame log"), |message| {
+                matches!(message, ServerMessage::Update { .. })
+            })
+            .is_none(),
+            "an answer overtook the ask before it",
+        );
+
+        let _ = release.send(());
+        until(
+            || {
+                fed.lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| written_call_output(frame).is_some())
+                    .count()
+                    == 2
+            },
+            "both asks were answered once the first read returned",
+        )
+        .await;
+        let (first, second) = {
+            let frames = fed.lock().expect("the frame log");
+            let first = written_frame(frames.as_slice(), |message| {
+                matches!(written_call_output_message(message), Some(key) if key == &waiting_seat)
+            })
+            .expect("the first ask was answered");
+            let second = written_frame(frames.as_slice(), |message| {
+                matches!(written_call_output_message(message), Some(key) if key == &quick_seat)
+            })
+            .expect("the second ask was answered");
+            (first, second)
+        };
+        assert!(first < second, "the wire order is the ask order");
+
+        let _ = holding.await;
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A stale read answer cannot claim the read installed after it.** The
+    /// client can release a subject while its read's task has already
+    /// answered, leaving that answer in the lane; the next subscribe installs
+    /// its own reading. The stale answer must be dropped on the generation it
+    /// does not name: not written as the released subject's snapshot, and not
+    /// by taking the live reading, whose subscriber would then never be
+    /// answered ("reading conversation").
+    #[tokio::test]
+    async fn a_stale_read_answer_does_not_claim_the_next_read() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_page(&orchestrator(), Arc::clone(&page_hold));
+
+        let ((to_server, fed, driven), replies) = a_driven_connection_with_answers(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(orchestrator()),
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+            .await
+            .expect("the read is in flight at its page hold");
+
+        // **The shape a released read leaves behind**: an answer minted for a
+        // reading that is no longer installed, arriving now - **and for the
+        // SAME seat as the live read**, which only the generation tells
+        // apart; a test that sent another subject would pass under a
+        // subject-only guard.
+        replies
+            .send(Answer::Read(Box::new(ReadAnswer {
+                generation: u64::MAX,
+                subject: Subject::Session(orchestrator()),
+                seat: Some(orchestrator()),
+                peer: attached_from(),
+                open_at: Instant::now(),
+                queue_ms: 0.0,
+                prelude_ms: 0.0,
+                queued_ms: 0.0,
+                hold_ms: 0.0,
+                outcome: Ok((serde_json::json!({}), OpenTimings::default())),
+            })))
+            .expect("the stale answer goes");
+        // **A fence on the answer lane, not a sleep**: an id-less read asked
+        // after the stale answer crosses the same channel, so its answer
+        // arriving proves the stale one was already received and ruled on.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Command {
+                    command: Box::new(Command::ReadCallOutput {
+                        key: SessionSlot::orchestrator("TestOrg", "proj-unheld"),
+                        call_id: "fence".to_owned(),
+                    }),
+                    reply_to: None,
+                })
+                .expect("the fence encodes")
+                .into(),
+            ))
+            .expect("the fence goes");
+        let fenced = until_frame(&fed, |message| {
+            matches!(
+                message,
+                ServerMessage::Update { update, .. }
+                    if matches!(&**update, SessionUpdate::CallOutput { .. })
+            )
+        })
+        .await;
+        assert!(fenced, "the answer lane drained past the fence");
+        assert!(
+            written_frame(&fed.lock().expect("the frame log"), |message| {
+                matches!(
+                    message,
+                    ServerMessage::Snapshot { subject: Subject::Session(slot), .. }
+                        if slot == &orchestrator()
+                )
+            })
+            .is_none(),
+            "a stale answer wrote the live read's record",
+        );
+
+        // **And the live read is untouched**: releasing it answers its own
+        // subscribe.
+        page_hold.release.add_permits(1);
+        let answered = until_frame(&fed, |message| {
+            matches!(
+                message,
+                ServerMessage::Snapshot { subject: Subject::Session(slot), .. }
+                    if slot == &orchestrator()
+            )
+        })
+        .await;
+        assert!(answered, "the stale answer aborted the read installed after it");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A subscribe read past its bound is refused and the queue drains.**
+    /// The subscribe lane has the id-less lane's bound: a read that never
+    /// returns answers its own refusal, and the subscribes that queued behind
+    /// it are served rather than held for the connection's life.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscribe_past_its_bound_is_refused_and_the_queue_drains() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_page(&orchestrator(), Arc::clone(&page_hold));
+
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(orchestrator()),
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+            .await
+            .expect("the read is in flight at its page hold");
+        // An ask queued behind the read waits its turn; the refusal below is
+        // what frees it.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the queued subscribe encodes")
+                .into(),
+            ))
+            .expect("the queued subscribe goes");
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+
+        advance_and_settle(READ_BOUND + Duration::from_secs(1)).await;
+        until(
+            || {
+                let frames = fed.lock().expect("the frame log");
+                let (mut refused, mut served) = (false, false);
+                for frame in frames.iter() {
+                    let Message::Text(text) = frame else { continue };
+                    let Ok(message) = serde_json::from_str::<ServerMessage>(text) else {
+                        continue;
+                    };
+                    refused |= matches!(
+                        &message,
+                        ServerMessage::Error { what, seat: Some(slot), .. }
+                            if what == "subscribe" && slot == &orchestrator()
+                    );
+                    served |=
+                        matches!(&message, ServerMessage::Snapshot { subject: Subject::Home, .. });
+                }
+                refused && served
+            },
+            "the bounded read was refused and the queued ask served",
+        )
+        .await;
+
+        // **The refusal is the bound's own sentence**, not another cause's.
+        let refusal_why = {
+            let frames = fed.lock().expect("the frame log");
+            frames.iter().find_map(|frame| {
+                let Message::Text(text) = frame else { return None };
+                let message = serde_json::from_str::<ServerMessage>(text).ok()?;
+                match message {
+                    ServerMessage::Error { what, why, seat: Some(slot), .. }
+                        if what == "subscribe" && slot == orchestrator() =>
+                    {
+                        Some(why)
+                    }
+                    _ => None,
+                }
+            })
+        };
+        assert!(
+            refusal_why.as_deref().is_some_and(|why| why.contains("did not finish")),
+            "the bound's refusal names its own cause: {refusal_why:?}",
+        );
+        // **A refused subscribe gives its seat's hold back**, or a view of a
+        // seat whose read never answered keeps the watch scanning for a
+        // connection that no longer wants it.
+        assert_eq!(
+            fleet.workspace().held_seat_count(&orchestrator()),
+            0,
+            "a refused subscribe gives its hold back",
+        );
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A client that buries one read under more subscribes than the
+    /// transport holds ends its own connection**, rather than growing the
+    /// queue without bound behind a read that may never return.
+    #[tokio::test]
+    async fn a_subscribe_queue_past_its_cap_ends_the_connection() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_page(&orchestrator(), Arc::clone(&page_hold));
+
+        let subscribe = |what: Subject| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            )
+        };
+        let (to_server, _fed, driven) = a_driven_connection(&state);
+        // The seat's read parks, so everything Home asks next queues.
+        to_server.send(subscribe(Subject::Session(orchestrator()))).expect("the seat goes");
+        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+            .await
+            .expect("the seat read is in flight at its page hold");
+        for _ in 0..MAX_WAITING_SUBSCRIBES {
+            to_server.send(subscribe(Subject::Home)).expect("the queued subscribe goes");
+        }
+        // **The ask past the cap is the one that ends it**; the send may lose
+        // the race with the teardown, so its result is not the assertion.
+        let _ = to_server.send(subscribe(Subject::Home));
+
+        let outcome = tokio::time::timeout(Duration::from_secs(10), driven)
+            .await
+            .expect("the connection ended at the cap")
+            .expect("the connection task finished");
+        let error = outcome.expect_err("the cap ends the connection rather than queueing");
+        assert!(
+            error.to_string().contains("more subscribes are queued"),
+            "the ending names the queue bound: {error}",
+        );
+        page_hold.release.add_permits(1);
+    }
+
+    /// **One release withdraws one queued ask, not every one for the
+    /// subject.** Two asks for Home queued behind another seat's read are two
+    /// wants; releasing Home once gives one back and the client's other asks
+    /// stay owed.
+    #[tokio::test]
+    async fn one_release_withdraws_one_queued_ask() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_page(&orchestrator(), Arc::clone(&page_hold));
+
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        let subscribe = |what: Subject| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            )
+        };
+        let pongs = || {
+            let frames = fed.lock().expect("the frame log");
+            frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        Message::Text(text)
+                            if serde_json::from_str::<ServerMessage>(text)
+                                .is_ok_and(|message| is_pong(&message))
+                    )
+                })
+                .count()
+        };
+        let ping = || {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            )
+        };
+        // The seat's read parks, so everything Home asks next is queued.
+        to_server.send(subscribe(Subject::Session(orchestrator()))).expect("the seat goes");
+        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+            .await
+            .expect("the seat read is in flight at its page hold");
+        to_server.send(subscribe(Subject::Home)).expect("the first home ask goes");
+        to_server.send(subscribe(Subject::Home)).expect("the second home ask goes");
+        // **A fence, not a pause**: a ping is answered in message order, so
+        // its pong proves both Home asks were queued before the release.
+        let fenced = pongs();
+        to_server.send(ping()).expect("the fence goes");
+        until(|| pongs() > fenced, "both home asks were queued").await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe { what: Subject::Home })
+                    .expect("the release encodes")
+                    .into(),
+            ))
+            .expect("the release goes");
+        // The release gets the same fence, so it is taken before the seat's
+        // read is let go.
+        let fenced = pongs();
+        to_server.send(ping()).expect("the fence goes");
+        until(|| pongs() > fenced, "the release was taken").await;
+
+        // **The kept ask is served once the seat's read frees the lane.**
+        page_hold.release.add_permits(1);
+        until(
+            || {
+                let frames = fed.lock().expect("the frame log");
+                let mut released = 0usize;
+                let mut served = false;
+                for frame in frames.iter() {
+                    let Message::Text(text) = frame else { continue };
+                    let Ok(message) = serde_json::from_str::<ServerMessage>(text) else {
+                        continue;
+                    };
+                    match message {
+                        ServerMessage::Error { what, seat, .. }
+                            if what == "subscribe" && seat.is_none() =>
+                        {
+                            released += 1;
+                        }
+                        ServerMessage::Snapshot { subject: Subject::Home, .. } => served = true,
+                        _ => {}
+                    }
+                }
+                released <= 1 && served
+            },
+            "the kept home ask was served, and only the released one was withdrawn",
+        )
+        .await;
+        let released = {
+            let frames = fed.lock().expect("the frame log");
+            frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        Message::Text(text)
+                            if serde_json::from_str::<ServerMessage>(text).is_ok_and(|message| {
+                                matches!(
+                                    message,
+                                    ServerMessage::Error { ref what, seat: None, .. }
+                                        if what == "subscribe"
+                                )
+                            })
+                    )
+                })
+                .count()
+        };
+        assert_eq!(released, 1, "one release answered exactly one queued ask");
+
+        // **The withdrawn ask is the OLDEST matching one**, so its refusal
+        // keeps its place in the lane and crosses before the ask that was
+        // kept is served; withdrawing the last match would swap the two.
+        let (refusal_at, snapshot_at) = {
+            let frames = fed.lock().expect("the frame log");
+            let (mut refusal_at, mut snapshot_at) = (None, None);
+            for (at, frame) in frames.iter().enumerate() {
+                let Message::Text(text) = frame else { continue };
+                let Ok(message) = serde_json::from_str::<ServerMessage>(text) else {
+                    continue;
+                };
+                match message {
+                    ServerMessage::Error { what, seat: None, .. } if what == "subscribe" => {
+                        refusal_at.get_or_insert(at);
+                    }
+                    ServerMessage::Snapshot { subject: Subject::Home, .. } => {
+                        snapshot_at.get_or_insert(at);
+                    }
+                    _ => {}
+                }
+            }
+            (refusal_at, snapshot_at)
+        };
+        assert!(
+            matches!(
+                (refusal_at, snapshot_at),
+                (Some(refusal), Some(snapshot)) if refusal < snapshot
+            ),
+            "the oldest queued ask was withdrawn before the kept ask was served: \
+             refusal {refusal_at:?}, snapshot {snapshot_at:?}",
+        );
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A release takes a completed subscription before a queued ask**: the
+    /// completed watch is the older want, so one unsubscribe gives it back and
+    /// the queued ask - a want the client still holds - is served.
+    #[tokio::test]
+    async fn a_release_takes_the_completed_subscription_before_a_queued_ask() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_page(&orchestrator(), Arc::clone(&page_hold));
+
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        let subscribe = |what: Subject| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            )
+        };
+        let home_snapshots = || {
+            let frames = fed.lock().expect("the frame log");
+            frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        Message::Text(text)
+                            if serde_json::from_str::<ServerMessage>(text).is_ok_and(|message| {
+                                matches!(
+                                    message,
+                                    ServerMessage::Snapshot { subject: Subject::Home, .. }
+                                )
+                            })
+                    )
+                })
+                .count()
+        };
+        let released_subscribes = || {
+            let frames = fed.lock().expect("the frame log");
+            frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        Message::Text(text)
+                            if serde_json::from_str::<ServerMessage>(text).is_ok_and(|message| {
+                                matches!(
+                                    message,
+                                    ServerMessage::Error { ref what, seat: None, .. }
+                                        if what == "subscribe"
+                                )
+                            })
+                    )
+                })
+                .count()
+        };
+        // The first Home subscribe completes, so its watch is a completed
+        // want when the release comes.
+        to_server.send(subscribe(Subject::Home)).expect("the first home ask goes");
+        until(|| home_snapshots() >= 1, "the first home ask was served").await;
+        // The seat's read parks, so the next Home ask queues behind it.
+        to_server.send(subscribe(Subject::Session(orchestrator()))).expect("the seat goes");
+        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+            .await
+            .expect("the seat read is in flight at its page hold");
+        to_server.send(subscribe(Subject::Home)).expect("the second home ask goes");
+        // **A fence, not a pause**: a ping is answered in message order, so
+        // its pong proves the second ask was queued before the release.
+        let pongs = || {
+            let frames = fed.lock().expect("the frame log");
+            frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        Message::Text(text)
+                            if serde_json::from_str::<ServerMessage>(text)
+                                .is_ok_and(|message| is_pong(&message))
+                    )
+                })
+                .count()
+        };
+        let ping = || {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            )
+        };
+        let fenced = pongs();
+        to_server.send(ping()).expect("the fence goes");
+        until(|| pongs() > fenced, "the second home ask was queued").await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe { what: Subject::Home })
+                    .expect("the release encodes")
+                    .into(),
+            ))
+            .expect("the release goes");
+        // The release gets the same fence, so it is taken before the seat's
+        // read is let go.
+        let fenced = pongs();
+        to_server.send(ping()).expect("the fence goes");
+        until(|| pongs() > fenced, "the release was taken").await;
+        // **The kept ask is served once the seat's read frees the lane.**
+        page_hold.release.add_permits(1);
+        until(|| home_snapshots() >= 2, "the kept home ask was served").await;
+        assert_eq!(
+            released_subscribes(),
+            0,
+            "the release took the completed subscription, not the queued ask",
+        );
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A read past its bound answers unfinished**, so the numbers behind it
+    /// are not held for the connection's life.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_past_its_bound_answers_unfinished() {
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let mut reads = Reads {
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tasks: Vec::new(),
+        };
+        let seat = orchestrator();
+        let refused = seat.clone();
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let recorder = Arc::clone(&seen);
+        reads.serve(
+            0,
+            Some(seat),
+            "more",
+            move |why| {
+                *recorder.lock().expect("the cause recorder") = Some(why);
+                more_unanswered(why, &refused)
+            },
+            std::future::pending::<ServerMessage>(),
+        );
+        // **The task arms its timer on its first poll**, so the clock moves
+        // after it has run, or the advance lands on a deadline that does not
+        // exist yet.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        advance_and_settle(READ_BOUND + Duration::from_secs(1)).await;
+        let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+            .await
+            .expect("the bounded read answered")
+            .expect("an answer");
+        let Answer::Ordered { seq, message } = answer else {
+            panic!("an ordered answer");
+        };
+        assert_eq!(seq, 0);
+        assert!(
+            matches!(*message, ServerMessage::Error { ref what, .. } if what == "more"),
+            "the answer is the ask's own refusal",
+        );
+        assert!(
+            matches!(*seen.lock().expect("the cause recorder"), Some(ReadUnanswered::Unfinished)),
+            "a bound answers its family with Unfinished, never Busy",
+        );
+    }
+
+    /// **A connection past its in-flight share is answered, not queued**: the
+    /// refusal rides the ask's number, so the wire order still holds.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_past_the_in_flight_cap_is_refused() {
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let mut reads = Reads {
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tasks: Vec::new(),
+        };
+        let seat = orchestrator();
+        let cap = u64::try_from(MAX_IN_FLIGHT_READS).expect("the cap fits in u64");
+        for seq in 0..cap {
+            reads.serve(
+                seq,
+                Some(seat.clone()),
+                "more",
+                |_| ServerMessage::Pong,
+                std::future::pending::<ServerMessage>(),
+            );
+        }
+        let refused = seat.clone();
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let recorder = Arc::clone(&seen);
+        reads.serve(
+            cap,
+            Some(seat),
+            "more",
+            move |why| {
+                *recorder.lock().expect("the cause recorder") = Some(why);
+                more_unanswered(why, &refused)
+            },
+            std::future::pending::<ServerMessage>(),
+        );
+
+        let answer = tokio::time::timeout(Duration::from_secs(1), answers.recv())
+            .await
+            .expect("the capped ask is answered now")
+            .expect("an answer");
+        let Answer::Ordered { seq, message } = answer else {
+            panic!("an ordered answer");
+        };
+        assert_eq!(seq, cap, "the refusal rides the ask's own number");
+        assert!(
+            matches!(
+                *message,
+                ServerMessage::Error { what: ref family, seat: Some(ref seat), .. }
+                    if family == "more" && seat == &orchestrator()
+            ),
+            "the cap refusal is the ask's family, naming its seat",
+        );
+        assert!(
+            matches!(*seen.lock().expect("the cause recorder"), Some(ReadUnanswered::Busy)),
+            "a read the cap never started answers Busy, never Unfinished",
+        );
+    }
+
+    /// **Each family's refusal states the cause it was answered with**: the
+    /// two causes read differently in a family's own words, a commit scan's
+    /// refusal is its own failed layer, and a range refusal claims nothing
+    /// for the epoch it asked about - the family's `error` would reset a
+    /// healthy stream over a transient condition.
+    #[test]
+    fn every_family_states_the_cause_it_was_answered_with() {
+        let seat = orchestrator();
+        let why_of = |message: ServerMessage| match message {
+            ServerMessage::Error { why, .. } => why,
+            other => panic!("an error frame, got {other:?}"),
+        };
+        let busy = why_of(more_unanswered(ReadUnanswered::Busy, &seat));
+        let unfinished = why_of(more_unanswered(ReadUnanswered::Unfinished, &seat));
+        assert!(busy.contains("too many reads"), "{busy}");
+        assert!(unfinished.contains("did not finish"), "{unfinished}");
+        assert_ne!(busy, unfinished, "the two causes read differently");
+
+        let document_busy = why_of(document_read_unanswered(ReadUnanswered::Busy, &seat));
+        let document_unfinished =
+            why_of(document_read_unanswered(ReadUnanswered::Unfinished, &seat));
+        assert!(document_busy.contains("too many reads"), "{document_busy}");
+        assert!(document_unfinished.contains("did not finish"), "{document_unfinished}");
+        assert_ne!(document_busy, document_unfinished, "the document's causes read apart");
+
+        let file_why = |message: ServerMessage| match message {
+            ServerMessage::FileContent { content: FileContentWire::Failed { why }, .. } => why,
+            other => panic!("a failed file content frame, got {other:?}"),
+        };
+        let file_busy =
+            file_why(file_content_unanswered(ReadUnanswered::Busy, &seat, "a.rs", None));
+        let file_unfinished =
+            file_why(file_content_unanswered(ReadUnanswered::Unfinished, &seat, "a.rs", None));
+        assert!(file_busy.contains("too many reads"), "{file_busy}");
+        assert!(file_unfinished.contains("did not finish"), "{file_unfinished}");
+        assert_ne!(file_busy, file_unfinished, "the file's causes read apart");
+
+        let scan = commit_diff_unanswered("0bde6a8d2");
+        let ServerMessage::CommitDiff { sha, files, truncated } = scan else {
+            panic!("a commit scan refusal is the scan's own frame");
+        };
+        assert_eq!(sha, "0bde6a8d2", "the refusal names the sha it was asked for");
+        assert!(
+            matches!(files, forge_primitives::git_diff::LayerState::ScanFailed),
+            "a scan that could not run answers its own failed layer",
+        );
+        assert!(!truncated, "nothing was read, so nothing was withheld");
+
+        let epoch = Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45"));
+        let range = seat_range_unanswered(&seat, epoch.as_ref());
+        let ServerMessage::SeatFrames { slot, epoch: answered, frames } = range else {
+            panic!("a range refusal is an empty stretch, never the family's error");
+        };
+        assert_eq!(slot, seat, "the refusal names the seat it was asked for");
+        assert_eq!(answered, epoch, "and the epoch the client asked about");
+        assert!(frames.is_empty(), "nothing is claimed delivered for the range");
+    }
+
+    /// **The order queue releases strictly by ask number**, whatever order
+    /// the tasks answer in, and holds a later answer until the missing one
+    /// lands.
+    #[test]
+    fn ordered_answers_release_in_ask_order() {
+        let frame = |n: u64| ServerMessage::Error {
+            what: n.to_string(),
+            why: String::new(),
+            seat: None,
+            dispatch_id: None,
+        };
+        let mut ordered = OrderedAnswers::default();
+        assert!(ordered.push(2, frame(2)).is_ok(), "a held answer fits");
+        assert!(ordered.push(1, frame(1)).is_ok(), "a held answer fits");
+        assert!(ordered.take_ready().is_none(), "answers waited for the missing ask");
+        assert!(ordered.push(0, frame(0)).is_ok(), "the front is taken");
+        for n in 0..3_u64 {
+            let Some(ServerMessage::Error { what, .. }) = ordered.take_ready() else {
+                panic!("the next answer in ask order");
+            };
+            assert_eq!(what, n.to_string(), "ask {n} crossed where it was asked");
+        }
+        assert!(ordered.take_ready().is_none(), "nothing answers out of turn");
+    }
+
+    /// **A read whose task dies still answers its number, in its own ask's
+    /// words, and the answer behind it is released** - one dead read cannot
+    /// strand the wire order.
+    #[tokio::test]
+    async fn a_panicking_read_answers_so_the_order_cannot_stall() {
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let mut reads = Reads {
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tasks: Vec::new(),
+        };
+        let seat = orchestrator();
+        let refused = seat.clone();
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let recorder = Arc::clone(&seen);
+        let dead = reads.next_ask();
+        reads.serve(
+            dead,
+            Some(seat.clone()),
+            "more",
+            move |why| {
+                *recorder.lock().expect("the cause recorder") = Some(why);
+                more_unanswered(why, &refused)
+            },
+            async { panic!("the read died") },
+        );
+        // **A live successor behind the dead number**, which is the case the
+        // queue must not stall: both answers are fed to one order queue.
+        let next = reads.next_ask();
+        reads.serve(next, Some(seat), "more", |_| ServerMessage::Pong, async {
+            ServerMessage::Pong
+        });
+
+        let mut ordered = OrderedAnswers::default();
+        for _ in 0..2 {
+            let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+                .await
+                .expect("both reads answered")
+                .expect("an answer");
+            let Answer::Ordered { seq, message } = answer else {
+                panic!("an ordered answer");
+            };
+            assert!(ordered.push(seq, *message).is_ok(), "both answers are held");
+        }
+        let Some(ServerMessage::Error { what, why, seat: refused, .. }) = ordered.take_ready()
+        else {
+            panic!("the dead read's own refusal crossed first");
+        };
+        assert_eq!(what, "more", "the answer is in the ask's own words");
+        assert!(why.contains("did not finish"), "{why}");
+        assert_eq!(refused, Some(orchestrator()), "and it names the ask's seat");
+        assert!(
+            matches!(*seen.lock().expect("the cause recorder"), Some(ReadUnanswered::Unfinished)),
+            "a panicking read answers its family with Unfinished",
+        );
+        let Some(ServerMessage::Pong) = ordered.take_ready() else {
+            panic!("the successor behind the dead read was released");
+        };
+    }
+
+    /// **A completed read gives its in-flight slot back**, so a long-lived
+    /// connection is never refused after its first 64 reads.
+    #[tokio::test]
+    async fn a_completed_read_frees_its_in_flight_slot() {
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let mut reads = Reads {
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tasks: Vec::new(),
+        };
+        let seat = orchestrator();
+        let cap = u64::try_from(MAX_IN_FLIGHT_READS).expect("the cap fits in u64");
+        for seq in 0..cap {
+            reads.serve(
+                seq,
+                Some(seat.clone()),
+                "more",
+                |_| ServerMessage::Error {
+                    what: "busy".to_owned(),
+                    why: String::new(),
+                    seat: None,
+                    dispatch_id: None,
+                },
+                async { ServerMessage::Pong },
+            );
+        }
+        for _ in 0..cap {
+            let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+                .await
+                .expect("every started read answered")
+                .expect("an answer");
+            let Answer::Ordered { message, .. } = answer else { panic!("an ordered answer") };
+            assert!(matches!(*message, ServerMessage::Pong), "the read itself answered");
+        }
+        // **The counter is given back when the task ends**, which may trail
+        // its answer by a drop: let the runtime finish those drops.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        reads.serve(
+            cap,
+            Some(seat),
+            "more",
+            |_| ServerMessage::Error {
+                what: "busy".to_owned(),
+                why: String::new(),
+                seat: None,
+                dispatch_id: None,
+            },
+            async { ServerMessage::Pong },
+        );
+        let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+            .await
+            .expect("a completed read admitted the next one")
+            .expect("an answer");
+        let Answer::Ordered { seq, message } = answer else { panic!("an ordered answer") };
+        assert_eq!(seq, cap);
+        assert!(
+            matches!(*message, ServerMessage::Pong),
+            "the slot a finished read held is given back",
+        );
+    }
+
+    /// **A connection's end aborts the id-less reads it left running**: a
+    /// pending read's task ends with the `Reads` it belonged to, rather than
+    /// holding its state and its slot for an answer nobody can receive.
+    #[tokio::test]
+    async fn ending_a_connection_aborts_its_id_less_reads() {
+        let (reply, _answers) = mpsc::unbounded_channel();
+        let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut reads = Reads {
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::clone(&in_flight),
+            tasks: Vec::new(),
+        };
+        reads.serve(
+            0,
+            Some(orchestrator()),
+            "more",
+            |_| ServerMessage::Pong,
+            std::future::pending::<ServerMessage>(),
+        );
+        // **Let the task start and park at its bound**, which is the state a
+        // connection actually ends with: a read that was running, not one
+        // whose future never got its first poll.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            in_flight.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "precondition: the read is in flight",
+        );
+        drop(reads);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            in_flight.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "the ended connection's read was aborted, not left running",
+        );
+    }
+
+    /// **The number the order is waiting for is taken even at the bound** -
+    /// it is the answer that drains everything behind it.
+    #[test]
+    fn the_order_queue_accepts_its_front_at_the_bound() {
+        let mut ordered = OrderedAnswers::default();
+        let bound = u64::try_from(MAX_ORDERED_ANSWERS).expect("the bound fits in u64");
+        for seq in 1..=bound {
+            assert!(
+                ordered.push(seq, ServerMessage::Pong).is_ok(),
+                "a later answer is held under the bound",
+            );
+        }
+        assert!(ordered.take_ready().is_none(), "the front is still missing");
+        assert!(
+            matches!(ordered.push(bound + 1, ServerMessage::Pong), Err(OrderedBound::Count)),
+            "a later answer is refused by the count bound while the queue is full",
+        );
+        assert!(
+            ordered.push(0, ServerMessage::Pong).is_ok(),
+            "the front answer is taken at the bound, where it drains the queue",
+        );
+        for expected in 0..=bound {
+            assert!(ordered.take_ready().is_some(), "answer {expected} drains in order");
+        }
+        assert!(ordered.take_ready().is_none(), "nothing answers out of turn");
+    }
+
+    /// **The queue is bounded in bytes as well as count**: every answer held
+    /// behind the front is measured, so one past the budget is refused rather
+    /// than parking half a gigabyte of pages behind a missing number.
+    #[test]
+    fn the_order_queue_refuses_a_later_answer_past_its_byte_budget() {
+        let mut ordered = OrderedAnswers { byte_cap: 8 * 1024, ..OrderedAnswers::default() };
+        assert!(
+            ordered.push(1, ServerMessage::Pong).is_ok(),
+            "a small held answer fits the budget",
+        );
+        let big = ServerMessage::Error {
+            what: "x".repeat(9 * 1024),
+            why: String::new(),
+            seat: None,
+            dispatch_id: None,
+        };
+        assert!(
+            matches!(ordered.push(2, big), Err(OrderedBound::Bytes)),
+            "an answer past the byte budget is refused while the front is missing",
+        );
+        // **The front is taken at any bound**: it is the answer that drains.
+        assert!(ordered.push(0, ServerMessage::Pong).is_ok(), "the front is accepted");
+        for expected in 0..=1 {
+            assert!(ordered.take_ready().is_some(), "answer {expected} drains in order");
+        }
+        assert!(ordered.take_ready().is_none(), "nothing answers out of turn");
+    }
+
+    /// **Each bound's refusal names itself**: a byte-budget ending reported as
+    /// the count bound would send a reader after answers never held.
+    #[test]
+    fn each_order_bound_names_itself() {
+        let count = bound_sentence(OrderedBound::Count);
+        let bytes = bound_sentence(OrderedBound::Bytes);
+        assert!(count.contains(&MAX_ORDERED_ANSWERS.to_string()), "{count}");
+        assert!(bytes.contains(&MAX_ORDERED_BYTES.to_string()), "{bytes}");
+        assert_ne!(count, bytes, "the two bounds read apart");
+    }
+
+    /// **An update that lands while a subject's first read is in flight is
+    /// marked**: the read has no base yet, so only the reading set carries the
+    /// move into a patch after the answer. Without the reading walk the mark
+    /// is dropped and the field stays stale until the next update.
+    #[tokio::test]
+    async fn an_update_during_a_first_read_is_marked_for_its_patch() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let mut watching = Watching::default();
+        // The first read is in flight: the subject is being read and has no
+        // base to diff against yet.
+        watching.reading.insert(Subject::Session(seat.clone()));
+        assert!(watching.streams.is_empty(), "a first read has no base");
+        mark_patches(
+            &state.surface,
+            &mut watching,
+            &SessionUpdate::ReviewActivityNotice {
+                key: seat.clone(),
+                branch: "main".to_owned(),
+                waiting: 1,
+                message: "a review moved".to_owned(),
+            },
+            Instant::now(),
+        );
+        assert!(
+            watching.dirty.contains(&Subject::Session(seat)),
+            "an in-flight read's moved slice is marked for its patch",
+        );
+    }
+
+    /// The seat a logged frame answers a call-output read for.
+    fn written_call_output_message(message: &ServerMessage) -> Option<&SessionSlot> {
+        match message {
+            ServerMessage::Update { update, .. } => match &**update {
+                SessionUpdate::CallOutput { key, .. } => Some(key),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The same, off a raw frame, for counting the answers the sink holds.
+    fn written_call_output(frame: &Message) -> Option<ServerMessage> {
+        match frame {
+            Message::Text(text) => serde_json::from_str::<ServerMessage>(text)
+                .ok()
+                .filter(|message| written_call_output_message(message).is_some()),
+            _ => None,
+        }
     }
 
     /// **A ping behind a stalled frame is not reaped, and its deadline starts

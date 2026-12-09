@@ -8452,11 +8452,22 @@ async fn a_subscribe_behind_a_review_read_is_answered_while_it_waits() {
         },
     )
     .await;
-    match next_server_within(&mut conn, 5_000).await {
-        Some(ServerMessage::Reply { reply_to, .. }) => {
-            assert_eq!(reply_to, 7, "the command was answered while the read waited");
+    // **News may cross first**: the seat's watch announces its first
+    // `WorkChanged` on a task of its own, so the reply is found by what it is
+    // rather than by being the next frame, within the same bound that makes
+    // it the discriminator.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        match next_server_within(&mut conn, left_ms).await {
+            Some(ServerMessage::Update { .. } | ServerMessage::Settings { .. }) => {}
+            Some(ServerMessage::Reply { reply_to, .. }) => {
+                assert_eq!(reply_to, 7, "the command was answered while the read waited");
+                break;
+            }
+            other => panic!("no reply arrived while the review read waited: {other:?}"),
         }
-        other => panic!("no reply arrived while the review read waited: {other:?}"),
     }
 
     drop(in_flight);
@@ -8696,6 +8707,26 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
         },
     )
     .await;
+    // **The loop has read the subscribe before a notice is emitted.** A
+    // subscribe's record is built by a task, so an update is held behind the
+    // answer only while `reads.one` names the read; a Ping processed after
+    // the subscribe proves the loop has set it. Without that ordering the
+    // notice below could cross before this connection opened its stream, and
+    // the frame this test is about would never have been held at all.
+    send(&mut conn, ClientMessage::Ping).await;
+    let synced = Instant::now() + Duration::from_secs(5);
+    let mut attached = false;
+    while Instant::now() < synced && !attached {
+        let left = synced.saturating_duration_since(Instant::now());
+        let Some(frame) =
+            next_server_within(&mut conn, u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+                .await
+        else {
+            break;
+        };
+        attached = matches!(frame, ServerMessage::Pong);
+    }
+    assert!(attached, "the subscribe was on the loop before a notice was emitted");
 
     let thread = ReviewThread {
         id: "t-first".to_owned(),
@@ -8729,9 +8760,17 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
         message: "a thread answered".to_owned(),
     });
 
+    // **Frames are counted as they are written.** Where the answer landed
+    // against the update it held is the ordering pinned at the end.
+    let mut written = 0usize;
+    let mut snapshot_at: Option<usize> = None;
+    let mut held_update_at: Option<usize> = None;
     while let Some(frame) = next_server_within(&mut conn, 1_500).await {
+        let at = written;
+        written += 1;
+        note_held_review_notice(&frame, at, &mut held_update_at);
         assert!(
-            !matches!(frame, ServerMessage::Patch { subject: Subject::Session(_), .. }),
+            !matches!(&frame, ServerMessage::Patch { subject: Subject::Session(_), .. }),
             "a patch overtook the first read's own answer: {frame:?}",
         );
     }
@@ -8742,17 +8781,20 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
     let mut record: Option<serde_json::Value> = None;
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline && record.is_none() {
-        match next_server_within(&mut conn, 5_000).await {
-            Some(ServerMessage::Snapshot { subject, data, .. })
+        let Some(frame) = next_server_within(&mut conn, 5_000).await else { break };
+        let at = written;
+        written += 1;
+        match frame {
+            ServerMessage::Snapshot { subject, data, .. }
                 if subject == Subject::Session(orchestrator_seat()) =>
             {
+                snapshot_at = Some(at);
                 record = Some(data);
             }
-            Some(ServerMessage::Patch { subject: Subject::Session(_), .. }) => {
+            ServerMessage::Patch { subject: Subject::Session(_), .. } => {
                 panic!("a patch overtook the first read's own answer after the release");
             }
-            Some(_) => {}
-            None => break,
+            other => note_held_review_notice(&other, at, &mut held_update_at),
         }
     }
     let record = record.expect("the first read's answer arrived");
@@ -8762,6 +8804,33 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
     assert!(
         threads.iter().any(|held| held["id"] == "t-first"),
         "the first read's answer lost the review the notice announced: {record}",
+    );
+
+    // **The update the read held crosses only after its answer.** The record
+    // is encoded while the notice is already in flight, so the frame is held
+    // and written behind the snapshot rather than drawn over a page that has
+    // not arrived. A frame that overtook the answer reds here, and so does a
+    // notice that never crossed at all. The bound is generous: it only ends a
+    // failure, where the frame's own path takes milliseconds.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while held_update_at.is_none() && Instant::now() < deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) =
+            next_server_within(&mut conn, u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+                .await
+        else {
+            break;
+        };
+        let at = written;
+        written += 1;
+        note_held_review_notice(&frame, at, &mut held_update_at);
+    }
+    let snapshot_at = snapshot_at.expect("the first read's answer was written");
+    let held_update_at = held_update_at.expect("the update the read held crossed after its answer");
+    assert!(
+        snapshot_at < held_update_at,
+        "the held update overtook its answer: the snapshot was written at frame {snapshot_at}, \
+         the update at {held_update_at}",
     );
 }
 
@@ -9905,6 +9974,14 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
         }
         other => panic!("no answer arrived for the abandoned subscribe: {other:?}"),
     }
+    // **One release gives back exactly one hold**: the plain subscription's
+    // hold is still the connection's. The base's double give-back read 0 here,
+    // and a missing give-back reads 2.
+    assert_eq!(
+        fleet.workspace().held_seat_count(&orchestrator_seat()),
+        1,
+        "one release gave back more than its own hold",
+    );
     // And the ask queued behind it is served, though the fetch is still held.
     match next_server_within(&mut conn, 5_000).await {
         Some(ServerMessage::Snapshot { subject, .. }) => {
@@ -9928,10 +10005,25 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
     // else holds its gate.
     send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(orchestrator_seat()) })
         .await;
+    // **The release is on the loop before the count is read.** An unsubscribe
+    // is answered with nothing, so a ping behind it is the round trip that
+    // orders it: the biased select reads the unsubscribe first, and the pong
+    // lands after it.
+    send(&mut conn, ClientMessage::Ping).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        match next_server_within(&mut conn, left_ms).await {
+            Some(ServerMessage::Pong) => break,
+            Some(_) => {}
+            None => panic!("the second release never reached the connection"),
+        }
+    }
     drop(gate);
     assert!(
         fleet.workspace().hold_work_gate(&orchestrator_seat()).is_none(),
-        "the abandoned read's hold was given back",
+        "both releases' holds were given back",
     );
     forge_workspace::work::set_pinned_gate_wait(0);
 }
@@ -15299,4 +15391,184 @@ async fn lowering_the_surface_releases_the_persons_control() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(!fleet.workspace().terminal_controlled(&seat), "the ended connection released it");
+}
+
+/// Record the frame position of the review notice the first read held, when
+/// `frame` is that notice. The notice is the update
+/// [`an_update_during_a_first_read_is_held_behind_its_answer`] emits while
+/// its subscribe is parked, so where it lands against the snapshot's own
+/// position is the ordering that test pins.
+fn note_held_review_notice(frame: &ServerMessage, at: usize, seen: &mut Option<usize>) {
+    if seen.is_none()
+        && let ServerMessage::Update { update, .. } = frame
+        && let SessionUpdate::ReviewActivityNotice { key, .. } = &**update
+        && *key == orchestrator_seat()
+    {
+        *seen = Some(at);
+    }
+}
+
+/// **A ping is answered while a plain subscribe read is parked.** Every record
+/// read runs off the connection loop so a slow one cannot stop the loop
+/// answering; the page read is where a read most obviously waits (a huge
+/// conversation's fold, or a starved blocking pool). The page-hold seam parks
+/// the plain read's encode. A Pong must cross while the read is parked, and
+/// the snapshot only after the release; a regression that serves the record on
+/// the loop fails the bounded ping wait rather than hanging.
+#[tokio::test]
+async fn a_ping_is_answered_while_a_plain_subscribe_reads() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let upstream = tempfile::tempdir().expect("an upstream");
+    let fleet = Fleet::in_dir(root.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
+    let repo = root.path().join("proj");
+    std::fs::create_dir_all(&repo).expect("the project directory");
+    a_repo_with_a_stale_base(&repo, upstream.path());
+    // **The seat answers with a HELD conversation**: the page hold parks
+    // inside the encode's page read only when there is a held copy to cut.
+    fleet
+        .seed_transcript(
+            "TestOrg",
+            "proj",
+            "orchestrator",
+            &[r#"{"type":"user","uuid":"u-row","message":{"role":"user","content":"a row"}}"#],
+        )
+        .expect("the transcript seeds");
+    let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
+        .expect("the seat's window is held");
+    let page_hold = Arc::new(forge_server::transport::conversation::PageHold::default());
+    state.conversations.hold_the_page(&orchestrator_seat(), Arc::clone(&page_hold));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let updates = state.surface.subscribe_mirror();
+    let served = Arc::clone(&state);
+    tokio::spawn(async move {
+        let _ = forge_server::transport::serve(served, listener, updates).await;
+    });
+    let url = format!("ws://{addr}/socket");
+    let mut socket = connect(&url).await;
+
+    send(
+        &mut socket,
+        ClientMessage::Subscribe {
+            what: Subject::Session(orchestrator_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+        .await
+        .expect("the plain read reaches its page hold");
+
+    // The read is parked in its page window, so the loop owes this answer
+    // with no record materialised yet.
+    send(&mut socket, ClientMessage::Ping).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut answered = false;
+    while Instant::now() < deadline && !answered {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) =
+            next_server_within(&mut socket, u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+                .await
+        else {
+            break;
+        };
+        answered = matches!(frame, ServerMessage::Pong);
+    }
+    assert!(answered, "the loop answered a ping while the plain subscribe read held its page");
+
+    page_hold.release.add_permits(1);
+    let (subject, _record, _passed) = snapshot_answering(&mut socket).await;
+    assert_eq!(
+        subject,
+        Subject::Session(orchestrator_seat()),
+        "the answer is the seat's own snapshot",
+    );
+}
+
+/// **One document, answered over the socket.** The read is a file off the
+/// seat's tree, served by a task of its own so a viewer's route never parks
+/// the connection loop; the answer names the seat and the resolved path back,
+/// so a client holding two seats routes it.
+#[tokio::test]
+async fn a_document_read_is_answered_over_the_socket() {
+    let (url, _fleet, _state, root) = a_repo_server().await;
+    let repo = root.path().join("proj");
+    // **A file the tree's commit does not carry.** The read resolves against
+    // the seat's working directory rather than git's index, which is exactly
+    // what a hand-off's freshly written document is.
+    std::fs::write(repo.join("notes.md"), "# notes\n").expect("the document");
+    let resolved = std::fs::canonicalize(repo.join("notes.md")).expect("the document resolves");
+
+    let mut socket = connect(&url).await;
+    send(
+        &mut socket,
+        ClientMessage::DocumentRead {
+            session: orchestrator_seat(),
+            path: "notes.md".to_owned(),
+            reviewable: false,
+        },
+    )
+    .await;
+    match next_server(&mut socket).await {
+        ServerMessage::DocumentRead { session, path, document_kind, reviewable, .. } => {
+            assert_eq!(session, orchestrator_seat(), "the answer names the seat that asked");
+            assert_eq!(
+                path,
+                resolved.to_string_lossy().into_owned(),
+                "the answer names the path the read resolved",
+            );
+            assert_eq!(
+                document_kind,
+                forge_primitives::document::DocumentKind::Markdown,
+                "a markdown document keeps its kind",
+            );
+            assert!(reviewable, "a markdown document can carry a review");
+        }
+        other => panic!("a document read must answer as a document, not {other:?}"),
+    }
+}
+
+/// **One commit's diff, answered over the socket.** The scan is git I/O on a
+/// whole tree, so it answers off the loop; the answer names the sha it read
+/// and carries the files the commit touches.
+#[tokio::test]
+async fn a_commit_diff_is_answered_over_the_socket() {
+    let (url, _fleet, _state, root) = a_repo_server().await;
+    let repo = root.path().join("proj");
+    let out = std::process::Command::new("git")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "the fixture's head resolves");
+    let head = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+
+    let mut socket = connect(&url).await;
+    send(
+        &mut socket,
+        ClientMessage::CommitDiff { session: orchestrator_seat(), sha: head.clone() },
+    )
+    .await;
+    match next_server(&mut socket).await {
+        ServerMessage::CommitDiff { sha, files, truncated } => {
+            assert_eq!(sha, head, "the answer names the commit that was asked for");
+            let files = match files {
+                forge_primitives::git_diff::LayerState::Populated(files) => files,
+                other => panic!("the commit's own files are carried, not {other:?}"),
+            };
+            assert!(
+                files.iter().any(|file| file.path == "kept.txt"),
+                "the answer carries the file the commit added: {files:?}",
+            );
+            assert!(!truncated, "the fixture's one file is not withheld: {files:?}");
+        }
+        other => panic!("a commit diff must answer as its own variant, not {other:?}"),
+    }
 }

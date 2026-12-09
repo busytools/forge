@@ -9,7 +9,7 @@
 
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::logging::{LOG_ROTATION_MAX_BYTES, RollingFileWriter, default_diagnostics_dir};
 
@@ -40,6 +40,71 @@ pub(crate) fn append(records: &[serde_json::Value]) -> anyhow::Result<()> {
     let _guard = write_guard();
     let dir = default_diagnostics_dir()?;
     append_in(&dir, records, LOG_ROTATION_MAX_BYTES)
+}
+
+/// The most records one client batch may carry.
+///
+/// **A batch is the page's own frame records, flushed in small groups**, so a
+/// batch far past this is not the shipped client; refusing it is what lets
+/// [`PENDING_BATCHES`] bound memory rather than merely a count.
+pub(crate) const MAX_PERF_BATCH_RECORDS: usize = 4096;
+
+/// How many batches may wait for the writer before new ones are dropped.
+///
+/// **Bounded rather than unbounded, which is what the queue owes a slow
+/// disk**: a page flushing faster than the writer must not grow the process
+/// without limit for a diagnostic it could re-measure. The ceiling is this
+/// many batches, each carrying at most [`MAX_PERF_BATCH_RECORDS`] records and
+/// so bounded by the inbound message cap; with the record cap in place a
+/// batch of tiny values cannot balloon in parsed form, which is the shape the
+/// record cap exists for. The shipped page's batches are a few dozen records.
+const PENDING_BATCHES: usize = 64;
+
+/// The batches waiting to be written, in arrival order.
+///
+/// **One writer drains it**, so a client's records land in the order they
+/// arrived rather than in whatever order their tasks won [`WRITE`], and a
+/// slow disk costs queued memory only up to the bound.
+static SINK: OnceLock<tokio::sync::mpsc::Sender<Vec<serde_json::Value>>> = OnceLock::new();
+
+/// Hand one batch to the perf log's writer without waiting, answering false
+/// when the batch carries more records than one batch holds or the writer is
+/// so far behind that the batch was dropped.
+///
+/// The connection's loop calls this: a slow disk must not stop a keepalive,
+/// and one client's diagnostic is not forge's health (hard rule 20).
+pub(crate) fn enqueue(records: Vec<serde_json::Value>) -> bool {
+    // **Refused before the writer exists**, so an oversized batch neither
+    // waits nor needs a runtime to answer.
+    if records.len() > MAX_PERF_BATCH_RECORDS {
+        return false;
+    }
+    let sink = SINK.get_or_init(|| {
+        let (sender, mut receiver) =
+            tokio::sync::mpsc::channel::<Vec<serde_json::Value>>(PENDING_BATCHES);
+        tokio::spawn(async move {
+            while let Some(batch) = receiver.recv().await {
+                let count = batch.len();
+                match tokio::task::spawn_blocking(move || append(&batch)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(why)) => tracing::debug!(
+                        event_name = "client_perf_write_failed",
+                        records = count,
+                        %why,
+                        "a client's perf batch could not be written",
+                    ),
+                    Err(why) => tracing::debug!(
+                        event_name = "client_perf_write_failed",
+                        records = count,
+                        %why,
+                        "a client's perf batch could not be written",
+                    ),
+                }
+            }
+        });
+        sender
+    });
+    sink.try_send(records).is_ok()
 }
 
 /// The write itself, over a directory and a cap a test can hand it.
@@ -143,5 +208,14 @@ mod tests {
         assert!(rolled.contains("\"ts_ms\":1"), "the first record is whole in the roll: {rolled}");
         assert!(!rolled.contains("\"ts_ms\":2"), "and the second is not in it: {rolled}");
         assert!(fresh.contains("\"ts_ms\":2"), "the second is whole in the fresh file: {fresh}");
+    }
+
+    /// **An oversized batch is refused before the writer exists**, so the
+    /// queue's bound is memory: a client cannot park a huge batch in a slot
+    /// the batch count alone permits.
+    #[test]
+    fn a_batch_past_the_record_cap_is_refused_without_a_writer() {
+        let oversized = vec![serde_json::Value::Null; MAX_PERF_BATCH_RECORDS + 1];
+        assert!(!enqueue(oversized), "an oversized batch is refused, not queued");
     }
 }

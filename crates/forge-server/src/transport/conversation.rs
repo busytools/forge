@@ -507,17 +507,27 @@ pub struct Held {
     /// **A monotonic counter rather than a clock**, so two seats touched in
     /// the same instant still order. The counter lives on [`Conversations`].
     last_touch: std::sync::atomic::AtomicU64,
+    /// The occupant this copy belongs to, **readable without the fold lock**.
+    ///
+    /// A reader deciding whether a held copy is the seat's must not queue
+    /// behind a fold: [`Held::lock`] waits on the fold's condvar, and that
+    /// wait on a runtime worker is the starvation the transport spent a cut
+    /// removing from its loop (row a40b8164). The value moves only where the
+    /// conversation's own occupant does, in [`Conversations::reseed`].
+    occupant: std::sync::RwLock<Option<forge_primitives::SessionId>>,
 }
 
 impl Held {
     pub fn new(conversation: Conversation) -> Self {
         let bytes = conversation.bytes();
+        let occupant = conversation.occupant().cloned();
         Self {
             conversation: Mutex::new(conversation),
             folded: Condvar::new(),
             bytes: std::sync::atomic::AtomicUsize::new(bytes),
             content_version: std::sync::atomic::AtomicU64::new(0),
             last_touch: std::sync::atomic::AtomicU64::new(0),
+            occupant: std::sync::RwLock::new(occupant),
         }
     }
 
@@ -562,10 +572,32 @@ impl Held {
     /// no occupant, and a sleeping seat's header names no run - neither is
     /// discarded for lacking a fact nothing ever recorded.
     pub fn holds_occupant(&self, occupant: Option<&forge_primitives::SessionId>) -> bool {
-        match (self.lock().occupant.as_ref(), occupant) {
+        // **Never the fold lock**: this runs on async paths deciding whether
+        // a copy is the seat's, and the fold lock waits on a condvar.
+        let held = self.occupant.read().unwrap_or_else(PoisonError::into_inner);
+        match (held.as_ref(), occupant) {
             (Some(held), Some(current)) => held == current,
             _ => true,
         }
+    }
+
+    /// Say which occupant this copy is for, **moving the lock-free mirror
+    /// with the conversation it mirrors**.
+    ///
+    /// **The pair moves together or not at all**: the mirror is what a reader
+    /// deciding "is this copy the seat's?" reads without the fold lock, so a
+    /// writer that set one half would leave the other answering for the
+    /// previous run. The caller holds the fold lock through `conversation`.
+    fn reseat(
+        &self,
+        conversation: &mut Conversation,
+        occupant: Option<&forge_primitives::SessionId>,
+    ) {
+        if let Some(occupant) = occupant {
+            conversation.set_occupant(Some(occupant.clone()));
+        }
+        *self.occupant.write().unwrap_or_else(PoisonError::into_inner) =
+            conversation.occupant().cloned();
     }
 
     /// The conversation, waiting out a fold that is running over it.
@@ -802,6 +834,11 @@ pub struct Conversations {
     /// through it.
     #[cfg(any(test, feature = "testing"))]
     page_hold: Mutex<Option<(SessionSlot, Arc<PageHold>)>>,
+    /// A test's hold on the next id-less read's work, so a driven connection
+    /// can be caught with one read in flight and its loop proved still
+    /// answering. One-shot: the read that finds it takes it.
+    #[cfg(any(test, feature = "testing"))]
+    read_hold: Mutex<Option<Arc<PageHold>>>,
 }
 
 /// Where a held transcript seed parks.
@@ -1196,6 +1233,27 @@ impl Conversations {
         }
     }
 
+    /// Hold the next record read's work - every family that calls
+    /// [`Conversations::pass_the_read_hold`], which is every id-less read but
+    /// a call-output poll (that one has its own lock-driven liveness test) -
+    /// so a test can catch a connection with one read in flight.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_reads(&self, hold: Arc<PageHold>) {
+        *self.read_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Park at a test's read hold when one is armed: say it has arrived, then
+    /// wait to be let go. One-shot - the hold is cleared here, so a later read
+    /// does not park behind it.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_read_hold(&self) {
+        let hold = self.read_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
+    }
+
     /// The seat's conversation if one is held, touched as the LRU's youngest.
     ///
     /// **A seat with no copy is touched too**, in the map the budget reads for
@@ -1539,9 +1597,11 @@ impl Conversations {
                 let mut conversation = held.lock();
                 conversation.seed(history.to_vec(), compaction_count, carried);
                 conversation.set_watermark(0);
-                if let Some(occupant) = occupant {
-                    conversation.set_occupant(Some(occupant.clone()));
-                }
+                // **The lock-free mirror moves with the conversation it
+                // mirrors**, in one step: a reader deciding whether this copy
+                // is the seat's must never wait for the fold, and must never
+                // read the previous run beside the new one.
+                held.reseat(&mut conversation, occupant);
                 // **A reseed is a new conversation in the same copy**: the
                 // board sample's cache keys on this copy's identity and
                 // version, so without the bump it would serve the previous
@@ -1641,6 +1701,59 @@ mod tests {
         let seeded = Held::new(seeded);
         assert!(seeded.holds_occupant(Some(&old)), "a copy of the current occupant is the seat's");
         assert!(!seeded.holds_occupant(Some(&new)), "a copy of another occupant is no copy");
+    }
+
+    /// **A reseed moves the lock-free occupant mirror with its conversation**:
+    /// the mirror is what a reader deciding "is this copy the seat's?" reads
+    /// without the fold lock, so a resume that swapped the occupant must not
+    /// leave the previous run answering as the seat's.
+    #[test]
+    fn a_reseed_moves_the_lock_free_occupant_mirror() {
+        let previous = SessionId::from("1f2e3d4c-5b6a-4978-8801-1234567890ab");
+        let next = SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45");
+        let held = Conversations::new();
+        let mut seeded = Conversation::empty();
+        seeded.set_occupant(Some(previous.clone()));
+        held.insert(&a_seat(), seeded);
+        let conversation = held.get(&a_seat()).expect("the seat is held");
+        assert!(conversation.holds_occupant(Some(&previous)), "precondition: the old run's copy");
+
+        held.apply(&a_connect(Vec::new(), 0), None);
+
+        let conversation = held.get(&a_seat()).expect("the seat is still held");
+        assert!(
+            conversation.holds_occupant(Some(&next)),
+            "the mirror follows the occupant a reseed installed",
+        );
+        assert!(
+            !conversation.holds_occupant(Some(&previous)),
+            "and the previous run no longer reads as the seat's",
+        );
+    }
+
+    /// **The occupant check never waits on the fold**: a copy mid-fold still
+    /// answers whether it is the seat's, without the condvar the fold holds -
+    /// the worker starvation this cut removed from the loop.
+    #[tokio::test]
+    async fn the_occupant_check_does_not_wait_for_a_running_fold() {
+        let occupant = SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45");
+        let mut seeded = Conversation::new(vec![a_frame("kept")], 0, 0);
+        seeded.set_occupant(Some(occupant.clone()));
+        let held = Arc::new(Held::new(seeded));
+        let folding = Folding::begin(&held).expect("a fold is due");
+        let probe = Arc::clone(&held);
+        let wanted = occupant.clone();
+        // **A worker, not the test's own thread**: if the check took the fold
+        // lock it would park here, and the timeout is what fails the test.
+        let checked = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || probe.holds_occupant(Some(&wanted))),
+        )
+        .await
+        .expect("the check did not wait on the fold")
+        .expect("the check thread finished");
+        assert!(checked, "a mid-fold check still answers for its occupant");
+        drop(folding);
     }
 
     fn a_model() -> forge_primitives::runtime::CurrentModel {
