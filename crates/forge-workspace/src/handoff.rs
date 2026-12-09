@@ -6249,6 +6249,63 @@ fix the parser, then the client row.";
         }
     }
 
+    /// **The loop's own prose is not an issue.** A finding about the draft PR
+    /// body, the commit message or the close is settled by rewording that
+    /// text; filing it would put the loop's own draft on the tracker as a
+    /// defect in the cut.
+    #[test]
+    fn the_review_loop_skill_settles_its_own_prose() {
+        for (clause, why) in [
+            (
+                "A finding about the draft PR body, the commit message or the close - text the \
+                 loop itself authors - is settled by rewording that text",
+                "the artifacts the rule covers and the settlement",
+            ),
+            ("it is never filed as an issue", "the disposition"),
+            ("The body is not the cut", "why the out-of-scope bucket does not apply"),
+        ] {
+            assert!(
+                REVIEW_LOOP_SKILL.contains(clause),
+                "the review-loop skill drops '{clause}' ({why})",
+            );
+        }
+    }
+
+    /// **The review stage's axis table defers to the selection tables.** A
+    /// review-only thread reads forge-review, so its Rust row must not
+    /// restate the full family over forge-review-loop's under-50 shortcut.
+    #[test]
+    fn the_review_skill_defers_the_rust_axis_selection() {
+        assert!(
+            FORGE_REVIEW.contains("Rust crate: the family's selected axes"),
+            "the review skill's Rust row overrides the selection tables",
+        );
+    }
+
+    /// **An orchestrator-authored cut is fixed by a spawned thread.** The
+    /// fix owner is the thread that built the cut, and with no such thread
+    /// the orchestrator opens one; an Agent subagent is never the fix owner.
+    #[test]
+    fn the_review_loop_skill_names_the_orchestrator_fix_owner() {
+        assert!(
+            REVIEW_LOOP_SKILL.contains(
+                "An orchestrator-authored cut's fix owner is a thread spawned with \
+                 `agents__spawn`, never an `Agent` subagent",
+            ),
+            "the review-loop skill does not name the orchestrator's fix-owner thread",
+        );
+    }
+
+    /// **The review loop dispatches the axes the selection named.** The
+    /// Dispatch section must not restate the family as the set to run.
+    #[test]
+    fn the_review_loop_skill_dispatches_the_selected_axes() {
+        assert!(
+            REVIEW_LOOP_SKILL.contains("Dispatch the family's selected axes in parallel"),
+            "the review-loop skill's dispatch no longer defers to the selection",
+        );
+    }
+
     /// **The anchor track is a bounded look, not a round.** It reads the
     /// reviewed SHA once, checks the ledger closed and the deferred list
     /// accounted for, and rules the merge ready - the orchestrator's half of

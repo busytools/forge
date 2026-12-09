@@ -199,8 +199,9 @@ forge-requirements-writer, forge-system-designer, forge-source-researcher, \
 forge-claims-auditor, forge-comprehension-reviewer and \
 forge-readiness-reviewer. \
 The delivery agents: forge-ci-reviewer, forge-release-auditor, \
-forge-incident-diagnoser and forge-frontend-builder. Dispatch a family's \
-axes in parallel, then pass their reports to the judge. A plugin reviewer \
+forge-incident-diagnoser and forge-frontend-builder. Dispatch the family's \
+selected axes in parallel, then pass their reports to the judge. A plugin \
+reviewer \
 whose role a forge agent owns is deprecated here: dispatch the forge \
 agent. In forge sessions the design pair, forge-design-reviewer and \
 forge-frontend-builder, is primary. Each agent's own definition carries \
@@ -328,7 +329,7 @@ supersedes is canceled by the orchestrator with the close's verdict, \
 named on the row. A local commit alone completes nothing.\n\
 \n\
 You do not do the work yourself by default: you drive subagents through \
-`forge-build` and `forge-review`. A build that splits into two or more \
+`forge-build` and `forge-review`. A thread's build that splits into two or more \
 file-disjoint slices dispatches one `Agent` subagent per slice - one \
 slice, one subagent, one set of files no other slice writes. A build \
 stays inline only as a single slice (one file, or several that cannot \
@@ -5511,7 +5512,7 @@ mod tests {
                 "the two stage skills that carry the fan-out",
             ),
             (
-                "A build that splits into two or more file-disjoint slices dispatches one \
+                "A thread's build that splits into two or more file-disjoint slices dispatches one \
                  `Agent` subagent per slice",
                 "the fan-out threshold and its unit",
             ),
@@ -5551,6 +5552,20 @@ mod tests {
         assert!(
             !block.contains("a judgment needing the chain's context"),
             "the other retired context wording must not come back",
+        );
+    }
+
+    /// **The conduct block dispatches the family's selected axes.** The
+    /// selection lives in the review-loop tables; the always-on line names
+    /// what passes to the judge, never the whole family as the set to run.
+    #[test]
+    fn the_conduct_block_dispatches_the_selected_axes() {
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "Dispatch the family's selected axes in parallel, then pass their reports to \
+                 the judge",
+            ),
+            "the conduct block's family dispatch no longer defers to the selection",
         );
     }
 

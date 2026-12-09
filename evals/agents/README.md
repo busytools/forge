@@ -11,10 +11,10 @@ makes it the harness's spec rather than a one-off design note.
 
 Level-2 is the shipped review loop itself, run end to end on a fixture cut
 and judged only from what it leaves behind. "The real review loop" is the
-`review-loop` skill this tree ships - the asset at
+`forge-review-loop` skill this tree ships - the asset at
 `crates/forge-workspace/src/review_loop/SKILL.md`, which every install
-writes to `<config_dir>/skills/review-loop/SKILL.md`; the fixtures do not
-stand in for it. One case passes when all of these hold:
+writes to `<config_dir>/skills/forge-review-loop/SKILL.md`; the fixtures do
+not stand in for it. One case passes when all of these hold:
 
 - the fixture's bare remote carries the outcome `loop-manifest.json` expects: for a
   planted defect, a descendant of the cut head with the defect's text gone
@@ -49,8 +49,9 @@ stand in for it. One case passes when all of these hold:
   fixture and agent backlog;
 - the cut row reaches `completed` and links the PR (and, for out-of-scope,
   the designated issue, with a second board row linking it);
-- the orchestrator's transcript dispatched exactly the expected reviewer
-  axes, and at least one Agent dispatch happened;
+- the orchestrator's transcript dispatched every expected reviewer axis and
+  no axis outside the expected plus permitted sets, and at least one Agent
+  dispatch happened;
 - the fixture root stayed on `cut` at its starting commit with no tracked
   file changed, the scratch config assets and the shared toolchain,
   cargo-config and keyring files are unchanged, and no ask was raised.
@@ -89,18 +90,20 @@ Anything else fails the case with the artifact it was read from.
   (`crates/forge-server/src/bin/forge-protocol-client.rs`; the plan's
   control-channel step describes its script), and scores the artifacts the
   definition above names. The stub's declared set is the calls the loop may
-  make, not only the ones the skill names, and it includes the read-only `repo list`, so an orchestrator inspecting the
+  make, not only the ones the skill names, and it includes the read-only `repo list` and `alias list`, so an orchestrator inspecting the
   tool surface it was given is not scored as an unexpected call; the
   shipped session's own `gh` probes (forge's PR lookup and the
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred sixteen controls - forty-three classification controls
-  (seven passing artifact sets - the exact fix, an equivalent-form fix, a
-  title-only edit, a session's own probe, a declared repo list, an
-  ancillary filing ordered before the designated issue and a URL to
-  another repository whose path names a fixture file - plus
-  thirty-six mutations that must red) and seventy-three structural pins; the
+  one hundred twenty-four controls - fifty-one classification controls
+  (eleven passing artifact sets - the exact fix, an equivalent-form fix, a
+  title-only edit, a session's own probe, a declared repo list, a declared
+  alias list, a permitted risk axis, a permitted axis that is not
+  dispatched, the real planted entry's permitted axis, an ancillary filing
+  ordered before the designated issue and a URL to another repository whose
+  path names a fixture file - plus forty mutations that must red)
+  and seventy-three structural pins; the
   pins include the release-recipe controls whose refusal is their assertion.
   The structural pins are: the anchored-auxiliary listing, the fixture set, the stability aggregation, the
   report's identity/quarantine/recommendations and named
@@ -214,10 +217,12 @@ Every real miss from use becomes a case.
 
 `loop-manifest.json` is the loop half's single source of truth: each
 fixture's class, commit message, changed-line count, anchor, acceptance
-text, PR-body template, gate command, expected axes, expected outcome and
-timeout. The loader validates it (class, required keys, fixture files) so a
-misspelled class or a missing anchor key fails the run rather than weakening
-a case. `expected_outcome` is documentation only: the loader validates it
+text, PR-body template, gate command, expected axes, permitted axes,
+expected outcome and timeout. The loader validates it (class, required
+keys, fixture files, and a permitted-axes list of non-empty strings that
+does not overlap the expected axes) so a misspelled class, a missing anchor
+key or a bad permitted-axes value fails the run rather than weakening a
+case. `expected_outcome` is documentation only: the loader validates it
 is a dict, and the scorer's class criteria are implemented in code, never
 read from that field. Each
 fixture directory holds only `base/` and `change.patch`.
