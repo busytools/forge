@@ -203,11 +203,13 @@ export const HOME_WAKES: ReadonlyMap<string, string> = new Map([
  * answer that could not differ - the Extensions page's own subscription is
  * where they belong.
  *
- * Three more kinds are here for their own reasons. The keyed pair is here for
- * history: `fleetNews` redraws for them because the board's row draws their
- * sets, and a cron or a connector set left the home's snapshot with the board
- * (#2517). `vault_rotated` is here because the vault consumer listens on its
- * own. The two vault updates the enrol path left (`biometric_enrolments_changed`,
+ * The six other kinds are here for their own reasons. The keyed pair is here
+ * for history: `fleetNews` redraws for them because the board's row draws
+ * their sets, and a cron or a connector set left the home's snapshot with the
+ * board (#2517). `reviews_changed` is here because a review row draws on the
+ * seat record the server patches, and no home field carries one.
+ * `vault_rotated` is here because the vault consumer listens on its own. The
+ * two vault updates the enrol path left (`biometric_enrolments_changed`,
  * `vault_lock_changed`) are slot-less but carry data no field of the snapshot
  * holds any more - the vault consumer follows both on its own - so a home read
  * could not come back different for them.
