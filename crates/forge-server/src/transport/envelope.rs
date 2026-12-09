@@ -326,7 +326,7 @@ pub enum ClientMessage {
         purpose: String,
     },
     /// `reply_to` is set only when the client wants an answer - which is the
-    /// eight commands whose reply rides a oneshot, and nothing else.
+    /// seven commands whose reply rides a oneshot, and nothing else.
     ///
     /// Boxed because a command is 360 bytes and every other variant here is
     /// a fraction of that (clippy::large_enum_variant). Serde writes a box

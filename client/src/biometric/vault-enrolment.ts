@@ -78,7 +78,8 @@ export type VaultRelease =
   | { outcome: 'refused'; reason: string }
   | { outcome: 'not_enrolled' };
 
-/** Forget the material this run held: the vault locked, or the card settled. */
+/** Forget the material this run held: the vault locked, or the device's row
+ *  is gone. */
 export function forgetVaultMaterial(): void {
   held = null;
 }
@@ -104,9 +105,10 @@ function forgetEnrolmentId(): void {
 /**
  * Drop the gate's record without letting a failed drop outlive the answer.
  *
- * **Every failed enrol ends here**, so "nothing was stored" is true whether
- * the core refused the write or the socket threw while it was in flight: a
- * record with no row is an orphan the next release would spend a gesture on.
+ * **Every release that proves the row gone ends here**, so "nothing is
+ * stored" is true whether the core answered no row or the socket threw while
+ * it was in flight: a record with no row is an orphan the next release would
+ * spend a gesture on.
  */
 function dropRecord(): Promise<void> {
   return remove(VAULT_PURPOSE).catch(() => {});
@@ -313,9 +315,10 @@ async function writeRewrite(connection: VaultConnection, blob: string): Promise<
 }
 
 /**
- * The id this client already minted, or null - **a read, not a mint**. A
+ * The id this client already holds, or null - **a read, not a mint**. A
  * comparison against the server's list must not create an id as a side
- * effect; only enrolling does that.
+ * effect, and since the enrol door went no shipped path mints one at all;
+ * the id is only ever adopted from what an earlier client stored.
  *
  * **An id under the pre-rename key is adopted**, not read as absent: a client
  * enrolled before the device-scoped key would otherwise see "the server has

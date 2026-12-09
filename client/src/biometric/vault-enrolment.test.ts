@@ -519,15 +519,33 @@ describe('a rotation', () => {
 
   /// The released path's "the core holds no enrolment" answer is the same
   /// revocation: the local item goes and the material goes with it.
+  ///
+  /// **This run must first HOLD material**, or the final assertion cannot
+  /// fail: with nothing held a rotation only keeps its token and dispatches
+  /// nothing. The first release establishes it; the second, against a core
+  /// that answers no row, is what must forget it.
   it('forgets the material when the core holds no enrolment', async () => {
     const connection = aConnection(() => true);
-    await enrolForTest(connection);
+    const { blob, key } = await enrolForTest(connection);
+    gateRelease.mockResolvedValue({ outcome: 'released', blob: key });
+    const seeded = aConnection((command) =>
+      commandName(command) === 'biometric_release' ? { blob } : true,
+    );
+    expect(
+      (await releaseVaultMaterial(seeded)).outcome,
+      'the first release holds this run material',
+    ).toBe('released');
 
-    const live = aConnection(() => null);
+    const live = aConnection((command) =>
+      commandName(command) === 'biometric_release' ? null : true,
+    );
+    const gesturesBefore = gateRelease.mock.calls.length;
     const answer = await releaseVaultMaterial(live);
 
     expect(answer.outcome).toBe('not_enrolled');
-    expect(gateRelease, 'and no gesture is asked for the missing row').not.toHaveBeenCalled();
+    expect(gateRelease.mock.calls.length, 'no gesture is asked for the missing row').toBe(
+      gesturesBefore,
+    );
     expect(gateRemove, 'the local item goes with the revoked row').toHaveBeenCalledWith('vault');
     watchVaultEnrolment(live);
     const before = live.calls.length;

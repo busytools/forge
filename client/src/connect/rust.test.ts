@@ -1084,7 +1084,7 @@ describe('the commands that answer through a reply', () => {
    * **Every reply-carrying command, dispatched for real.** The set is shared
    * with the page transport now, and this test is what keeps the desktop path
    * from missing a name: the set drifted once (a thread delete) and the
-   * vault's three commands then shipped reply-less on every native client,
+   * vault's two commands then shipped reply-less on every native client,
    * where the server refuses a reply-less command outright.
    */
   it('every command in the shared set crosses with reply: true', async () => {
