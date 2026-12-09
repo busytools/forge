@@ -11,7 +11,7 @@ Board: reads the board.
 
 ## Step 1
 
-List ready and in-progress rows with tasks__list.
+List the board with tasks__list - the default read carries pending, in-progress, waiting and failed rows.
 
 writes: the working set.
 
@@ -23,7 +23,7 @@ writes: the answered waits.
 
 ## Step 3
 
-Answer kind: orchestrator waits.
+Answer `kind: orchestrator` waits, except a hand-over wait (a `kind: orchestrator` wait with no question): leave it waiting; complete the row at the cut's merge, or cancel it with the close's verdict (a completed row with no children and no epic above it is deleted then).
 
 writes: the replies and the row moves.
 
@@ -35,6 +35,6 @@ writes: the closed trees.
 
 ## Step 5
 
-Report one line: rows moved, waits answered, epics closed, the next three backlog rows.
+Report one line: rows moved, waits answered, hand-over waits held, epics closed, the next three backlog rows.
 
 writes: the sweep line.

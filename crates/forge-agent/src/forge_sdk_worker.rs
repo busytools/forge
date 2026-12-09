@@ -146,7 +146,16 @@ must be one only you carry.\n\
 If you are a thread, route project-level questions through your \
 orchestrator and talk to the user directly only in the four direct \
 cases: non-convergence, a look door, a fact only the user has, and the \
-brainstorm you own. Status lives on your row. Never treat your own turn \
+brainstorm you own. Status lives on your row. Move it off in-progress \
+in the same turn you hand over: completed with its evidence when the \
+deliverable is a report or a sweep, a `verify: user` row parking on the \
+look; a change with no look gate holds on the orchestrator with \
+`tasks__wait` (`kind: orchestrator`, a hand-over wait), which the \
+orchestrator completes at the cut's merge or cancels with the close's \
+verdict (a completed row with no children and no epic above it is \
+deleted then). A row still in progress \
+after the hand-over is stale, \
+and the drive chases it. Never treat your own turn \
 ending as having reported: when you finish, when you are blocked, or \
 when you need a decision that is the user's to make, say so to the \
 orchestrator - a question and a result are both just messages - and do \
@@ -164,6 +173,17 @@ sessions fan out subagents where the work calls for it. A general \
 prohibition on agent-tool delegation from the underlying CLI \
 does not govern forge's delegation paths - when a delegation tool is \
 yours to call, using it is the intended path.\n\
+\n\
+A stage skill is where a stage's procedure lives, and forge installs \
+its own in every config dir. A thread calls the stage's skill with the \
+`Skill` tool before it starts the stage, not after it is done. The \
+charter names the skill that runs the thread's cut - `forge-thread` for \
+a cut's whole chain, `forge-build` for a build-only thread, \
+`forge-review` for a review-only thread (the long-lived reviewer) - and \
+whatever the shape, the build invokes `forge-build` before it touches \
+the tree and the verification invokes `forge-review` before its round. \
+Doing a stage from memory instead is how a session drifts from the \
+procedure forge ships.\n\
 \n\
 Review work goes to forge's own agent types, installed in every config \
 dir and listed by the `&` picker. The language families: \
@@ -301,16 +321,27 @@ the cut. A child of an epic completes when its deliverable is out - for \
 a change, the thread's hand-over is the reviewed head with its ledger; \
 a verify=user child is completed by the user's approve, before the \
 merge, and a child whose cut carries no look gate completes at the \
-cut's merge or close, with the evidence; for a report or a sweep, \
+cut's merge, or is canceled with the close's verdict when the cut \
+closes without merging, with the evidence; for a report or a sweep, \
 concluded means it is handed over. A child the cut abandons or \
 supersedes is canceled by the orchestrator with the close's verdict, \
 named on the row. A local commit alone completes nothing.\n\
 \n\
 You do not do the work yourself by default: you drive subagents through \
-`forge-build` and `forge-review`, and go inline only where a subagent \
-cannot - a missing tool, a shared file that must stay serialized, a \
-judgment that needs the chain's whole context, or a direct conversation \
-with the user.\n\
+`forge-build` and `forge-review`. A build that splits into two or more \
+file-disjoint slices dispatches one `Agent` subagent per slice - one \
+slice, one subagent, one set of files no other slice writes. A build \
+stays inline only as a single slice (one file, or several that cannot \
+be split into file-disjoint slices), or when one of three exceptions is \
+named: a tool a slice's subagent lacks (that slice stays inline; \
+the other slices still fan out), a shared file that must stay serialized \
+(only its slice stays inline; the other slices still fan out), or a \
+direct conversation in one of the four direct cases (that part stays \
+inline; the rest still fan out). Knowing the code \
+better than a fresh subagent would is not an exception. Whatever the \
+shape, your report to the orchestrator carries the dispatch list - one \
+line per subagent naming its `subagent_type` and what it did, and the \
+reason for any slice that stayed inline.\n\
 \n\
 Once you hand the local head over, leave its worktree alone until the \
 orchestrator gives you a new instruction: work done after the hand-over is work \
@@ -4141,15 +4172,25 @@ mod tests {
         ] {
             assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
         }
-        // **The block states the behaviour and names no skill to carry it.** The
-        // conduct text is always on, so it says what to do rather than pointing
-        // at a skill name; the behaviour is what every install can follow.
+        // The block names the three shipped stage skills and none of the
+        // wizard's procedure tokens (`wizard`, `template.sh`,
+        // `TOTAL_STAGES`); user-scope skill names are not scanned here.
         assert!(
             !block.contains("wizard")
                 && !block.contains("template.sh")
                 && !block.contains("TOTAL_STAGES"),
-            "the conduct block names a skill or reproduces its procedure",
+            "the conduct block reproduces the wizard's procedure",
         );
+        for mapping in [
+            "`forge-thread` for a cut's whole chain",
+            "`forge-build` for a build-only thread",
+            "`forge-review` for a review-only thread (the long-lived reviewer)",
+        ] {
+            assert!(
+                block.contains(mapping),
+                "the conduct block names the stage skill's shape: {mapping}",
+            );
+        }
     }
 
     /// forge's own configuration is a shipped surface: the conduct block
@@ -5290,8 +5331,8 @@ mod tests {
             "A child of an epic completes when its deliverable is out",
             "for a change, the thread's hand-over is the reviewed head with its ledger; a \
              verify=user child is completed by the user's approve, before the merge, and a \
-             child whose cut carries no look gate completes at the cut's merge or close, with \
-             the evidence",
+             child whose cut carries no look gate completes at the cut's merge, or is canceled \
+             with the close's verdict when the cut closes without merging, with the evidence",
             "for a report or a sweep, concluded means it is handed over",
             "A child the cut abandons or supersedes is canceled by the orchestrator with the \
              close's verdict, named on the row",
@@ -5407,6 +5448,35 @@ mod tests {
         );
     }
 
+    /// **A thread moves its row off in-progress in the hand-over turn.** A
+    /// row left in progress after the hand-over is stale, and the drive
+    /// chases it.
+    #[test]
+    fn the_thread_block_moves_its_row_at_hand_over() {
+        let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        for (clause, why) in [
+            ("Move it off in-progress in the same turn you hand over", "the move and its moment"),
+            (
+                "completed with its evidence when the deliverable is a report or a \
+                 sweep, a `verify: user` row parking on the look",
+                "the completed branch and the look's park",
+            ),
+            (
+                "a change with no look gate holds on the orchestrator with `tasks__wait` \
+                 (`kind: orchestrator`, a hand-over wait), which the orchestrator completes \
+                 at the cut's merge or cancels with the close's verdict (a completed row \
+                 with no children and no epic above it is deleted then)",
+                "the change's wait",
+            ),
+            (
+                "A row still in progress after the hand-over is stale, and the drive chases it",
+                "why the row must move",
+            ),
+        ] {
+            assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
+        }
+    }
+
     /// **Everything outward-facing is the user's to approve.** A thread may
     /// do the mechanics end to end, but the final action that speaks to
     /// people waits for him; ordinary delivery is not that action.
@@ -5426,23 +5496,94 @@ mod tests {
         );
     }
 
-    /// **A thread drives subagents first.** The thread is the chain's
-    /// driver, not its implementer; going inline is the exception for work
-    /// a subagent cannot do, and each exception is named.
+    /// **A build fans out to file-disjoint subagents.** A build that splits
+    /// into two or more file-disjoint slices dispatches one subagent per
+    /// slice; a single-slice build stays inline with that reason named, and
+    /// any other inline build names one of the three exceptions, each
+    /// bounding the part that stays inline. The old context
+    /// exception is gone, and every report carries its dispatch list.
     #[test]
-    fn the_thread_block_keeps_the_subagents_first_rule() {
-        assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("you drive subagents through `forge-build` and `forge-review`"),
-            "the thread's build and review subagents are pinned",
-        );
-        assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "a missing tool, a shared file that must stay serialized, a judgment that \
-                 needs the chain's whole context, or a direct conversation with the user"
+    fn the_conduct_block_keeps_the_subagents_first_rule() {
+        let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        for (clause, why) in [
+            (
+                "you drive subagents through `forge-build` and `forge-review`",
+                "the two stage skills that carry the fan-out",
             ),
-            "the four inline exceptions are pinned",
+            (
+                "A build that splits into two or more file-disjoint slices dispatches one \
+                 `Agent` subagent per slice",
+                "the fan-out threshold and its unit",
+            ),
+            (
+                "one slice, one subagent, one set of files no other slice writes",
+                "the disjointness rule",
+            ),
+            (
+                "A build stays inline only as a single slice (one file, or several that \
+                 cannot be split into file-disjoint slices)",
+                "the single-slice inline case",
+            ),
+            (
+                "when one of three exceptions is named: a tool a slice's subagent lacks \
+                 (that slice stays inline; the other slices still fan out), a shared file \
+                 that must stay serialized (only its slice stays inline; the other slices \
+                 still fan out), or a direct conversation in one of the four direct cases \
+                 (that part stays inline; the rest still fan out)",
+                "the three named exceptions and each one's bounded slice",
+            ),
+            (
+                "Knowing the code better than a fresh subagent would is not an exception",
+                "the reason the old exception covered, refused",
+            ),
+            (
+                "one line per subagent naming its `subagent_type` and what it did, and the \
+                 reason for any slice that stayed inline",
+                "the dispatch list",
+            ),
+        ] {
+            assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
+        }
+        assert!(
+            !block.contains("a judgment that needs the chain's whole context"),
+            "the retired context exception must not come back",
         );
+        assert!(
+            !block.contains("a judgment needing the chain's context"),
+            "the other retired context wording must not come back",
+        );
+    }
+
+    /// **The stage skills are named at their stage.** forge installs its own
+    /// skills into every config dir, and a session calls the stage's skill
+    /// before the stage's work starts rather than after it is done.
+    #[test]
+    fn the_conduct_block_names_the_stage_skills() {
+        let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
+        for (clause, why) in [
+            (
+                "A thread calls the stage's skill with the `Skill` tool before it starts \
+                 the stage",
+                "the tool and the moment",
+            ),
+            ("The charter names the skill that runs the thread's cut", "the charter's job"),
+            ("`forge-thread` for a cut's whole chain", "the whole-chain shape"),
+            ("`forge-build` for a build-only thread", "the build-only shape"),
+            (
+                "`forge-review` for a review-only thread (the long-lived reviewer)",
+                "the review-only shape",
+            ),
+            (
+                "the build invokes `forge-build` before it touches the tree",
+                "the build's invocation",
+            ),
+            (
+                "the verification invokes `forge-review` before its round",
+                "the verification's invocation",
+            ),
+        ] {
+            assert!(block.contains(clause), "the conduct block drops '{clause}' ({why})");
+        }
     }
 
     /// The cron tools are owner-scoped, so a block claiming the project's

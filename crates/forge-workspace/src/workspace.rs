@@ -431,8 +431,10 @@ Never slice it into pieces that land one after another. A feature waits for the 
 user's own look before its merge; a fix merges after the review loop, on the \
 user's press. A plan, spec or design the user must review reaches them through \
 `documents__hand_off` with `reviewable: true`, never as a path in chat. Threads \
-build; subagents review, unless the user keeps a long-lived reviewer thread, \
-which is the one sanctioned exception. Every outward-facing write - a PR or issue \
+build the cut, and their multi-file builds fan out to file-disjoint subagents; a \
+one-file or unsplittable build stays inline. Reviews fan out as subagent waves, \
+not threads - a long-lived reviewer thread the user keeps is the one sanctioned \
+exception. Every outward-facing write - a PR or issue \
 comment, a review reply, a Slack post, a published draft - is held for the user's \
 approval; ordinary delivery is ungated. The orchestrator prepares the merge and \
 the user presses it unless the project carries an override. An ask the user must \
@@ -25160,9 +25162,30 @@ mod thread_respawn_tests {
         let preamble = orchestrator.delegation_preamble.expect("an orchestrator does get it");
         assert!(
             preamble.contains("agents__spawn")
-                && preamble.contains("always opens the thread in YOUR project")
-                && preamble.contains("Threads build; subagents review"),
+                && preamble.contains("always opens the thread in YOUR project"),
             "an orchestrator does get it",
+        );
+        for (clause, why) in [
+            (
+                "Threads build the cut, and their multi-file builds fan out to file-disjoint \
+                 subagents",
+                "the build fan-out half",
+            ),
+            ("a one-file or unsplittable build stays inline", "the inline threshold"),
+            ("Reviews fan out as subagent waves, not threads", "the review wave half"),
+            (
+                "a long-lived reviewer thread the user keeps is the one sanctioned exception",
+                "the sanctioned long-lived reviewer",
+            ),
+        ] {
+            assert!(
+                preamble.contains(clause),
+                "the delegation preamble does not carry the fan-out sentence ({why}): {clause}"
+            );
+        }
+        assert!(
+            !preamble.contains("subagents review"),
+            "the retired split of build and review is gone",
         );
         assert!(
             preamble.contains(

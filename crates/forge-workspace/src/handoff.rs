@@ -5268,6 +5268,42 @@ fix the parser, then the client row.";
         }
     }
 
+    /// **The board sweep leaves a hand-over wait alone.** A thread's hand-over
+    /// wait carries no question and is held to the cut's merge or close: the
+    /// row is completed at the merge, or canceled with the close's verdict.
+    /// A sweep that answered every orchestrator wait would complete the row
+    /// early; the sweep states the carve-out and reports the held waits. Its
+    /// first read is the whole board, so the waiting rows it settles are in
+    /// hand.
+    #[test]
+    fn the_board_sweep_skill_holds_a_hand_over_wait() {
+        let sweep = skill_named("forge-board-sweep");
+        let body = sweep
+            .files
+            .iter()
+            .find_map(|(file, contents)| (*file == "SKILL.md").then_some(*contents))
+            .expect("the board sweep ships SKILL.md");
+        for clause in [
+            "except a hand-over wait (a `kind: orchestrator` wait with no question)",
+            "leave it waiting; complete the row at the cut's merge, or cancel it with the \
+             close's verdict",
+            "a completed row with no children and no epic above it is deleted then",
+            "hand-over waits held",
+        ] {
+            assert!(
+                body.contains(clause),
+                "the board sweep does not carry the hand-over carve-out ({clause}): {body}",
+            );
+        }
+        assert!(
+            body.contains(
+                "List the board with tasks__list - the default read carries pending, \
+                 in-progress, waiting and failed rows"
+            ),
+            "the sweep's first read carries the waiting rows: {body}",
+        );
+    }
+
     /// The `forge-*` compounds the eval runner's guidance check allows
     /// (`GUIDANCE_COMPOUNDS` in `evals/agents/run.py`), because they name the
     /// project rather than an agent type. **Every skill asset that ships in

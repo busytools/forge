@@ -423,21 +423,26 @@ pub(crate) fn crossings(
                 ),
             });
         }
-        // Signal 4, orchestrator: the row waits on the orchestrator's answer, so the orchestrator
-        // hears it. The drive covers a stopped orchestrator's not-yet-overdue
-        // wait; this covers the row once it is overdue, whether or not the
-        // orchestrator is stopped.
+        // Signal 4, orchestrator: the row waits on the orchestrator, so the
+        // orchestrator hears it - a stated question to answer, or a
+        // questionless hand-over held to its cut's merge or close. The drive
+        // covers a stopped orchestrator's not-yet-overdue wait; this covers
+        // the row once it is overdue, whether or not the orchestrator is
+        // stopped. The two shapes are the whole orchestrator-wait set, so the
+        // answer text is the else of the custody check.
         if row.marks.overdue
             && crate::tasks::parked_on_orchestrator(&row.task)
             && !parked
             && due(fired, ChaseRung::WaitStall, id, None, CHASE_CADENCE_SECS, now)
         {
-            out.push(Crossing {
-                rung: ChaseRung::WaitStall,
-                task_id: Some(id.clone()),
-                subject: None,
-                seat: Some(orchestrator.clone()),
-                text: format!(
+            let text = if crate::tasks::orchestrator_hand_over_wait(&row.task) {
+                format!(
+                    "task board: \"{}\" has been handed over and waits on the landing - land \
+                     the cut, or say why it has to stay open.",
+                    row.task.subject,
+                )
+            } else {
+                format!(
                     "task board: \"{}\" has waited {} on your answer (\"{}\") - answer it, or \
                      say why it has to stay open.",
                     row.task.subject,
@@ -446,7 +451,14 @@ pub(crate) fn crossings(
                         || "no question stated".to_owned(),
                         crate::tasks::orchestrator_question
                     ),
-                ),
+                )
+            };
+            out.push(Crossing {
+                rung: ChaseRung::WaitStall,
+                task_id: Some(id.clone()),
+                subject: None,
+                seat: Some(orchestrator.clone()),
+                text,
             });
         }
         // Signal 4, dependency: the chase goes to the BLOCKER's owner, who
@@ -2070,6 +2082,53 @@ mod tests {
             0,
             "once per cadence",
         );
+    }
+
+    /// **A hand-over wait is custody, not a question.** Past its window the
+    /// orchestrator hears the landing it owes; the nudge quotes no question
+    /// and asks for no answer.
+    #[test]
+    fn a_hand_over_wait_is_chased_as_a_landing_not_an_answer() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _orchestrator_rx = live_orchestrator(&ws);
+        let mut row = task("t-1", TaskStatus::Waiting);
+        row.estimate = Some(Estimate { words: "1m".to_owned(), secs: 60 });
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Orchestrator),
+            detail: Some("the cut's local head is ready".to_owned()),
+            question: None,
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+        });
+        row.updated_at = epoch(30);
+        ws.seed_test_task(row);
+        append_transition(&ws, "t-1", TaskStatus::Pending, TaskStatus::InProgress, 10);
+        append_transition(&ws, "t-1", TaskStatus::InProgress, TaskStatus::Waiting, 30);
+        let deliver = Recording::default();
+
+        assert_eq!(sweep(&ws, &deliver, WINDOW + 1), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        let (seat, text) = seen.last().expect("the message");
+        assert_eq!(
+            seat,
+            &SessionSlot::orchestrator("TestOrg", PROJECT),
+            "the orchestrator hears it"
+        );
+        assert!(
+            text.contains("has been handed over and waits on the landing"),
+            "the rung names the custody: {text}",
+        );
+        assert!(text.contains("land the cut, or say why it has to stay open"), "{text}");
+        assert!(!text.contains("on your answer"), "custody is not a question: {text}");
+        assert!(!text.contains("no question stated"), "the absence is not quoted back: {text}");
     }
 
     /// **An orchestrator wait inside its window is not chased.** The chase owns the

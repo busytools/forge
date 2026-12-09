@@ -1914,14 +1914,20 @@ function tasksCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
     if (record.detail !== null && record.detail !== '') {
       pieces.push({ kind: 'quote', text: record.detail });
     }
-    // The words the caller left with the wait: the tool's echo carries the
-    // record and not its `waiting_on`, so what the row now waits on is read
-    // off the call's own input - the same statement the server wrote. An
-    // orchestrator wait's words are its `question`; the record's own detail,
-    // drawn above, is the only why an orchestrator wait has (its wait detail
-    // is refused).
+    // The words the caller left with the wait: the echo carries the wait a
+    // write leaves (`waiting`), so the row's own statement is read there,
+    // with the call's own input as the fallback for a record that predates
+    // it. An orchestrator wait has two shapes: one carrying a `question` is
+    // a thread's block on its orchestrator's answer, and the question is the
+    // whole ask; a questionless one is the hand-over shape, and its `detail`
+    // carries the hand-over words - the local head, branch and repo. Every
+    // other kind states its `detail`.
     const held = obj(input);
-    const said = str(held, 'kind') === 'orchestrator' ? str(held, 'question') : str(held, 'detail');
+    const wait = obj(obj(answer)['waiting']);
+    const said =
+      str(held, 'kind') === 'orchestrator'
+        ? (str(held, 'question') ?? str(wait, 'detail') ?? str(held, 'detail'))
+        : str(held, 'detail');
     if (said !== null && said.trim() !== '') {
       pieces.push({ kind: 'tag', text: 'the wait' });
       pieces.push({ kind: 'quote', text: said });

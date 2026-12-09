@@ -539,7 +539,8 @@ impl Tool for Update {
          closes the cut. A child of an epic completes when its \
          deliverable is out - for a change, the thread's hand-over is the local head; a \
          verify=user child is completed by the user's approve, before the merge, and a \
-         child whose cut carries no look gate completes at the cut's merge or close, with \
+         child whose cut carries no look gate completes at the cut's merge, or is \
+         canceled with the close's verdict when the cut closes without merging, with \
          the evidence; for a report or a sweep, concluded means it is handed over. A child \
          the cut abandons or supersedes is canceled by the orchestrator with the close's verdict, \
          named on the row. \
@@ -631,8 +632,9 @@ impl Tool for Update {
                                     change, the thread's hand-over is the local head; a \
                                     verify=user child is completed by the user's approve, \
                                     before the merge, and a child whose cut carries no look \
-                                    gate completes at the cut's merge or close, with the \
-                                    evidence; for a report or a sweep, concluded means it \
+                                    gate completes at the cut's merge, or is canceled with \
+                                    the close's verdict when the cut closes without merging, \
+                                    with the evidence; for a report or a sweep, concluded means it \
                                     is handed over. A child the cut abandons or supersedes \
                                     is canceled by the orchestrator with the close's verdict, named \
                                     on the row. \
@@ -880,8 +882,8 @@ fn waiting_json(wait: &forge_primitives::tasks::Waiting, compact: bool) -> serde
     if !compact && let Some(object) = waiting.as_object_mut() {
         object.insert("detail".to_owned(), serde_json::json!(wait.detail));
     }
-    // A orchestrator wait's ask is the wait itself, so it rides the row: absent
-    // for every other kind, which carry their words in `detail`.
+    // An answer wait's question rides the row; a hand-over wait carries its
+    // words in `detail`.
     if let Some(question) = &wait.question
         && let Some(object) = waiting.as_object_mut()
     {
@@ -1398,14 +1400,15 @@ impl Tool for Wait {
     fn description(&self) -> &'static str {
         "Put one of YOUR rows into waiting and state what it waits on. `kind` is user (the \
          person), dependency (another task: put its id in `on`), resource (an account, a CI \
-         run, a machine), or orchestrator (the project orchestrator's answer, for a thread's block). An ask \
+         run, a machine), or orchestrator (the project orchestrator's answer, for a thread's block, or a hand-over wait held to the cut's merge or close). An ask \
          on the person also carries `ask`, its kind: decision (a choice \
          among `options`, which are required), clarification (a fact only the person has, \
          answered in their own words), exception (a disposition: retry, rescope, drop or \
          diagnose), or teaching (a lesson that becomes project policy for the `class` it \
          names). `question` is the ask in one sentence: for an ask on the person it becomes \
-         the card's headline, and for a orchestrator wait it is the whole ask; \
-         `detail` is the why (not with `kind: orchestrator`, whose `question` is the whole ask). A \
+         the card's headline, and for a orchestrator wait it is the whole ask, or none for a \
+         hand-over wait; `detail` is the why (refused beside a orchestrator wait's `question`, \
+         which is the whole ask; a hand-over wait carries it). A \
          teaching's class is what stops the trouble recurring: an ask \
          whose class a policy note already settles is refused with the note quoted. A `due` \
          duration with a `default` - escalate, expire or reask - gives an ask on the person a \
@@ -1430,7 +1433,7 @@ impl Tool for Wait {
          and a teaching when a class keeps recurring and a lesson settles it. Do not use any of \
          them to park work the decision model, your peers or the review can settle. A thread \
          whose next step is blocked on its orchestrator's answer parks the row with `kind: orchestrator` and \
-         its `question` - the thread instructions carry the rest. A dependency wait is on the task it names, not on the user. A blocker parked on \
+         its `question`; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A dependency wait is on the task it names, not on the user. A blocker parked on \
          the user's look has not ended, so the chain keeps waiting until the user approves it. \
          The waiting row is not itself waiting on the user: a row's `verify: user` gates its own \
          completion, not its dependency wait, so the row stays movable and deletable. Only the \
@@ -1463,7 +1466,7 @@ impl Tool for Wait {
                     "enum": ["user", "dependency", "resource", "orchestrator"],
                     "description": "What it waits on: `user` is the person (an ask), \
                                     `dependency` another task, `resource` an account, CI or a \
-                                    machine, and `orchestrator` the project orchestrator's answer.",
+                                    machine, and `orchestrator` the project orchestrator's answer, or a hand-over wait held to the cut's merge or close.",
                 },
                 "detail": {
                     "type": "string",
@@ -1471,8 +1474,10 @@ impl Tool for Wait {
                                     why it needs the user specifically, what is already decided, \
                                     what is open, what their answer changes, and the links to \
                                     read - a bare question with no why is its own failure, and \
-                                    the flag exists to make the return cheap. Refused for \
-                                    `kind: orchestrator`: its `question` is the whole ask. A wait is a \
+                                    the flag exists to make the return cheap. Refused beside a \
+                                    `kind: orchestrator` wait's `question`, which is the whole \
+                                    ask; a hand-over wait (no question) carries the hand-over \
+                                    words - the local head, branch and repo. A wait is a \
                                     flag, not a stop: carry on with your next held row and let \
                                     the answer resume this one, unless the user asked for a stop.",
                 },
@@ -1491,7 +1496,7 @@ impl Tool for Wait {
                     "type": "string",
                     "description": "The ask's question, in one sentence. It becomes the card's \
                                     headline for an ask on the person, so state the ask rather \
-                                    than the background. Required for `kind: orchestrator`; refused for \
+                                    than the background. Required for `kind: orchestrator` except a hand-over wait, which carries no question; refused for \
                                     a dependency or resource.",
                 },
                 "options": {
@@ -1575,16 +1580,22 @@ impl Tool for Wait {
         {
             return tool_error(refusal.to_owned());
         }
-        // **A orchestrator wait's question is the whole ask.** The ask-shaped and
-        // prose fields it never carries are refused rather than silently
-        // dropped: nothing a orchestrator-facing surface draws reads them, so a
+        // **A orchestrator wait's question is the whole ask, or none for a
+        // hand-over.** The ask-shaped fields are refused rather than silently
+        // dropped, and `detail` rides only the hand-over shape: beside a
+        // question it would be a second statement no surface draws, so a
         // caller that supplied one would believe it reached the orchestrator.
+        let hand_over = args.kind == WaitingKind::Orchestrator
+            && args.question.as_deref().is_none_or(|question| question.trim().is_empty());
         if args.kind == WaitingKind::Orchestrator
-            && (!args.options.is_empty() || args.class.is_some() || args.detail.is_some())
+            && (!args.options.is_empty()
+                || args.class.is_some()
+                || (args.detail.is_some() && !hand_over))
         {
             return tool_error(
-                "a orchestrator wait carries no `options`, `class` or `detail`: its `question` is the \
-                 whole ask"
+                "a orchestrator wait carries no `options` or `class`, and no `detail` beside a \
+                 `question`: its `question` is the whole ask, while a hand-over wait (no \
+                 question) may state its `detail`"
                     .to_owned(),
             );
         }
@@ -1602,8 +1613,9 @@ impl Tool for Wait {
         }
         let question =
             if args.kind == WaitingKind::Orchestrator { args.question.clone() } else { None };
-        // A orchestrator wait's question is the whole ask, so its detail is not a
-        // second statement the surfaces would draw: it is refused above.
+        // A orchestrator wait's question is the whole ask; a hand-over wait
+        // carries no question, and its detail rides through as the cut's own
+        // words. A detail beside a question is refused above.
         // An ask on the person needs a kind; a decision without one is the
         // historical shape and reads as a decision.
         let ask = match (args.ask, args.question) {
@@ -3188,8 +3200,9 @@ mod tests {
                 "A child of an epic completes when its deliverable is out",
                 "for a change, the thread's hand-over is the local head; a verify=user \
                  child is completed by the user's approve, before the merge, and a child \
-                 whose cut carries no look gate completes at the cut's merge or close, with \
-                 the evidence",
+                 whose cut carries no look gate completes at the cut's merge, or is canceled \
+                 with the close's verdict when the cut closes without merging, with the \
+                 evidence",
                 "for a report or a sweep, concluded means it is handed over",
                 "A child the cut abandons or supersedes is canceled by the orchestrator with the \
                  close's verdict, named on the row",
@@ -5213,12 +5226,16 @@ mod tests {
     }
 
     /// The orchestrator wait is stated where a thread reaches for the verb: the
-    /// kind, its required question, and the one-sentence rule.
+    /// kind, its required question (except a hand-over wait), and the
+    /// one-sentence rule.
     #[test]
     fn the_wait_description_states_the_orchestrator_wait() {
         let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
         for clause in [
             "blocked on its orchestrator's answer parks the row with `kind: orchestrator`",
+            "a thread handing over a change with no look gate holds the row with `kind: \
+             orchestrator` and no question, and the orchestrator completes it at the cut's \
+             merge or cancels it with the close's verdict",
             "the thread instructions carry the rest",
         ] {
             assert!(
@@ -5233,16 +5250,40 @@ mod tests {
             serde_json::json!(["user", "dependency", "resource", "orchestrator"]),
             "the schema names the orchestrator kind",
         );
+        let kind = schema["properties"]["kind"]["description"]
+            .as_str()
+            .expect("the kind property carries a description");
+        assert!(
+            kind.contains("or a hand-over wait held to the cut's merge or close"),
+            "the kind property does not state the hand-over wait: {kind}",
+        );
         let question = schema["properties"]["question"]["description"]
             .as_str()
             .expect("the question property carries a description");
-        for clause in ["Required for `kind: orchestrator`", "refused for a dependency or resource"]
-        {
+        for clause in [
+            "Required for `kind: orchestrator` except a hand-over wait, which carries no question",
+            "refused for a dependency or resource",
+        ] {
             assert!(
                 question.contains(clause),
                 "the question property does not state the orchestrator rule ({clause}): {question}",
             );
         }
+        let detail = schema["properties"]["detail"]["description"]
+            .as_str()
+            .expect("the detail property carries a description");
+        assert!(
+            detail.contains(
+                "a hand-over wait (no question) carries the hand-over words - the local head, \
+                 branch and repo"
+            ),
+            "the detail property does not state the hand-over words: {detail}",
+        );
+        assert!(
+            ORCHESTRATOR_WAIT_TIMER_REFUSAL
+                .contains("for a hand-over wait, held to the cut's merge or close"),
+            "the timer refusal names the hand-over carve-out: {ORCHESTRATOR_WAIT_TIMER_REFUSAL}",
+        );
     }
 
     /// A orchestrator wait threads its question to the facade as data, trimmed, and
@@ -5306,8 +5347,9 @@ mod tests {
         }
     }
 
-    /// A orchestrator wait's question is the whole ask, so each ask-shaped field it
-    /// never carries is refused on its own rather than silently dropped.
+    /// A orchestrator wait's question is the whole ask: the ask-shaped fields
+    /// it never carries, and a detail beside the question, are refused on
+    /// their own rather than silently dropped.
     #[tokio::test]
     async fn a_orchestrator_wait_refuses_the_ask_fields() {
         for extra in [
@@ -5342,6 +5384,54 @@ mod tests {
                 "the refusal never reaches the facade ({extra})",
             );
         }
+    }
+
+    /// **A questionless orchestrator wait is the hand-over shape.** It lands
+    /// with no question, and `detail` carries the hand-over words - the local
+    /// head, branch and repo; the same `detail` beside a question is refused.
+    #[tokio::test]
+    async fn a_hand_over_wait_lands_with_its_detail() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let out =
+            Wait { facade: facade.clone(), slot: SessionSlot::thread("TestOrg", "myproj", "w-1") }
+                .call(input(serde_json::json!({
+                    "id": "t-1",
+                    "kind": "orchestrator",
+                    "detail": "held to the cut's merge or close",
+                    "version": 0,
+                })))
+                .await;
+        assert!(!out.is_error, "the hand-over wait is accepted: {out:?}");
+        {
+            let calls = facade.waited.lock();
+            assert_eq!(calls.len(), 1, "the hand-over wait reached the facade");
+            assert_eq!(calls[0].2, WaitingKind::Orchestrator);
+            assert_eq!(
+                calls[0].3.as_deref(),
+                Some("held to the cut's merge or close"),
+                "the detail rides the hand-over wait",
+            );
+            assert_eq!(calls[0].6, None, "the hand-over wait carries no question");
+        }
+
+        let facade = Arc::new(MockTasksFacade::default());
+        let out =
+            Wait { facade: facade.clone(), slot: SessionSlot::thread("TestOrg", "myproj", "w-1") }
+                .call(input(serde_json::json!({
+                    "id": "t-1",
+                    "kind": "orchestrator",
+                    "question": "ship it?",
+                    "detail": "the why nobody draws",
+                    "version": 0,
+                })))
+                .await;
+        assert!(out.is_error, "a detail beside a question is refused");
+        assert!(
+            text_of(&out).contains("its `question` is the whole ask"),
+            "the refusal names the rule it holds: {}",
+            text_of(&out),
+        );
+        assert!(facade.waited.lock().is_empty(), "the refusal never reaches the facade");
     }
 
     /// The schema says a question is refused for a dependency or resource

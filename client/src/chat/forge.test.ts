@@ -729,9 +729,10 @@ describe('the tasks card', () => {
     ).toEqual([{ text: 'waiting on the orchestrator', tone: 'warn' }]);
   });
 
-  it("draws an orchestrator wait's question as the words it waits on", () => {
-    // The tool's echo carries no `waiting_on`, so the question has to come
-    // off the call's own input - the same statement the server wrote.
+  it("draws an orchestrator wait's words in either shape", () => {
+    // The question comes off the call's own input - the same statement the
+    // server wrote. A questionless one is the hand-over shape, whose words
+    // ride the echo's `waiting` detail.
     const card = forgeCardOf(
       'mcp__forge__tasks__wait',
       { id: 't-1', kind: 'orchestrator', question: 'ship the additive shape?' },
@@ -745,6 +746,35 @@ describe('the tasks card', () => {
     expect(card?.pieces).toContainEqual({
       kind: 'quote',
       text: 'ship the additive shape?',
+    });
+
+    const handOver = forgeCardOf(
+      'mcp__forge__tasks__wait',
+      { id: 't-1', kind: 'orchestrator', detail: 'local head 4f2a1c9, cut/hand-over, repo forge' },
+      result(
+        JSON.stringify({
+          ...RECORD,
+          status: 'waiting',
+          waiting: {
+            kind: 'orchestrator',
+            detail: 'local head 4f2a1c9, cut/hand-over, repo forge',
+            on: null,
+            verification: false,
+            parked: false,
+          },
+        }),
+      ),
+    );
+    expect(handOver?.chips, 'a hand-over draws the same chip').toEqual([
+      { text: 'waiting on the orchestrator', tone: 'warn' },
+    ]);
+    expect(handOver?.pieces, 'the hand-over words are the wait, labelled apart').toContainEqual({
+      kind: 'tag',
+      text: 'the wait',
+    });
+    expect(handOver?.pieces).toContainEqual({
+      kind: 'quote',
+      text: 'local head 4f2a1c9, cut/hand-over, repo forge',
     });
   });
 

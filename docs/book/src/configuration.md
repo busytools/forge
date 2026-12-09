@@ -894,12 +894,14 @@ always. What it asks, and on what clock, is a constant in the code:
   ends on a wait on the user asks nobody, however many links deep**: the
   blocker is a question only the person can answer, so neither the
   dependency ask nor the stopped-project summary names it, parked or not.
-- **An orchestrator wait asks the orchestrator directly.** A row waiting on the project
-  orchestrator's own answer carries the question. A stopped orchestrator hears it from the
+- **An orchestrator wait asks the orchestrator directly, or hands the cut over.** A row waiting on the project
+  orchestrator's own answer carries the question; a questionless one is the hand-over
+  shape, custody of the cut held to its merge or close, chased to land the cut, or say
+  why it has to stay open. A stopped orchestrator hears it from the
   drive with no age window on the wait itself - the drive caps how often a
   changed claim speaks, not how old a wait must be - and once the wait is
   past the window the chase tells the orchestrator every 30 minutes to answer it
-  or say why it has to stay open. A dependency chain that ends on an orchestrator
+  (or, for a hand-over wait, land the cut) or say why it has to stay open. A dependency chain that ends on an orchestrator
   wait asks the thread nothing, for the same reason a chain that ends on
   the user asks nobody: only the orchestrator can end it.
 - **The drive names a live thread whose turn ended with a Pending or

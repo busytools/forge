@@ -400,7 +400,9 @@ describe("one project's board", () => {
    * **An orchestrator wait names the orchestrator, and its question is the
    * ask.** It is not the reader's to answer, so it stays out of the waiting
    * strip; the row page leads with the question rather than making the
-   * orchestrator parse it out of prose.
+   * orchestrator parse it out of prose. A questionless one is the hand-over
+   * shape, custody of the cut held to its merge or close, and the state
+   * sentence says so rather than claiming an answer is owed.
    */
   it('words an orchestrator wait', () => {
     const orchestrator = task('orchestrator', 'blocked', 'waiting', {
@@ -440,6 +442,10 @@ describe("one project's board", () => {
       },
     });
     expect(waitAsk(detailOnly)).toBe('the why it is blocked');
+    expect(
+      waitSentence(detailOnly),
+      'a questionless orchestrator wait is a hand-over, not an answer owed',
+    ).toBe('Handed over to the orchestrator, waiting on the cut to land.');
   });
 
   /** A link's label, its href when followable, its tail otherwise. */

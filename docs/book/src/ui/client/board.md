@@ -36,9 +36,8 @@ row and running counts are the board's own.
 **There is no beat.** A row's ages and time-derived marks are computed at
 draw time from the row's own timestamps and the landing of the write that
 carried it (`client/src/board/clock.ts`), so a watched board ticks every five seconds
-without a read: the `wrote ... ago` line, the card's worked time, and the
-strip's, the chip's and the waiting-card ages all move together from the
-same anchored wait figure. A page nobody is watching asks
+without a read: the `wrote ... ago` line, the card's worked time, and every
+wait age move together from the same anchored figure. A page nobody is watching asks
 nothing, and a return asks nothing either: one socket connection carries every
 subscription as a stream, so the record and its frames kept arriving while the
 page was away, and the return draws them.
@@ -52,18 +51,17 @@ space between.
 The page hears the updates that move what it draws: a task write, a
 schedule set, a connector set, a drawer's row, and the seat events a row's
 liveness is read from. **A task write is applied from its frame, with no
-read**: the `tasks_changed` frame carries the project's live set, so a seat
-claiming a row, a row being cut, or a move made in another view lands on the
-drawn board at once. The derived facts on those rows are recomputed at draw
-time, so the frame and the page's own tick keep them current together.
+read**: the `tasks_changed` frame carries the project's live set, and the
+derived facts are recomputed at draw time, so the frame and the page's own
+tick keep them current together.
 
 ## The window
 
 Exceptions first, aggregated by outcome: a reader of a fleet does not want
 one card per agent, they want what needs them, what looks wrong, who is
 doing what, and what is next. Above the four regions sits **since your last
-look**, the digest strip; the four follow in order, each drawn under a
-heading with its count.
+look**, the digest strip; the four follow in order, each under its heading
+and count.
 
 ### Since your last look
 
@@ -273,7 +271,7 @@ server's own derivation; the wait's kind and its age, `owner gone` and
 | `waiting on you` | warn | an ask on the person, or a look park on a row minted `verify: user` |
 | `on <row>` | warn | waiting on another row's completion |
 | `waiting on a resource` | warn | waiting on something outside the board |
-| `waiting on the orchestrator` | warn | a thread's block on its orchestrator's answer |
+| `waiting on the orchestrator` | warn | a thread's block on its orchestrator's answer, or a hand-over held to the cut's merge or close |
 | `waiting <3h>` | bad | the wait's own age has passed the window |
 | `overdue` | bad | worked time has crossed the estimate |
 | `no change <5h` | dim | untouched past the band, and its owner is still live |
@@ -282,7 +280,7 @@ server's own derivation; the wait's kind and its age, `owner gone` and
 | `to close` | blue | a root whose children are all done, waiting for its close |
 | `reserved for you` | dim | the user reserved this pick: the drive leaves it, it never reads ready, and no claim takes it |
 
-A terminal row carries no chips at all: what it ended as, and the orchestrator's
+A terminal row carries no chips: what it ended as, and the orchestrator's
 attestation where one was recorded, are read on the archived shelf.
 
 **The look has two doors, and the row page draws both.** The user's own
@@ -296,16 +294,18 @@ strikes the attestation and parks the row on the user again. The page's
 so the drive never dispatches it, and `release` takes that back.
 
 **A wait leads with its ask.** The row page opens on an orchestrator wait's
-`question` where the row carries one, else the wait's own `detail`, else the
-row's `detail`, and a wait with neither falls back to the state's sentence.
-An `orchestrator` wait is a thread's block on its orchestrator's answer: it is not the
-person's to answer, so it stays out of the waiting strip and draws no card
-there - the strip is the person's - while its lane card draws
-`waiting on the orchestrator` and the row page says `Waiting on the orchestrator's answer.`
-under the question. In a look the artifact is
-its own door, `look at <name>`, in the same pill grammar as `approve` and
-`send back`; when the artifact is already one of the row's references, the
-door is its only showing and the links line keeps the others.
+`question` where it carries one, else the wait's own `detail`, else the
+row's `detail`, and a wait with neither falls back to the state sentence.
+An `orchestrator` wait is not the person's to answer, so it stays out of the
+waiting strip and draws no card there, while its lane card draws
+`waiting on the orchestrator`. One carrying a `question` is a thread's block
+on its orchestrator's answer, and the row page says `Waiting on the
+orchestrator's answer.` A questionless one is the hand-over shape, custody
+of the cut held to its merge or close, and the row page says `Handed over to
+the orchestrator, waiting on the cut to land.` In a look the
+artifact is its own door, `look at <name>`, in the same pill grammar as
+`approve` and `send back`; when the artifact is already one of the row's
+references, the door is its only showing and the links line keeps the others.
 
 The links come off the row's own list: a URL follows in a new tab under its
 label, and a path or a branch draws as text rather than a dead anchor.
