@@ -1233,8 +1233,10 @@ impl Conversations {
         }
     }
 
-    /// Hold the next id-less read's work, whatever family it serves, so a
-    /// test can catch a connection with one read in flight.
+    /// Hold the next record read's work - every family that calls
+    /// [`Conversations::pass_the_read_hold`], which is every id-less read but
+    /// a call-output poll (that one has its own lock-driven liveness test) -
+    /// so a test can catch a connection with one read in flight.
     #[cfg(any(test, feature = "testing"))]
     pub fn hold_reads(&self, hold: Arc<PageHold>) {
         *self.read_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
