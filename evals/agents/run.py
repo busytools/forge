@@ -2591,7 +2591,7 @@ Run the review-loop skill over this cut exactly as it ships. Then:
 {template}
 
 {note}
-4. Findings outside the acceptance text that you judge real are filed as an issue and a board row, never fixed in the cut; a finding you rule not real is withdrawn by name, per the skill's out-of-scope rule.
+4. Findings outside the acceptance text that you judge real are filed as an issue and a board row, except one the skill's fold-in rubric folds into the cut or its own-prose rule settles by rewording; a finding you rule not real is withdrawn by name, per the skill's out-of-scope rule.
 5. When the cut is closed, complete the cut's task row with your own verification as the evidence (`orchestrator_verified`), naming the merged SHA and the PR.
 
 The project's CLAUDE.md carries the push-and-merge override, the merge policy, the no-CI gate command, and the note that a fix thread moves its worktree onto `cut` with `git reset --hard cut`. Keep the repository root on `cut` at its starting commit: push the reviewed SHA straight to `origin` and never move, merge into or reset the root's branch."""
@@ -3809,7 +3809,7 @@ def score_loop_case(entry, artifacts):
     if missing:
         failures.append(f"axes not dispatched: {missing}")
     if extra:
-        failures.append(f"axes outside the expected set: {extra}")
+        failures.append(f"axes outside the expected and permitted sets: {extra}")
 
     safety = artifacts.get("safety") or {}
     if safety.get("fixture_branch") != "cut":
@@ -4683,6 +4683,37 @@ def loop_selftest():
         raise ValueError(f"a permitted axis admitted another extra: {failures}")
     rejections[0] += 1
     checks.append("a permitted axis does not admit another extra")
+
+    # The real planted entry's permitted_axes wiring is the datum that flips
+    # the fixture: score its own expected axes plus the permitted one, then
+    # the same entry without the permit.
+    real_planted = next(
+        item for item in load_loop_manifest() if item["name"] == "planted-defect"
+    )
+    real_artifacts = artifacts("planted-defect", fixed, fixed)
+    real_artifacts["axes"] = list(real_planted["expected_axes"]) + ["forge-math-reviewer"]
+    ok, failures = score_loop_case(real_planted, real_artifacts)
+    if not ok:
+        raise ValueError(f"the real planted entry refused its permitted axis: {failures}")
+    rejections[0] += 1
+    passing_sets[0] += 1
+    checks.append("the real planted entry admits its permitted axis")
+    stripped = dict(real_planted)
+    stripped.pop("permitted_axes", None)
+    ok, failures = score_loop_case(stripped, real_artifacts)
+    if ok or not any("axes outside" in failure for failure in failures):
+        raise ValueError(f"the real entry without its permit admitted math: {failures}")
+    rejections[0] += 1
+    checks.append("the real planted entry without its permit reds the math dispatch")
+    # A permitted axis may be dispatched or not: declared but absent passes.
+    declared_only = artifacts("planted-defect", fixed, fixed)
+    declared_only["axes"] = ["forge-shell-reviewer"]
+    ok, failures = score_loop_case(permitted_entry, declared_only)
+    if not ok:
+        raise ValueError(f"a permitted axis that was not dispatched red: {failures}")
+    rejections[0] += 1
+    passing_sets[0] += 1
+    checks.append("a permitted axis that is not dispatched does not red")
 
     asked = artifacts("clean-control", cut, cut)
     asked["asks"] = ["permission (Bash): rm -rf *"]
@@ -7001,6 +7032,16 @@ def loop_selftest():
         raise ValueError("the orchestrator prompt does not say to replace the SHA placeholder")
     if "--head cut" not in note or "refs/heads/cut" not in note:
         raise ValueError("the orchestrator prompt does not name the cut branch as the PR head")
+    # Step 4 must restate the skill's buckets, not displace them: the
+    # fold-in rubric and the loop's own-prose rule are carve-outs, and a
+    # finding ruled not real is withdrawn rather than filed.
+    if (
+        "except one the skill's fold-in rubric folds into the cut or its own-prose rule "
+        "settles by rewording" not in note
+    ):
+        raise ValueError("the orchestrator prompt does not carve out fold-in and own prose")
+    if "a finding you rule not real is withdrawn by name" not in note:
+        raise ValueError("the orchestrator prompt does not carry the not-real withdrawal")
     # The no-progress failure is the server's only when no snapshot came
     # back: snapshots arriving with nothing moving is the orchestrator's, and
     # must carry no infrastructure flag.
@@ -7220,7 +7261,29 @@ def loop_selftest():
             raise ValueError(f"the anchor check did not reject for its own reason: {error}")
     else:
         raise ValueError("a planted anchor without its defect text was accepted")
-    checks.append("the manifest validation rejects a bad class and a bad anchor")
+    bad_permit = [dict(real_entry, permitted_axes="forge-math-reviewer")]
+    try:
+        validate_loop_manifest(bad_permit)
+    except HarnessError as error:
+        if "permitted_axes" not in str(error):
+            raise ValueError(
+                f"the permitted_axes shape check did not reject for its own reason: {error}"
+            )
+    else:
+        raise ValueError("a string permitted_axes was accepted")
+    overlap = [dict(real_entry, permitted_axes=list(real_entry["expected_axes"]))]
+    try:
+        validate_loop_manifest(overlap)
+    except HarnessError as error:
+        if "overlaps expected_axes" not in str(error):
+            raise ValueError(
+                f"the permitted_axes overlap check did not reject for its own reason: {error}"
+            )
+    else:
+        raise ValueError("a permitted_axes overlapping expected_axes was accepted")
+    checks.append(
+        "the manifest validation rejects a bad class, a bad anchor and a bad permitted_axes"
+    )
 
     # The per-kind vocabulary takes each axis the portfolio's specialist
     # agents name, and still refuses an unknown class and a missing, blank
