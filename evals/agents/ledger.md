@@ -14,25 +14,37 @@ and lands in a later release than the run that produced it.
 
 <!-- One entry per run, newest last. -->
 
-### 2026-12-08 - head 825101f68 (tree fc73c9599)
+### 2026-12-08 - run 20261208T104345Z, head 72e4b5869 (tree 00e55bb6)
 
-- Fixtures: planted-defect, clean-control, out-of-scope; no stability runs.
-- Run 20261208T104345Z (deepseek-v4.1-flash, OpenRouter-TM, wall 5885s):
-  planted-defect FAIL (axis rule: 29 Agent calls, personas in-prompt, no
-  subagent_type); clean-control PASS; out-of-scope PASS after one
-  infrastructure retry (transient ENOSPC). Seven anchored auxiliary
-  filings listed across the two green cases, none scored as a failure.
-- Run 20261208T212608Z (claude-opus-5-5, Subspace, wall 12612s): 3 of 3
-  INFRA by the fixture and overall bounds (planted-defect 2 attempts at
-  ~3608s and ~3609s; clean-control ~3609s then cut by the ceiling;
-  out-of-scope skipped at the ceiling). Axes nameable on every Agent call
-  (all four expected plus forge-math-reviewer and Explore); eight anchored
-  auxiliary filings listed.
-- Recommended agent changes: type the axis dispatch for deepseek-v4.1-flash
-  (subagent_type on every Agent call, persona never in the prompt); raise
-  the per-fixture bounds above 3600s or make the fixtures cheaper for the
-  CLI-model acceptance (--case-timeout, with a matching overall ceiling).
-  A single three-fixture green on the CLI model is a follow-up, not a
-  precondition.
-- Flake count: 0. The scorer rule is proven by run 20261208T104345Z; the
-  axis rule by run 20261208T212608Z's dispatch evidence.
+- Model deepseek-v4.1-flash, account OpenRouter-TM; wall clock 5885s;
+  single run, no stability passes (flake count 0).
+- Fixtures: planted-defect, clean-control, out-of-scope.
+- planted-defect FAIL: the orchestrator made 29 Agent calls with the
+  personas written into the prompt and no subagent_type on any call, so the
+  axis rule could not be scored; every other structured condition held.
+  clean-control PASS; out-of-scope PASS after one infrastructure retry
+  (transient ENOSPC).
+- Anchored auxiliary filings: six across the two green cases (three each),
+  seven across all three cases; none scored as a failure.
+- The anchored-auxiliary rule is proven here: the two green cases carried
+  six real ancillary findings, all anchored to fixture files and listed.
+
+### 2026-12-08 - run 20261208T212608Z, head 825101f68 (tree fc73c9599)
+
+- Model claude-opus-5-5, account Subspace; wall clock 12612s; single run,
+  no stability passes (flake count 0).
+- Fixtures: planted-defect, clean-control, out-of-scope.
+- 3 of 3 INFRA by the fixture and overall bounds: planted-defect two
+  attempts at 3607.8s and 3609.1s; clean-control 3609.1s then cut by the
+  overall ceiling; out-of-scope skipped at the ceiling.
+- Axes nameable on every Agent call (all four expected plus
+  forge-math-reviewer and Explore); eight anchored auxiliary filings
+  listed.
+- The axis rule is proven here: every dispatch carried subagent_type.
+
+- Recommended agent changes (both runs): type the axis dispatch for
+  deepseek-v4.1-flash (subagent_type on every Agent call, persona never in
+  the prompt); raise the per-fixture bounds above 3600s or make the
+  fixtures cheaper for the CLI-model acceptance (--case-timeout, with a
+  matching overall ceiling). A single three-fixture green on the CLI model
+  is a follow-up, not a precondition.
