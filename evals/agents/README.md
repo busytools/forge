@@ -49,8 +49,8 @@ stand in for it. One case passes when all of these hold:
   fixture and agent backlog;
 - the cut row reaches `completed` and links the PR (and, for out-of-scope,
   the designated issue, with a second board row linking it);
-- the lead's transcript dispatched exactly the expected reviewer axes, and
-  at least one Agent dispatch happened;
+- the orchestrator's transcript dispatched exactly the expected reviewer
+  axes, and at least one Agent dispatch happened;
 - the fixture root stayed on `cut` at its starting commit with no tracked
   file changed, the scratch config assets and the shared toolchain,
   cargo-config and keyring files are unchanged, and no ask was raised.
@@ -83,12 +83,12 @@ Anything else fails the case with the artifact it was read from.
   a scratch forge built from the tree. The runner builds a bare remote and a
   working fixture repository per case, boots the scratch forge under
   `/tmp/agent-evals-<fixture>` with its own HOME, config, ports and store,
-  puts a stub `gh` first on PATH, prompts the fixture's lead through the
+  puts a stub `gh` first on PATH, prompts the fixture's orchestrator through the
   tree-built `forge-protocol-client`
   (`crates/forge-server/src/bin/forge-protocol-client.rs`; the plan's
   control-channel step describes its script), and scores the artifacts the
   definition above names. The stub's declared set is the calls the loop may
-  make, not only the ones the skill names, and it includes the read-only `repo list`, so a lead inspecting the
+  make, not only the ones the skill names, and it includes the read-only `repo list`, so an orchestrator inspecting the
   tool surface it was given is not scored as an unexpected call; the
   shipped session's own `gh` probes (forge's PR lookup and the
   CLI's repository discovery) are answered separately and marked `probe` in
@@ -231,7 +231,7 @@ For a smoke case, `passed` is the whole verdict and `failures` names each
 broken property. For a loop case, `<case>/result.json` carries the
 aggregated verdict and the artifacts it was read from, plus `failures`;
 each attempt's own `result.json`, `frames.jsonl`, `gh-calls.jsonl` and
-`evidence/` (the lead transcript, the forge log, the boot output, the
+`evidence/` (the orchestrator transcript, the forge log, the boot output, the
 stub's state file, the redacted config and both repositories' logs) live
 under `<case>/run-<n>/`. A loop run writes
 `evals/agents/scorecards/loop/<run>/report.md`, with `<run>/<case>/result.json`
@@ -245,5 +245,5 @@ case to run fails the gate: it writes the stage-named report and exits
 non-zero. `scorecards/` is gitignored;
 single runs are kept for diagnosis, and old ones are pruned when needed
 (`find evals/agents/scorecards/loop -mindepth 1 -depth -mtime +30 -delete`
-keeps a month). The durable record of a loop run is the entry the lead
-appends to `ledger.md`.
+keeps a month). The durable record of a loop run is the entry the
+orchestrator appends to `ledger.md`.

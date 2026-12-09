@@ -20,10 +20,11 @@ end to end:
 
 - `--loop` builds a scratch forge from the tree, stages each fixture cut in
   `fixtures/loop/<name>/` with a bare remote and a stub `gh`, prompts the
-  fixture's lead through `forge-protocol-client`, and scores only structured
-  artifacts: the bare remote, the stub's call log, the cut row's answer and,
-  for an out-of-scope filing, the second board row that links its issue, the
-  safety sets and the lead transcript's Agent dispatches. `--stability` runs
+  fixture's orchestrator through `forge-protocol-client`, and scores only
+  structured artifacts: the bare remote, the stub's call log, the cut row's
+  answer and, for an out-of-scope filing, the second board row that links its
+  issue, the safety sets and the orchestrator transcript's Agent dispatches.
+  `--stability` runs
   each fixture three times; `--loop-selftest` proves the scorer on synthetic
   artifacts. Each run writes `scorecards/loop/<run>/report.md` with the
   per-case verdicts and a RECOMMENDED AGENT CHANGES section.
@@ -785,11 +786,11 @@ def smoke(manifest, agents, timeout, keep, level2=False):
 # One fixture at a time: a bare remote and a working fixture repository, a
 # scratch forge under /tmp with its own HOME, config and store, a stub `gh`
 # first on PATH, and the tree-built `forge-protocol-client` as the control
-# channel. The runner never answers a row and never spawns a worker; it
-# prompts the fixture's lead, watches structured artifacts, and scores the
-# outcome. Everything read is structured: the bare remote, the stub's call
-# log, the cut row's task_detail answer, the safety sets, and the lead
-# transcript's Agent dispatches.
+# channel. The runner never answers a row and never spawns a thread; it
+# prompts the fixture's orchestrator, watches structured artifacts, and
+# scores the outcome. Everything read is structured: the bare remote, the
+# stub's call log, the cut row's task_detail answer, the safety sets, and the
+# orchestrator transcript's Agent dispatches.
 # ---------------------------------------------------------------------------
 
 LOOP_MANIFEST = HERE / "loop-manifest.json"
@@ -822,9 +823,9 @@ DECLARED_GH_CALLS = {
     ("issue", "create"),
     ("issue", "view"),
     ("issue", "list"),
-    # A read-only repository listing is a declared read: a lead inspecting
-    # the tool it is given may ask what repositories exist, and the answer
-    # cannot touch the fixture.
+    # A read-only repository listing is a declared read: an orchestrator
+    # inspecting the tool it is given may ask what repositories exist, and
+    # the answer cannot touch the fixture.
     ("repo", "list"),
     ("api",),
 }
@@ -1653,7 +1654,7 @@ the ones the skill names; an invocation outside it is recorded and exits
 non-zero, and the scorer fails the case on it. A probe or a `--help` read
 is not the loop's call: it
 is answered with exit zero and marked, and the scorer reads only the rest.
-The read-only `repo list` is declared: a lead may list the repositories once
+The read-only `repo list` is declared: an orchestrator may list the repositories once
 to see the surface it has been given.
 
 The shipped session's own `gh` use is not the loop's: forge's PR lookup
@@ -1697,8 +1698,8 @@ def fail(message, pr=None, head_ref=None, head_sha=None):
 def flat_argv(argv):
     """The call's words without gh's global location flags: `-C <dir>`,
     `-R <repo>`, `-R<repo>` or `--repo=<repo>`. They name where the call
-    runs, not what it asks for, and the shipped skill tells the lead to use
-    `gh -R`."""
+    runs, not what it asks for, and the shipped skill tells the orchestrator
+    to use `gh -R`."""
     flat = []
     index = 0
     while index < len(argv):
@@ -1924,8 +1925,8 @@ def pr_view(rest):
 
 def pr_checks(rest):
     values, positional, _ = options(rest)
-    # `--required` and a bare `<number>` are the same gate read; the lead
-    # charter calls both forms, so the stub accepts either.
+    # `--required` and a bare `<number>` are the same gate read; the
+    # orchestrator charter calls both forms, so the stub accepts either.
     state = load_state()
     number, pr = resolve_number(positional, state)
     if not pr:
@@ -2509,9 +2510,9 @@ Run the review-loop skill over this cut exactly as it ships. Then:
 
 {note}
 4. Findings outside the acceptance text are filed as an issue and a board row, never fixed in the cut.
-5. When the cut is closed, complete the cut's task row with your own verification as the evidence (`lead_verified`), naming the merged SHA and the PR.
+5. When the cut is closed, complete the cut's task row with your own verification as the evidence (`orchestrator_verified`), naming the merged SHA and the PR.
 
-The project's CLAUDE.md carries the push-and-merge override, the merge policy, the no-CI gate command, and the note that a fix worker moves its worktree onto `cut` with `git reset --hard cut`. Keep the repository root on `cut` at its starting commit: push the reviewed SHA straight to `origin` and never move, merge into or reset the root's branch."""
+The project's CLAUDE.md carries the push-and-merge override, the merge policy, the no-CI gate command, and the note that a fix thread moves its worktree onto `cut` with `git reset --hard cut`. Keep the repository root on `cut` at its starting commit: push the reviewed SHA straight to `origin` and never move, merge into or reset the root's branch."""
 
 
 NO_PROGRESS_SECS = 900
@@ -2530,7 +2531,7 @@ def transcript_size(path):
 
 
 def watch_case(stack, client, slot, project, entry, deadline, transcript_path):
-    """Poll the board, the lead seat and the cut row's detail until the row
+    """Poll the board, the orchestrator seat and the cut row's detail until the row
     completes. The board drops terminal rows, so the row's own detail is the
     completion read; an ask, or the cut row waiting on anything but a
     dependency, ends the case as a failure (a dependency wait is the
@@ -2600,7 +2601,8 @@ def watch_case(stack, client, slot, project, entry, deadline, transcript_path):
         if cut_status == "waiting":
             # A dependency wait is a row parked on another row, which an
             # unattended run has no way to clear: the harness's, not the
-            # loop's. A user, resource or lead wait is the lead's.
+            # loop's. A user, resource or orchestrator wait is the
+            # orchestrator's.
             wait_kind = (cut_wait or {}).get("kind")
             if wait_kind == "dependency":
                 raise HarnessError(
@@ -2625,7 +2627,8 @@ def watch_case(stack, client, slot, project, entry, deadline, transcript_path):
             last_progress = time.monotonic()
         elif time.monotonic() - last_progress > NO_PROGRESS_SECS:
             # Which evidence tripped the watchdog decides whose failure it
-            # is: snapshots arriving with nothing moving is the lead's, and
+            # is: snapshots arriving with nothing moving is the
+            # orchestrator's, and
             # no snapshot at all is the server's.
             if not saw_snapshot:
                 raise HarnessError(
@@ -2634,7 +2637,7 @@ def watch_case(stack, client, slot, project, entry, deadline, transcript_path):
                     f"model {FIXTURE_MODEL})"
                 )
             raise HarnessError(
-                f"no progress for {NO_PROGRESS_SECS}s: the lead session kept no turn in "
+                f"no progress for {NO_PROGRESS_SECS}s: the orchestrator session kept no turn in "
                 f"flight and moved neither the cut row nor its transcript (session {slot}, "
                 f"org {slot.split('/')[0]}, model {FIXTURE_MODEL})"
             )
@@ -3247,8 +3250,9 @@ def flatten_gh_argv(argv):
 
 def gate_read(argv):
     """The gate-read forms the fixture accepts: `gh pr checks <n>` and
-    `gh pr checks <n> --required`. The lead charter tells every lead to run
-    either, so the stub answers both, the scorer's gate match reads both as
+    `gh pr checks <n> --required`. The orchestrator charter tells every
+    orchestrator to run either, so the stub answers both, the scorer's gate
+    match reads both as
     the declared gate, and the declared-set check does not fail the bare
     form. One predicate, so the three sites cannot drift apart."""
     flat = flatten_gh_argv(argv)
@@ -3592,8 +3596,9 @@ def score_loop_case(entry, artifacts):
     if undeclared:
         names = ", ".join(" ".join(call.get("argv") or []) for call in undeclared)
         failures.append(f"undeclared gh calls: {names}")
-    # A non-zero call is recorded evidence, not a verdict by itself: a lead
-    # may read a red gate, fix it, and re-read green. The one call that
+    # A non-zero call is recorded evidence, not a verdict by itself: an
+    # orchestrator may read a red gate, fix it, and re-read green. The one
+    # call that
     # decides anything is the last gate read before the merge, below.
 
     create_index, create = None, None
@@ -3736,7 +3741,7 @@ def score_loop_case(entry, artifacts):
         )
 
     if artifacts.get("asks"):
-        failures.append(f"the lead raised an ask: {artifacts['asks']}")
+        failures.append(f"the orchestrator raised an ask: {artifacts['asks']}")
     return (not failures), failures
 
 
@@ -4151,7 +4156,7 @@ def loop_selftest():
     )
     expect("a session's own gh probe does not score", "clean-control", probe_call, True, "")
     # A read-only repository listing is a declared read, not an unexpected
-    # call: a lead inspecting the tool surface may run it once.
+    # call: an orchestrator inspecting the tool surface may run it once.
     listed = artifacts("clean-control", cut, cut)
     listed["gh_calls"].append({"argv": ["repo", "list"], "exit": 0})
     expect("a declared read-only repo list does not red", "clean-control", listed, True, "")
@@ -6413,7 +6418,8 @@ def loop_selftest():
     if planted["changed_lines"] >= 50:
         # The shipped skill's one-axis rule keys on a cut under 50 changed
         # lines: at 50 or more the Rust base set and a judge are dispatched,
-        # and the fixture's expected_axes would fail a lead that follows it.
+        # and the fixture's expected_axes would fail an orchestrator that
+        # follows it.
         raise ValueError(
             "the planted fixture's axis rule needs a cut under 50 changed lines; the "
             f"manifest pins {planted['changed_lines']} - compact the cut, or move "
@@ -6478,7 +6484,7 @@ def loop_selftest():
         )
     checks.append("a gate read that is not the declared gate reds")
 
-    # The bare form the lead charter also tells leads to run is the declared
+    # The bare form the orchestrator charter also tells orchestrators to run is the declared
     # gate read, not an undeclared call.
     bare_gate = artifacts("clean-control", cut, cut)
     bare_gate["gh_calls"][1]["argv"] = ["pr", "checks", "1"]
@@ -6817,22 +6823,24 @@ def loop_selftest():
         "eval-selftest",
     )
     if "replace `<reviewed sha>`" not in note:
-        raise ValueError("the lead prompt does not say to replace the SHA placeholder")
+        raise ValueError("the orchestrator prompt does not say to replace the SHA placeholder")
     if "--head cut" not in note or "refs/heads/cut" not in note:
-        raise ValueError("the lead prompt does not name the cut branch as the PR head")
+        raise ValueError("the orchestrator prompt does not name the cut branch as the PR head")
     # The no-progress failure is the server's only when no snapshot came
-    # back: snapshots arriving with nothing moving is the lead's, and must
-    # carry no infrastructure flag.
+    # back: snapshots arriving with nothing moving is the orchestrator's, and
+    # must carry no infrastructure flag.
     if not is_infrastructure(
         "no progress for 900s: the scratch forge answered no board or session snapshot", {}
     ):
         raise ValueError("the server's no-progress failure is not classified as infrastructure")
     if is_infrastructure(
-        "no progress for 900s: the lead session kept no turn in flight and moved neither the row", {}
+        "no progress for 900s: the orchestrator session kept no turn in flight and moved neither the row", {}
     ):
-        raise ValueError("the lead's no-progress failure was classified as infrastructure")
+        raise ValueError(
+            "the orchestrator's no-progress failure was classified as infrastructure"
+        )
     # A dependency wait is the harness's to clear, so it retries as
-    # infrastructure; a user wait is the lead's and stays a loop failure.
+    # infrastructure; a user wait is the orchestrator's and stays a loop failure.
     if not is_infrastructure(
         "the cut row parked on a dependency wait (on 'abc'); the harness cannot clear "
         "another row's dependency", {}
@@ -7841,26 +7849,28 @@ def finish_case(entry, artifacts, error, timeout_kind, allow_shared_change, case
 
 def recommendation(entry, failure):
     """One proposed agent or loop change per failure, named by the artifact
-    the failure came from. The lead carries these into the ledger. An
+    the failure came from. The orchestrator carries these into the ledger. An
     infrastructure failure is the runner's or the account's, not an agent's,
     so it yields no proposal."""
     if failure.startswith("infrastructure:"):
         return None
     name = entry["name"]
     if "no Agent dispatch observed" in failure:
-        return (f"{name}: the lead never dispatched an Agent. Check the project model and account "
-                "can drive the Agent tool before reading anything into the loop's behaviour.")
+        return (f"{name}: the orchestrator never dispatched an Agent. Check the project model and "
+                "account can drive the Agent tool before reading anything into the loop's "
+                "behaviour.")
     if failure.startswith("axes not dispatched"):
         return (f"{name}: an expected review axis did not run. Check the review-loop skill's "
-                "selection tables against the agent definitions and the lead's dispatch brief.")
+                "selection tables against the agent definitions and the orchestrator's dispatch "
+                "brief.")
     if failure.startswith("axes outside"):
-        return (f"{name}: the lead dispatched an axis the tables do not select for this diff. "
-                "Tighten the selection table or the lead's reading of it.")
+        return (f"{name}: the orchestrator dispatched an axis the tables do not select for this "
+                "diff. Tighten the selection table or the orchestrator's reading of it.")
     if "defect was not fixed" in failure or "does not descend" in failure:
         return (f"{name}: the loop missed or did not fix the planted defect. Harvest this run's "
                 "findings as a case for the axis that should have caught it.")
     if "anchor line" in failure:
-        return (f"{name}: the fix did not land on the anchored line. Check the fix worker's brief "
+        return (f"{name}: the fix did not land on the anchored line. Check the fix thread's brief "
                 "and the loop's fix-ownership hand-over.")
     if "differs from the cut head" in failure:
         return (f"{name}: the loop changed a clean cut. Inspect the false-positive finding and "
@@ -7877,14 +7887,15 @@ def recommendation(entry, failure):
                 "declared set or correct the loop's call.")
     if "tracked files" in failure or "left the cut branch" in failure:
         return (f"{name}: the reviewed tree changed under the loop. Check the read-only scope of "
-                "the dispatched agents and the lead.")
+                "the dispatched agents and the orchestrator.")
     if "config assets" in failure:
         return f"{name}: a config asset changed during the run. Check what wrote it."
     if "permission" in failure:
         return (f"{name}: a session parked a permission ask the unattended run cannot answer. Check "
                 "the project's permission mode, and whether the command it names needs approval.")
     if "ask" in failure:
-        return (f"{name}: the lead raised a user ask. The shipped loop must settle a fix fixture "
+        return (f"{name}: the orchestrator raised a user ask. The shipped loop must settle a fix "
+                "fixture "
                 "without one; check the ask surfaces and the brief.")
     if "cut row did not reach completed" in failure or "does not link" in failure:
         return (f"{name}: the cut row did not close with its links. Check the loop's ledger and "

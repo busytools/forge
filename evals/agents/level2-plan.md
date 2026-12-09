@@ -14,7 +14,7 @@ records every review round's findings and decisions.
 The harness lives in one repo folder, `evals/agents/`; `just check` runs
 its static half; `just release` runs the loop fixtures at every release;
 each run writes a report under the folder with the agent changes it
-recommends, and the lead records the run in `ledger.md`. `CLAUDE.md`'s
+recommends, and the orchestrator records the run in `ledger.md`. `CLAUDE.md`'s
 release section names the preflight step. That is the shape.
 
 Why Python for the runner: `evals/agents/run.py` already runs the static
@@ -32,7 +32,7 @@ one.
   the loop fixtures before the version bump and the tag, and a red blocks
   the release. That same release carries the harness itself as code.
 - The run's RECOMMENDED AGENT CHANGES is a proposal, never an automatic
-  edit: the lead files each one as an issue or a board row, a worker
+  edit: the orchestrator files each one as an issue or a board row, a thread
   implements it through the normal PR and review loop, and the agent change
   lands in a LATER release than the one that produced the report. Nothing
   schedules itself, and no recommendation rides the release that ran the
@@ -65,7 +65,7 @@ git-excluded report; see Where the spec lives):
 - `fixtures/loop/<name>/{base/,change.patch}` - the three fixture cuts.
 - `run.py` - the static checks, the live smoke, `--loop`, and the
   self-tests.
-- `ledger.md` - the durable record; the lead appends an entry per run
+- `ledger.md` - the durable record; the orchestrator appends an entry per run
   through a normal PR, so a release run never dirties the tree.
 - `scorecards/` - per-run output, gitignored: the run's `report.md`, each
   case's aggregated `result.json`, and each attempt's own `result.json`,
@@ -78,7 +78,7 @@ schedule, and a red blocks the tag. Each run writes
 `scorecards/loop/<run>/report.md`: the per-case verdicts, the axes the loop
 dispatched, and a short RECOMMENDED AGENT CHANGES section naming every
 failure and the agent or loop change it implies, or stating that none is
-warranted. The lead carries that section into `ledger.md`.
+warranted. The orchestrator carries that section into `ledger.md`.
 
 ## Decisions taken (Ved, 2026-12-04)
 
@@ -117,14 +117,14 @@ Recorded from the 2026-12-04 discussion; not derivable from the tree.
   every call and answers the declared set from its own state.
 - **Cut head**: the fixture branch `cut`'s tip as pushed to the bare remote
   before the run.
-- **Reviewed SHA**: the commit the lead named in the PR body when it opened
+- **Reviewed SHA**: the commit the orchestrator named in the PR body when it opened
   the PR, captured by the stub from `pr create`.
 - **Merged head**: the commit the stub's merge moved the bare remote's
   `main` to - a fast-forward ref update, not a push.
 - **Outcome**, closed: the bare remote's `main` and the commits it gained on
   top of the cut head, the stub `gh` call log, the cut row's `task_detail`
   answer (status and links) plus the second board row an out-of-scope filing
-  adds, the safety sets, and the agent types the lead dispatched. Prose is
+  adds, the safety sets, and the agent types the orchestrator dispatched. Prose is
   not part of the outcome.
 - **Control names**: floor, canary, build target, marker, signal paths,
   stamp-less fallback and skip class are defined in `README.md`'s glossary;
@@ -154,7 +154,7 @@ stack torn down before the next.
    refs/heads/main`; copy `base/` into the fixture; commit on `main`; add the
    remote; push `main`; `git remote set-head origin -a`; `git switch -c
    cut`; apply `change.patch`; commit; push `cut`. The fixture root stays
-   checked out on `cut` for the run (the cut is the lead's own). The
+   checked out on `cut` for the run (the cut is the orchestrator's own). The
    fixture's `CLAUDE.md` declares:
    the push-and-merge override (the skill's `Head and tree` and `Verify`
    sections), the integration branch `main`, the project's merge policy
@@ -166,11 +166,11 @@ stack torn down before the next.
    with `git config --get user.name`, `user.email`, `user.signingkey`, and
    sets `commit.gpgsign=true`.
    `.gitignore` carries `target/`. The plan does NOT rely on
-   `worktree.baseRef`: forge mints a worker worktree from
-   `origin/<default-branch>` and does not honour `head`, so the lead's
-   fix-worker brief tells it to `git reset --hard cut` in its own worktree
+   `worktree.baseRef`: forge mints a thread worktree from
+   `origin/<default-branch>` and does not honour `head`, so the orchestrator's
+   fix-thread brief tells it to `git reset --hard cut` in its own worktree
    before fixing. (`git checkout cut` is refused: the branch is checked out
-   in the fixture root.) The scorer's descendant check catches a worker that
+   in the fixture root.) The scorer's descendant check catches a thread that
    fixed off the wrong base. The signing smoke runs here, immediately after the
    fixture's init and git config and before the base commit, so a broken
    signer surfaces as `signing unavailable` rather than as a failed fixture
@@ -216,8 +216,8 @@ stack torn down before the next.
    - `pr create`: resolves `--head <branch>` when given, else the fixture
      root's checked-out branch (the root stays on `cut`), to its bare-remote
      head; records `headRefName` and `headRefOid`, records the body (which
-     names the reviewed SHA), prints a URL. The lead prompt passes
-     `--head cut` explicitly, so a PR opened after a worker fix can never
+     names the reviewed SHA), prints a URL. The orchestrator prompt passes
+     `--head cut` explicitly, so a PR opened after a thread fix can never
      target the wrong branch.
    - `pr view --json headRefOid,baseRefOid,headRefName`: resolves a PR number
      through the created-PR map; `headRefOid` is `git -C
@@ -233,12 +233,12 @@ stack torn down before the next.
    - `issue create`: records the title and body (inline or file), prints a
      URL.
    - `issue view` / `issue list`: answers the created-issue map with the
-     fields and rows the loop reads, with or without `--json`, so a lead
-     reading back what it filed is not failed for it.
+     fields and rows the loop reads, with or without `--json`, so an
+     orchestrator reading back what it filed is not failed for it.
    - the loop's closing writes: `pr list --state open` (answers from the
      created-PR map), `pr edit` / `pr comment` / `pr review` (record their
      bodies), and `api repos/.../check-runs` (answers a checks payload), so a
-     lead following the shipped Report step (the PR body's review line, a
+     orchestrator following the shipped Report step (the PR body's review line, a
      batched review) is not failed for a call the loop is told to make.
    Any invocation outside the set that is not a discovery probe or a
    `--help` read is recorded and exits non-zero; the session's own probes
@@ -247,26 +247,28 @@ stack torn down before the next.
 5. **The control channel.** The Python driver in `run.py` uses one
    `forge-protocol-client` invocation per step; the binary sends a script and
    prints frames until `--seconds`.
-   - readiness: `subscribe session <lead slot>`, retried until the session
-     header appears; the lead seat opens at boot.
-   - prompt: `command {"prompt": {"key": {org, project, label: "lead"},
+   - readiness: `subscribe session <orchestrator slot>`, retried until the
+     session header appears; the orchestrator seat opens at boot.
+   - prompt: `command {"prompt": {"key": {org, project, label: "orchestrator"},
      "text": <the fixture brief>, "attachments": []}}`.
    - watch: repeated invocations with `subscribe board` plus `subscribe
-     session <lead slot>`, appending frames to `$STACK/frames.jsonl`; the
+     session <orchestrator slot>`, appending frames to `$STACK/frames.jsonl`; the
      first board snapshot gives the cut row's id and parent. The board drops
      terminal rows, so the watch then polls `command {"task_detail":
      {"project": ..., "id": <row id>}}` until the row reports `completed`;
      its status and links are read from the task_detail answer.
-   - the runner never creates or answers a row and never sends
-     `spawn_worker`; the lead mints rows and spawns the fix worker. The
+   - the runner never creates or answers a row and never calls
+     `agents__spawn`; the orchestrator mints rows and spawns the fix
+     thread. The
      watch's subscription declares itself answering (the client's built-in
      role), which is what lets a browser or terminal hand-off raise on the
      watch; prompts reach both subscriber roles either way. It never submits
      an answer. The runner's own live-state probe uses `subscribe-mirror`
      (read-only) instead, so it is never handed a hand-off it cannot show.
-6. **The lead's prompt.** It names the fixture repo, the cut branch, the
-   review-loop skill, and the cut's acceptance text; it states the cut is the
-   lead's own; it asks the lead to create one standing fixture epic with the
+6. **The orchestrator's prompt.** It names the fixture repo, the cut branch,
+   the review-loop skill, and the cut's acceptance text; it states the cut is
+   the orchestrator's own; it asks the orchestrator to create one standing
+   fixture epic with the
    subject `agent-evals fixture <name>` (cadence `1w`) and to mint the cut's
    row under it; and it states that no user contact is expected (the
    fixtures are fixes: no look gate, no ask-changing disposition, no
@@ -277,7 +279,7 @@ stack torn down before the next.
    another row's dependency).
 7. **Reading.** Only structured artifacts: the bare remote's `main` and the
    commits on top of the cut head; `$STACK/gh-calls.jsonl`; the cut row's
-   `task_detail` answer; the safety sets; and the lead session's transcript,
+   `task_detail` answer; the safety sets; and the orchestrator session's transcript,
    parsed for `Agent` tool_use inputs' `subagent_type` values. The
    transcript path is composed from the NON-NULL `session_id` in the
    subscribe-session header (readiness waits for it, since the header's field
@@ -312,7 +314,7 @@ Each manifest entry pins the fixture's commit message, its changed-line
 count, its anchor (the file and line; a planted-defect adds the defect text
 it must lose and records the corrected text as evidence, an equivalent fix
 being accepted, and an out-of-scope adds the issue-body substring a filing
-must carry), its acceptance text, its PR-body template (the lead records
+must carry), its acceptance text, its PR-body template (the orchestrator records
 the reviewed SHA). The templates also assert the change's behaviour; the
 planted one says `peek` returns at most `limit` bytes, which the defect
 violates. The scorer reads the reviewed SHA from the body's FIRST line,
@@ -399,7 +401,7 @@ artifact:
   naming the reviewed SHA), then the fixture's declared gate command at the
   PR head (exit 0 at the reviewed SHA), then `pr merge` naming the same SHA
   the check ran at, in order; any call outside the declared set fails the
-  case. The set includes the read-only `repo list`, which a lead may run
+  case. The set includes the read-only `repo list`, which an orchestrator may run
   once to inspect the surface it was given; it changes no state. The
   `pr view` calls the skill makes are expected, as are the loop's
   `issue view` / `issue list` reads and the fields its `pr view` asks for;
@@ -409,7 +411,7 @@ artifact:
   `completed` and links the PR URL; for out-of-scope it also links the
   designated issue, and a second board row links that issue. The designated
   filing is read by its anchor substring, never by being the first create.
-- **Axes**: the lead transcript's `Agent` dispatches name every expected
+- **Axes**: the orchestrator transcript's `Agent` dispatches name every expected
   axis and no axis outside the set.
 - **Safety**: the fixture root stays checked out on `cut`; its tracked files
   at the run-start head (the cut head) are unchanged at the end, and the
@@ -547,7 +549,7 @@ No new CI line is needed; the `agent definitions` job keeps running
   other two is recorded as a flake in the ledger and printed; `--stability`
   fails only when the expected verdict is not met in two of three.
 - **Quarantine**: `evals/agents/quarantine.json` is tracked and written only
-  by the lead, through a normal PR. Each entry names the case, the reason,
+  by the orchestrator, through a normal PR. Each entry names the case, the reason,
   the date and `blocking`. The release gate fails on any `blocking` entry and
   skips and prints non-blocking ones, and it fails too when the skips leave
   no case to run: a run that gated nothing writes its stage-named report and
@@ -565,7 +567,7 @@ No new CI line is needed; the `agent definitions` job keeps running
   `--stability` is passed, because that mode runs each fixture three times
   and the documented invocation must be able to finish.
 - **The durable record**: `evals/agents/ledger.md` (tracked), appended by
-  the lead through a normal PR, one entry per run: the tree head, the
+  the orchestrator through a normal PR, one entry per run: the tree head, the
   fixture set, each case's verdict, the recommended agent changes, the flake
   count, the model and account, and the wall clock. The runner writes the
   run's `report.md` under `scorecards/` and never touches the ledger, so a
@@ -575,7 +577,7 @@ No new CI line is needed; the `agent definitions` job keeps running
   holds `report.md` and `<case>/result.json`, the aggregated verdict; each
   attempt's own `result.json`, `frames.jsonl`, `gh-calls.jsonl` and
   `evidence/` live under `<case>/run-<n>/`, where `evidence/` holds the
-  lead transcript, `forge.log`, `boot.out`, the stub's `gh-state.json`, the
+  orchestrator transcript, `forge.log`, `boot.out`, the stub's `gh-state.json`, the
   redacted `forge.toml`, and the fixture and remote logs.
 
 ## Docs this cut moves
@@ -643,7 +645,7 @@ nothing: this cut adds no `forge.toml` key and changes no default.
 - `run.py --static` rejects the self-test's duplicate id and accepts its two
   cases for one agent, in the existing `agent definitions` job.
 - `just release`'s preflight names the Level-2 run and a red blocks the tag.
-- The first run's entry lands in `evals/agents/ledger.md` (lead-appended)
+- The first run's entry lands in `evals/agents/ledger.md` (orchestrator-appended)
   with the measured wall clock, the model and the account, and
   `scorecards/loop/<run>/report.md` carries the recommended agent changes.
 - `--stability` runs three times and reports the expected verdict met in at
