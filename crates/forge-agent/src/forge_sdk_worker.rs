@@ -199,8 +199,9 @@ forge-requirements-writer, forge-system-designer, forge-source-researcher, \
 forge-claims-auditor, forge-comprehension-reviewer and \
 forge-readiness-reviewer. \
 The delivery agents: forge-ci-reviewer, forge-release-auditor, \
-forge-incident-diagnoser and forge-frontend-builder. Dispatch a family's \
-axes in parallel, then pass their reports to the judge. A plugin reviewer \
+forge-incident-diagnoser and forge-frontend-builder. Dispatch the family's \
+selected axes in parallel, then pass their reports to the judge. A plugin \
+reviewer \
 whose role a forge agent owns is deprecated here: dispatch the forge \
 agent. In forge sessions the design pair, forge-design-reviewer and \
 forge-frontend-builder, is primary. Each agent's own definition carries \
