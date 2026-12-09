@@ -3200,6 +3200,23 @@ where
         } else {
             ("client_message", "that is not a message this server knows")
         };
+        // **The refusal is forge's own problem: two halves of one install
+        // disagree.** The client draws the sentence, but the page reports it
+        // only to its console, so the log is what tells an operator which
+        // build sent a frame this one cannot read - and which command.
+        let tag = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|frame| {
+            frame
+                .get("command")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|held| held.keys().next().cloned())
+        });
+        tracing::warn!(
+            target: "forge_server::transport",
+            event_name = "command_unreadable",
+            client = me,
+            command = tag.as_deref().unwrap_or("<unreadable>"),
+            "a client command frame did not decode; the refusal names the restart",
+        );
         return send(
             socket,
             ServerMessage::Error {
@@ -4708,6 +4725,21 @@ fn forward_queued(
         .collect()
 }
 
+/// Whether a home subscriber hears this frame only to have it forwarded.
+///
+/// **Delivery and the dirty mark are different questions.** The vault
+/// consumer reads these two frames on its own, so a home subscriber must
+/// still hear them (`Subject::Home::covers`); but the enrolment list and the
+/// lock state left the home read with the settings page's residue, so no
+/// field of its answer moves with either and forwarding one must not buy a
+/// whole home re-encode.
+fn home_forwards_only(update: &SessionUpdate) -> bool {
+    matches!(
+        update,
+        SessionUpdate::VaultLockChanged { .. } | SessionUpdate::BiometricEnrolmentsChanged { .. }
+    )
+}
+
 /// Which of this connection's watched records the frame can have moved.
 ///
 /// **A seat is dirtied only by what its own frames do not carry**: its
@@ -4741,6 +4773,7 @@ fn mark_patches(
                 let held = watching.streams.get_mut(&subject);
                 seat_slices_moved(surface, seat, held, update)
             }
+            Subject::Home if home_forwards_only(update) => false,
             subject => subject.covers(update),
         };
         if dirty {
@@ -7022,6 +7055,22 @@ mod tests {
         assert!(
             still_landed(&transport, &seat),
             "a store that refused the write did not take the words",
+        );
+    }
+
+    /// **The release answers through the reply route.** Its blob is the only
+    /// place the unlock card learns what the gate holds, so a release the set
+    /// does not name would be refused before dispatch and the card would
+    /// wait out its bound with nothing saying why.
+    #[test]
+    fn a_biometric_release_answers_through_its_reply() {
+        assert!(
+            answers_through_a_reply(&Command::BiometricRelease {
+                enrolment: uuid::Uuid::new_v4(),
+                purpose: "vault".to_owned(),
+                respond: None,
+            }),
+            "the release reports through its reply",
         );
     }
 
@@ -14458,6 +14507,53 @@ mod tests {
         assert!(patches_of(&written, &Subject::Home).is_empty(), "an unchanged home sent a patch");
         drop(to_server);
         let _ = driven.await;
+    }
+
+    /// **A frame the home only forwards must not buy a home re-encode.**
+    /// The two vault frames are still delivered to a home subscriber - the
+    /// vault consumer reads them on its own - but the enrolment list and
+    /// the lock state left the home read, so the mark would re-encode an
+    /// answer that cannot differ.
+    #[test]
+    fn the_vault_frames_the_home_no_longer_carries_dirty_nothing() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let surface = crate::surface::ViewSurface::new(workspace);
+        let mut watching = Watching::default();
+        watching.subjects.push(Subject::Home);
+        // A mark needs a base to diff against; without one `mark_dirty`
+        // drops it and every assertion here would pass vacuously.
+        watching.seed(&Subject::Home, &serde_json::json!({}));
+
+        mark_patches(
+            &surface,
+            &mut watching,
+            &SessionUpdate::BiometricEnrolmentsChanged { enrolments: Vec::new() },
+            Instant::now(),
+        );
+        assert!(
+            !watching.dirty.contains(&Subject::Home),
+            "the enrolments frame moves no home field",
+        );
+
+        mark_patches(
+            &surface,
+            &mut watching,
+            &SessionUpdate::VaultLockChanged { locked: true },
+            Instant::now(),
+        );
+        assert!(!watching.dirty.contains(&Subject::Home), "the lock frame moves no home field");
+
+        // A frame the home read does carry still dirties it.
+        mark_patches(
+            &surface,
+            &mut watching,
+            &SessionUpdate::ServiceStatus {
+                severity: forge_primitives::cloud::service_status::ServiceSeverity::Warning,
+                message: "the core is down".to_owned(),
+            },
+            Instant::now(),
+        );
+        assert!(watching.dirty.contains(&Subject::Home), "a home field's own frame still marks it");
     }
 
     /// **A seat's record is dirtied only by what its frames do not carry.**

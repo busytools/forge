@@ -135,10 +135,9 @@ impl Drop for SpawnRollback {
 }
 
 /// The project pairs and account names a batch leaves behind, read off the
-/// batch and the loaded document rather than a second load: a removal drops
-/// an entry, and a set on one of the naming fields renames it. The loaded
-/// candidate is checked again after validation, so a shape this misses is
-/// still caught.
+/// batch and the loaded document rather than a second load: a set on one of
+/// the naming fields renames an entry. The loaded candidate is checked again
+/// after validation, so a shape this misses is still caught.
 fn departures_from_edits(
     before: &LoadedConfig,
     edits: &[SettingsEditRequest],
@@ -157,9 +156,10 @@ fn departures_from_edits(
             Some(edit.pattern.clone())
         }
     };
-    // **The writer applies renames last**, so the simulation does too - a
-    // batch that removes one entry and renames another into its place is
-    // legitimate, and applying the rename first reads both as departures.
+    // **The writer applies renames last**, so the simulation does too: every
+    // other edit is located by an entry's pre-edit name, and a rename that
+    // landed first would leave those edits looking for a name the file no
+    // longer holds.
     let mut rest = Vec::new();
     let mut nested_renames = Vec::new();
     let mut entry_renames = Vec::new();
@@ -3253,8 +3253,8 @@ impl Workspace {
 
         // A project's tree must be there before the save lands: the loader
         // accepts any string, and a row pointing at nothing is a project
-        // that can never start. An add carries the path in its value; a set
-        // on the key replaces it. `~` expands as the loader expands it.
+        // that can never start. A set on the path key states the tree. `~`
+        // expands as the loader expands it.
         for edit in edits {
             let path_value = match edit.op {
                 SettingsEditOp::Set
@@ -3264,7 +3264,7 @@ impl Workspace {
                 {
                     edit.value.as_ref()
                 }
-                _ => continue,
+                SettingsEditOp::Set => continue,
             };
             let named = path_value.and_then(serde_json::Value::as_str);
             let holds = named.is_some_and(|path| crate::config::expand_home(path).is_dir());
@@ -3412,7 +3412,7 @@ impl Workspace {
         if let Some(document) = self.settings.borrow().clone() {
             return document;
         }
-        self.settings_document_for(&self.config_arc())
+        Self::settings_document_for(&self.config_arc())
     }
 
     /// The document for one config snapshot. A settings read resolves its
@@ -3420,7 +3420,6 @@ impl Workspace {
     /// read beside a fresh `config_arc()` can straddle a reload and mix two
     /// generations in one answer.
     pub(crate) fn settings_document_for(
-        &self,
         config: &crate::config::LoadedConfig,
     ) -> Arc<forge_primitives::SettingsDocument> {
         Arc::new(crate::settings::document(config))

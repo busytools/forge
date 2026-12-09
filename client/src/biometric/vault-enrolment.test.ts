@@ -127,8 +127,12 @@ function mintDeviceId(): string {
  * Stand up the state an earlier enrol left behind: the gate's wrapping key,
  * the device id and the core's sealed blob. The gate is the mock, so
  * `gateStore.mock.calls[0]` is the key the release will be answered with.
+ *
+ * **Nothing is dispatched**: the enrol frame no v45 server decodes, and the
+ * caller is answered from the returned blob. The core's row is the test's
+ * own `biometric_release` answer.
  */
-async function enrolForTest(connection: ReturnType<typeof aConnection>): Promise<{
+async function enrolForTest(): Promise<{
   enrolment: string;
   blob: string;
   key: string;
@@ -142,9 +146,6 @@ async function enrolForTest(connection: ReturnType<typeof aConnection>): Promise
   const blob = await sealVaultMaterial(MATERIAL, key);
   if (blob === null) throw new Error('the test could not seal its material');
   const enrolment = mintDeviceId();
-  await connection.dispatch({
-    biometric_enrol: { enrolment, device: 'the test device', purpose: 'vault', blob },
-  });
   return { enrolment, blob, key };
 }
 
@@ -176,8 +177,7 @@ describe('the device id', () => {
 
 describe('releasing the material', () => {
   it('joins the gate key to the core bytes', async () => {
-    const connection = aConnection(() => ({ blob: 'unused' }));
-    const { enrolment, blob } = await enrolForTest(connection);
+    const { enrolment, blob } = await enrolForTest();
     const [, key] = gateStore.mock.calls[0] ?? [];
     gateRelease.mockResolvedValue({ outcome: 'released', blob: key as string });
     const releaseConnection = aConnection((command) => {
@@ -283,6 +283,21 @@ describe('releasing the material', () => {
     expect(answer).toEqual({ outcome: 'refused', reason: 'the gesture was cancelled' });
     expect(connection.calls.map(commandName)).toEqual(['biometric_release']);
   });
+
+  /// **A refused gesture costs neither the record nor the id.** The row is
+  /// still there and the held item still opens it, so the next ask draws the
+  /// same gesture instead of silently falling to the password.
+  it('keeps the record and the id when the gesture is refused', async () => {
+    const { enrolment } = await enrolForTest();
+    gateRelease.mockResolvedValue({ outcome: 'refused', reason: 'the gesture was cancelled' });
+    const connection = aConnection(() => ({ blob: 'c2VhbGVk' }));
+
+    const answer = await releaseVaultMaterial(connection);
+
+    expect(answer).toEqual({ outcome: 'refused', reason: 'the gesture was cancelled' });
+    expect(gateRemove, 'a refused gesture keeps the gate record').not.toHaveBeenCalled();
+    expect(enrolmentIdIfMinted(), 'and the id that names it').toBe(enrolment);
+  });
 });
 
 describe('the rotation claim', () => {
@@ -333,8 +348,7 @@ describe('the rotation claim', () => {
 
 describe('a rotation', () => {
   it('rewrites the sealed bytes with the new token', async () => {
-    const connection = aConnection(() => true);
-    const { blob, key } = await enrolForTest(connection);
+    const { blob, key } = await enrolForTest();
     // Hold the material the way a release does.
     gateRelease.mockResolvedValue({ outcome: 'released', blob: key });
     const live = aConnection((command) => {
@@ -372,8 +386,7 @@ describe('a rotation', () => {
   });
 
   it('locks the vault when the rewrite cannot be stored', async () => {
-    const connection = aConnection(() => true);
-    const { blob, key } = await enrolForTest(connection);
+    const { blob, key } = await enrolForTest();
     gateRelease.mockResolvedValue({ outcome: 'released', blob: key });
     const live = aConnection((command) => {
       if (commandName(command) === 'biometric_release') {
@@ -414,8 +427,7 @@ describe('a rotation', () => {
    * kept and sealed into the blob that release opens.
    */
   it('keeps a rotation that arrives before any material, and seals it on the next release', async () => {
-    const connection = aConnection(() => true);
-    const { blob, key } = await enrolForTest(connection);
+    const { blob, key } = await enrolForTest();
     // A restart: the row and the gate key are there, this run holds nothing.
     forgetVaultMaterial();
 
@@ -457,8 +469,7 @@ describe('a rotation', () => {
    * discover a stale blob.
    */
   it('locks and returns the opened material when the kept rotation cannot be sealed', async () => {
-    const connection = aConnection(() => true);
-    const { blob, key } = await enrolForTest(connection);
+    const { blob, key } = await enrolForTest();
     // A restart: the row and the gate key are there, this run holds nothing.
     forgetVaultMaterial();
 
@@ -491,8 +502,7 @@ describe('a rotation', () => {
    * material goes, so a rotation that follows has nothing to rewrite.
    */
   it('drops the material when the enrolments frame no longer names this device', async () => {
-    const connection = aConnection(() => true);
-    const { blob, key } = await enrolForTest(connection);
+    const { blob, key } = await enrolForTest();
     gateRelease.mockResolvedValue({ outcome: 'released', blob: key });
     const live = aConnection((command) => {
       if (commandName(command) === 'biometric_release') {
@@ -525,8 +535,7 @@ describe('a rotation', () => {
   /// nothing. The first release establishes it; the second, against a core
   /// that answers no row, is what must forget it.
   it('forgets the material when the core holds no enrolment', async () => {
-    const connection = aConnection(() => true);
-    const { blob, key } = await enrolForTest(connection);
+    const { blob, key } = await enrolForTest();
     gateRelease.mockResolvedValue({ outcome: 'released', blob: key });
     const seeded = aConnection((command) =>
       commandName(command) === 'biometric_release' ? { blob } : true,
@@ -562,8 +571,7 @@ describe('the material this run holds', () => {
   /// A lock drops this run's material, so a later rotation has nothing to
   /// rewrite with and does not pretend otherwise.
   it('drops the held material when the vault locks', async () => {
-    const connection = aConnection(() => true);
-    const { blob, key } = await enrolForTest(connection);
+    const { blob, key } = await enrolForTest();
     gateRelease.mockResolvedValue({ outcome: 'released', blob: key });
     const live = aConnection((command) => {
       if (commandName(command) === 'biometric_release') {

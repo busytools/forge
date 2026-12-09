@@ -123,6 +123,13 @@ impl Subject {
             // **A review store write is slot-less and still not the home's.**
             // No field of the home carries a review row; only a seat's record
             // does, and the transport patches the seats the scope names.
+            //
+            // **Two slot-less vault frames cross for their own reader.** The
+            // enrolment list and the lock state left the home read with the
+            // settings page's residue, so this gate carries
+            // `VaultLockChanged`/`BiometricEnrolmentsChanged` to a home
+            // subscriber for forwarding only: `mark_patches` keeps them out
+            // of the dirty set, and the vault consumer reads them on its own.
             Self::Home => {
                 (fleet_news(update).any()
                     || (update.slot().is_none()

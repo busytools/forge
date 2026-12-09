@@ -1401,7 +1401,6 @@
       "/data": [
         "accounts",
         "agents",
-        "biometric",
         "boot_id",
         "cli_version",
         "connectors",
@@ -1412,7 +1411,6 @@
         "projects",
         "service_status",
         "unseen",
-        "vault",
         "voice"
       ],
       "/data/accounts": [
@@ -1466,10 +1464,6 @@
         "branch",
         "changed",
         "gate"
-      ],
-      "/data/biometric": [
-        "outcome",
-        "value"
       ],
       "/data/cli_version": [
         "installed",

@@ -146,7 +146,8 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
     // row, but nothing can release without the gate's item, and the id names
     // that item: kept, every new ask card would draw a gesture that silently
     // falls to the password, and a client would keep claiming this client is
-    // enrolled. The row stays in the core's list to be revoked.
+    // enrolled. The row stays in the core's list: no shipped path revokes an
+    // enrolment since the enrol door went (2026-12-09).
     await dropRecord();
     forgetVaultMaterial();
     forgetVaultRotation();

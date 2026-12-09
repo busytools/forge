@@ -184,7 +184,7 @@ impl ProdSettingsFacade {
         ws.adopt_config_change()
             .map_err(|error| SettingsError::Wanted(crate::workspace::on_disk_unloadable(&error)))?;
         let config = ws.config_arc();
-        let document = ws.settings_document_for(&config);
+        let document = crate::Workspace::settings_document_for(&config);
         let presence = crate::settings::FilePresence::new(&config);
 
         let mut edits = Vec::with_capacity(items.len());
@@ -323,7 +323,7 @@ impl SettingsFacade for ProdSettingsFacade {
     async fn index(&self, caller: &SessionSlot) -> Result<String, SettingsError> {
         let ws = self.workspace()?;
         let config = ws.config_arc();
-        let document = ws.settings_document_for(&config);
+        let document = crate::Workspace::settings_document_for(&config);
         Ok(crate::settings::index_text(&config, &document, caller.org(), caller.project()))
     }
 
@@ -348,7 +348,7 @@ impl SettingsFacade for ProdSettingsFacade {
                 caller_org: caller.org().to_owned(),
             });
         }
-        let document = ws.settings_document_for(&config);
+        let document = crate::Workspace::settings_document_for(&config);
         let target = crate::settings::resolve_target(&config, &document, key)
             .ok_or_else(|| SettingsError::UnknownKey(key.to_owned()))?;
         // An engine key answers the engine its scope actually runs: the

@@ -69,8 +69,9 @@ pub enum SettingsEditOp {
 /// One edit the settings MCP tools ask the server to apply to `forge.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsEditRequest {
-    /// The catalogue area the edit belongs to; it selects the entry strategy
-    /// for a repeated table.
+    /// The catalogue area the key belongs to. **Nothing routes on it since
+    /// the entry edits went** (2026-12-09): every edit is a `Set`; it is
+    /// carried for the entry editor a future surface would bring.
     pub area: String,
     /// The key's concrete path.
     pub key_path: String,
@@ -93,7 +94,8 @@ pub struct SettingsEdit {
     /// The accepted names for an `enum`, empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<String>,
-    /// Whether adding the owning entry requires the key.
+    /// Whether the key may not be cleared: `settings__unset` refuses one that
+    /// is required.
     pub required: bool,
     /// The repeated entry a key belongs to: `account`, `project`, `slack`,
     /// `model` or `org`. Absent for a table's own keys.

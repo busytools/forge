@@ -123,8 +123,8 @@ impl Workspace {
 
     /// Register one purpose's wrapped blob under `id`, creating the device's
     /// enrolment when the id is new and replacing that purpose's bytes when it
-    /// is not. A rotation rewrite goes through [`Self::rewrite_biometric`],
-    /// which cannot create.
+    /// is not. A rotation rewrite goes through `rewrite_biometric`, which
+    /// cannot create.
     ///
     /// **No production caller since the vault enrol path went** (survey cut
     /// 2026-12-09, after the settings page's removal): the wire's
