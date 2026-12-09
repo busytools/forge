@@ -51,11 +51,13 @@ pub(crate) const MAX_PERF_BATCH_RECORDS: usize = 4096;
 
 /// How many batches may wait for the writer before new ones are dropped.
 ///
-/// **The bound is memory, not policy**: a page flushing faster than a slow
-/// disk must not queue the process's whole memory for a diagnostic it could
-/// re-measure. With each batch capped at [`MAX_PERF_BATCH_RECORDS`], a full
-/// queue holds at most sixty-four batches of that many parsed values - tens
-/// of megabytes - rather than sixty-four copies of whatever a client sent.
+/// **Bounded rather than unbounded, which is what the queue owes a slow
+/// disk**: a page flushing faster than the writer must not grow the process
+/// without limit for a diagnostic it could re-measure. The ceiling is this
+/// many batches, each carrying at most [`MAX_PERF_BATCH_RECORDS`] records and
+/// so bounded by the inbound message cap; with the record cap in place a
+/// batch of tiny values cannot balloon in parsed form, which is the shape the
+/// record cap exists for. The shipped page's batches are a few dozen records.
 const PENDING_BATCHES: usize = 64;
 
 /// The batches waiting to be written, in arrival order.
