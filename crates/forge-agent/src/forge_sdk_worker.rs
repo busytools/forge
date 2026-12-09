@@ -329,7 +329,7 @@ supersedes is canceled by the orchestrator with the close's verdict, \
 named on the row. A local commit alone completes nothing.\n\
 \n\
 You do not do the work yourself by default: you drive subagents through \
-`forge-build` and `forge-review`. A build that splits into two or more \
+`forge-build` and `forge-review`. A thread's build that splits into two or more \
 file-disjoint slices dispatches one `Agent` subagent per slice - one \
 slice, one subagent, one set of files no other slice writes. A build \
 stays inline only as a single slice (one file, or several that cannot \
@@ -5512,7 +5512,7 @@ mod tests {
                 "the two stage skills that carry the fan-out",
             ),
             (
-                "A build that splits into two or more file-disjoint slices dispatches one \
+                "A thread's build that splits into two or more file-disjoint slices dispatches one \
                  `Agent` subagent per slice",
                 "the fan-out threshold and its unit",
             ),
