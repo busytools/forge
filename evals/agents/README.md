@@ -11,10 +11,10 @@ makes it the harness's spec rather than a one-off design note.
 
 Level-2 is the shipped review loop itself, run end to end on a fixture cut
 and judged only from what it leaves behind. "The real review loop" is the
-`review-loop` skill this tree ships - the asset at
+`forge-review-loop` skill this tree ships - the asset at
 `crates/forge-workspace/src/review_loop/SKILL.md`, which every install
-writes to `<config_dir>/skills/review-loop/SKILL.md`; the fixtures do not
-stand in for it. One case passes when all of these hold:
+writes to `<config_dir>/skills/forge-review-loop/SKILL.md`; the fixtures do
+not stand in for it. One case passes when all of these hold:
 
 - the fixture's bare remote carries the outcome `loop-manifest.json` expects: for a
   planted defect, a descendant of the cut head with the defect's text gone
@@ -96,13 +96,13 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred twenty-three controls - fifty classification controls
+  one hundred twenty-four controls - fifty-one classification controls
   (eleven passing artifact sets - the exact fix, an equivalent-form fix, a
   title-only edit, a session's own probe, a declared repo list, a declared
   alias list, a permitted risk axis, a permitted axis that is not
   dispatched, the real planted entry's permitted axis, an ancillary filing
   ordered before the designated issue and a URL to another repository whose
-  path names a fixture file - plus thirty-nine mutations that must red)
+  path names a fixture file - plus forty mutations that must red)
   and seventy-three structural pins; the
   pins include the release-recipe controls whose refusal is their assertion.
   The structural pins are: the anchored-auxiliary listing, the fixture set, the stability aggregation, the

@@ -106,10 +106,10 @@ Recorded from the 2026-12-04 discussion; not derivable from the tree.
 - Not a per-PR gate. The live loop half runs at release; the static half
   stays in CI.
 - The harness changes no loop rule: it measures the loop as it ships. The
-  shipped-skill wording fixes riding this branch (the selected-axes dispatch,
+  shipped-text wording fixes riding this branch (the selected-axes dispatch,
   the own-prose disposition, the orchestrator fix-owner sentence and the
-  thread-scoped fan-out) are clarity edits approved as their own set; they
-  change what the text says, not what the harness measures.
+  thread-scoped fan-out) are clarity edits; they change what the text says,
+  not what the harness measures.
 - No per-agent Level-2 grading in this cut; the fields exist, the grading of
   a harvested case's findings table lands with its first case.
 - No model benchmarking across providers.
@@ -241,7 +241,8 @@ stack torn down before the next.
      fields and rows the loop reads, with or without `--json`, so an
      orchestrator reading back what it filed is not failed for it.
    - `repo list` / `alias list`: the read-only tool-surface listings,
-     answered from the stub's fixed fixture names; neither touches state.
+     answered from fixed stub answers (`repo list` prints `fixture/fixture`;
+     `alias list` reports no aliases); neither touches state.
    - the loop's closing writes: `pr list --state open` (answers from the
      created-PR map), `pr edit` / `pr comment` / `pr review` (record their
      bodies), and `api repos/.../check-runs` (answers a checks payload), so a
@@ -455,8 +456,8 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred twenty-three
-controls (fifty classification controls, seventy-three structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred twenty-four
+controls (fifty-one classification controls, seventy-three structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
@@ -467,7 +468,7 @@ alias list, a permitted risk axis, a permitted axis that is not dispatched,
 the real planted entry's permitted axis, an ancillary filing ordered before
 the designated issue and a URL to another repository whose path names a
 fixture file),
-thirty-nine mutations that must red, and seventy-three structural pins (the pins
+forty mutations that must red, and seventy-three structural pins (the pins
 include the release-recipe controls whose refusal is their assertion): the
 anchored-auxiliary listing, the
 fixture set, the

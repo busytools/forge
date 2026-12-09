@@ -4730,6 +4730,20 @@ def loop_selftest():
     passing_sets[0] += 1
     checks.append("a permitted axis that is not dispatched does not red")
 
+    # A permit never waives any expected axis: the real planted entry with one
+    # expected axis dispatched must name every missing one.
+    partial = artifacts("planted-defect", fixed, fixed)
+    partial["axes"] = ["forge-math-reviewer", real_planted["expected_axes"][0]]
+    ok, failures = score_loop_case(real_planted, partial)
+    missing_axes = sorted(real_planted["expected_axes"][1:])
+    if ok or not any(
+        "axes not dispatched" in failure and all(axis in failure for axis in missing_axes)
+        for failure in failures
+    ):
+        raise ValueError(f"a partial dispatch did not name every missing axis: {failures}")
+    rejections[0] += 1
+    checks.append("a permit keeps every expected axis required")
+
     asked = artifacts("clean-control", cut, cut)
     asked["asks"] = ["permission (Bash): rm -rf *"]
     expect("an ask reds", "clean-control", asked, False, "ask")
@@ -7276,7 +7290,7 @@ def loop_selftest():
             raise ValueError(f"the anchor check did not reject for its own reason: {error}")
     else:
         raise ValueError("a planted anchor without its defect text was accepted")
-    for bad_items in ("forge-math-reviewer", [""], [1]):
+    for bad_items in ("forge-math-reviewer", [""], [1], ["  "]):
         bad_permit = [dict(real_entry, permitted_axes=bad_items)]
         try:
             validate_loop_manifest(bad_permit)
@@ -7297,6 +7311,21 @@ def loop_selftest():
             )
     else:
         raise ValueError("a permitted_axes overlapping expected_axes was accepted")
+    partial_overlap = [
+        dict(
+            real_entry,
+            permitted_axes=[real_entry["expected_axes"][0], "forge-math-reviewer"],
+        )
+    ]
+    try:
+        validate_loop_manifest(partial_overlap)
+    except HarnessError as error:
+        if "overlaps expected_axes" not in str(error):
+            raise ValueError(
+                f"the permitted_axes partial-overlap check did not reject for its own reason: {error}"
+            )
+    else:
+        raise ValueError("a permitted_axes partially overlapping expected_axes was accepted")
     checks.append(
         "the manifest validation rejects a bad class, a bad anchor and a bad permitted_axes"
     )
