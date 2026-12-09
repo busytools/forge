@@ -12313,6 +12313,11 @@ mod orchestrator_charter_tests {
             ),
             ("Nothing is pushed while the loop runs", "the universal order is stated"),
             (
+                "Dispatch the family's selected axes in parallel, then pass their reports to \
+                 forge-review-judge",
+                "the charter's dispatch defers to the selection tables",
+            ),
+            (
                 "an open cut - one not yet merged, closed or returned to plan",
                 "the open-cut class is defined where the margin line uses it",
             ),

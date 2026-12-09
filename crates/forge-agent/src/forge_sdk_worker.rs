@@ -5555,6 +5555,20 @@ mod tests {
         );
     }
 
+    /// **The conduct block dispatches the family's selected axes.** The
+    /// selection lives in the review-loop tables; the always-on line names
+    /// what passes to the judge, never the whole family as the set to run.
+    #[test]
+    fn the_conduct_block_dispatches_the_selected_axes() {
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "Dispatch the family's selected axes in parallel, then pass their reports to \
+                 the judge",
+            ),
+            "the conduct block's family dispatch no longer defers to the selection",
+        );
+    }
+
     /// **The stage skills are named at their stage.** forge installs its own
     /// skills into every config dir, and a session calls the stage's skill
     /// before the stage's work starts rather than after it is done.

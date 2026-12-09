@@ -6296,6 +6296,16 @@ fix the parser, then the client row.";
         );
     }
 
+    /// **The review loop dispatches the axes the selection named.** The
+    /// Dispatch section must not restate the family as the set to run.
+    #[test]
+    fn the_review_loop_skill_dispatches_the_selected_axes() {
+        assert!(
+            REVIEW_LOOP_SKILL.contains("Dispatch the family's selected axes in parallel"),
+            "the review-loop skill's dispatch no longer defers to the selection",
+        );
+    }
+
     /// **The anchor track is a bounded look, not a round.** It reads the
     /// reviewed SHA once, checks the ledger closed and the deferred list
     /// accounted for, and rules the merge ready - the orchestrator's half of
