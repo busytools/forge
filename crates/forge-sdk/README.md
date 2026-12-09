@@ -24,7 +24,7 @@ dispatch its callbacks. Specifically:
 - The `Client` handle + `ClientEvents` mpsc receiver returned from
   `Client::spawn`.
 
-Wire-shape types (Message, ContentBlock, AccountInfo, hook
+Wire-shape types (Message, ContentBlock, hook
 inputs/outputs, permission decisions, option enums, subagent
 definitions, …) live in [`forge-primitives`](../forge-primitives) and
 are re-exported here for back-compat. Filesystem reads (settings,
