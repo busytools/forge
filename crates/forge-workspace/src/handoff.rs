@@ -6249,6 +6249,28 @@ fix the parser, then the client row.";
         }
     }
 
+    /// **The loop's own prose is not an issue.** A finding about the draft PR
+    /// body, the commit message or the close is settled by rewording that
+    /// text; filing it would put the loop's own draft on the tracker as a
+    /// defect in the cut.
+    #[test]
+    fn the_review_loop_skill_settles_its_own_prose() {
+        for (clause, why) in [
+            (
+                "A finding about the draft PR body, the commit message or the close - text the \
+                 loop itself authors - is settled by rewording that text",
+                "the artifacts the rule covers and the settlement",
+            ),
+            ("it is never filed as an issue", "the disposition"),
+            ("The body is not the cut", "why the out-of-scope bucket does not apply"),
+        ] {
+            assert!(
+                REVIEW_LOOP_SKILL.contains(clause),
+                "the review-loop skill drops '{clause}' ({why})",
+            );
+        }
+    }
+
     /// **The anchor track is a bounded look, not a round.** It reads the
     /// reviewed SHA once, checks the ledger closed and the deferred list
     /// accounted for, and rules the merge ready - the orchestrator's half of

@@ -136,6 +136,8 @@ An in-scope finding that can be pointed at is kept open; one that cannot returns
 
 The fold-in rubric is an exception to the Out of scope bucket and to the scope rule's nothing more. A non-blocking observation - a finding outside the cut's acceptance criteria that does not block its merge - folds into this cut only when all three hold: it is in new code of this cut, its failure mode matches the defect class the cut repairs (for a fix) or the behaviour it introduces (for a feature), and the fix is trivially small (a line or two plus a test). Otherwise it is filed as an issue under Out of scope above; one that is not real is withdrawn by name. Test-depth observations, architectural concerns beyond the cut, and pre-existing bugs are not fold-ins. A style nit on the cut's own changed lines is an ordinary Minor under fix ownership below: those are the cut's lines, so it is not a second exception. Outside them, a style nit is not a reason to touch code the cut did not change.
 
+**The loop's own prose is not an issue.** A finding about the draft PR body, the commit message or the close - text the loop itself authors - is settled by rewording that text; it is never filed as an issue. The body is not the cut.
+
 The ledger records each finding's state, and the close carries it.
 
 ## Fix ownership
