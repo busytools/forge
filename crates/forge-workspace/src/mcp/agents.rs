@@ -658,7 +658,19 @@ impl Tool for Spawn {
          by its label, via agents__send_message with your own \
          org and project. `charter` is the thread's mission, threaded \
          into the new session's system prompt, and defines what that \
-         thread is. PROVIDE `kick` TO START THE THREAD IMMEDIATELY: \
+         thread is. NAME THE STAGE SKILL AND THE SLICES IN THE CHARTER. \
+         The charter must name the stage skill the thread invokes before \
+         its work - `forge-thread` for a cut's whole chain, `forge-build` \
+         for a build-only thread, `forge-review` for a review-only thread \
+         (the long-lived reviewer) - and, for a thread that builds, the \
+         expected file-disjoint build slices, or the named reason the build \
+         cannot be split. It must also require the \
+         thread's report to carry its dispatch list: one line per \
+         subagent with its `subagent_type` and what it did, and the reason \
+         for any slice that stayed inline. A charter that names none \
+         of these leaves the thread's shape to the always-on block, which is \
+         not the shape you meant. PROVIDE `kick` TO START THE THREAD \
+         IMMEDIATELY: \
          the kick is delivered as the thread's first user-turn the moment \
          it connects, so it begins working at once. WITHOUT a kick the \
          thread sits idle until you send it an agents__send_message - a \
@@ -791,7 +803,7 @@ impl Tool for Spawn {
                 },
                 "charter": {
                     "type": "string",
-                    "description": "The thread's mission, threaded into the new session's system prompt. This is what defines the thread, so say what it is responsible for and how it should work. Non-empty after trim.",
+                    "description": "The thread's mission, threaded into the new session's system prompt. This is what defines the thread, so say what it is responsible for and how it should work. It must name the stage skill the thread invokes before its work (`forge-thread` for a cut's whole chain, `forge-build` for a build-only thread, and `forge-review` for a review-only thread, which is the long-lived reviewer), for a thread that builds, the expected file-disjoint build slices or the named reason the build cannot be split, and the requirement that the thread's report carry its dispatch list: one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline. Non-empty after trim.",
                 },
                 "kick": {
                     "type": "string",
@@ -1758,6 +1770,55 @@ mod tests {
             "and repeats the always-on rule, since it can revise the same selection: \
              {update_families}",
         );
+    }
+
+    /// The spawn text is read at the moment an orchestrator composes a
+    /// charter, which is the only chance to shape the thread before it
+    /// starts. The stage-skill demand, the slices and the dispatch list
+    /// live in the tool description AND in the `charter` argument's own
+    /// text, because the argument is where the charter is written. The
+    /// review-only thread is named the long-lived reviewer, so the one
+    /// exception the delegation preamble sanctions is the shape the spawn
+    /// text offers.
+    #[test]
+    fn spawn_text_requires_the_stage_skill_and_the_dispatch_list() {
+        let host = host();
+        let tool =
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        for clause in [
+            "NAME THE STAGE SKILL AND THE SLICES IN THE CHARTER",
+            "`forge-thread` for a cut's whole chain",
+            "`forge-build` for a build-only thread",
+            "`forge-review` for a review-only thread (the long-lived reviewer)",
+            "for a thread that builds, the expected file-disjoint build slices, or the named \
+             reason the build cannot be split",
+            "It must also require the thread's report to carry its dispatch list",
+            "one line per subagent with its `subagent_type` and what it did",
+            "and the reason for any slice that stayed inline",
+            "leaves the thread's shape to the always-on block",
+        ] {
+            assert!(
+                tool.description().contains(clause),
+                "the spawn description drops '{clause}': {}",
+                tool.description(),
+            );
+        }
+        let schema = tool.input_schema();
+        let charter = schema["properties"]["charter"]["description"]
+            .as_str()
+            .expect("the charter argument carries a description");
+        for clause in [
+            "It must name the stage skill",
+            "`forge-thread` for a cut's whole chain",
+            "`forge-build` for a build-only thread",
+            "`forge-review` for a review-only thread, which is the long-lived reviewer",
+            "for a thread that builds, the expected file-disjoint build slices or the named \
+             reason the build cannot be split",
+            "the requirement that the thread's report carry its dispatch list",
+            "one line per subagent with its `subagent_type` and what it did",
+        ] {
+            assert!(charter.contains(clause), "the charter argument drops '{clause}': {charter}");
+        }
     }
 
     /// The send cue fires at the moment a report is composed, and the tools
