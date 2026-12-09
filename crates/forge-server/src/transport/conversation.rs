@@ -581,9 +581,23 @@ impl Held {
         }
     }
 
-    /// Mirror the occupant the conversation was just seeded for.
-    fn note_occupant(&self, occupant: Option<&forge_primitives::SessionId>) {
-        *self.occupant.write().unwrap_or_else(PoisonError::into_inner) = occupant.cloned();
+    /// Say which occupant this copy is for, **moving the lock-free mirror
+    /// with the conversation it mirrors**.
+    ///
+    /// **The pair moves together or not at all**: the mirror is what a reader
+    /// deciding "is this copy the seat's?" reads without the fold lock, so a
+    /// writer that set one half would leave the other answering for the
+    /// previous run. The caller holds the fold lock through `conversation`.
+    fn reseat(
+        &self,
+        conversation: &mut Conversation,
+        occupant: Option<&forge_primitives::SessionId>,
+    ) {
+        if let Some(occupant) = occupant {
+            conversation.set_occupant(Some(occupant.clone()));
+        }
+        *self.occupant.write().unwrap_or_else(PoisonError::into_inner) =
+            conversation.occupant().cloned();
     }
 
     /// The conversation, waiting out a fold that is running over it.
@@ -1557,13 +1571,11 @@ impl Conversations {
                 let mut conversation = held.lock();
                 conversation.seed(history.to_vec(), compaction_count, carried);
                 conversation.set_watermark(0);
-                if let Some(occupant) = occupant {
-                    conversation.set_occupant(Some(occupant.clone()));
-                }
                 // **The lock-free mirror moves with the conversation it
-                // mirrors**: a reader deciding whether this copy is the
-                // seat's must never wait for the fold.
-                held.note_occupant(conversation.occupant());
+                // mirrors**, in one step: a reader deciding whether this copy
+                // is the seat's must never wait for the fold, and must never
+                // read the previous run beside the new one.
+                held.reseat(&mut conversation, occupant);
                 // **A reseed is a new conversation in the same copy**: the
                 // board sample's cache keys on this copy's identity and
                 // version, so without the bump it would serve the previous

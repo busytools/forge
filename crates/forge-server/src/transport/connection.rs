@@ -1811,9 +1811,23 @@ impl Reads {
         unanswered: impl Fn(ReadUnanswered) -> ServerMessage + Send + 'static,
         work: impl std::future::Future<Output = ServerMessage> + Send + 'static,
     ) {
-        if self.in_flight.load(std::sync::atomic::Ordering::Relaxed) >= MAX_IN_FLIGHT_READS {
+        let in_flight = self.in_flight.load(std::sync::atomic::Ordering::Relaxed);
+        if in_flight >= MAX_IN_FLIGHT_READS {
             // **The refusal rides the ask's own number**, so the order holds,
-            // and it says what happened: nothing ran.
+            // and it says what happened: nothing ran. The line is debug - a
+            // cap hit can be a client's own cadence rather than forge's
+            // health - and it names the family a reader acts on.
+            let slot = seat.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+            tracing::debug!(
+                target: "forge_server::transport",
+                event_name = "record_read_refused",
+                slot = %slot,
+                family,
+                in_flight,
+                cap = MAX_IN_FLIGHT_READS,
+                "a client's read was refused because the connection already had its share in \
+                 flight",
+            );
             let message = unanswered(ReadUnanswered::Busy);
             let _ = self.reply.send(Answer::Ordered { seq, message: Box::new(message) });
             return;
@@ -2937,6 +2951,110 @@ where
     }
 }
 
+/// The answer a call-output poll gives when its read could not produce one.
+///
+/// NoPath is this family's only "the tail is not here" shape, and the client
+/// re-asks on its own poll; the cause stays in the log, not the frame.
+fn call_output_unanswered(key: &SessionSlot, call_id: &str) -> ServerMessage {
+    ServerMessage::Update {
+        update: Box::new(SessionUpdate::CallOutput {
+            key: key.clone(),
+            call_id: call_id.to_owned(),
+            output: forge_primitives::CallOutput::NoPath,
+        }),
+        seq: None,
+        span: 1,
+    }
+}
+
+/// A page read's refusal, in its family's own words.
+///
+/// **The two causes read differently on purpose**: a read the connection had
+/// no room to start says so, where one that ran and did not finish names the
+/// wait - a client acts differently on each.
+fn more_unanswered(why: ReadUnanswered, seat: &SessionSlot) -> ServerMessage {
+    ServerMessage::Error {
+        what: "more".to_owned(),
+        why: match why {
+            ReadUnanswered::Busy => {
+                "too many reads are in flight on this connection; ask again".to_owned()
+            }
+            ReadUnanswered::Unfinished => {
+                "the page read did not finish; asking again may find it".to_owned()
+            }
+        },
+        seat: Some(seat.clone()),
+        dispatch_id: None,
+    }
+}
+
+/// A range read's refusal is **an empty stretch for the epoch it asked
+/// about**, never the family's error.
+///
+/// The `seat_range` error means one thing to its client: those numbers belong
+/// to a run that has moved on, so the client drops the frames it held and
+/// re-reads the whole seat. A busy or unfinished read has not learned that -
+/// answering its error shape would reset a healthy stream over a transient
+/// condition - so it answers nothing for the range instead: no frame claims
+/// anything was delivered, and the client's repair gate renews its deadline
+/// and asks again. The real occupant change still arrives as the read's own
+/// Error (see `seat_range`).
+fn seat_range_unanswered(
+    slot: &SessionSlot,
+    epoch: &Option<forge_primitives::SessionId>,
+) -> ServerMessage {
+    ServerMessage::SeatFrames { slot: slot.clone(), epoch: epoch.clone(), frames: Vec::new() }
+}
+
+/// A document read's refusal, in its family's own words.
+fn document_read_unanswered(why: ReadUnanswered, session: &SessionSlot) -> ServerMessage {
+    ServerMessage::Error {
+        what: "document_read".to_owned(),
+        why: match why {
+            ReadUnanswered::Busy => {
+                "too many reads are in flight on this connection; ask again".to_owned()
+            }
+            ReadUnanswered::Unfinished => {
+                "the document read did not finish; asking again may find it".to_owned()
+            }
+        },
+        seat: Some(session.clone()),
+        dispatch_id: None,
+    }
+}
+
+/// A commit scan's refusal is the scan's own failed layer, the same shape a
+/// sha git cannot read takes; the canvas draws it as the failure it is.
+fn commit_diff_unanswered(sha: &str) -> ServerMessage {
+    ServerMessage::CommitDiff {
+        sha: sha.to_owned(),
+        files: forge_primitives::git_diff::LayerState::ScanFailed,
+        truncated: false,
+    }
+}
+
+/// A file read's refusal, in its family's own words.
+fn file_content_unanswered(
+    why: ReadUnanswered,
+    session: &SessionSlot,
+    path: &str,
+    sha: &Option<String>,
+) -> ServerMessage {
+    ServerMessage::FileContent {
+        session: session.clone(),
+        path: path.to_owned(),
+        sha: sha.clone(),
+        content: FileContentWire::Failed {
+            why: match why {
+                ReadUnanswered::Busy => {
+                    "too many reads are in flight on this connection; ask again".to_owned()
+                }
+                ReadUnanswered::Unfinished => "the file read did not finish".to_owned(),
+            },
+        },
+    }
+}
+
 /// Answer one client message.
 async fn handle_client<S>(
     socket: &mut ClientSocket<S>,
@@ -3295,6 +3413,21 @@ where
             // message on this connection keeps moving.
             if reads.one.is_some() {
                 if reads.waiting.len() >= MAX_WAITING_SUBSCRIBES {
+                    // **The backlog is the client's own**, so the line is
+                    // debug beside `connection_ended` - and named by its own
+                    // event, because a bail repeated across reconnects is
+                    // found by event rather than by reading the ending's
+                    // prose.
+                    tracing::debug!(
+                        target: "forge_server::transport",
+                        event_name = "subscribe_queue_overflow",
+                        client = caller.id,
+                        peer = %caller.peer,
+                        queued = reads.waiting.len(),
+                        cap = MAX_WAITING_SUBSCRIBES,
+                        "a client queued more subscribes behind one read than the transport \
+                         holds, so its connection is ended",
+                    );
                     anyhow::bail!(
                         "more subscribes are queued behind a read than the transport holds \
                          ({MAX_WAITING_SUBSCRIBES}); the connection is ended rather than grown \
@@ -3468,10 +3601,16 @@ where
                     // session task keeps none of its own.
                     //
                     // **Off the loop**: the read joins a blocking task on the
-                    // seat's conversation lock and tails a file, and a page
-                    // with a tool call open polls it every ~20 s. On a loaded
-                    // box that wait held the loop 25.7 s with no keepalive and
-                    // no pong, and the shell reaped the link (row a40b8164).
+                    // seat's conversation lock and tails a file, and the
+                    // shipped client polls an open, running call every second
+                    // (`LIVE_TAIL_MS` in client/src/chat/Call.svelte). On a
+                    // loaded box that wait held the loop 25.7 s with no
+                    // keepalive and no pong, and the shell reaped the link
+                    // (row a40b8164). The in-flight read cap is what bounds
+                    // the cost of the fast poll: a stalled fold fills the
+                    // connection's 64 slots in about a minute, the rest are
+                    // refused busy, and a NoPath poll re-asks on its next
+                    // tick.
                     if let Command::ReadCallOutput { key, call_id } = &command {
                         let seq = reads.next_ask();
                         let state = Arc::clone(state);
@@ -3487,15 +3626,7 @@ where
                             seq,
                             Some(key.clone()),
                             "call_output",
-                            move |_| ServerMessage::Update {
-                                update: Box::new(SessionUpdate::CallOutput {
-                                    key: refused_key.clone(),
-                                    call_id: refused_call.clone(),
-                                    output: forge_primitives::CallOutput::NoPath,
-                                }),
-                                seq: None,
-                                span: 1,
-                            },
+                            move |_| call_output_unanswered(&refused_key, &refused_call),
                             async move {
                                 let output = call_output(&state, &key, &call_id).await;
                                 ServerMessage::Update {
@@ -3554,19 +3685,7 @@ where
                 seq,
                 Some(seat),
                 "more",
-                move |why| ServerMessage::Error {
-                    what: "more".to_owned(),
-                    why: match why {
-                        ReadUnanswered::Busy => {
-                            "too many reads are in flight on this connection; ask again".to_owned()
-                        }
-                        ReadUnanswered::Unfinished => {
-                            "the page read did not finish; asking again may find it".to_owned()
-                        }
-                    },
-                    seat: Some(refused.clone()),
-                    dispatch_id: None,
-                },
+                move |why| more_unanswered(why, &refused),
                 async move { more_page(&state, conversation, before, turns).await },
             );
             Ok(())
@@ -3578,24 +3697,13 @@ where
             // transcript's file, so it answers through the lane (a40b8164).
             let seq = reads.next_ask();
             let state = Arc::clone(state);
-            let refused = slot.clone();
+            let refused_slot = slot.clone();
+            let refused_epoch = epoch.clone();
             reads.serve(
                 seq,
                 Some(slot.clone()),
                 "seat_range",
-                move |why| ServerMessage::Error {
-                    what: "seat_range".to_owned(),
-                    why: match why {
-                        ReadUnanswered::Busy => {
-                            "too many reads are in flight on this connection; ask again".to_owned()
-                        }
-                        ReadUnanswered::Unfinished => {
-                            "the range read did not finish; asking again may find it".to_owned()
-                        }
-                    },
-                    seat: Some(refused.clone()),
-                    dispatch_id: None,
-                },
+                move |_| seat_range_unanswered(&refused_slot, &refused_epoch),
                 async move { seat_range(&state, slot, epoch, from, to).await },
             );
             Ok(())
@@ -3612,19 +3720,7 @@ where
                 seq,
                 Some(session.clone()),
                 "document_read",
-                move |why| ServerMessage::Error {
-                    what: "document_read".to_owned(),
-                    why: match why {
-                        ReadUnanswered::Busy => {
-                            "too many reads are in flight on this connection; ask again".to_owned()
-                        }
-                        ReadUnanswered::Unfinished => {
-                            "the document read did not finish; asking again may find it".to_owned()
-                        }
-                    },
-                    seat: Some(refused.clone()),
-                    dispatch_id: None,
-                },
+                move |why| document_read_unanswered(why, &refused),
                 async move { document_read(&state, session, path, reviewable).await },
             );
             Ok(())
@@ -3641,11 +3737,7 @@ where
                 seq,
                 Some(session.clone()),
                 "commit_diff",
-                move |_| ServerMessage::CommitDiff {
-                    sha: refused_sha.clone(),
-                    files: forge_primitives::git_diff::LayerState::ScanFailed,
-                    truncated: false,
-                },
+                move |_| commit_diff_unanswered(&refused_sha),
                 async move { commit_diff(&state, session, sha).await },
             );
             Ok(())
@@ -3662,19 +3754,8 @@ where
                 seq,
                 Some(session.clone()),
                 "file_content",
-                move |why| ServerMessage::FileContent {
-                    session: refused_session.clone(),
-                    path: refused_path.clone(),
-                    sha: refused_sha.clone(),
-                    content: FileContentWire::Failed {
-                        why: match why {
-                            ReadUnanswered::Busy => {
-                                "too many reads are in flight on this connection; ask again"
-                                    .to_owned()
-                            }
-                            ReadUnanswered::Unfinished => "the file read did not finish".to_owned(),
-                        },
-                    },
+                move |why| {
+                    file_content_unanswered(why, &refused_session, &refused_path, &refused_sha)
                 },
                 async move { file_content(&state, session, path, sha).await },
             );
@@ -5735,11 +5816,17 @@ async fn rows_below_floor(
     // now - and a mid-call delivery inside this span has to be foldable the
     // same way the held window folds it (#2379), so the seat's own state
     // travels with the read.
-    let live = state.conversations.live_of(seat);
     let cap = state.surface.tool_record_cap_bytes();
     let budget = state.surface.more_page_cap_bytes();
     let capped = seat.clone();
+    let conversations = Arc::clone(&state.conversations);
+    let live_seat = seat.clone();
     let folded = tokio::task::spawn_blocking(move || {
+        // **The copy's lock waits on a fold's condvar**, so the liveness
+        // check is taken here, on the blocking pool, with the rest of the
+        // wait: a runtime worker parked here is the starvation this cut
+        // exists to end, through a narrower door (row a40b8164).
+        let live = conversations.live_of(&live_seat);
         let mut page = page_of_span(&span, turns, live, budget, Some((cap, &capped)));
         // A page cut to a byte budget was capped as it was measured; only an
         // uncut page still needs the pass, as the held window's does.
@@ -6383,9 +6470,32 @@ async fn more_page(
     let ask = {
         let held = Arc::clone(&held);
         let before = before.clone();
-        tokio::task::spawn_blocking(move || below_the_floor(before.as_deref(), &held))
-            .await
-            .unwrap_or(Ask::Newest)
+        tokio::task::spawn_blocking(move || below_the_floor(before.as_deref(), &held)).await
+    };
+    // **A probe that did not finish is refused, not answered as the newest.**
+    // `Ask::Newest` would read a cursor below the floor as the end of the
+    // history; the sibling fold failure refuses in this same shape.
+    let ask = match ask {
+        Ok(ask) => ask,
+        Err(join) => {
+            tracing::warn!(
+                event_name = "more_floor_probe_failed",
+                slot = %conversation.display(),
+                error = %join,
+                "the page boundary probe did not finish; this page is refused rather than \
+                 answered as the newest",
+            );
+            return ServerMessage::Error {
+                what: "more".to_owned(),
+                why: format!(
+                    "the page boundary for {} could not be read, so this page cannot be \
+                     answered; asking again may find it",
+                    conversation.display()
+                ),
+                seat: Some(conversation),
+                dispatch_id: None,
+            };
+        }
     };
     if matches!(ask, Ask::Below(_) | Ask::BelowWindow) {
         // **A page is tried from each boundary the window names, in turn**
@@ -6398,12 +6508,31 @@ async fn more_page(
             Ask::Below(anchor) => vec![Some(anchor)],
             Ask::BelowWindow => {
                 let held = Arc::clone(&held);
-                match tokio::task::spawn_blocking(move || boundary_candidates(&held.lock()))
-                    .await
-                    .unwrap_or_default()
-                {
-                    candidates if candidates.is_empty() => vec![None],
-                    candidates => candidates.into_iter().map(Some).collect(),
+                match tokio::task::spawn_blocking(move || boundary_candidates(&held.lock())).await {
+                    Ok(candidates) if candidates.is_empty() => vec![None],
+                    Ok(candidates) => candidates.into_iter().map(Some).collect(),
+                    // A candidate list that could not be read is refused for
+                    // the same reason the probe above is: the newest page
+                    // would read as the end of a history it never checked.
+                    Err(join) => {
+                        tracing::warn!(
+                            event_name = "more_boundary_probe_failed",
+                            slot = %conversation.display(),
+                            error = %join,
+                            "the page boundary candidates did not finish; this page is refused \
+                             rather than answered as the newest",
+                        );
+                        return ServerMessage::Error {
+                            what: "more".to_owned(),
+                            why: format!(
+                                "the page boundary for {} could not be read, so this page \
+                                 cannot be answered; asking again may find it",
+                                conversation.display()
+                            ),
+                            seat: Some(conversation),
+                            dispatch_id: None,
+                        };
+                    }
                 }
             }
             Ask::Held | Ask::Newest => Vec::new(),
@@ -8674,8 +8803,80 @@ mod tests {
         )
         .await;
 
+        // **The refusal is the bound's own sentence**, not another cause's.
+        let refusal_why = {
+            let frames = fed.lock().expect("the frame log");
+            frames.iter().find_map(|frame| {
+                let Message::Text(text) = frame else { return None };
+                let message = serde_json::from_str::<ServerMessage>(text).ok()?;
+                match message {
+                    ServerMessage::Error { what, why, seat: Some(slot), .. }
+                        if what == "subscribe" && slot == orchestrator() =>
+                    {
+                        Some(why)
+                    }
+                    _ => None,
+                }
+            })
+        };
+        assert!(
+            refusal_why.as_deref().is_some_and(|why| why.contains("did not finish")),
+            "the bound's refusal names its own cause: {refusal_why:?}",
+        );
+
         drop(to_server);
         let _ = driven.await;
+    }
+
+    /// **A client that buries one read under more subscribes than the
+    /// transport holds ends its own connection**, rather than growing the
+    /// queue without bound behind a read that may never return.
+    #[tokio::test]
+    async fn a_subscribe_queue_past_its_cap_ends_the_connection() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_page(&orchestrator(), Arc::clone(&page_hold));
+
+        let subscribe = |what: Subject| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            )
+        };
+        let (to_server, _fed, driven) = a_driven_connection(&state);
+        // The seat's read parks, so everything Home asks next queues.
+        to_server.send(subscribe(Subject::Session(orchestrator()))).expect("the seat goes");
+        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+            .await
+            .expect("the seat read is in flight at its page hold");
+        for _ in 0..MAX_WAITING_SUBSCRIBES {
+            to_server.send(subscribe(Subject::Home)).expect("the queued subscribe goes");
+        }
+        // **The ask past the cap is the one that ends it**; the send may lose
+        // the race with the teardown, so its result is not the assertion.
+        let _ = to_server.send(subscribe(Subject::Home));
+
+        let outcome = tokio::time::timeout(Duration::from_secs(10), driven)
+            .await
+            .expect("the connection ended at the cap")
+            .expect("the connection task finished");
+        let error = outcome.expect_err("the cap ends the connection rather than queueing");
+        assert!(
+            error.to_string().contains("more subscribes are queued"),
+            "the ending names the queue bound: {error}",
+        );
+        page_hold.release.add_permits(1);
     }
 
     /// **One release withdraws one queued ask, not every one for the
@@ -8775,6 +8976,38 @@ mod tests {
         };
         assert_eq!(released, 1, "one release answered exactly one queued ask");
 
+        // **The withdrawn ask is the OLDEST matching one**, so its refusal
+        // keeps its place in the lane and crosses before the ask that was
+        // kept is served; withdrawing the last match would swap the two.
+        let (refusal_at, snapshot_at) = {
+            let frames = fed.lock().expect("the frame log");
+            let (mut refusal_at, mut snapshot_at) = (None, None);
+            for (at, frame) in frames.iter().enumerate() {
+                let Message::Text(text) = frame else { continue };
+                let Ok(message) = serde_json::from_str::<ServerMessage>(text) else {
+                    continue;
+                };
+                match message {
+                    ServerMessage::Error { what, seat: None, .. } if what == "subscribe" => {
+                        refusal_at.get_or_insert(at);
+                    }
+                    ServerMessage::Snapshot { subject: Subject::Home, .. } => {
+                        snapshot_at.get_or_insert(at);
+                    }
+                    _ => {}
+                }
+            }
+            (refusal_at, snapshot_at)
+        };
+        assert!(
+            matches!(
+                (refusal_at, snapshot_at),
+                (Some(refusal), Some(snapshot)) if refusal < snapshot
+            ),
+            "the oldest queued ask was withdrawn before the kept ask was served: \
+             refusal {refusal_at:?}, snapshot {snapshot_at:?}",
+        );
+
         drop(to_server);
         let _ = driven.await;
     }
@@ -8794,15 +9027,15 @@ mod tests {
         };
         let seat = orchestrator();
         let refused = seat.clone();
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let recorder = Arc::clone(&seen);
         reads.serve(
             0,
             Some(seat),
             "more",
-            move |_| ServerMessage::Error {
-                what: "more".to_owned(),
-                why: "the page read did not finish".to_owned(),
-                seat: Some(refused.clone()),
-                dispatch_id: None,
+            move |why| {
+                *recorder.lock().expect("the cause recorder") = Some(why);
+                more_unanswered(why, &refused)
             },
             std::future::pending::<ServerMessage>(),
         );
@@ -8824,6 +9057,10 @@ mod tests {
         assert!(
             matches!(*message, ServerMessage::Error { ref what, .. } if what == "more"),
             "the answer is the ask's own refusal",
+        );
+        assert!(
+            matches!(*seen.lock().expect("the cause recorder"), Some(ReadUnanswered::Unfinished)),
+            "a bound answers its family with Unfinished, never Busy",
         );
     }
 
@@ -8852,15 +9089,15 @@ mod tests {
             );
         }
         let refused = seat.clone();
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let recorder = Arc::clone(&seen);
         reads.serve(
             cap,
             Some(seat),
             "more",
-            move |_| ServerMessage::Error {
-                what: "more".to_owned(),
-                why: "too many reads are in flight on this connection; ask again".to_owned(),
-                seat: Some(refused.clone()),
-                dispatch_id: None,
+            move |why| {
+                *recorder.lock().expect("the cause recorder") = Some(why);
+                more_unanswered(why, &refused)
             },
             std::future::pending::<ServerMessage>(),
         );
@@ -8881,6 +9118,68 @@ mod tests {
             ),
             "the cap refusal is the ask's family, naming its seat",
         );
+        assert!(
+            matches!(*seen.lock().expect("the cause recorder"), Some(ReadUnanswered::Busy)),
+            "a read the cap never started answers Busy, never Unfinished",
+        );
+    }
+
+    /// **Each family's refusal states the cause it was answered with**: the
+    /// two causes read differently in a family's own words, a commit scan's
+    /// refusal is its own failed layer, and a range refusal claims nothing
+    /// for the epoch it asked about - the family's `error` would reset a
+    /// healthy stream over a transient condition.
+    #[test]
+    fn every_family_states_the_cause_it_was_answered_with() {
+        let seat = orchestrator();
+        let why_of = |message: ServerMessage| match message {
+            ServerMessage::Error { why, .. } => why,
+            other => panic!("an error frame, got {other:?}"),
+        };
+        let busy = why_of(more_unanswered(ReadUnanswered::Busy, &seat));
+        let unfinished = why_of(more_unanswered(ReadUnanswered::Unfinished, &seat));
+        assert!(busy.contains("too many reads"), "{busy}");
+        assert!(unfinished.contains("did not finish"), "{unfinished}");
+        assert_ne!(busy, unfinished, "the two causes read differently");
+
+        let document_busy = why_of(document_read_unanswered(ReadUnanswered::Busy, &seat));
+        let document_unfinished =
+            why_of(document_read_unanswered(ReadUnanswered::Unfinished, &seat));
+        assert!(document_busy.contains("too many reads"), "{document_busy}");
+        assert!(document_unfinished.contains("did not finish"), "{document_unfinished}");
+        assert_ne!(document_busy, document_unfinished, "the document's causes read apart");
+
+        let file_why = |message: ServerMessage| match message {
+            ServerMessage::FileContent { content: FileContentWire::Failed { why }, .. } => why,
+            other => panic!("a failed file content frame, got {other:?}"),
+        };
+        let file_busy =
+            file_why(file_content_unanswered(ReadUnanswered::Busy, &seat, "a.rs", &None));
+        let file_unfinished =
+            file_why(file_content_unanswered(ReadUnanswered::Unfinished, &seat, "a.rs", &None));
+        assert!(file_busy.contains("too many reads"), "{file_busy}");
+        assert!(file_unfinished.contains("did not finish"), "{file_unfinished}");
+        assert_ne!(file_busy, file_unfinished, "the file's causes read apart");
+
+        let scan = commit_diff_unanswered("0bde6a8d2");
+        let ServerMessage::CommitDiff { sha, files, truncated } = scan else {
+            panic!("a commit scan refusal is the scan's own frame");
+        };
+        assert_eq!(sha, "0bde6a8d2", "the refusal names the sha it was asked for");
+        assert!(
+            matches!(files, forge_primitives::git_diff::LayerState::ScanFailed),
+            "a scan that could not run answers its own failed layer",
+        );
+        assert!(!truncated, "nothing was read, so nothing was withheld");
+
+        let epoch = Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45"));
+        let range = seat_range_unanswered(&seat, &epoch);
+        let ServerMessage::SeatFrames { slot, epoch: answered, frames } = range else {
+            panic!("a range refusal is an empty stretch, never the family's error");
+        };
+        assert_eq!(slot, seat, "the refusal names the seat it was asked for");
+        assert_eq!(answered, epoch, "and the epoch the client asked about");
+        assert!(frames.is_empty(), "nothing is claimed delivered for the range");
     }
 
     /// **The order queue releases strictly by ask number**, whatever order
@@ -8924,16 +9223,16 @@ mod tests {
         };
         let seat = orchestrator();
         let refused = seat.clone();
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let recorder = Arc::clone(&seen);
         let dead = reads.next_ask();
         reads.serve(
             dead,
             Some(seat.clone()),
             "more",
-            move |_| ServerMessage::Error {
-                what: "more".to_owned(),
-                why: "the page read did not finish".to_owned(),
-                seat: Some(refused.clone()),
-                dispatch_id: None,
+            move |why| {
+                *recorder.lock().expect("the cause recorder") = Some(why);
+                more_unanswered(why, &refused)
             },
             async { panic!("the read died") },
         );
@@ -8962,6 +9261,10 @@ mod tests {
         assert_eq!(what, "more", "the answer is in the ask's own words");
         assert!(why.contains("did not finish"), "{why}");
         assert_eq!(refused, Some(orchestrator()), "and it names the ask's seat");
+        assert!(
+            matches!(*seen.lock().expect("the cause recorder"), Some(ReadUnanswered::Unfinished)),
+            "a panicking read answers its family with Unfinished",
+        );
         let Some(ServerMessage::Pong) = ordered.take_ready() else {
             panic!("the successor behind the dead read was released");
         };
@@ -9046,6 +9349,10 @@ mod tests {
             );
         }
         assert!(ordered.take_ready().is_none(), "the front is still missing");
+        assert!(
+            !ordered.push(bound + 1, ServerMessage::Pong),
+            "a later answer is refused while the queue is full, rather than grown",
+        );
         assert!(
             ordered.push(0, ServerMessage::Pong),
             "the front answer is taken at the bound, where it drains the queue",
