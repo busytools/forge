@@ -68,7 +68,8 @@ const PENDING_BATCHES: usize = 64;
 static SINK: OnceLock<tokio::sync::mpsc::Sender<Vec<serde_json::Value>>> = OnceLock::new();
 
 /// Hand one batch to the perf log's writer without waiting, answering false
-/// when the writer is so far behind that the batch was dropped.
+/// when the batch carries more records than one batch holds or the writer is
+/// so far behind that the batch was dropped.
 ///
 /// The connection's loop calls this: a slow disk must not stop a keepalive,
 /// and one client's diagnostic is not forge's health (hard rule 20).

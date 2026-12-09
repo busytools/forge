@@ -1539,8 +1539,20 @@ impl Default for OrderedAnswers {
 enum OrderedBound {
     /// [`MAX_ORDERED_ANSWERS`] answers are already waiting.
     Count,
-    /// The waiting answers already weigh [`MAX_ORDERED_BYTES`].
+    /// The held answers plus this one would pass the queue's byte budget
+    /// ([`MAX_ORDERED_BYTES`] in production).
     Bytes,
+}
+
+/// The sentence fragment naming the bound that refused an ordered answer.
+///
+/// **The ending states its own cause**: a byte-budget refusal reported as the
+/// count bound would send a reader after answers that were never held.
+fn bound_sentence(bound: OrderedBound) -> String {
+    match bound {
+        OrderedBound::Count => format!("the {MAX_ORDERED_ANSWERS}-answer bound"),
+        OrderedBound::Bytes => format!("the {MAX_ORDERED_BYTES}-byte bound"),
+    }
 }
 
 impl OrderedAnswers {
@@ -2119,22 +2131,10 @@ where
                     // order, and it holds here rather than on the loop.
                     Answer::Ordered { seq, message } => {
                         if let Err(bound) = ordered.push(seq, *message) {
-                            // **The ending names the bound that fired**: a
-                            // byte-budget refusal reported as the count bound
-                            // would send a reader after answers that were
-                            // never held.
-                            let bound = match bound {
-                                OrderedBound::Count => {
-                                    format!("the {MAX_ORDERED_ANSWERS}-answer bound")
-                                }
-                                OrderedBound::Bytes => {
-                                    format!("the {MAX_ORDERED_BYTES}-byte bound")
-                                }
-                            };
                             anyhow::bail!(
-                                "more client read answers are waiting in wire order than the \
-                                 transport holds ({bound}; {} held); the connection is ended \
-                                 rather than grown without bound",
+                                "the order queue refused an id-less answer ({}; {} held); the \
+                                 connection is ended rather than grown without bound",
+                                bound_sentence(bound),
                                 ordered.held_len(),
                             );
                         }
@@ -4269,6 +4269,7 @@ where
             if count > crate::perf_log::MAX_PERF_BATCH_RECORDS {
                 tracing::debug!(
                     event_name = "client_perf_write_dropped",
+                    client = me,
                     records = count,
                     cap = crate::perf_log::MAX_PERF_BATCH_RECORDS,
                     "a client's perf batch was dropped: it carries more records than one batch \
@@ -4277,6 +4278,7 @@ where
             } else if !crate::perf_log::enqueue(records) {
                 tracing::debug!(
                     event_name = "client_perf_write_dropped",
+                    client = me,
                     records = count,
                     "a client's perf batch was dropped: the log's writer is at its bound",
                 );
@@ -9808,6 +9810,17 @@ mod tests {
             assert!(ordered.take_ready().is_some(), "answer {expected} drains in order");
         }
         assert!(ordered.take_ready().is_none(), "nothing answers out of turn");
+    }
+
+    /// **Each bound's refusal names itself**: a byte-budget ending reported as
+    /// the count bound would send a reader after answers never held.
+    #[test]
+    fn each_order_bound_names_itself() {
+        let count = bound_sentence(OrderedBound::Count);
+        let bytes = bound_sentence(OrderedBound::Bytes);
+        assert!(count.contains(&MAX_ORDERED_ANSWERS.to_string()), "{count}");
+        assert!(bytes.contains(&MAX_ORDERED_BYTES.to_string()), "{bytes}");
+        assert_ne!(count, bytes, "the two bounds read apart");
     }
 
     /// **An update that lands while a subject's first read is in flight is
