@@ -1306,6 +1306,7 @@ where
         last_ask: 0,
         last_read: 0,
         in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        tasks: Vec::new(),
     };
 
     run_connection(
@@ -1559,6 +1560,22 @@ struct Reads {
     /// The id-less reads in flight, shared with their tasks so the count comes
     /// back when one ends however it ends.
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    /// The tasks the id-less reads run in, kept so the connection's end
+    /// aborts them: an answer nobody can receive is work left running for up
+    /// to `READ_BOUND` after the socket is gone.
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Reads {
+    fn drop(&mut self) {
+        // **A connection's end ends its reads.** The order queue dies with
+        // the loop, so a task still working could only send into a lane
+        // nobody reads; its blocking work outlives the abort (a join future
+        // is dropped, not its closure), but the task and its guard end here.
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
 }
 
 impl Reads {
@@ -1811,6 +1828,10 @@ impl Reads {
         unanswered: impl Fn(ReadUnanswered) -> ServerMessage + Send + 'static,
         work: impl std::future::Future<Output = ServerMessage> + Send + 'static,
     ) {
+        // **A finished read gives its handle back**: the list only holds what
+        // can still run, so a connection open for days does not remember
+        // every poll it ever served.
+        self.tasks.retain(|task| !task.is_finished());
         let in_flight = self.in_flight.load(std::sync::atomic::Ordering::Relaxed);
         if in_flight >= MAX_IN_FLIGHT_READS {
             // **The refusal rides the ask's own number**, so the order holds,
@@ -1835,7 +1856,7 @@ impl Reads {
         self.in_flight.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let reply = self.reply.clone();
         let in_flight = Arc::clone(&self.in_flight);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _counted = Counted(in_flight);
             // **Armed inside the task**, so a read that panics still answers.
             let mut answer =
@@ -1859,6 +1880,7 @@ impl Reads {
                 answer.unfinished();
             }
         });
+        self.tasks.push(task);
     }
 }
 
@@ -9024,6 +9046,7 @@ mod tests {
             last_ask: 0,
             last_read: 0,
             in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tasks: Vec::new(),
         };
         let seat = orchestrator();
         let refused = seat.clone();
@@ -9076,6 +9099,7 @@ mod tests {
             last_ask: 0,
             last_read: 0,
             in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tasks: Vec::new(),
         };
         let seat = orchestrator();
         let cap = u64::try_from(MAX_IN_FLIGHT_READS).expect("the cap fits in u64");
@@ -9220,6 +9244,7 @@ mod tests {
             last_ask: 0,
             last_read: 0,
             in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tasks: Vec::new(),
         };
         let seat = orchestrator();
         let refused = seat.clone();
@@ -9282,6 +9307,7 @@ mod tests {
             last_ask: 0,
             last_read: 0,
             in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tasks: Vec::new(),
         };
         let seat = orchestrator();
         let cap = u64::try_from(MAX_IN_FLIGHT_READS).expect("the cap fits in u64");
@@ -9333,6 +9359,51 @@ mod tests {
         assert!(
             matches!(*message, ServerMessage::Pong),
             "the slot a finished read held is given back",
+        );
+    }
+
+    /// **A connection's end aborts the id-less reads it left running**: a
+    /// pending read's task ends with the `Reads` it belonged to, rather than
+    /// holding its state and its slot for an answer nobody can receive.
+    #[tokio::test]
+    async fn ending_a_connection_aborts_its_id_less_reads() {
+        let (reply, _answers) = mpsc::unbounded_channel();
+        let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut reads = Reads {
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::clone(&in_flight),
+            tasks: Vec::new(),
+        };
+        reads.serve(
+            0,
+            Some(orchestrator()),
+            "more",
+            |_| ServerMessage::Pong,
+            std::future::pending::<ServerMessage>(),
+        );
+        // **Let the task start and park at its bound**, which is the state a
+        // connection actually ends with: a read that was running, not one
+        // whose future never got its first poll.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            in_flight.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "precondition: the read is in flight",
+        );
+        drop(reads);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            in_flight.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "the ended connection's read was aborted, not left running",
         );
     }
 
