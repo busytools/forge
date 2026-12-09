@@ -326,7 +326,14 @@ export function waitSentence(task: Task): string {
   }
   if (wait.kind === 'dependency') return `Waiting on ${wait.on ?? 'another row'}.`;
   if (wait.kind === 'resource') return 'Waiting on a resource.';
-  if (wait.kind === 'orchestrator') return "Waiting on the orchestrator's answer.";
+  if (wait.kind === 'orchestrator') {
+    // A question-bearing wait is the answer shape; a questionless one is the
+    // hand-over shape, custody of the cut held to its merge or close.
+    const question = wait.question?.trim() ?? '';
+    return question !== ''
+      ? "Waiting on the orchestrator's answer."
+      : 'Handed over to the orchestrator, waiting on the cut to land.';
+  }
   return 'Waiting.';
 }
 

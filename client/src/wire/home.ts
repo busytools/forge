@@ -104,8 +104,10 @@ export interface WaitingWire {
   kind: 'user' | 'dependency' | 'resource' | 'orchestrator' | null;
   detail: string | null;
   /**
-   * An orchestrator wait's ask in one sentence. Null for every other kind,
-   * whose words ride `detail` (and, for an ask on the person, `request`).
+   * An orchestrator wait's ask in one sentence. Null for the hand-over
+   * shape, a questionless orchestrator wait held to the cut's merge or
+   * close, whose words ride `detail`; null for every other kind too, whose
+   * words ride `detail` (and, for an ask on the person, `request`).
    */
   question?: string | null;
   /** The task it waits on, for a dependency. */
