@@ -1,18 +1,11 @@
-//! Stream-message state parsers: rate-limit / api-retry /
-//! runtime-session / settings-parse-error. Mirrors upstream's
-//! `agent-sdk/src/bridge/state_parsing.ts`.
+//! Stream-message state parsers: api-retry / runtime-session. Mirrors
+//! upstream's `agent-sdk/src/bridge/state_parsing.ts`.
 
 use serde_json::{Map, Value};
 
-use forge_primitives::{
-    ApiRetryError, RateLimitStatus, RuntimeSessionState, SettingsParseErrorUpdate,
-};
+use forge_primitives::{ApiRetryError, RuntimeSessionState};
 
 // JSON walking helpers.
-
-fn record(value: &Value) -> Option<&Map<String, Value>> {
-    value.as_object()
-}
 
 fn number_field(record: &Map<String, Value>, keys: &[&str]) -> Option<f64> {
     for key in keys {
@@ -32,10 +25,6 @@ fn number_field(record: &Map<String, Value>, keys: &[&str]) -> Option<f64> {
 /// so this is just the typed wrapper.
 fn parse_enum<T: serde::de::DeserializeOwned>(value: Option<&Value>) -> Option<T> {
     serde_json::from_value(value?.clone()).ok()
-}
-
-fn parse_rate_limit_status(value: Option<&Value>) -> Option<RateLimitStatus> {
-    parse_enum(value)
 }
 
 pub fn parse_runtime_session_state(value: Option<&Value>) -> Option<RuntimeSessionState> {
@@ -98,36 +87,6 @@ fn parse_api_retry_error(value: Option<&Value>) -> ApiRetryError {
     }
 }
 
-/// Mirrors upstream's `buildRateLimitUpdate(rateLimitInfo)`. Returns a
-/// typed `RateLimitUpdate` when the input has a recognised `status`,
-/// populating optional fields when present.
-pub fn build_rate_limit_update(
-    rate_limit_info: Option<&Value>,
-) -> Option<forge_primitives::RateLimitUpdate> {
-    let info = rate_limit_info.and_then(record)?;
-    let status = parse_rate_limit_status(info.get("status"))?;
-
-    Some(forge_primitives::RateLimitUpdate {
-        status,
-        resets_at: number_field(info, &["resetsAt"]),
-        utilization: number_field(info, &["utilization"]),
-        rate_limit_type: info
-            .get("rateLimitType")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
-        overage_status: parse_rate_limit_status(info.get("overageStatus")),
-        overage_resets_at: number_field(info, &["overageResetsAt"]),
-        overage_disabled_reason: info
-            .get("overageDisabledReason")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
-        is_using_overage: info.get("isUsingOverage").and_then(Value::as_bool),
-        surpassed_threshold: number_field(info, &["surpassedThreshold"]),
-    })
-}
-
 /// Mirrors upstream's `buildApiRetryUpdate(message)`. Returns a typed
 /// `ApiRetryUpdate` when all three required numeric fields parse
 /// correctly.
@@ -156,45 +115,10 @@ pub fn build_api_retry_update(
     })
 }
 
-/// Mirrors `normalizeSettingsParseError(value)`.
-fn normalize_settings_parse_error(value: &Value) -> Option<SettingsParseErrorUpdate> {
-    let r = record(value)?;
-    let message = r.get("message").and_then(Value::as_str)?.trim();
-    if message.is_empty() {
-        return None;
-    }
-    let path = r.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
-    let file =
-        r.get("file").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_owned);
-    Some(SettingsParseErrorUpdate { file, path, message: message.to_owned() })
-}
-
-/// Accepts either a single record or an array; returns all valid entries.
-pub fn normalize_settings_parse_errors(value: &Value) -> Vec<SettingsParseErrorUpdate> {
-    if let Some(arr) = value.as_array() {
-        return arr.iter().filter_map(normalize_settings_parse_error).collect();
-    }
-    normalize_settings_parse_error(value).into_iter().collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn rate_limit_status_parses_known_values() {
-        assert_eq!(
-            parse_rate_limit_status(Some(&json!("allowed_warning"))),
-            Some(RateLimitStatus::AllowedWarning),
-        );
-        assert_eq!(
-            parse_rate_limit_status(Some(&json!("rejected"))),
-            Some(RateLimitStatus::Rejected)
-        );
-        // Unknown wire string degrades to Unknown via serde(other).
-        assert_eq!(parse_rate_limit_status(Some(&json!("nope"))), Some(RateLimitStatus::Unknown));
-    }
 
     #[test]
     fn api_retry_error_falls_back_to_unknown() {
@@ -203,18 +127,6 @@ mod tests {
             parse_api_retry_error(Some(&json!("rate_limit"))),
             ApiRetryError::RateLimit
         ));
-    }
-
-    #[test]
-    fn rate_limit_update_requires_status() {
-        let v = json!({"resetsAt": 100.0});
-        assert!(build_rate_limit_update(Some(&v)).is_none());
-
-        let v = json!({"status": "allowed", "resetsAt": 100.0, "utilization": 0.5});
-        let u = build_rate_limit_update(Some(&v)).expect("update built");
-        assert_eq!(u.status, RateLimitStatus::Allowed);
-        assert_eq!(u.resets_at, Some(100.0));
-        assert_eq!(u.utilization, Some(0.5));
     }
 
     #[test]
@@ -293,19 +205,5 @@ mod tests {
         }))
         .unwrap();
         assert!(build_api_retry_update(&map).is_none());
-    }
-
-    #[test]
-    fn settings_parse_error_drops_empty_message() {
-        assert!(normalize_settings_parse_error(&json!({"message": "  "})).is_none());
-        let entry = normalize_settings_parse_error(&json!({
-            "message": "broken json",
-            "path": "/etc/x.json",
-            "file": "x.json",
-        }))
-        .expect("entry");
-        assert_eq!(entry.message, "broken json");
-        assert_eq!(entry.path, "/etc/x.json");
-        assert_eq!(entry.file.as_deref(), Some("x.json"));
     }
 }

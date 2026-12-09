@@ -77,14 +77,6 @@ pub fn content_hash(text: &str) -> u64 {
     content_hash_bytes(text.as_bytes())
 }
 
-/// Capture up to `radius` lines on each side of `line_idx` within `hunk`
-/// (excluding the line itself) as fuzzy-match context.
-pub fn capture_context(hunk: &Hunk, line_idx: usize, radius: usize) -> Vec<String> {
-    let start = line_idx.saturating_sub(radius);
-    let end = line_idx.saturating_add(radius).saturating_add(1).min(hunk.lines.len());
-    (start..end).filter(|&i| i != line_idx).map(|i| hunk.lines[i].text.clone()).collect()
-}
-
 /// Collapse every run of whitespace to one space and trim the ends.
 fn normalise_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -701,26 +693,6 @@ mod tests {
         assert_eq!(anchor_hash("foo() "), anchor_hash("foo()"), "trailing space is not content");
         assert_ne!(anchor_hash("foo()"), anchor_hash("foo(x)"), "the code itself still counts");
         assert_ne!(anchor_hash("a b"), anchor_hash("ab"), "collapsing runs never joins words");
-    }
-
-    #[test]
-    fn capture_context_excludes_center_and_clamps_at_edges() {
-        let hunk = Hunk {
-            old_start: 1,
-            old_count: 0,
-            new_start: 1,
-            new_count: 0,
-            lines: vec![new_line("a", 1), new_line("b", 2), new_line("c", 3), new_line("d", 4)],
-        };
-        // Middle: one before, two after (clamped by len).
-        assert_eq!(
-            capture_context(&hunk, 1, 2),
-            vec!["a".to_owned(), "c".to_owned(), "d".to_owned()]
-        );
-        // First line: nothing before.
-        assert_eq!(capture_context(&hunk, 0, 1), vec!["b".to_owned()]);
-        // Last line: nothing after.
-        assert_eq!(capture_context(&hunk, 3, 1), vec!["c".to_owned()]);
     }
 
     #[test]
