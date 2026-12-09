@@ -22,7 +22,6 @@ function wire(fleet: HomeWire['fleet']): HomeWire {
     forge_version_short: 'test',
     boot_id: 'boot',
     service_status: null,
-    fatal_error: null,
     biometric: { outcome: 'read', value: [] },
     vault: null,
   };
@@ -115,11 +114,10 @@ describe('the fleet row a task frame carries', () => {
       voice: null,
       dictate: null,
     } as unknown as HomeWire);
-    expect(read.voice).toEqual({ enabled: false, models_dir: null });
+    expect(read.voice).toEqual({ enabled: false });
     expect(read.dictate).toEqual({
       enabled: false,
       snapshot: { models: [], failure: null },
-      models_dir: null,
     });
   });
 
@@ -131,7 +129,6 @@ describe('the fleet row a task frame carries', () => {
       voice: { enabled: true },
       dictate: {},
     } as unknown as HomeWire);
-    expect(read.voice.models_dir).toBeNull();
     expect(read.dictate.snapshot.failure).toBeNull();
   });
 
@@ -150,8 +147,6 @@ describe('the fleet row a task frame carries', () => {
         key: 'k',
         name: 'proj',
         org: 'TestOrg',
-        path: '/p',
-        display_path: '~/p',
         accounts: [],
         fallback_accounts: [],
         has_model: false,

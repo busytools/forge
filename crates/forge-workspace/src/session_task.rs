@@ -82,7 +82,6 @@ impl SessionTask {
             self.emit(SessionUpdate::ConnectionFailed {
                 key: self.key.clone(),
                 message: "agent event receiver unavailable".to_owned(),
-                fatal: false,
             });
             return;
         };
@@ -964,11 +963,7 @@ impl SessionTask {
                 // standing: the row draws over the pile's own card, and the
                 // card settles with it.
                 self.settle_lost_queued(lost_prompts);
-                self.emit(SessionUpdate::ConnectionFailed {
-                    key: key.clone(),
-                    message,
-                    fatal: false,
-                });
+                self.emit(SessionUpdate::ConnectionFailed { key: key.clone(), message });
                 // **No machine turn survives the session's death.** A handoff
                 // whose successor never came up and a compaction both end with
                 // the subprocess, and a seat left holding the blocker would be
@@ -19010,8 +19005,8 @@ provider = "anthropic"
     /// A session-replacing re-spawn tears the live session down BEFORE
     /// re-spawning, so if the re-spawned agent fails to connect the
     /// session is momentarily agent-less. That failure must be
-    /// recoverable (`ConnectionFailed { fatal: false }`), and the task's
-    /// exit must leave no lingering pooled agent under the key. (The
+    /// recoverable, and the task's exit must leave no lingering pooled
+    /// agent under the key. (The
     /// synchronous `get_agent_handle` Err arm is defensive/near-
     /// unreachable - `Agent::spawn` is infallible - so this covers the
     /// realistic async failure path instead.)
@@ -19057,17 +19052,16 @@ provider = "anthropic"
             kind: SpawnFailureKind::Unclassified,
         });
 
-        let mut saw_nonfatal = false;
+        let mut saw_failure = false;
         while let Ok(frame) = update_rx.try_recv() {
-            if let SessionUpdate::ConnectionFailed { key: failed_key, fatal, .. } =
+            if let SessionUpdate::ConnectionFailed { key: failed_key, .. } =
                 std::sync::Arc::unwrap_or_clone(frame.update)
             {
-                assert!(!fatal, "a failed re-spawn is recoverable, not fatal");
                 assert_eq!(failed_key, key);
-                saw_nonfatal = true;
+                saw_failure = true;
             }
         }
-        assert!(saw_nonfatal, "the failed re-spawn emits ConnectionFailed with fatal=false");
+        assert!(saw_failure, "the failed re-spawn emits ConnectionFailed");
 
         // The dead spawn's registrations are released in the arm itself,
         // before the task exits - no lingering agent under the key.

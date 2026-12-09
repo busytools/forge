@@ -284,11 +284,9 @@ describe('what one arriving frame costs the page', () => {
     if (project === undefined) throw new Error('the fixture holds no project');
     const mine: CronEntry = {
       id: 'c-mine',
-      project_name: 'proj',
       kind: { Recurring: '0 9 * * *' },
       prompt: 'sweep the rules',
       description: 'rules sweep',
-      created_at: { secs_since_epoch: 1_699_000_000, nanos_since_epoch: 0 },
       next_fire: { secs_since_epoch: 1_702_332_800, nanos_since_epoch: 0 },
     };
     const theirs: CronEntry = {

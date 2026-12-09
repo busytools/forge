@@ -175,15 +175,11 @@ describe('axe over the rendered pages', () => {
                     kind: 'pr' as const,
                     label: 'PR #2425',
                     target: 'https://example.invalid/pull/2425',
-                    state: null,
-                    added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
                   },
                   {
                     kind: 'path' as const,
                     label: 'the board page',
                     target: 'https://example.invalid/board',
-                    state: null,
-                    added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
                   },
                 ],
                 kind: 'finite',
@@ -240,24 +236,6 @@ describe('axe over the rendered pages', () => {
     } finally {
       updateState.set({ stage: 'current' });
     }
-  });
-
-  /**
-   * The stopped-forge state (#1638): the home's one fatal row, in front of
-   * axe like every other state a page can be in.
-   */
-  it('draws the stopped-forge home with no violations', async () => {
-    const html = render(Home, {
-      props: {
-        wire: {
-          ...homeWire,
-          fatal_error: 'Failed to establish or maintain the Agent SDK bridge connection.',
-        },
-        address: '127.0.0.1:8790',
-      },
-    }).body;
-    expect(html, 'the fatal row was not rendered').toContain('forge stopped:');
-    expect(await idsOf(html)).toEqual([]);
   });
 
   it('draws the connect screen with no violations', async () => {
@@ -706,11 +684,8 @@ describe('axe over the rendered pages', () => {
       id: 1,
       shell: '/bin/zsh',
       cwd: '/tmp',
-      cols: 80,
-      rows: 24,
       alive: true,
-      state: { running: false, input_expected: null, exit: null, source: 'exact' as const },
-      title: '',
+      state: { running: false, input_expected: null },
       held: true,
     };
     setTerminalRecord(SLOT, summary);
@@ -1005,8 +980,6 @@ describe('axe over the rendered pages', () => {
                   matched: null,
                   stages_ms: {
                     model_load_ms: 1,
-                    resample_ms: 1,
-                    mel_ms: 1,
                     encode_ms: 1,
                     decode_ms: 1,
                     normalize_ms: 1,

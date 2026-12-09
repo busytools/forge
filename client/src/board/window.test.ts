@@ -99,11 +99,8 @@ describe('the window', () => {
         kind: 'decision',
         question: 'Ship it behind a flag?',
         options: ['flag it', 'ship it'],
-        answer: null,
       },
       evidence: {
-        commit: 'abc123',
-        path: null,
         orchestrator_verified: null,
         excerpt: '12 tests run: 12 passed',
         verified_at: null,
@@ -138,11 +135,8 @@ describe('the window', () => {
         kind: 'decision',
         question: 'Ship it?',
         options: ['ship it', 'wait'],
-        answer: null,
       },
       evidence: {
-        commit: null,
-        path: null,
         orchestrator_verified: 'read the sibling repo; it passes',
         excerpt: 'the excerpt is not the line',
         verified_at: { secs_since_epoch: NOW - 30, nanos_since_epoch: 0 },
@@ -174,11 +168,8 @@ describe('the window', () => {
         kind: 'decision',
         question: 'Ship it?',
         options: ['ship it', 'wait'],
-        answer: null,
       },
       evidence: {
-        commit: 'abc123',
-        path: null,
         orchestrator_verified: null,
         excerpt: 'orchestrator-verified: I read the sibling repo; it passes',
         verified_at: null,
@@ -203,11 +194,8 @@ describe('the window', () => {
         kind: 'decision',
         question: 'Ship it?',
         options: ['ship it', 'wait'],
-        answer: null,
       },
       evidence: {
-        commit: 'abc123',
-        path: null,
         orchestrator_verified: '   ',
         excerpt: '12 tests run: 12 passed',
         verified_at: null,
@@ -232,11 +220,8 @@ describe('the window', () => {
         kind: 'decision',
         question: 'Ship it?',
         options: ['ship it', 'wait'],
-        answer: null,
       },
       evidence: {
-        commit: 'abc123',
-        path: null,
         orchestrator_verified: null,
         excerpt: '   ',
         verified_at: null,
@@ -267,7 +252,7 @@ describe('the window', () => {
         verification: false,
         since: { secs_since_epoch: NOW - 500, nanos_since_epoch: 0 },
       },
-      request: { question: 'which shape?', options: [], answer: null },
+      request: { question: 'which shape?', options: [] },
     });
     const newer = task('t3', 'waiting', {
       waiting_on: {
@@ -277,7 +262,7 @@ describe('the window', () => {
         verification: false,
         since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
       },
-      request: { question: 'now or later?', options: [], answer: null },
+      request: { question: 'now or later?', options: [] },
     });
     const asked = viewOf([row(look), row(older), row(newer)]);
     expect(asked.needs.map((card) => card.id)).toEqual(['t1', 't2', 't3']);
@@ -306,8 +291,6 @@ describe('the window', () => {
   it('states a contradiction, a dead owner and an untouchcd row as timestamps', () => {
     const refused = task('t1', 'pending', {
       evidence: {
-        commit: 'deadbeef',
-        path: null,
         orchestrator_verified: null,
         excerpt: null,
         verified_at: null,
@@ -397,8 +380,6 @@ describe('the window', () => {
           kind: 'pr',
           label: 'PR #9',
           target: 'https://example.invalid/pull/9',
-          state: null,
-          added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
         },
       ],
     });
@@ -460,7 +441,7 @@ describe('the window', () => {
             verification: false,
             since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
           },
-          request: { kind, question: 'what next?', options: ['stale'], answer: null },
+          request: { kind, question: 'what next?', options: ['stale'] },
         }),
       );
     const view = viewOf([asked('clarification'), asked('exception'), asked('teaching')]);
@@ -518,7 +499,6 @@ describe('the window', () => {
           due: {
             at: { secs_since_epoch: NOW + 3_600, nanos_since_epoch: 0 },
             default: 'escalate',
-            ran_at: null,
           },
         },
       }),

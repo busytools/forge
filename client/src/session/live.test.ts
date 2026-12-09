@@ -4679,7 +4679,7 @@ describe('the read, and the answer a frame has outrun', () => {
     );
     page.land(
       updateOf({
-        connection_failed: { key: ORCHESTRATOR, message: 'the process exited', fatal: false },
+        connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
       }),
     );
     paint();
@@ -4725,7 +4725,7 @@ describe('the read, and the answer a frame has outrun', () => {
     );
     page.land(
       updateOf({
-        connection_failed: { key: ORCHESTRATOR, message: 'the process exited', fatal: false },
+        connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
       }),
     );
     paint();
@@ -4777,7 +4777,7 @@ describe('the read, and the answer a frame has outrun', () => {
     );
     page.land(
       updateOf({
-        connection_failed: { key: ORCHESTRATOR, message: 'the process exited', fatal: false },
+        connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
       }),
     );
     paint();

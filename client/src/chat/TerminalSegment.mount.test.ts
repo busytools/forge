@@ -29,11 +29,8 @@ function summary(over: Partial<TerminalSummary> = {}): TerminalSummary {
     id: 1,
     shell: '/bin/zsh',
     cwd: '/tmp',
-    cols: 120,
-    rows: 30,
     alive: true,
-    state: { running: false, input_expected: null, exit: null, source: 'exact' },
-    title: '',
+    state: { running: false, input_expected: null },
     held: false,
     ...over,
   };

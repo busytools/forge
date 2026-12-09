@@ -7,11 +7,11 @@
  * trip; what the server sends for a seat is the commands the CLI advertised
  * there, which is a fact about that session.
  *
- * The table is `crates/forge-server/src/commands.rs`'s, alphabetical by name,
- * which is the order the list draws them in; a name here shadows the CLI's
- * row for the same name. `/usage` has no forge handler behind it since the
- * page that answered it here was removed, so its description states the
- * CLI's own answer, which is what typing the name draws now.
+ * The table is alphabetical by name, which is the order the list draws them
+ * in; a name here shadows the CLI's row for the same name. `/usage` has no
+ * forge handler behind it since the page that answered it here was removed,
+ * so its description states the CLI's own answer, which is what typing the
+ * name draws now.
  */
 
 /** One command in the catalogue: the name as it is typed, and what it does. */

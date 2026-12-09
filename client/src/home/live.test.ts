@@ -76,8 +76,6 @@ const POOL_HOME = {
         key: 'k',
         name: 'proj',
         org: 'TestOrg',
-        path: '/p',
-        display_path: '~/p',
         accounts: [POOL_ACCOUNT],
         fallback_accounts: [],
         has_model: true,
@@ -884,7 +882,6 @@ describe('the home over a connection', () => {
     expect(seen.at(-1)?.failed, 'a null voice section failed the read').toBeNull();
     expect(seen.at(-1)?.wire?.voice, 'a null voice section did not draw voice off').toEqual({
       enabled: false,
-      models_dir: null,
     });
     stop();
   });
@@ -1088,9 +1085,9 @@ describe('the home over a connection', () => {
     stop();
   });
 
-  /** The service report, the fatal and the vault lock are fields the frames
-   * carry whole, so the band redraws without a read. */
-  it("folds the core's service report, a fatal, a vault lock and the enrolments", async () => {
+  /** The service report and the vault lock are fields the frames carry
+   * whole, so the band redraws without a read. */
+  it("folds the core's service report, a vault lock and the enrolments", async () => {
     const forge = fakeConnection();
     const seen: HomeRead[] = [];
     const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
@@ -1102,13 +1099,6 @@ describe('the home over a connection', () => {
     });
     await settle();
     expect(seen.at(-1)?.report?.message).toBe('the core is down');
-
-    forge.arrive({
-      kind: 'update',
-      update: { fatal_error: { message: 'it stopped' } },
-    } as unknown as ServerMessage);
-    await settle();
-    expect(seen.at(-1)?.wire?.fatal_error).toBe('it stopped');
 
     forge.arrive({ kind: 'update', update: { vault_lock_changed: { locked: false } } });
     await settle();

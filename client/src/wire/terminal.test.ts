@@ -34,20 +34,21 @@ describe('the terminal wire', () => {
       id: 1,
       shell: '/bin/zsh',
       cwd: '/tmp',
-      cols: 120,
-      rows: 30,
       alive: true,
-      state: { running: true, source: 'exact', input_expected: null, exit: null },
-      title: 'zsh',
+      state: { running: true, input_expected: { kind: 'password' } },
       held: false,
     });
     expect(summary?.shell).toBe('/bin/zsh');
     expect(summary?.state.running).toBe(true);
-    expect(summary?.state.source).toBe('exact');
+    expect(summary?.state.input_expected?.kind).toBe('password');
     expect(terminalSummaryFrom(null)).toBeNull();
   });
 
-  it('treats a source it does not know as the heuristic rather than exact', () => {
-    expect(terminalStateFrom({ running: false, source: 'something-new' }).source).toBe('heuristic');
+  it('treats an input kind it does not know as a prompt rather than a person wait', () => {
+    const state = terminalStateFrom({
+      running: false,
+      input_expected: { kind: 'something-new' },
+    });
+    expect(state.input_expected?.kind).toBe('prompt');
   });
 });

@@ -280,14 +280,6 @@ impl Workspace {
         });
     }
 
-    /// Hold the last fatal, as the boot spawn's failure records it, so a
-    /// cross-crate test can read the home's encoding without a dying spawn.
-    /// Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_fatal_error(&self, error: forge_primitives::error::AppError) {
-        self.record_fatal_error(error);
-    }
-
     /// Register a fresh testing-stub agent against `key`'s
     /// `DomainSession`. Returns the matching
     /// `forge_primitives::AgentCommand` receiver so tests can assert on
@@ -575,7 +567,6 @@ impl Workspace {
             catalog_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             catalog_scan_started: std::sync::atomic::AtomicBool::new(false),
             cli_version: Arc::new(Mutex::new(None)),
-            last_fatal_error: Mutex::new(None),
             service_status: Arc::new(Mutex::new(None)),
             service_status_probe_started: std::sync::atomic::AtomicBool::new(false),
             gotify_connected: Mutex::new(false),

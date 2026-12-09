@@ -215,7 +215,6 @@ describe('the states the page draws', () => {
       plugin_id: id,
       scope: 'user',
       status,
-      installed_version: '6.4.1',
       available_version: '6.5.0',
       detail: null,
     });
@@ -257,7 +256,6 @@ describe('the states the page draws', () => {
               plugin_id: 'superpowers@claude-plugins-official',
               scope: 'user',
               status: 'failed',
-              installed_version: '6.4.1',
               available_version: '6.5.0',
               detail: 'Plugin "superpowers" not found',
             },
@@ -277,7 +275,6 @@ describe('the states the page draws', () => {
               plugin_id: 'superpowers@claude-plugins-official',
               scope: 'user',
               status: 'updated',
-              installed_version: '6.5.0',
               available_version: '6.5.0',
               detail: 'restart required to apply',
             },

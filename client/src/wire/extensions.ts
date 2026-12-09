@@ -3,7 +3,6 @@
  * writes it and `Subject::Extensions` answers with.
  *
  * **`snapshot` and `update_run` are the same shapes the live frames carry**:
- * `plugins_inventory_updated` embeds the snapshot object and
  * `plugins_update_run_progress` / `_finished` embed the run, so a page that
  * took one off the stream and a page that read it are drawing the same
  * thing. `lsp` is read-only - the PATH checks are the server's, and a page
@@ -20,7 +19,6 @@ export interface InstalledPlugin {
   version: string | null;
   scope: string;
   enabled: boolean;
-  project_path: string | null;
 }
 
 /** One marketplace catalog entry: a plugin that can be installed. */
@@ -28,7 +26,6 @@ export interface MarketplacePlugin {
   plugin_id: string;
   name: string;
   description: string | null;
-  marketplace_name: string | null;
   version: string | null;
 }
 
@@ -104,7 +101,6 @@ export interface RunRow {
   plugin_id: string;
   scope: string;
   status: RunRowStatus;
-  installed_version: string | null;
   available_version: string | null;
   /** The failure text for `failed`, or the reason for `skipped`. */
   detail: string | null;
@@ -209,13 +205,11 @@ function snapshotFrom(snapshot: Record<string, unknown>): ExtensionsSnapshot {
       version: str(entry['version']),
       scope: str(entry['scope']) ?? 'user',
       enabled: entry['enabled'] !== false,
-      project_path: str(entry['project_path']),
     })),
     marketplace: objects(snapshot['marketplace']).map((entry) => ({
       plugin_id: str(entry['plugin_id']) ?? '',
       name: str(entry['name']) ?? '',
       description: str(entry['description']),
-      marketplace_name: str(entry['marketplace_name']),
       version: str(entry['version']),
     })),
     marketplaces: objects(snapshot['marketplaces']).map((entry) => ({
@@ -274,7 +268,6 @@ function runFrom(value: unknown): UpdateRun | null {
       plugin_id: str(row['plugin_id']) ?? '',
       scope: str(row['scope']) ?? 'user',
       status: narrow(row['status'], RUN_STATUSES, 'other'),
-      installed_version: str(row['installed_version']),
       available_version: str(row['available_version']),
       detail: str(row['detail']),
     })),

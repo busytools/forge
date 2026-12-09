@@ -56,27 +56,6 @@ describe('the home page as it draws', () => {
     expect(card, 'under the server title').toContain('server');
   });
   /**
-   * The core's last fatal draws above everything (#1638): the words are the
-   * server's own, carried on the home wire.
-   */
-  it("draws the core's fatal above the header, and nothing when there is none", () => {
-    const stopped = draw({
-      wire: {
-        ...homeWire,
-        fatal_error: 'Failed to establish or maintain the Agent SDK bridge connection.',
-      },
-    });
-    expect(stopped, 'the fatal is drawn').toContain(
-      'forge stopped: Failed to establish or maintain the Agent SDK bridge connection.',
-    );
-    expect(
-      stopped.indexOf('forge stopped:'),
-      'above the header, where a stopped install is the first thing said',
-    ).toBeLessThan(stopped.indexOf('class="top"'));
-    expect(draw(), 'no fatal, no line').not.toContain('forge stopped:');
-  });
-
-  /**
    * **The core's held service status draws, and the snapshot is what carries
    * it** (the wire's own rule: a subject's snapshot must cover every update
    * the subject receives). The status-page probe fires once, before a client
@@ -381,8 +360,6 @@ describe('the home page as it draws', () => {
               ...project.project,
               key: 'TestOrg-notes',
               name: 'notes',
-              path: '/p/notes',
-              display_path: '/p/notes',
             },
           },
         ],

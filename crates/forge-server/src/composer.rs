@@ -311,11 +311,7 @@ mod tests {
             compaction_count: 0,
         };
         for end in [
-            SessionUpdate::ConnectionFailed {
-                key: seat(),
-                message: "the CLI exited".to_owned(),
-                fatal: false,
-            },
+            SessionUpdate::ConnectionFailed { key: seat(), message: "the CLI exited".to_owned() },
             replacement,
         ] {
             let mut composer = Composer::default();

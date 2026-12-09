@@ -2248,9 +2248,6 @@ where
                 // snapshot already covers it. The frame still takes the normal
                 // path below, so another subscriber on this connection - the
                 // home's fleet row - is not robbed of its own copy.
-                // **A fatal is never held**: it carries no seat, so it never
-                // matches a seat's hold, and the flush below is what sends it
-                // now rather than on the batch's clock.
                 // **A rotation reaches only a claim the store still holds.**
                 // Re-checked at delivery: rotation is rare, so the store read
                 // is off the hot path, and a revocation holds even when the
@@ -2310,7 +2307,6 @@ where
                     // the heavy snapshot the lane exists to jump. Correct
                     // order wins while a seal is owed; the window ends at the
                     // seal's own flush.
-                    let fatal = matches!(&*update, SessionUpdate::FatalError { .. });
                     let update = Arc::new(for_a_client(Arc::unwrap_or_clone(update), cap));
                     if is_seal(&update) {
                         batch::flush(socket, held.take()).await?;
@@ -2327,16 +2323,7 @@ where
                             },
                         )?;
                     } else {
-                        // **A fatal goes out now, not on the batch's clock.**
-                        // The exit it announces is already on its way -
-                        // `workspace.shutdown` follows the run loop's return -
-                        // and a frame still waiting out its window when the
-                        // process drops dies with it. Everything else can wait
-                        // the interval.
                         held.push(Instant::now(), SeatUpdate { seq: frame.seq, update });
-                        if fatal {
-                            batch::flush(socket, held.take()).await?;
-                        }
                     }
                 }
             }

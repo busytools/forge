@@ -410,10 +410,21 @@ pub mod wire;
 /// sessions carry the `forge:thread:` transcript tag. `baselines/socket/44/`
 /// is the record a v44 server emits.
 ///
+/// **v45 is the dead wire's.** Four `SessionUpdate` variants with no sender
+/// left are gone - the three plugin frames since the terminal removal, the
+/// fatal frame since the dead-wire surface came out - along with the client
+/// readers that could never fire; the home read loses its always-null
+/// `fatal_error`; `ConnectionFailed` loses `fatal`, which was always false;
+/// `ThreadStatusChanged` loses `worktree`; `Spawning` loses `project_name`,
+/// `cwd` and `display_name`. Nothing a client draws changes: every removed
+/// frame had no producer, the home's `fatal_error` readers go with the frame
+/// they could never receive, and the other removed fields had no client
+/// reader. `baselines/socket/45/` is the record a v45 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 44;
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

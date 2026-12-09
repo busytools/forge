@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use forge_primitives::CronEntry;
 use forge_primitives::SessionSlot;
-use forge_primitives::tasks::Task;
 use forge_workspace::{ProjectKey, ProjectView, SessionChipInfo, Workspace};
 
 /// The projects and the per-project lists a view draws them from.
@@ -23,18 +22,6 @@ impl Roster {
         Self { workspace, projects }
     }
 
-    /// The project `name` declares, or `None` for a name no project
-    /// declares.
-    pub fn project_named(&self, name: &str) -> Option<&ProjectView> {
-        self.projects.iter().find(|project| project.name == name)
-    }
-
-    /// The declared project NAME that owns `cwd`, matched by the
-    /// longest configured ancestor path.
-    pub fn project_name_for_path(&self, cwd: &str) -> Option<String> {
-        self.workspace.project_name_for_path(cwd)
-    }
-
     /// The account chip `project` renders beside its row, or `None`
     /// when no account would serve it.
     pub fn chip_for(&self, project: &ProjectKey) -> Option<SessionChipInfo> {
@@ -44,28 +31,6 @@ impl Roster {
     /// Whether a spawn in `project` would find an account.
     pub fn would_bind(&self, project: &ProjectKey) -> bool {
         self.workspace.project_would_bind(project)
-    }
-
-    /// Whether `slot` has a workspace-side domain registered.
-    pub fn has_domain(&self, slot: &SessionSlot) -> bool {
-        self.workspace.domain_session_for(slot).is_some()
-    }
-
-    /// Whether `slot` has a live agent handle.
-    pub fn has_agent(&self, slot: &SessionSlot) -> bool {
-        self.workspace.has_agent_for(slot)
-    }
-
-    /// OS pid of `slot`'s `claude` subprocess, or `None` when the
-    /// session has no live client.
-    pub fn claude_pid(&self, slot: &SessionSlot) -> Option<u32> {
-        self.workspace.claude_pid(slot)
-    }
-
-    /// The config dir `slot`'s agent reads, or `None` when no agent is
-    /// registered for it.
-    pub fn config_dir(&self, slot: &SessionSlot) -> Option<PathBuf> {
-        self.workspace.config_dir_for(slot)
     }
 
     /// The directory `slot`'s agent works in: its project's root, or the
@@ -85,11 +50,6 @@ impl Roster {
         self.workspace.document_roots_for_session(slot)
     }
 
-    /// The task rows declared under the project named `project`.
-    pub fn tasks_for_project(&self, project: &str) -> Vec<Task> {
-        self.workspace.tasks_for_project(project)
-    }
-
     /// The durable cron rows declared under the project named
     /// `project`.
     pub fn crons_for_project(&self, project: &str) -> Vec<CronEntry> {
@@ -102,8 +62,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use forge_primitives::tasks::{Task, TaskStatus};
-    use forge_primitives::{CronEntry, CronId, CronKind, SessionSlot, TaskId};
+    use forge_primitives::{CronEntry, CronId, CronKind, SessionSlot};
     use forge_workspace::Workspace;
 
     use crate::surface::ViewSurface;
@@ -113,32 +72,15 @@ mod tests {
         workspace
     }
 
-    fn sample_task(id: &str, project: &str) -> Task {
-        Task {
-            id: TaskId::from(id),
-            project_name: project.to_owned(),
-            subject: format!("subject {id}"),
-            active_form: None,
-            detail: None,
-            status: TaskStatus::Pending,
-            kind: forge_primitives::tasks::TaskKind::Finite,
-            owner: None,
-            parent: None,
-            waiting_on: None,
-            request: None,
-            estimate: None,
-            cadence: None,
-            rank: None,
-            verify: None,
-            attested: None,
-            reserved: None,
-            links: Vec::new(),
-            evidence: None,
-            version: 0,
-            archived_at: None,
-            created_at: std::time::SystemTime::UNIX_EPOCH,
-            updated_at: std::time::SystemTime::UNIX_EPOCH,
-        }
+    /// The key of the project named `name`, read off the workspace's own
+    /// project list.
+    fn project_key(workspace: &Workspace, name: &str) -> forge_workspace::ProjectKey {
+        workspace
+            .list_projects()
+            .into_iter()
+            .find(|project| project.name == name)
+            .expect("seeded project")
+            .key
     }
 
     fn workspace_with_a_bound_project() -> (tempfile::TempDir, Arc<Workspace>) {
@@ -187,10 +129,9 @@ provider = "anthropic"
 
     /// Catches a roster that stops taking its project list from
     /// `list_projects` (filtering it, reordering it, or serving a
-    /// stale walk), and a `project_name_for_path` that reimplements the
-    /// ancestor match instead of forwarding it.
+    /// stale walk).
     #[test]
-    fn roster_carries_the_projects_and_resolves_cwds_as_the_workspace_does() {
+    fn roster_carries_the_projects_list_projects_returns() {
         let workspace = stub_workspace();
         workspace.seed_test_project("forge", "/tmp/forge-roster-a");
         workspace.seed_test_project("other", "/tmp/forge-roster-a/other");
@@ -211,81 +152,6 @@ provider = "anthropic"
                 "the roster must carry every catalog session row"
             );
         }
-
-        assert_eq!(
-            roster.project_named("other").map(|p| p.name.clone()),
-            Some("other".to_owned()),
-            "project_named must answer for a declared name"
-        );
-        assert!(
-            roster.project_named("absent").is_none(),
-            "project_named must answer None for an undeclared name"
-        );
-
-        // The nested cwd is owned by the longer of the two seeded paths,
-        // so a first-match or a shortest-prefix implementation disagrees.
-        let nested = "/tmp/forge-roster-a/other/nested";
-        assert_eq!(
-            roster.project_name_for_path(nested),
-            workspace.project_name_for_path(nested),
-            "the roster must resolve a cwd to the project the workspace names"
-        );
-        assert_eq!(
-            roster.project_name_for_path(nested),
-            Some("other".to_owned()),
-            "the roster must resolve a cwd to its longest owning path"
-        );
-        assert_eq!(
-            roster.project_name_for_path("/tmp/nowhere"),
-            workspace.project_name_for_path("/tmp/nowhere"),
-            "a cwd under no project must resolve to None on both paths"
-        );
-    }
-
-    /// Catches a roster read of a session's domain, agent, pid or config
-    /// dir that answers from its own bookkeeping rather than the
-    /// workspace's.
-    #[test]
-    fn roster_reads_a_sessions_domain_and_agent_as_the_workspace_does() {
-        let workspace = stub_workspace();
-        let connected = SessionSlot::orchestrator("TestOrg", "forge");
-        let idle = SessionSlot::orchestrator("TestOrg", "other");
-        let _stub = workspace.install_testing_stub(&connected);
-
-        let roster = ViewSurface::new(Arc::clone(&workspace)).roster();
-
-        assert!(
-            roster.has_domain(&connected),
-            "a session with an agent behind it must read as registered"
-        );
-        assert_eq!(
-            roster.has_domain(&idle),
-            workspace.domain_session_for(&idle).is_some(),
-            "an unregistered session must read as unregistered"
-        );
-        assert!(
-            roster.has_agent(&connected),
-            "a session with a live handle must read as having one"
-        );
-        assert_eq!(
-            roster.has_agent(&idle),
-            workspace.has_agent_for(&idle),
-            "a session with no handle must read as having none"
-        );
-        assert_eq!(
-            roster.claude_pid(&connected),
-            workspace.claude_pid(&connected),
-            "the roster's pid must be the workspace's own answer"
-        );
-        assert_eq!(
-            roster.config_dir(&connected),
-            workspace.config_dir_for(&connected),
-            "the roster's config dir must be the workspace's own answer"
-        );
-        assert!(
-            roster.config_dir(&connected).is_some(),
-            "an installed agent must resolve a config dir"
-        );
     }
 
     /// Catches a `chip_for` or `would_bind` that stops forwarding to the
@@ -298,7 +164,7 @@ provider = "anthropic"
     fn roster_chip_and_binding_forward_the_walk() {
         let (_dir, workspace) = workspace_with_a_bound_project();
         let roster = ViewSurface::new(Arc::clone(&workspace)).roster();
-        let project = roster.project_named("forge").expect("configured project").key.clone();
+        let project = project_key(&workspace, "forge");
 
         workspace.seed_test_ready_account("Stargate");
 
@@ -332,7 +198,7 @@ provider = "anthropic"
         workspace.seed_test_project("forge", "/tmp/forge-roster-cwd");
         let surface = ViewSurface::new(Arc::clone(&workspace));
         let roster = surface.roster();
-        let project = roster.project_named("forge").expect("seeded project").key.clone();
+        let project = project_key(&workspace, "forge");
 
         assert_eq!(
             roster.cwd_for(&SessionSlot::from_str_for_test("forge-nobody")),
@@ -365,27 +231,16 @@ provider = "anthropic"
         );
     }
 
-    /// Catches task or cron rows that come from anywhere but the
-    /// project's own store slice.
+    /// Catches cron rows that come from anywhere but the project's own
+    /// store slice.
     #[test]
     fn roster_rows_come_from_the_project_stores_as_the_workspace_reports_them() {
         let workspace = stub_workspace();
         workspace.seed_test_project("forge", "/tmp/forge-roster-b");
-        workspace.seed_test_task(sample_task("t-1", "forge"));
         workspace.seed_test_cron(sample_cron("c-1", "forge"));
 
         let roster = ViewSurface::new(Arc::clone(&workspace)).roster();
 
-        assert_eq!(
-            roster.tasks_for_project("forge"),
-            workspace.tasks_for_project("forge"),
-            "the roster's task rows must be the project's own"
-        );
-        assert_eq!(roster.tasks_for_project("forge").len(), 1, "the seeded task must be listed");
-        assert!(
-            roster.tasks_for_project("other").is_empty(),
-            "another project must see none of its tasks"
-        );
         assert_eq!(
             roster.crons_for_project("forge"),
             workspace.crons_for_project("forge"),
@@ -393,7 +248,7 @@ provider = "anthropic"
         );
         assert_eq!(roster.crons_for_project("forge").len(), 1, "the seeded cron must be listed");
 
-        let project = roster.project_named("forge").expect("seeded project").key.clone();
+        let project = project_key(&workspace, "forge");
         assert_eq!(
             roster.chip_for(&project),
             workspace.session_chip_for(&project),

@@ -15,7 +15,6 @@ pub mod connectors;
 pub mod dictate;
 pub mod extensions;
 pub mod inspector;
-pub mod plugins;
 pub mod reviews;
 pub mod roster;
 pub mod session;
@@ -378,11 +377,6 @@ impl ViewSurface {
         entry.terminal.write_bytes(bytes).map_err(|error| error.to_string())
     }
 
-    /// Whether a hand-off parked on the seat's terminal owns its input.
-    pub fn terminal_held(&self, seat: &SessionSlot) -> bool {
-        self.workspace.terminal_held(seat)
-    }
-
     /// The seat's terminal as the record draws it, when it has one.
     pub fn terminal(
         &self,
@@ -507,15 +501,6 @@ impl ViewSurface {
         self.workspace.dispatch_from_view(command)
     }
 
-    /// The last fatal error, or `None` when nothing has failed fatally.
-    ///
-    /// App-level rather than the seat's: it names a startup that could not
-    /// happen. It is held because the update carries no state of its own,
-    /// so a view that attached afterwards has no other way to learn of it.
-    pub fn fatal_error(&self) -> Option<forge_primitives::error::AppError> {
-        self.workspace.last_fatal_error()
-    }
-
     /// The statuspage's last answer, or `None`.
     ///
     /// App-level: the answer is the same for every viewer, so the core
@@ -617,13 +602,6 @@ impl ViewSurface {
     /// out of what it must account for.
     pub fn seat_unringed_between(&self, slot: &SessionSlot, from: u64, to: u64) -> u64 {
         self.workspace.seat_unringed_between(slot, from, to)
-    }
-
-    /// How many times `slot`'s stream has compacted: what a copy rebuilt from
-    /// the seat's window reports, since the window holds only the boundaries
-    /// after its front.
-    pub fn seat_compaction_count(&self, slot: &SessionSlot) -> u32 {
-        self.workspace.seat_compaction_count(slot)
     }
 
     /// How many times `slot`'s stream had compacted before frame `seq`: the
@@ -1251,12 +1229,12 @@ mod tests {
         let worktree = project_root.join(".claude/worktrees/probe-a");
         std::fs::create_dir_all(&worktree).expect("worktree");
         workspace.seed_test_running_session_id(&thread, SESSION_A);
-        let project = ViewSurface::new(Arc::clone(&workspace))
-            .roster()
-            .project_named("forge")
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
             .expect("seeded project")
-            .key
-            .clone();
+            .key;
         workspace.insert_live_thread(
             &project,
             forge_workspace::ThreadEntry {

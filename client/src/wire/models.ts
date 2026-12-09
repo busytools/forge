@@ -132,8 +132,6 @@ export type BenchTier = 'consensus' | 'read_aloud' | 'public' | 'other';
 /** Where one run's time went, summed over its clips. */
 export interface StageTotals {
   model_load_ms: number;
-  resample_ms: number;
-  mel_ms: number;
   encode_ms: number;
   decode_ms: number;
   normalize_ms: number;

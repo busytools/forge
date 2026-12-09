@@ -16,7 +16,6 @@ function dictate(over: Partial<DictateWire> = {}): DictateWire {
   return {
     enabled: true,
     snapshot: { models: [], failure: null },
-    models_dir: null,
     ...over,
   };
 }

@@ -120,8 +120,7 @@ forge-test-harness ─→ primitives + sdk + workspace + server
   facade.
 - **`forge-server`** - the server: what a client reads of the core, and
   no view of its own. The read surface a client uses, the session records
-  as a view sees them, the peer envelope parsing, forge's own slash
-  commands, the transcript
+  as a view sees them, the peer envelope parsing, the transcript
   fold that says where a conversation's turns sit and the task endings it
   carries, the sub-agent instance list the session task's own fold keeps and
   pushes, the call-output read the socket answers from its held conversation
@@ -289,14 +288,14 @@ Work top-down; first match wins.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
-`accounts`, `plugins`, `extensions`, `reviews`, `threads`, `connectors`,
+`accounts`, `extensions`, `reviews`, `threads`, `connectors`,
 `dictate`, `biometric_enrolments`, `vault_state`,
 `dictate_models`, `voices`, `cli_version`, `conversation`, `slash_commands`,
-`forge_commands`, `subagents`, `subagent_cards`,
-`file_index`, `resumable_sessions`, `walk_file_index`, `respect_gitignore`,
+`subagents`, `subagent_cards`,
+`file_index`, `resumable_sessions`,
 `header`, `mcp_servers`,
 `processes`, `work`, `board`, `background_tasks`, `monitors`, `pending_asks`,
-`fatal_error`, `service_status`
+`service_status`
 and `usage` - receives changes through
 `subscribe_client()`, and acts through `dispatch()`, which is a verb rather
 than an accessor so a view is handed the commands it needs and not the whole
@@ -305,14 +304,13 @@ project roster and agent rows, the
 task board's fleet and per-project rows through `board`, the
 account pool, the thread registry, connector subscriptions and dictation
 state, the claude version through `cli_version`, its
-composer's data through `slash_commands`, `forge_commands`, `subagents`,
-`file_index`, `respect_gitignore` and `resumable_sessions`, the plugin inventory, its PATH
+composer's data through `slash_commands`, `subagents`,
+`file_index` and `resumable_sessions`, the plugin inventory, its PATH
 checks and its last update run through `extensions`, and the conversation,
 header, inspector and the asks it answers through
 `conversation`, `header`, `mcp_servers`, `processes`, `monitors` and
 `pending_asks`, and dispatches its composer's send, its prompt answers and
-its take's controls. `walk_file_index` is the one walk on the
-surface: a page that holds no seat has no loop behind it. `subagents` is the
+its take's controls. `subagents` is the
 CLI's catalogue of the agent types that exist, not a record of the ones
 that ran: an instance's cards and the calls under them are folded from
 the conversation it appears in. Two refreshes ask the core for a new

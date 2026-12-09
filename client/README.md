@@ -597,16 +597,14 @@ it is handed one.
 
 ## The status the snapshot carries, and the frames that draw it
 
-`service_status` and `fatal_error` cross on the home subject. Both now draw
-live: the service report and the core's fatal are keyless frames that ride
-every connection, so each open conversation draws them as they arrive
-rather than reading them back off the snapshot. The home's own
-`fatal_error` row draws above the header - the read a view attaching late
-finds, which for a fatal is the wind-down window before the process goes.
-`service_status`'s field itself stays undrawn: the report is live-only by
-design, and a page opened later has nothing to replay it from. A forge that
-failed at startup draws nothing anywhere - no client ever reached its
-socket, and the connect screen is all there is.
+`service_status` crosses on the home subject. It draws live and from the
+snapshot: the report is a keyless frame that rides every connection, so
+each open conversation draws it as it arrives, and the home's held report
+draws above the band - the read a page attaching late finds, because the
+core's statuspage probe fires once, before a client attaches. A forge that
+failed at startup
+draws nothing anywhere - no client ever reached its socket, and the
+connect screen is all there is.
 
 Two more ride the home row and this page does not draw them: `crons` and
 `chip`. Each is drawn elsewhere: the schedules row on the session page's

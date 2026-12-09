@@ -1093,10 +1093,6 @@ pub struct Workspace {
     /// rather than in the view that happened to probe first; `None` until
     /// the boot probe lands.
     cli_version: Arc<Mutex<Option<CliVersionInfo>>>,
-    /// The last fatal error, held so a view that was not subscribed when it
-    /// fired can still learn of it: the update carries no state of its own
-    /// and nothing else in the core records it.
-    last_fatal_error: Mutex<Option<forge_primitives::error::AppError>>,
     /// The statuspage's last answer, held so a view that attached after the
     /// probe landed can read it rather than having missed the one update
     /// that carried it. `None` until the probe answers.
@@ -2928,7 +2924,6 @@ impl Workspace {
             catalog_loaded,
             catalog_scan_started,
             cli_version,
-            last_fatal_error: Mutex::new(None),
             service_status,
             service_status_probe_started: std::sync::atomic::AtomicBool::new(false),
             gotify_connected: Mutex::new(false),
@@ -6197,8 +6192,8 @@ impl Workspace {
     }
 
     /// Internal accessor for the SessionUpdate fan-out sender. Used
-    /// by `spawn.rs` to emit `Spawning` / `ConnectionFailed` /
-    /// `FatalError` from the App-level handlers.
+    /// by `spawn.rs` to emit `Spawning` / `ConnectionFailed` from the
+    /// App-level handlers.
     pub(crate) fn update_tx(&self) -> &UpdateFanout {
         &self.update_tx
     }
@@ -9521,13 +9516,10 @@ impl Workspace {
                 // The cascade is the orchestrator's close taking its threads with
                 // it: their deaths are the stop's, not crashes to heal.
                 self.healing().note_stopped(&entry.slot);
-                let worktree =
-                    crate::protocol::WorktreeDisposition::untouched(entry.is_git_repo_at_spawn);
                 let _ = self.update_tx.send(SessionUpdate::ThreadStatusChanged {
                     project_key: view.key.clone(),
                     action: crate::protocol::ThreadStatusAction::Removed,
                     status: entry.to_status(),
-                    worktree,
                 });
                 // The cascade takes a thread's browser tabs with it too;
                 // `release_session` is the one door that tells the fleet.
@@ -10010,21 +10002,6 @@ impl Workspace {
         self.pending_seq.lock().get(slot).copied().unwrap_or(0)
     }
 
-    /// Record a fatal error, so a view that was not attached when it fired
-    /// can still read it.
-    pub(crate) fn record_fatal_error(&self, error: forge_primitives::error::AppError) {
-        *self.last_fatal_error.lock() = Some(error);
-    }
-
-    /// The last fatal error, or `None` when nothing has failed fatally.
-    ///
-    /// A fatal error is App-level: it names the startup that could not
-    /// happen rather than a seat, and it arrives once. Without this the
-    /// only way to know is to have been subscribed when it went out.
-    pub fn last_fatal_error(&self) -> Option<forge_primitives::error::AppError> {
-        self.last_fatal_error.lock().clone()
-    }
-
     /// The statuspage's last answer, or `None`.
     ///
     /// `None` covers both "every relevant component is operational" and
@@ -10241,9 +10218,6 @@ impl Workspace {
                 project_key: project_key.clone(),
                 action: crate::protocol::ThreadStatusAction::StatusChanged,
                 status,
-                worktree: crate::protocol::WorktreeDisposition::untouched(
-                    entry.is_git_repo_at_spawn,
-                ),
             });
         }
     }
@@ -11042,18 +11016,6 @@ impl Workspace {
     #[cfg(any(test, feature = "test-helpers"))]
     pub fn install_db_for_test(&self, db: crate::store::Db) {
         *self.db.lock() = Some(db);
-    }
-
-    /// Snapshot every live thread's session_key across every project.
-    /// Used for thread-key routing that excludes thread buckets
-    /// from project-row click routing without depending on
-    /// `list_projects()` for enumeration.
-    pub fn all_live_thread_session_keys(&self) -> Vec<SessionSlot> {
-        self.live_threads
-            .lock()
-            .values()
-            .flat_map(|entries| entries.iter().map(|e| e.slot.clone()))
-            .collect()
     }
 
     /// Insert a thread entry into `live_threads[project_key]`.
@@ -11942,10 +11904,6 @@ impl Workspace {
                 project_key,
                 action: crate::protocol::ThreadStatusAction::Removed,
                 status: entry.to_status(),
-                // Creating the worktree is what failed, and nothing
-                // cleans up a partial one, so Absent is the only claim
-                // that holds either way.
-                worktree: crate::protocol::WorktreeDisposition::Absent,
             });
         } else {
             // Non-worktree failure (resume not found, generic
@@ -12243,14 +12201,10 @@ impl Workspace {
                         if minted_row && needs_tag {
                             let _ = workspace.delete_thread_row(&project_key, &label);
                         }
-                        let worktree = crate::protocol::WorktreeDisposition::untouched(
-                            entry.is_git_repo_at_spawn,
-                        );
                         let _ = workspace.update_tx.send(SessionUpdate::ThreadStatusChanged {
                             project_key,
                             action: crate::protocol::ThreadStatusAction::Removed,
                             status: entry.to_status(),
-                            worktree,
                         });
                     }
                     workspace.release_session(&session_key);
@@ -12364,11 +12318,11 @@ impl Workspace {
                         threads.get_mut(&project_key).and_then(|entries| {
                             entries.iter_mut().find(|e| e.slot == session_key).map(|entry| {
                                 entry.needs_tag = false;
-                                (entry.to_status(), entry.is_git_repo_at_spawn)
+                                entry.to_status()
                             })
                         })
                     };
-                    if let Some((status, is_git_repo_at_spawn)) = updated {
+                    if let Some(status) = updated {
                         tracing::info!(
                             target: "forge_workspace::workspace",
                             slot = %session_key.display(),
@@ -12379,9 +12333,6 @@ impl Workspace {
                             project_key,
                             action: crate::protocol::ThreadStatusAction::StatusChanged,
                             status,
-                            worktree: crate::protocol::WorktreeDisposition::untouched(
-                                is_git_repo_at_spawn,
-                            ),
                         });
                     }
                 }
@@ -12743,16 +12694,15 @@ fn transition_thread_to_running(
                 // Clear any stale diagnostic from a prior Failed
                 // transition - the thread is alive again.
                 entry.diagnostic = None;
-                (entry.to_status(), entry.is_git_repo_at_spawn)
+                entry.to_status()
             })
         })
     };
-    if let Some((status, is_git_repo_at_spawn)) = updated {
+    if let Some(status) = updated {
         let _ = workspace.update_tx.send(SessionUpdate::ThreadStatusChanged {
             project_key: project_key.clone(),
             action: crate::protocol::ThreadStatusAction::StatusChanged,
             status,
-            worktree: crate::protocol::WorktreeDisposition::untouched(is_git_repo_at_spawn),
         });
     }
 }
@@ -12807,11 +12757,11 @@ pub(crate) fn transition_thread_to_failed(
                 // set would keep stale state if the entry later
                 // transitions back to Running on a successful resume.
                 entry.needs_tag = false;
-                Some((entry.to_status(), entry.is_git_repo_at_spawn))
+                Some(entry.to_status())
             })
         })
     };
-    if let Some((status, is_git_repo_at_spawn)) = updated {
+    if let Some(status) = updated {
         tracing::warn!(
             target: "forge_workspace::workspace",
             event_name = "thread_failed",
@@ -12824,7 +12774,6 @@ pub(crate) fn transition_thread_to_failed(
             project_key: project_key.clone(),
             action: crate::protocol::ThreadStatusAction::StatusChanged,
             status,
-            worktree: crate::protocol::WorktreeDisposition::untouched(is_git_repo_at_spawn),
         });
     }
     // **A failed entry is not a drainer.** Whatever was parked for the slot
@@ -28622,15 +28571,32 @@ mod async_thread_spawn_failure_tests {
             "the notice rides the source whose row the session task draws",
         );
         // And the typed update a view keeps beside that row.
-        let echoed = std::iter::from_fn(|| update_rx.try_recv().ok()).any(|frame| {
+        let frames: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
+            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
+            .collect();
+        let echoed = frames.iter().any(|update| {
             matches!(
-                std::sync::Arc::unwrap_or_clone(frame.update),
+                update,
                 SessionUpdate::PeerEnvelopeAppended { key, wrapped, .. }
-                    if key == orchestrator_key
+                    if key == &orchestrator_key
                         && matches!(wrapped.kind, WrappedKind::ThreadSpawnFailedNotice)
             )
         });
         assert!(echoed, "the notice reaches the chat as the update a view draws");
+        // **The rollback is fleet news.** The worktree-classified branch
+        // removes the row and must still tell every view the thread is gone:
+        // `ThreadStatusChanged` is the only frame that moves their rows.
+        assert!(
+            frames.iter().any(|update| matches!(
+                update,
+                SessionUpdate::ThreadStatusChanged {
+                    project_key: key,
+                    action: crate::protocol::ThreadStatusAction::Removed,
+                    ..
+                } if key == &project_key
+            )),
+            "the removed thread reaches the other views: {frames:?}",
+        );
 
         // ThreadEntry rolled back: live_threads is empty.
         assert!(
@@ -28847,62 +28813,6 @@ mod async_thread_spawn_failure_tests {
             !workspace.pool.lock().contains_key(&session_key)
                 && !workspace.command_senders.lock().contains_key(&session_key),
             "the failed spawn's session registrations are released",
-        );
-    }
-
-    /// A worktree-creation failure never got a worktree, so the
-    /// `Removed` event the close toast is built from must not report one
-    /// intact - `Intact` is the arm that names a path, and there is
-    /// nothing at that path to preserve. The thread is a GIT thread,
-    /// the only case that could report `Intact` at all.
-    #[tokio::test]
-    async fn worktree_creation_failure_reports_no_worktree_to_preserve() {
-        let (workspace, mut update_rx) = Workspace::testing_stub();
-
-        let project_key = ProjectKey::new("proj-x");
-        let thread_key = "thread-uuid";
-        let orchestrator_id = "orchestrator-uuid";
-        workspace.insert_live_thread(
-            &project_key,
-            fake_thread("reviewer", thread_key, orchestrator_id, true),
-        );
-        install_orchestrator_in_pool(&workspace, orchestrator_id);
-
-        let session_key = SessionSlot::from_str_for_test(thread_key);
-        let worktree_msg = "Error creating worktree: failed to resolve base branch";
-        // The call below returns true on either classifier outcome, so
-        // only this pins which path ran: the other transitions to
-        // Failed and emits no Removed event at all.
-        assert!(
-            matches!(
-                crate::mcp::threads::facade::classify_thread_spawn_failure(
-                    worktree_msg,
-                    true,
-                    SpawnFailureKind::Unclassified,
-                ),
-                crate::mcp::threads::facade::ThreadSpawnError::WorktreeCreationFailed { .. },
-            ),
-            "the fixture must drive a real worktree-creation failure",
-        );
-        assert!(workspace.handle_async_thread_spawn_failure(
-            &session_key,
-            worktree_msg,
-            SpawnFailureKind::Unclassified
-        ));
-
-        let mut dispositions = Vec::new();
-        while let Ok(frame) = update_rx.try_recv() {
-            if let SessionUpdate::ThreadStatusChanged { action, worktree, .. } =
-                std::sync::Arc::unwrap_or_clone(frame.update)
-                && action == crate::protocol::ThreadStatusAction::Removed
-            {
-                dispositions.push(worktree);
-            }
-        }
-        assert_eq!(
-            dispositions,
-            vec![crate::protocol::WorktreeDisposition::Absent],
-            "a worktree that failed to be created must not be reported preserved",
         );
     }
 

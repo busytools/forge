@@ -474,7 +474,6 @@ export const IGNORED: readonly string[] = [
   // replaced; this client holds its axes itself, so the echo reaches nothing
   // here.
   'dictate_overrides',
-  'fatal_error',
   'forge_account_identity',
   'gotify_notification_appended',
   // The swap signal: the successor's own `session_replaced` is what a view
@@ -484,9 +483,6 @@ export const IGNORED: readonly string[] = [
   'plugins_cli_action_failed',
   'plugins_cli_action_succeeded',
   'plugins_inventory_refresh_failed',
-  'plugins_inventory_updated',
-  'plugins_rollback_failed',
-  'plugins_rollback_succeeded',
   'plugins_update_run_finished',
   'plugins_update_run_progress',
   // The seat is being released: the record has no field for it, and what a

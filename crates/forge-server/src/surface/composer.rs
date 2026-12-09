@@ -1,14 +1,10 @@
-//! `slash_commands()`, `subagents()`, `subagent_cards()`,
-//! `forge_commands()`, `file_index()`, `respect_gitignore()`: what the
-//! composer's autocomplete triggers read, and the two sub-agent facts a
-//! record draws its section from.
+//! `slash_commands()`, `subagents()`, `subagent_cards()`, `file_index()`:
+//! what the composer's autocomplete triggers read, and the two sub-agent
+//! facts a record draws its section from.
 //!
-//! Three of them are facts about a session - what the CLI advertised, and what
-//! its conversation dispatched - so the core holds them and these verbs read
-//! through it. The other three have no session in them at all: forge's own
-//! command table and the file walk are data a view reads, and the walk's
-//! ignore preference is the user's own, which the core reads on the walk's
-//! behalf.
+//! They are facts about a session - what the CLI advertised, and what its
+//! conversation dispatched - so the core holds them and these verbs read
+//! through it.
 //!
 //! The emoji set is not here. Which shortcodes exist and which a query
 //! selects is the typeahead's own business, so it lives with the typeahead
@@ -21,7 +17,6 @@
 
 use forge_primitives::{AvailableAgent, AvailableCommand, SessionSlot};
 
-use crate::commands::ForgeCommand;
 use crate::file_index::FileIndex;
 use crate::surface::ViewSurface;
 
@@ -38,9 +33,8 @@ impl ViewSurface {
     /// The wire carries the names bare, so the leading slash is added
     /// here: a caller renders `name` as it comes back.
     ///
-    /// Forge's own commands are not in this list. A view rendering the `/`
-    /// dropdown reads those from [`Self::forge_commands`], and a name in
-    /// both is drawn from the catalogue rather than the CLI's copy.
+    /// Forge's own commands are not in this list; a view draws those from
+    /// its own catalogue rather than the CLI's copy.
     pub fn slash_commands(&self, slot: &SessionSlot) -> Vec<AvailableCommand> {
         self.workspace
             .available_commands_for(slot)
@@ -50,18 +44,6 @@ impl ViewSurface {
                 ..command
             })
             .collect()
-    }
-
-    /// forge's own commands, which a view offers beside the ones the CLI
-    /// advertises: a `/` dropdown is built from this table and
-    /// [`Self::slash_commands`] together, so the two views cannot show
-    /// different lists.
-    ///
-    /// A name here shadows the CLI's row for the same name
-    /// (`crate::commands::is_forge_command`), so one row is drawn, with the
-    /// catalogue's words.
-    pub fn forge_commands() -> &'static [ForgeCommand] {
-        crate::commands::FORGE_COMMANDS
     }
 
     /// The subagents the CLI last advertised for `slot`, retained by the
@@ -114,24 +96,6 @@ impl ViewSurface {
             return index;
         }
         self.workspace.walk_files_for_record(slot).await
-    }
-
-    /// One working tree's files, walked on demand. `root` is the session's
-    /// own scan cwd, which a git thread's worktree overrides.
-    ///
-    /// **A page's own walk.** A page that holds no seat - nothing subscribes
-    /// on its behalf, so no seat's loop runs for it - has no store to read,
-    /// and walks where it stands.
-    pub fn walk_file_index(&self, root: &std::path::Path) -> FileIndex {
-        FileIndex::scan(root, self.respect_gitignore())
-    }
-
-    /// The user's own `respectGitignore`, the preference
-    /// [`Self::walk_file_index`] runs with. Read on each call from the CLI's
-    /// per-user preferences document, so a flip reaches the next walk.
-    pub fn respect_gitignore(&self) -> bool {
-        let preferences = self.workspace.user_preferences();
-        crate::file_index::respect_gitignore(preferences.as_ref())
     }
 }
 

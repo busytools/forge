@@ -27,7 +27,6 @@ use std::path::PathBuf;
 
 use forge_agent::client::SessionLaunchSettings;
 use forge_primitives::cloud::service_status::ServiceSeverity;
-use forge_primitives::error::AppError;
 use forge_primitives::permission::PermissionMode;
 use forge_primitives::permission_interaction::{PermissionOutcome, PermissionRequest};
 use forge_primitives::plugins::{
@@ -178,30 +177,6 @@ pub enum ThreadStatusAction {
     StatusChanged,
 }
 
-/// What has happened to a thread's git worktree as of the
-/// `SessionUpdate::ThreadStatusChanged` event carrying it. Only the
-/// `agents__despawn` path ever removes one. Among the spawn
-/// rollbacks, the dividing line is `Connected`: one that fires before
-/// the subprocess connected reports [`Self::Absent`], because claude
-/// never ran to create a worktree, while a rollback after `Connected`
-/// (a failed tag-write) reports [`Self::untouched`], because by then
-/// the worktree is on disk. Every other emitter reports
-/// [`Self::untouched`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorktreeDisposition {
-    /// Nothing to report on: either the thread was spawned outside a
-    /// git repo, or its spawn failed before it had a worktree.
-    Absent,
-    /// On disk and untouched.
-    Intact,
-    /// Gone from disk by the time the despawn finished, whether or not
-    /// the despawn is what removed it.
-    Removed,
-    /// The despawn's removal failed and the worktree is still on disk.
-    RemovalFailed,
-}
-
 /// A reply channel for a command that carries none.
 ///
 /// A command off the socket has no channel to answer down - its reply is a
@@ -210,13 +185,6 @@ pub enum WorktreeDisposition {
 /// every call site already discards.
 pub fn unanswerable<T>() -> oneshot::Sender<T> {
     oneshot::channel().0
-}
-
-impl WorktreeDisposition {
-    /// The disposition when nothing has touched the worktree.
-    pub fn untouched(is_git_repo_at_spawn: bool) -> Self {
-        if is_git_repo_at_spawn { Self::Intact } else { Self::Absent }
-    }
 }
 
 /// One file a client is about to upload: the name a person sees, the bytes
@@ -1740,14 +1708,11 @@ pub enum NoticeSeverity {
 #[serde(rename_all = "snake_case")]
 pub enum SessionUpdate {
     /// Workspace is spawning a session (in response to
-    /// `Command::SpawnProject`). A view creates a placeholder
-    /// under `key` and shows the "Waking {display_name}…" message. The
-    /// matching `Connected` lands soon after, under the same key.
+    /// `Command::SpawnProject`). A view creates a placeholder under
+    /// `key`. The matching `Connected` lands soon after, under the same
+    /// key.
     Spawning {
         key: SessionSlot,
-        project_name: String,
-        cwd: String,
-        display_name: String,
     },
     Connected {
         key: SessionSlot,
@@ -1826,7 +1791,6 @@ pub enum SessionUpdate {
     ConnectionFailed {
         key: SessionSlot,
         message: String,
-        fatal: bool,
     },
     /// The seat's release has begun: its session is being taken down, and a
     /// view draws the seat as going to sleep until the roster lands it asleep
@@ -2161,11 +2125,6 @@ pub enum SessionUpdate {
         #[serde(flatten)]
         accounts: crate::views::AccountPoolView,
     },
-    PluginsInventoryUpdated {
-        cwd_raw: String,
-        snapshot: PluginsInventorySnapshot,
-        claude_path: PathBuf,
-    },
     PluginsInventoryRefreshFailed {
         cwd_raw: String,
         message: String,
@@ -2202,35 +2161,15 @@ pub enum SessionUpdate {
         snapshot: Option<PluginsInventorySnapshot>,
         claude_path: Option<PathBuf>,
     },
-    PluginsRollbackSucceeded {
-        cwd_raw: String,
-        plugin_id: String,
-        scope: String,
-        message: String,
-        snapshot: PluginsInventorySnapshot,
-        claude_path: PathBuf,
-    },
-    PluginsRollbackFailed {
-        cwd_raw: String,
-        plugin_id: String,
-        message: String,
-        /// The refreshed inventory when the rollback ran but did not
-        /// verify, so the pane still reflects the real state.
-        snapshot: Option<PluginsInventorySnapshot>,
-    },
     /// Workspace pushed a change to `live_threads[project_key]`. A
     /// view's reducer updates the projects pane's tree-children based
     /// on `action`. `status` is the snapshot at the moment of the
     /// change (relevant for Added and StatusChanged; ignored for
-    /// Removed but carried for symmetry). `worktree` is what has
-    /// become of the thread's worktree, read on `Removed` events
-    /// (after which the `ThreadEntry` is gone from `live_threads`, so a
-    /// lookup-by-label would fail).
+    /// Removed but carried for symmetry).
     ThreadStatusChanged {
         project_key: crate::ProjectKey,
         action: ThreadStatusAction,
         status: forge_primitives::ThreadStatus,
-        worktree: WorktreeDisposition,
     },
     /// A peer-coordination envelope arrived at `key`.
     /// Carries the typed `WrappedPrompt` beside the row the session task
@@ -2514,13 +2453,6 @@ pub enum SessionUpdate {
         #[serde(skip)]
         initiator: Option<u64>,
     },
-    /// The core's fatal: the app is going away. `message` is what a
-    /// view draws on exit - `AppError::user_message()` - so a view that
-    /// draws the line words it the same way without a second copy.
-    FatalError {
-        error: AppError,
-        message: String,
-    },
     /// The catalogue check landed: the models page's whole view, re-read.
     /// Carries no slot - the feed belongs to the machine, not a seat - and
     /// a session page ignores it. Sentinel rows the page draws (the
@@ -2636,8 +2568,8 @@ pub enum SessionUpdate {
 impl SessionUpdate {
     /// The [`SessionSlot`] this update routes to, or `None` for
     /// updates that target App-level state (`ServiceStatus`, catalog,
-    /// plugin, fatal-error). Every identity-carrying variant names a
-    /// slot, so nothing is synthesized here.
+    /// plugin). Every identity-carrying variant names a slot, so
+    /// nothing is synthesized here.
     pub fn slot(&self) -> Option<&SessionSlot> {
         match self {
             Self::Spawning { key, .. }
@@ -2707,18 +2639,14 @@ impl SessionUpdate {
             | Self::CatalogLoaded
             | Self::CliVersionChanged
             | Self::AccountsChanged { .. }
-            | Self::PluginsInventoryUpdated { .. }
             | Self::PluginsInventoryRefreshFailed { .. }
             | Self::PluginsCliActionSucceeded { .. }
             | Self::PluginsCliActionFailed { .. }
             | Self::PluginsUpdateRunProgress { .. }
             | Self::PluginsUpdateRunFinished { .. }
-            | Self::PluginsRollbackSucceeded { .. }
-            | Self::PluginsRollbackFailed { .. }
             | Self::ThreadStatusChanged { .. }
             | Self::ReviewsChanged { .. }
             | Self::DictateAvailability { .. }
-            | Self::FatalError { .. }
             | Self::DictateModelsChanged { .. }
             | Self::BiometricEnrolmentsChanged { .. }
             | Self::VaultRotated { .. }
@@ -2768,11 +2696,9 @@ impl std::fmt::Debug for SessionUpdate {
         // Payloads can be large or non-Debug-friendly; the
         // discriminant + routing key is sufficient for trace logs.
         match self {
-            Self::Spawning { key, project_name, .. } => f
-                .debug_struct("Spawning")
-                .field("key", key)
-                .field("project_name", project_name)
-                .finish_non_exhaustive(),
+            Self::Spawning { key } => {
+                f.debug_struct("Spawning").field("key", key).finish_non_exhaustive()
+            }
             Self::Connected { key, .. } => {
                 f.debug_struct("Connected").field("key", key).finish_non_exhaustive()
             }
@@ -2918,10 +2844,6 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("count", &tasks.len())
                 .finish(),
             Self::ServiceStatus { .. } => f.debug_struct("ServiceStatus").finish_non_exhaustive(),
-            Self::PluginsInventoryUpdated { cwd_raw, .. } => f
-                .debug_struct("PluginsInventoryUpdated")
-                .field("cwd_raw", cwd_raw)
-                .finish_non_exhaustive(),
             Self::PluginsInventoryRefreshFailed { cwd_raw, .. } => f
                 .debug_struct("PluginsInventoryRefreshFailed")
                 .field("cwd_raw", cwd_raw)
@@ -2944,22 +2866,11 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("cwd_raw", cwd_raw)
                 .field("rows", &run.rows.len())
                 .finish(),
-            Self::PluginsRollbackSucceeded { cwd_raw, plugin_id, .. } => f
-                .debug_struct("PluginsRollbackSucceeded")
-                .field("cwd_raw", cwd_raw)
-                .field("plugin_id", plugin_id)
-                .finish_non_exhaustive(),
-            Self::PluginsRollbackFailed { cwd_raw, plugin_id, .. } => f
-                .debug_struct("PluginsRollbackFailed")
-                .field("cwd_raw", cwd_raw)
-                .field("plugin_id", plugin_id)
-                .finish_non_exhaustive(),
-            Self::ThreadStatusChanged { project_key, action, status, worktree } => f
+            Self::ThreadStatusChanged { project_key, action, status } => f
                 .debug_struct("ThreadStatusChanged")
                 .field("project_key", project_key)
                 .field("action", action)
                 .field("label", &status.label)
-                .field("worktree", worktree)
                 .finish_non_exhaustive(),
             Self::PeerEnvelopeAppended { key, wrapped, .. } => f
                 .debug_struct("PeerEnvelopeAppended")
@@ -3063,9 +2974,6 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("key", key)
                 .field("outcome", outcome)
                 .finish_non_exhaustive(),
-            Self::FatalError { error, .. } => {
-                f.debug_struct("FatalError").field("error", error).finish()
-            }
             Self::DictateModelsChanged { models } => f
                 .debug_struct("DictateModelsChanged")
                 .field("in_use", &models.in_use.len())
@@ -3414,8 +3322,8 @@ mod session_update_variants {
         );
         assert_eq!(
             declared.names.len(),
-            83,
-            "`SessionUpdate` no longer has the 83 variants this census was written against",
+            79,
+            "`SessionUpdate` no longer has the 79 variants this census was written against",
         );
 
         let folded = seat_update_arms(shell);
@@ -3548,7 +3456,6 @@ mod session_update_variants {
                 "dictate_availability",
                 "dictate_models_changed",
                 "dictate_overrides",
-                "fatal_error",
                 "forge_account_identity",
                 "gotify_notification_appended",
                 "handoff",
@@ -3557,9 +3464,6 @@ mod session_update_variants {
                 "plugins_cli_action_failed",
                 "plugins_cli_action_succeeded",
                 "plugins_inventory_refresh_failed",
-                "plugins_inventory_updated",
-                "plugins_rollback_failed",
-                "plugins_rollback_succeeded",
                 "plugins_update_run_finished",
                 "plugins_update_run_progress",
                 "releasing",

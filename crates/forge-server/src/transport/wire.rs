@@ -159,9 +159,6 @@ pub struct HomeWire {
     /// by it, so no two runs can be confused.
     pub boot_id: String,
     pub service_status: Option<Value>,
-    /// The last fatal error, held by the core: an App-level event with no
-    /// state behind it reaches only whoever was subscribed when it fired.
-    pub fatal_error: Option<Value>,
     /// The device enrolments the home read carries. **No wrapped blob is
     /// here**: no shipped client draws the list since the settings page's
     /// removal, and the bytes stay behind a release.
@@ -188,7 +185,7 @@ pub struct VaultWire {
 /// scan cannot carry, and the last update run.
 ///
 /// **`snapshot` and `update_run` are the same shapes the live frames
-/// carry.** `PluginsInventoryUpdated`, `PluginsUpdateRunProgress` and
+/// carry.** `PluginsCliActionSucceeded`, `PluginsUpdateRunProgress` and
 /// `PluginsUpdateRunFinished` each embed these objects, so a client that
 /// takes one off the stream and a client that read the snapshot are
 /// drawing the same bytes (rule 25: the read path and the live path are
@@ -2545,7 +2542,6 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
     let agents = surface.agents();
     let connectors = surface.connectors(None);
     let dictate = surface.dictate();
-    let encode = |value: Option<Value>| value;
 
     let mut projects = Vec::with_capacity(roster.projects.len());
     for project in &roster.projects {
@@ -2616,11 +2612,6 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
         forge_version_short: crate::FORGE_VERSION_SHORT.to_owned(),
         boot_id: boot_id().to_owned(),
         service_status: surface.service_status().and_then(|issue| serde_json::to_value(issue).ok()),
-        // The words the server prints on exit, which is what a client draws:
-        // the serde tag alone is for matching, and nothing matches on this.
-        fatal_error: encode(
-            surface.fatal_error().map(|error| Value::String(error.user_message().to_owned())),
-        ),
         biometric: surface.biometric_enrolments().into(),
         vault: surface
             .vault_state()
@@ -3525,8 +3516,6 @@ pub struct HomePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_status: Option<Option<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fatal_error: Option<Option<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub biometric: Option<ReadWire<Vec<forge_primitives::biometric::BiometricEnrolment>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault: Option<Option<VaultWire>>,
@@ -4077,7 +4066,6 @@ mod patches {
             forge_version_short,
             boot_id,
             service_status,
-            fatal_error,
             biometric,
             vault,
         } = record;
@@ -4117,7 +4105,6 @@ mod patches {
             forge_version_short: Some(forge_version_short),
             boot_id: Some(boot_id),
             service_status: Some(service_status),
-            fatal_error: Some(fatal_error),
             biometric: Some(biometric),
             vault: Some(vault),
         }
@@ -4392,7 +4379,6 @@ mod patches {
             "forge_version_short": "abc",
             "boot_id": "boot",
             "service_status": null,
-            "fatal_error": null,
             "biometric": { "outcome": "read", "value": [] },
             "vault": null,
         })
@@ -7129,32 +7115,6 @@ provider = "anthropic"
         );
     }
 
-    /// The home's fatal carries the words the server prints, not the serde
-    /// tag: a view drawing the line words it from the field (#1638).
-    #[tokio::test]
-    async fn a_home_fatal_carries_the_terminals_words() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        fleet.start("TestOrg", "proj").expect("the project starts");
-        fleet.set_fatal_error(forge_primitives::error::AppError::ConnectionFailed);
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            heartbeat: Heartbeat::default(),
-        };
-
-        let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
-        assert_eq!(
-            encoded["fatal_error"],
-            serde_json::json!("Failed to establish or maintain the Agent SDK bridge connection."),
-            "the home's fatal is the terminal's own words"
-        );
-    }
-
     /// The rows the processes feed leads with: the CLI's background-task
     /// registry, which no read answered.
     ///
@@ -9680,21 +9640,25 @@ mode = \"toggle\"
         let (fleet, _dir, state, seat, other, filler) = an_evictable_seat();
         // One boundary folds into the held copy, then the budget drops it.
         drive(&state, &fleet, &a_chat(&seat, a_compact_boundary()));
-        assert_eq!(state.surface.seat_compaction_count(&seat), 1, "the stream has compacted once");
+        assert_eq!(
+            fleet.workspace().seat_compaction_count(&seat),
+            1,
+            "the stream has compacted once",
+        );
         drive(&state, &fleet, &a_connect_for(&other, filler));
         assert!(state.conversations.get(&seat).is_none(), "the seat was evicted");
 
         // A second boundary after the eviction: ringed, folded into nothing.
         drive(&state, &fleet, &a_chat(&seat, a_compact_boundary()));
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
-        assert_eq!(state.surface.seat_compaction_count(&seat), 2, "and twice by the read");
+        assert_eq!(fleet.workspace().seat_compaction_count(&seat), 2, "and twice by the read");
         super::catch_up(&state, &seat, want).await.expect("the read settles");
         let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
             .await
             .expect("the seat serves a copy again");
         assert_eq!(
             held.lock().compaction_count(),
-            state.surface.seat_compaction_count(&seat),
+            fleet.workspace().seat_compaction_count(&seat),
             "the copy reports the stream's count, not one per applied boundary too many",
         );
     }

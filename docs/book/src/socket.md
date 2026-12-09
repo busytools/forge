@@ -126,7 +126,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 44,
+  "version": 45,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -363,7 +363,7 @@ variants, 72 of them struct variants; the seven unit variants,
 `vault_lock`, cross as the name alone. An update is the same
 shape one level in,
 `{"kind": "update", "update": {"chat_appended": {"key": ..., "msg": ...}}}`,
-and 80 of `SessionUpdate`'s 83 variants are struct variants too. The other
+and 76 of `SessionUpdate`'s 79 variants are struct variants too. The other
 three are why the update payload is not one shape: they are unit variants and
 cross as the name alone - `"catalog_loaded"`, `"cli_version_changed"` and
 `"dictate_availability"`.
@@ -1091,13 +1091,13 @@ of prose on either side.
 - **`update {update, seq, span}`** - one `SessionUpdate`, for whichever
   subjects the client is subscribed to. The subject decides, and a home
   subscription has **two** arms rather than one: an update a home row draws
-  something of, and an update belonging to no seat at all. Two home fields
-  arrive only through the second: the service status and the fatal error.
-  Read that arm as absent and a page keeps what it read at subscribe for the
-  life of the connection. **`reviews_changed` is withheld from the home even
-  though it names no seat**: it states the `(project, branch)` a review write
-  moved, and its reader is the seat record that draws those rows, so a home
-  subscriber never hears it. Every other slot-less update is delivered as the
+  something of, and an update belonging to no seat at all. The service
+  status arrives only through the second. Read that arm as absent and a
+  page keeps what it read at subscribe for the life of the connection.
+  **`reviews_changed` is withheld from the home even though it names no
+  seat**: it states the `(project, branch)` a review write moved, and its
+  reader is the seat record that draws those rows, so a home subscriber
+  never hears it. Every other slot-less update is delivered as the
   arm above says - the plugin family included, which is keyless without being
   a home field. The account pool is a home field as well, and its
   announcement is also a fleet redraw, so it arrives through the first arm
@@ -1273,7 +1273,6 @@ facts a row is drawn from.
 | `forge_version`, `forge_version_short` | Which forge build is serving the socket. A client draws it as the `server` build beside its own `client` build.                                                                                                                                                                                                                                                                                              |
 | `boot_id`                              | The server run's own identity, minted once per process. **An ask's sequence restarts with the run**, so a client scopes the asks it has announced by this - a mark from a dead run can never match a live one.                                                                                                                                                                                              |
 | `service_status`                       | The statuspage's last answer, `null` for healthy or unreachable.                                                                                                                                                                                                                                                                                                                                             |
-| `fatal_error`                          | The last fatal error the core held, `null` when there has been none.                                                                                                                                                                                                                                                                                                                                         |
 
 **`board`** is every project's board: the rows, schedules and connector sets
 the board page and the session rail draw. It is a subject of its own because a
@@ -1391,12 +1390,12 @@ that page draws any of it.
 | `lsp`        | One row per declared LSP server of an INSTALLED plugin: the plugin, the server, the command its manifest declares, and whether that command resolves on the machine's PATH. Computed here because it is a fact about the machine the socket is on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `update_run` | The last update run or check, in flight or finished: the trigger, whether it has finished, and one row per plugin with its scope, its status (`queued`, `updating`, `updated`, `already_current`, `failed`, `skipped`, `update_available`), the versions on either side, and the failure's own words.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
-**The read and the frames are one shape.** `plugins_inventory_updated`
+**The read and the frames are one shape.** `plugins_cli_action_succeeded`
 embeds the `snapshot` object and `plugins_update_run_progress` /
 `_finished` embed the run, so a page that took one off the stream and a
 page that read it are drawing the same bytes. The `plugins_*` family
-reaches this subject in full: an action's outcome, a run's rows moving, a
-failed refresh, and a rollback's result. `plugins_cli_action_failed` and
+reaches this subject in full: an action's outcome, a run's rows moving,
+and a failed refresh. `plugins_cli_action_failed` and
 `plugins_inventory_refresh_failed` carry the core's own words for a press
 that ran and failed, which is what a page draws when it has nothing else.
 
@@ -1505,13 +1504,11 @@ not involved: a take frame applies on arrival rather than in a seat's stream.
 - **The emoji set.** Which shortcodes exist is the typeahead's own
   business, so a client carries its own set rather than being handed one.
 - **forge's own command table.** The commands forge handles itself, and
-  what each one does, live on the server: `forge_commands` is a read on the
-  view surface, and both views that exist take the table from there rather
-  than carrying a copy. It is not a wire subject, so a client has to know
-  the set it is offering - and the names it offers on top of that are the
-  CLI's, from `slash_commands`. A client that hardcodes its own copy should
-  expect it to fall behind the core's command enum, because the two are the
-  same list and only one of them is generated from the code.
+  what each one does, ship in the client bundle
+  (`client/src/composer/forge-commands.ts`): the table is not a wire
+  subject and the server serves no read for it, so a client carries its
+  own. The names the CLI advertises on top of that are the CLI's own, from
+  `slash_commands`.
 - **The CLI's own surfaces.** `slash_commands` carries the names the CLI
   advertises, `/config` among them. Some of those names open a dialog the
   CLI itself draws; the name crosses and the surface does not, so a

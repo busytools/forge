@@ -39,14 +39,12 @@ import {
   accountsPayload,
   applyBackgroundWork,
   applyBiometric,
-  applyFatalError,
   applyFleetCounts,
   applyLifecycle,
   applyServiceStatus,
   applyVaultLock,
   backgroundWorkFrame,
   biometricFrame,
-  fatalErrorFrame,
   homeFrom,
   promptLifecycleFrame,
   rebindHome,
@@ -454,14 +452,6 @@ export function watchHome(connection: Connection): Readable<HomeRead> {
       if (said !== null) {
         report = said;
         const applied = applyServiceStatus(drawn, said);
-        if (applied !== null) {
-          publishFold(applied);
-          return;
-        }
-      }
-      const fatal = fatalErrorFrame(message.update);
-      if (fatal !== null) {
-        const applied = applyFatalError(drawn, fatal);
         if (applied !== null) {
           publishFold(applied);
           return;

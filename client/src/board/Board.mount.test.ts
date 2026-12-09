@@ -213,7 +213,6 @@ describe("the board's controls", () => {
               question: 'The flake is back: what now?',
               options: [],
               class: null,
-              answer: null,
             },
             waiting_on: { kind: 'user', detail: null, on: null, verification: false },
           }),
@@ -747,15 +746,11 @@ describe("the board's controls", () => {
       kind: 'pr' as const,
       label: 'the mock',
       target: 'https://example.invalid/mock',
-      state: null,
-      added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
     };
     const note = {
       kind: 'path' as const,
       label: 'the design note',
       target: 'https://example.invalid/note',
-      state: null,
-      added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
     };
     summon(
       wireWith([
@@ -814,8 +809,6 @@ describe("the board's controls", () => {
                 kind: 'pr',
                 label: 'PR #2425',
                 target: 'https://example.invalid/pull/2425',
-                state: null,
-                added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
               },
             ],
             waiting_on: { kind: 'user', detail: null, on: null, verification: false },
@@ -977,16 +970,12 @@ describe("the row's own page", () => {
     ...entry,
     history: [
       {
-        task_id: entry.task.id,
-        project_name: 'proj',
         from: null,
         to: 'pending',
         at: { secs_since_epoch: 1_700_000_000, nanos_since_epoch: 0 },
         by: 'user',
       },
       {
-        task_id: entry.task.id,
-        project_name: 'proj',
         from: 'pending',
         to: 'in_progress',
         at: { secs_since_epoch: 1_700_000_600, nanos_since_epoch: 0 },
@@ -1058,15 +1047,11 @@ describe("the row's own page", () => {
       kind: 'pr' as const,
       label: 'the mock',
       target: 'https://example.invalid/mock',
-      state: null,
-      added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
     };
     const note = {
       kind: 'path' as const,
       label: 'the design note',
       target: 'https://example.invalid/note',
-      state: null,
-      added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
     };
     summon(
       wireWith([
@@ -1169,8 +1154,6 @@ describe("the row's own page", () => {
                 kind: 'pr',
                 label: 'PR #2425',
                 target: 'https://example.invalid/pull/2425',
-                state: null,
-                added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
               },
             ],
             waiting_on: { kind: 'user', detail: null, on: null, verification: true },
@@ -1294,8 +1277,6 @@ describe("the row's own page", () => {
       kind: 'issue',
       label: null,
       target,
-      state: null,
-      added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
     });
     summon(
       wireWith([
@@ -1723,7 +1704,6 @@ describe("the window's controls", () => {
         request: {
           question: 'Ship it or iterate?',
           options: ['ship it', 'iterate'],
-          answer: null,
         },
         waiting_on: {
           kind: 'user',
@@ -1750,8 +1730,6 @@ describe("the window's controls", () => {
             kind: 'pr',
             label: 'PR the cut',
             target: 'https://example.invalid/pull/1',
-            state: 'open',
-            added_at: since,
           },
         ],
         waiting_on: {
@@ -1837,8 +1815,6 @@ describe("the window's controls", () => {
   it('draws the evidence state even when the claim carries no excerpt', () => {
     windowOver([
       lookRow({
-        commit: 'da08a947e',
-        path: null,
         orchestrator_verified: null,
         excerpt: null,
         verified_at: since,
@@ -1858,8 +1834,6 @@ describe("the window's controls", () => {
       'read the sibling repo at the new head; all five port rows pass on it, and the report holds';
     windowOver([
       lookRow({
-        commit: null,
-        path: null,
         orchestrator_verified: quote,
         excerpt: 'the excerpt is not the line',
         verified_at: since,
@@ -1905,8 +1879,6 @@ describe("the window's controls", () => {
     // a row's own `orchestrator_verified` field can summon.
     windowOver([
       lookRow({
-        commit: 'abc123',
-        path: null,
         orchestrator_verified: null,
         excerpt: 'orchestrator-verified: I read the sibling repo; it passes',
         verified_at: since,
@@ -1927,8 +1899,6 @@ describe("the window's controls", () => {
   it('draws no expander on a line that fits and folds nothing', () => {
     windowOver([
       lookRow({
-        commit: null,
-        path: null,
         orchestrator_verified: 'read it; it holds',
         excerpt: null,
         verified_at: since,
@@ -1953,8 +1923,6 @@ describe("the window's controls", () => {
     // the measurement is exercised through the resize re-check.
     windowOver([
       lookRow({
-        commit: null,
-        path: null,
         orchestrator_verified: 'read it; it holds',
         excerpt: null,
         verified_at: since,
@@ -1977,8 +1945,6 @@ describe("the window's controls", () => {
   it('holds the approve door on a look with no verified evidence', () => {
     windowOver([
       lookRow({
-        commit: 'deadbeef',
-        path: null,
         orchestrator_verified: null,
         excerpt: null,
         verified_at: null,
@@ -2056,7 +2022,6 @@ describe("the window's ask kinds and its attention", () => {
           question: 'what should I do?',
           options: kind === 'decision' ? ['one', 'two'] : [],
           class: kind === 'teaching' ? 'flaky-tests' : null,
-          answer: null,
         },
         waiting_on: {
           kind: 'user',
