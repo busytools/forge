@@ -1232,6 +1232,44 @@ where
         + Unpin
         + Send,
 {
+    // Answers the read loop hands off rather than awaiting, so a slow handler
+    // holds nothing behind it (#2445): a reply-carrying command's answer, or a
+    // subscribe's record when that read ran off the loop.
+    let lane = AnswerChannel::open();
+    drive_with_replies(socket, state, peer, settings, sent_settings, life, lane).await
+}
+
+/// The answer lane's two ends, handed to a connection whole so a test can hold
+/// the sending side and answer as a released read would.
+struct AnswerChannel {
+    reply: mpsc::UnboundedSender<Answer>,
+    answers: mpsc::UnboundedReceiver<Answer>,
+}
+
+impl AnswerChannel {
+    fn open() -> Self {
+        let (reply, answers) = mpsc::unbounded_channel();
+        Self { reply, answers }
+    }
+}
+
+/// [`drive`] with its answer lane supplied, so a test can answer it by hand.
+async fn drive_with_replies<S>(
+    socket: &mut ClientSocket<S>,
+    state: &Arc<TransportState>,
+    peer: std::net::SocketAddr,
+    settings: tokio::sync::watch::Receiver<Option<Arc<str>>>,
+    sent_settings: Option<Arc<str>>,
+    life: &mut ConnectionLife,
+    lane: AnswerChannel,
+) -> anyhow::Result<()>
+where
+    S: futures_util::Stream<Item = Result<Message, axum::Error>>
+        + futures_util::Sink<Message, Error = axum::Error>
+        + Unpin
+        + Send,
+{
+    let AnswerChannel { reply, mut answers } = lane;
     // This connection's own number: the stamp that names which take is
     // this connection's, on the commands that start and stop one and on
     // the updates that come back. Minted where the connection starts, so the
@@ -1255,20 +1293,19 @@ where
     // The browser tab this connection is viewing (and the seat's tab rows it
     // follows) and the terminal it is attached to, each once the client asks.
     let mut viewers = Viewers::default();
-    // Answers the read loop hands off rather than awaiting, so a slow handler
-    // holds nothing behind it (#2445): a reply-carrying command's answer, or a
-    // subscribe's record when that read ran off the loop.
-    let (reply_tx, mut answers) = mpsc::unbounded_channel();
     // The one subscribe read in flight off this loop, and the subscribes that
-    // arrived behind it. A subscribe is answered in the order it was asked,
+    // arrived behind it. **Every subscribe is served this way, not only a
+    // review's**, and a subscribe is answered in the order it was asked,
     // because a client attributes a refusal to the oldest ask it still holds;
     // everything else - updates, commands, pings, a disconnect - keeps moving
-    // while a review read waits for its base.
+    // while a read waits for its record.
     let mut reads = Reads {
         one: None,
         waiting: std::collections::VecDeque::new(),
-        reply: reply_tx,
+        reply,
         last_ask: 0,
+        last_read: 0,
+        in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     };
 
     run_connection(
@@ -1479,8 +1516,14 @@ struct OrderedAnswers {
 }
 
 impl OrderedAnswers {
-    fn push(&mut self, seq: u64, message: ServerMessage) {
+    /// Hold one answer for its turn. False when the wire order is already at
+    /// its bound: the connection is ended rather than grown without bound.
+    fn push(&mut self, seq: u64, message: ServerMessage) -> bool {
+        if self.held.len() >= MAX_ORDERED_ANSWERS {
+            return false;
+        }
         self.held.insert(seq, message);
+        true
     }
 
     /// The next answer in ask order, when every ask before it has answered.
@@ -1491,8 +1534,9 @@ impl OrderedAnswers {
     }
 }
 
-/// The connection's subscribe reads: the one served off the loop, the asks
-/// that queued behind it, and the channel its task answers on.
+/// The connection's subscribe reads: the one in flight off the loop (every
+/// subscribe, not only a review's), the asks that queued behind it, and the
+/// channel its task answers on.
 struct Reads {
     one: Option<Reading>,
     /// The arrival instant rides with each queued ask, so the open it reports
@@ -1502,6 +1546,15 @@ struct Reads {
     /// The last id-less read this connection handed to a task. Minted on the
     /// loop, so it is the ask order [`OrderedAnswers`] releases by.
     last_ask: u64,
+    /// The last subscribe read installed in [`Reads::one`]. **An answer names
+    /// the read it belongs to**: a read the client released while its task had
+    /// already answered leaves a stale answer in the lane, and applying that to
+    /// whatever read is installed now would write the wrong subject's record
+    /// and abort the real read.
+    last_read: u64,
+    /// The id-less reads in flight, shared with their tasks so the count comes
+    /// back when one ends however it ends.
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Reads {
@@ -1511,6 +1564,14 @@ impl Reads {
         let ask = self.last_ask;
         self.last_ask += 1;
         ask
+    }
+
+    /// The identity of one more subscribe read, in the order they were
+    /// installed.
+    fn next_read(&mut self) -> u64 {
+        let read = self.last_read;
+        self.last_read += 1;
+        read
     }
 }
 
@@ -1532,6 +1593,8 @@ const MAX_HELD_READ_FRAMES: usize = 1024;
 
 /// One subscribe read finished off the loop.
 struct ReadAnswer {
+    /// The read this answer belongs to: the one [`Reads::one`] installed.
+    generation: u64,
     subject: Subject,
     seat: Option<SessionSlot>,
     peer: std::net::SocketAddr,
@@ -1555,6 +1618,9 @@ struct ReadAnswer {
 /// page that has not arrived. The seq each carries is what tells the client
 /// which the snapshot already covers.
 struct Reading {
+    /// The identity its answer will carry; only an answer naming this reading
+    /// may seed it.
+    generation: u64,
     subject: Subject,
     frames: Vec<SeatUpdate>,
     /// Held for its drop: dropping the reading aborts the task, which is what
@@ -1568,6 +1634,7 @@ struct Reading {
 /// subscribe queues behind it in silence.
 struct ReadAnswerGuard {
     reply: mpsc::UnboundedSender<Answer>,
+    generation: u64,
     subject: Subject,
     seat: Option<SessionSlot>,
     peer: std::net::SocketAddr,
@@ -1583,6 +1650,7 @@ impl ReadAnswerGuard {
     fn answer(&mut self, outcome: anyhow::Result<(serde_json::Value, OpenTimings)>) {
         self.answered = true;
         let _ = self.reply.send(Answer::Read(Box::new(ReadAnswer {
+            generation: self.generation,
             subject: self.subject.clone(),
             seat: self.seat.clone(),
             peer: self.peer,
@@ -1633,48 +1701,124 @@ fn spawn_read(
     }))
 }
 
-/// Serve one of the client's own id-less reads from a task, so the loop keeps
-/// reading the socket and beating its keepalive while the core works.
+/// The most id-less reads one connection may have in flight at once.
 ///
-/// **The loop is the connection's liveness.** It is the only code that
-/// enqueues the keepalive's ping and a probe's pong, so anything it awaits
-/// directly is silence on the wire: a core read that joins a blocking task (a
-/// tool call's output tail, a transcript page) measured 25.7 s on a loaded box
-/// on 2026-12-09, and the peer - whose own liveness is 15 s quiet plus a 10 s
-/// unanswered probe - reaped a healthy connection (row a40b8164). The answer
-/// rides [`Answer::Ordered`] under the ask's own number, so the wire's
-/// delivery order stays the ask order however the tasks interleave.
-fn answer_from_a_task(
-    reply: &mpsc::UnboundedSender<Answer>,
-    seq: u64,
-    what: &'static str,
-    work: impl std::future::Future<Output = ServerMessage> + Send + 'static,
-) {
-    let reply = reply.clone();
-    tokio::spawn(async move {
-        // **Armed inside the task**, so a read that panics still answers: an
-        // unanswered number would hold every later answer in ask order
-        // behind it for the connection's life.
-        let mut answer = AnswerOnce { reply, seq, what, answered: false };
-        let message = work.await;
-        answer.answer(message);
-    });
+/// **A share of the connection's own reads, not a queue**: a page asks one at
+/// a time, so a client past this has a bug or is retry-storming, and a
+/// refusal in the ask's own words is an answer it can act on. The refusal
+/// rides the ask's number, so the wire order still holds.
+const MAX_IN_FLIGHT_READS: usize = 64;
+
+/// The most id-less answers the wire order may hold while a missing number has
+/// not answered.
+///
+/// **A client this far behind is not making progress**: its reconnect re-asks
+/// what it still needs, where growing the map without bound would let one
+/// stuck number spend memory on every poll for the connection's life.
+const MAX_ORDERED_ANSWERS: usize = 1024;
+
+/// The bound one id-less read may take before it answers as unfinished.
+///
+/// **The reconnect used to be the recovery.** A read awaited on the loop froze
+/// its writes, and the wedge watchdog ended the connection at [`WEDGE_DEAD`],
+/// which the client survives by dialling again. Served from a task, a read
+/// that never returns would hold its place in the wire order for the
+/// connection's life while the keepalive kept the watchdog satisfied; the
+/// same bound answers it in the ask's own words instead. Far above the
+/// slowest legitimate read measured (a cold open's catch-up waited 104 s
+/// behind eviction on a loaded box).
+const READ_BOUND: Duration = WEDGE_DEAD;
+
+/// One id-less read counted while it runs, given back when it ends.
+struct Counted(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
-/// One id-less read's answer, answered exactly once even when its task dies.
+impl Reads {
+    /// Serve one of the client's own id-less reads from a task, so the loop
+    /// keeps reading the socket and beating its keepalive while the core
+    /// works.
+    ///
+    /// **The loop is the connection's liveness.** It is the only code that
+    /// enqueues the keepalive's ping and a probe's pong, so anything it awaits
+    /// directly is silence on the wire: a core read that joins a blocking task
+    /// (a tool call's output tail, a transcript page) measured 25.7 s on a
+    /// loaded box on 2026-12-09, and the peer - whose own liveness is 15 s
+    /// quiet plus a 10 s unanswered probe - reaped a healthy connection (row
+    /// a40b8164). The answer rides [`Answer::Ordered`] under the ask's own
+    /// number, so the wire's delivery order stays the ask order however the
+    /// tasks interleave.
+    ///
+    /// **A read that cannot start, dies, or outlives its bound still
+    /// answers**, in the fallback its family gave: an unanswered number would
+    /// hold every later answer in ask order behind it.
+    fn serve(
+        &mut self,
+        seq: u64,
+        seat: Option<SessionSlot>,
+        fallback: ServerMessage,
+        work: impl std::future::Future<Output = ServerMessage> + Send + 'static,
+    ) {
+        if self.in_flight.load(std::sync::atomic::Ordering::Relaxed) >= MAX_IN_FLIGHT_READS {
+            // **The refusal rides the ask's own number**, so the order holds.
+            let _ = self.reply.send(Answer::Ordered { seq, message: Box::new(fallback) });
+            return;
+        }
+        self.in_flight.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let reply = self.reply.clone();
+        let in_flight = Arc::clone(&self.in_flight);
+        tokio::spawn(async move {
+            let _counted = Counted(in_flight);
+            // **Armed inside the task**, so a read that panics still answers.
+            let mut answer = AnswerOnce { reply, seq, fallback: Some(fallback), answered: false };
+            if let Ok(message) = tokio::time::timeout(READ_BOUND, work).await {
+                answer.send(message);
+            } else {
+                // **A read past its bound is forge's own problem**, and the
+                // line names the seat a reader can act on. The answer itself
+                // is the family's fallback, in its own words.
+                let slot = seat.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+                tracing::warn!(
+                    target: "forge_server::transport",
+                    event_name = "record_read_unfinished",
+                    slot = %slot,
+                    bound_seconds = READ_BOUND.as_secs(),
+                    "a client's record read did not finish inside its bound, so it is answered \
+                     as unfinished",
+                );
+                answer.unfinished();
+            }
+        });
+    }
+}
+
+/// One id-less read's answer, answered exactly once however its task ends.
 struct AnswerOnce {
     reply: mpsc::UnboundedSender<Answer>,
     seq: u64,
-    what: &'static str,
+    /// The family's own answer when the read cannot produce one: a refusal
+    /// that names the seat, key or path the ask named.
+    fallback: Option<ServerMessage>,
     answered: bool,
 }
 
 impl AnswerOnce {
-    fn answer(&mut self, message: ServerMessage) {
+    fn send(&mut self, message: ServerMessage) {
         self.answered = true;
         // A send that fails is a connection that ended first; its own
         // teardown owns the ending, so there is nothing to say here.
         let _ = self.reply.send(Answer::Ordered { seq: self.seq, message: Box::new(message) });
+    }
+
+    /// The family's fallback, once: the read could not answer itself.
+    fn unfinished(&mut self) {
+        if let Some(fallback) = self.fallback.take() {
+            self.send(fallback);
+        }
     }
 }
 
@@ -1685,15 +1829,10 @@ impl Drop for AnswerOnce {
         if self.answered || !std::thread::panicking() {
             return;
         }
-        // A panic is forge's own bug, not a silence: the client is answered
-        // in its own ask's words so the next answer in order is not held
-        // behind a number that will never come.
-        self.answer(ServerMessage::Error {
-            what: self.what.to_owned(),
-            why: "the read ended without an answer".to_owned(),
-            seat: None,
-            dispatch_id: None,
-        });
+        // A panic is forge's own bug (the panic hook makes the record), not a
+        // silence: the client is answered in its own ask's words so the
+        // numbers behind it are not held behind one that will never come.
+        self.unfinished();
     }
 }
 
@@ -1829,7 +1968,13 @@ where
                     // queue is what keeps the wire's delivery order the ask
                     // order, and it holds here rather than on the loop.
                     Answer::Ordered { seq, message } => {
-                        ordered.push(seq, *message);
+                        if !ordered.push(seq, *message) {
+                            anyhow::bail!(
+                                "more client read answers are waiting in wire order than the \
+                                 transport holds ({MAX_ORDERED_ANSWERS}); the connection is ended \
+                                 rather than grown without bound"
+                            );
+                        }
                         while let Some(message) = ordered.take_ready() {
                             send(socket, message)?;
                         }
@@ -2519,13 +2664,14 @@ fn subject_label(subject: &Subject) -> String {
 
 /// **`frame_write` is a subscribe handoff's record, and nothing else.** Only
 /// this path emits it: a ping, a pong, a patch and a stream update cross the
-/// socket with no line at all. So a log window holding no `frame_write` says
-/// a connection answered no new subscribe; it never says the connection's
-/// writer was idle. The 2026-12-09 investigation read the absence the other
-/// way and spent an hour on a writer that was healthy the whole time, while
-/// the actual park was the connection loop waiting on a core read (row
-/// a40b8164). Read write liveness from the writer's own records - a stalled
-/// write and a wedge both have one - never from this line's absence.
+/// socket with no line at all, and a REFUSED subscribe is an answer that
+/// writes none either. So a log window holding no `frame_write` says a
+/// connection served no new whole read; it never says the connection's writer
+/// was idle. The 2026-12-09 investigation read the absence the other way and
+/// spent an hour on a writer that was healthy the whole time, while the
+/// actual park was the connection loop waiting on a core read (row a40b8164).
+/// Read write liveness from the writer's own records - a stalled write and a
+/// wedge both have one - never from this line's absence.
 fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
     let Some(slot) = &report.seat else {
         // **A string subject's whole read is measured too.** The home and the
@@ -2676,6 +2822,16 @@ fn finish_read<S>(
 where
     S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
 {
+    // **The answer belongs to the read it names.** A read the client released
+    // while its task had already answered leaves a stale answer in the lane;
+    // applying that to whatever read is installed now would write the
+    // released subject's record and abort the live read, whose subscribe
+    // would then never be answered. The stale answer is dropped whole: the
+    // release already removed the subject's reading mark and gave its hold
+    // back.
+    if reads.as_ref().map(|read| read.generation) != Some(done.generation) {
+        return Ok(());
+    }
     let Some(read) = reads.take() else { return Ok(()) };
     // **The read is over whatever the outcome**, so the deferral ends with it:
     // an answer seeds the base (and any mark crosses next), and a refusal has
@@ -3080,11 +3236,11 @@ where
                     "a client subscribed a seat, from the address it is attached on",
                 );
             }
-            // **A subscribe that arrives while a review read is in flight
-            // waits its turn.** Answers keep the order the asks were made in,
-            // because a client attributes a refusal to the oldest ask it still
-            // holds, and the loop above answers these in that order; every
-            // other message on this connection keeps moving.
+            // **A subscribe that arrives while a read is in flight waits its
+            // turn.** Answers keep the order the asks were made in, because a
+            // client attributes a refusal to the oldest ask it still holds,
+            // and the loop above answers these in that order; every other
+            // message on this connection keeps moving.
             if reads.one.is_some() {
                 reads.waiting.push_back(Queued::Ask(
                     arrived_at,
@@ -3152,11 +3308,13 @@ where
             // (`mark_patches` walks this set) rather than patched against
             // the base the answer is about to replace.
             watching.reading.insert(what.clone());
+            let generation = reads.next_read();
             let state = Arc::clone(state);
             let encode_subject = what.clone();
             let task = spawn_read(
                 ReadAnswerGuard {
                     reply: reads.reply.clone(),
+                    generation,
                     subject: what.clone(),
                     seat,
                     peer: caller.peer,
@@ -3169,7 +3327,8 @@ where
                 },
                 async move { encode_subject_timed(&state, &encode_subject, review).await },
             );
-            reads.one = Some(Reading { subject: what, frames: Vec::new(), _task: task });
+            reads.one =
+                Some(Reading { generation, subject: what, frames: Vec::new(), _task: task });
             Ok(())
         }
         ClientMessage::Command { command, reply_to } => {
@@ -3259,7 +3418,20 @@ where
                         let state = Arc::clone(state);
                         let key = key.clone();
                         let call_id = call_id.clone();
-                        answer_from_a_task(&reads.reply, seq, "call_output", async move {
+                        // **A read that cannot answer says so in its own
+                        // frame**: the poll's answer is a call-output update,
+                        // and NoPath is that frame's own "the transport holds
+                        // nothing this call can be read from".
+                        let fallback = ServerMessage::Update {
+                            update: Box::new(SessionUpdate::CallOutput {
+                                key: key.clone(),
+                                call_id: call_id.clone(),
+                                output: forge_primitives::CallOutput::NoPath,
+                            }),
+                            seq: None,
+                            span: 1,
+                        };
+                        reads.serve(seq, Some(key.clone()), fallback, async move {
                             let output = call_output(&state, &key, &call_id).await;
                             ServerMessage::Update {
                                 update: Box::new(SessionUpdate::CallOutput {
@@ -3310,7 +3482,14 @@ where
             // through the lane like every other core read (row a40b8164).
             let seq = reads.next_ask();
             let state = Arc::clone(state);
-            answer_from_a_task(&reads.reply, seq, "more", async move {
+            let seat = conversation.clone();
+            let fallback = ServerMessage::Error {
+                what: "more".to_owned(),
+                why: "the page read did not finish".to_owned(),
+                seat: Some(conversation.clone()),
+                dispatch_id: None,
+            };
+            reads.serve(seq, Some(seat), fallback, async move {
                 more_page(&state, conversation, before, turns).await
             });
             Ok(())
@@ -3322,7 +3501,13 @@ where
             // transcript's file, so it answers through the lane (a40b8164).
             let seq = reads.next_ask();
             let state = Arc::clone(state);
-            answer_from_a_task(&reads.reply, seq, "seat_range", async move {
+            let fallback = ServerMessage::Error {
+                what: "seat_range".to_owned(),
+                why: "the range read did not finish".to_owned(),
+                seat: Some(slot.clone()),
+                dispatch_id: None,
+            };
+            reads.serve(seq, Some(slot.clone()), fallback, async move {
                 seat_range(&state, slot, epoch, from, to).await
             });
             Ok(())
@@ -3334,7 +3519,13 @@ where
             // stop the connection's keepalive (row a40b8164).
             let seq = reads.next_ask();
             let state = Arc::clone(state);
-            answer_from_a_task(&reads.reply, seq, "document_read", async move {
+            let fallback = ServerMessage::Error {
+                what: "document_read".to_owned(),
+                why: "the document read did not finish".to_owned(),
+                seat: Some(session.clone()),
+                dispatch_id: None,
+            };
+            reads.serve(seq, Some(session.clone()), fallback, async move {
                 document_read(&state, session, path, reviewable).await
             });
             Ok(())
@@ -3344,7 +3535,13 @@ where
             // loop like every other core read (row a40b8164).
             let seq = reads.next_ask();
             let state = Arc::clone(state);
-            answer_from_a_task(&reads.reply, seq, "commit_diff", async move {
+            let fallback = ServerMessage::Error {
+                what: "commit_diff".to_owned(),
+                why: "the commit read did not finish".to_owned(),
+                seat: Some(session.clone()),
+                dispatch_id: None,
+            };
+            reads.serve(seq, Some(session.clone()), fallback, async move {
                 commit_diff(&state, session, sha).await
             });
             Ok(())
@@ -3354,7 +3551,13 @@ where
             // off the loop like every other core read (row a40b8164).
             let seq = reads.next_ask();
             let state = Arc::clone(state);
-            answer_from_a_task(&reads.reply, seq, "file_content", async move {
+            let fallback = ServerMessage::FileContent {
+                session: session.clone(),
+                path: path.clone(),
+                sha: sha.clone(),
+                content: FileContentWire::Failed { why: "the file read did not finish".to_owned() },
+            };
+            reads.serve(seq, Some(session.clone()), fallback, async move {
                 file_content(&state, session, path, sha).await
             });
             Ok(())
@@ -3791,6 +3994,23 @@ where
             // **The showing is not the subscription's to end**: a client that
             // drops a seat still showing it sends `Showing { seat: null }` or
             // closes, and that is what detaches it.
+            // **The newest want is the one a release gives back.** The wire's
+            // unsubscribe names a subject, not a subscription; a read in
+            // flight is the subscription most recently asked for, so it goes
+            // first: the read ends, its ask is answered, and exactly its own
+            // hold comes back. A completed subscription of the same subject
+            // stays watched - the client released the one it asked for last
+            // (tests/transport.rs `a_release_during_a_review_read_ends_it...`
+            // pins the order).
+            if reads.one.as_ref().is_some_and(|read| read.subject == what) {
+                let _ = reads.one.take();
+                watching.reading.remove(&what);
+                if let Subject::Session(slot) = &what {
+                    holds.give_back(slot);
+                }
+                send(socket, released_subscribe(&what))?;
+                return Ok(());
+            }
             if let Some(at) = watching.subjects.iter().position(|held| held == &what) {
                 watching.subjects.remove(at);
                 // **The patch base goes with the last hold.** A subject this
@@ -3809,33 +4029,20 @@ where
                 if let Subject::Session(slot) = &what {
                     // Only a hold THIS connection took is given back here,
                     // for the same reason the clean-up gives back only those:
-                    // a count decremented twice is another viewer's seat.
+                    // a count decremented twice is another viewer's seat, and
+                    // **one release gives back exactly one hold**.
                     holds.give_back(slot);
                 }
+                return Ok(());
             }
-            // **A read off the loop for this subject ends with the release.**
-            // Three things go wrong if it is merely marked: the task runs an
-            // unbounded fetch for a page that has left, every later subscribe
-            // queues behind it, and the subscribe it owed is never answered,
-            // which strands the client's oldest-first refusal bookkeeping.
-            // Dropping the reading aborts the task, its held frames go with
-            // it, the hold it took goes back here, and the ask it owed is
-            // answered so the client is not left waiting on it.
-            if reads.one.as_ref().is_some_and(|read| read.subject == what) {
-                let _ = reads.one.take();
-                watching.reading.remove(&what);
-                if let Subject::Session(slot) = &what {
-                    holds.give_back(slot);
-                }
-                send(socket, released_subscribe(&what))?;
-            }
-            // **An ask queued for this subject is withdrawn with it**, and
-            // answered in its turn by the drain: the page that wanted it has
-            // let the subject go, and an ask left answering nothing would
-            // strand the client's oldest-first bookkeeping - or take a hold
-            // nobody wants. It keeps its place rather than answering here: the
-            // asks ahead of it are still waiting, and the client would take
-            // this refusal as theirs.
+            // **With nothing completed and no read, the asks queued for the
+            // subject are what this release gives back**, answered in their
+            // turn by the drain: the page that wanted them has let the subject
+            // go, and an ask left answering nothing would strand the client's
+            // oldest-first bookkeeping - or take a hold nobody wants. They
+            // keep their place rather than answering here: the asks ahead of
+            // them are still waiting, and the client would take this refusal
+            // as theirs.
             let mut kept = std::collections::VecDeque::with_capacity(reads.waiting.len());
             while let Some(entry) = reads.waiting.pop_front() {
                 match entry {
@@ -6046,7 +6253,17 @@ async fn more_page(
     // the workspace reads a bounded page of the session's file off this
     // thread, by the file's own bytes - the only numbering that survives a
     // window whose front is a cut inside a running turn.
-    let ask = below_the_floor(before.as_deref(), &held);
+    // **The copy's lock waits on a fold's condvar**, so every wait for it is
+    // taken on the blocking pool: a runtime worker parked here is the
+    // starvation this cut exists to end, through a narrower door (row
+    // a40b8164).
+    let ask = {
+        let held = Arc::clone(&held);
+        let before = before.clone();
+        tokio::task::spawn_blocking(move || below_the_floor(before.as_deref(), &held))
+            .await
+            .unwrap_or(Ask::Newest)
+    };
     if matches!(ask, Ask::Below(_) | Ask::BelowWindow) {
         // **A page is tried from each boundary the window names, in turn**
         // (#2280): a front frame the file never wrote passes every rule and
@@ -6056,10 +6273,16 @@ async fn more_page(
         // own newest rows, which cannot overlap anything the client holds.
         let anchors: Vec<Option<forge_primitives::TranscriptAnchor>> = match ask {
             Ask::Below(anchor) => vec![Some(anchor)],
-            Ask::BelowWindow => match boundary_candidates(&held.lock()) {
-                candidates if candidates.is_empty() => vec![None],
-                candidates => candidates.into_iter().map(Some).collect(),
-            },
+            Ask::BelowWindow => {
+                let held = Arc::clone(&held);
+                match tokio::task::spawn_blocking(move || boundary_candidates(&held.lock()))
+                    .await
+                    .unwrap_or_default()
+                {
+                    candidates if candidates.is_empty() => vec![None],
+                    candidates => candidates.into_iter().map(Some).collect(),
+                }
+            }
             Ask::Held | Ask::Newest => Vec::new(),
         };
         for anchor in anchors {
@@ -6096,10 +6319,12 @@ async fn more_page(
         return ServerMessage::Page { conversation, turns: Vec::new(), cursor: None };
     }
     let opening = before.clone();
-    let floor = held.lock().dropped();
     let capped = seat.clone();
     let budget = state.surface.more_page_cap_bytes();
     let folded = tokio::task::spawn_blocking(move || {
+        // **The floor is read here, on the blocking pool**, for the same
+        // reason as the walk above: the lock waits on the fold's condvar.
+        let floor = held.lock().dropped();
         let mut page = held.read(|held| {
             page_within(
                 held.messages(),
@@ -6121,7 +6346,7 @@ async fn more_page(
         if budget == usize::MAX {
             cap_tool_records(&mut page.turns, cap, &capped);
         }
-        page
+        (page, floor)
     })
     .await;
     // **A fold that did not finish is refused for the reason the arm above
@@ -6135,7 +6360,7 @@ async fn more_page(
         // uninterrupted walk crosses into the transcript instead of
         // stopping; with no floor above it, the `None` is the honest end of
         // the history.
-        Ok(mut page) => {
+        Ok((mut page, floor)) => {
             floor_cursor(&mut page, floor);
             page
         }
@@ -6694,6 +6919,7 @@ mod tests {
         // the task's own future is.
         let guard = ReadAnswerGuard {
             reply,
+            generation: 0,
             subject: Subject::Home,
             seat: None,
             peer: "127.0.0.1:1".parse().expect("a peer"),
@@ -6722,6 +6948,7 @@ mod tests {
         let (reply, mut answers) = mpsc::unbounded_channel();
         let cancelled = ReadAnswerGuard {
             reply,
+            generation: 0,
             subject: Subject::Home,
             seat: None,
             peer: "127.0.0.1:1".parse().expect("a peer"),
@@ -7432,6 +7659,38 @@ mod tests {
         (to_server, fed, driven)
     }
 
+    /// [`a_driven_connection`] with its answer lane's sending end in hand, so
+    /// a test can answer as a released read would.
+    fn a_driven_connection_with_answers(
+        state: &Arc<TransportState>,
+    ) -> (ClaimConnection, mpsc::UnboundedSender<Answer>) {
+        let (to_server, inbound) = mpsc::unbounded_channel();
+        let fed = Arc::new(Mutex::new(Vec::new()));
+        let mut socket = ClientSocket::new(
+            Feeding { inbound, fed: Arc::clone(&fed) },
+            false,
+            Arc::new(Progress::new()),
+        );
+        let settings = crate::transport::settings_channel();
+        let lane = AnswerChannel::open();
+        let reply = lane.reply.clone();
+        let state = Arc::clone(state);
+        let driven = tokio::spawn(async move {
+            let receiver = settings.subscribe();
+            drive_with_replies(
+                &mut socket,
+                &state,
+                attached_from(),
+                receiver,
+                None,
+                &mut ConnectionLife::new(mint_connection_id()),
+                lane,
+            )
+            .await
+        });
+        ((to_server, fed, driven), reply)
+    }
+
     /// Wait until the log holds a frame matching `wanted`, bounded by a
     /// deadline: a condition that never arrives fails the caller's assertion
     /// instead of hanging the run.
@@ -7942,25 +8201,22 @@ mod tests {
             .expect("the command goes");
         // The page's poll cadence gives the loop a turn to take it.
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let probed = std::time::Instant::now();
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
             ))
             .expect("the ping goes");
 
+        // **The acceptance is the dispatch gap, not the absence of a reap**:
+        // the pong crosses while the read is still in flight, which no wall
+        // clock has to agree with - the lock stays held until the assertions
+        // below pass, so the ping cannot have waited for the read. Live, the
+        // same gap was 25.7 s of `command_dispatched` silence before the fix.
         until(
             || written_frame(&fed.lock().expect("the frame log"), is_pong).is_some(),
             "the ping was answered while the core read waited",
         )
         .await;
-        // **The acceptance is the dispatch gap, not the absence of a reap.**
-        // A park shorter than the peer's liveness still queues every write on
-        // the connection behind it; the probe's round trip under a blocked
-        // read is the same measurement the live log's `command_dispatched`
-        // gaps carry (25.7 s before this fix).
-        let answered_ms = probed.elapsed().as_secs_f64() * 1000.0;
-        assert!(answered_ms < 2_000.0, "the ping was answered {answered_ms:.0} ms after it went");
         // **And the read is still the one waiting**: no call-output answer
         // has crossed, so the pong was served while the core read was in
         // flight, not after it.
@@ -8115,6 +8371,167 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// **A stale read answer cannot claim the read installed after it.** The
+    /// client can release a subject while its read's task has already
+    /// answered, leaving that answer in the lane; the next subscribe installs
+    /// its own reading. The stale answer must be dropped on the generation it
+    /// does not name: not written as the released subject's snapshot, and not
+    /// by taking the live reading, whose subscriber would then never be
+    /// answered ("reading conversation").
+    #[tokio::test]
+    async fn a_stale_read_answer_does_not_claim_the_next_read() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_page(&orchestrator(), Arc::clone(&page_hold));
+
+        let ((to_server, fed, driven), replies) = a_driven_connection_with_answers(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(orchestrator()),
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+            .await
+            .expect("the read is in flight at its page hold");
+
+        // **The shape a released read leaves behind**: an answer minted for a
+        // reading that is no longer installed, arriving now.
+        replies
+            .send(Answer::Read(Box::new(ReadAnswer {
+                generation: u64::MAX,
+                subject: Subject::Home,
+                seat: None,
+                peer: attached_from(),
+                open_at: Instant::now(),
+                queue_ms: 0.0,
+                prelude_ms: 0.0,
+                queued_ms: 0.0,
+                hold_ms: 0.0,
+                outcome: Ok((serde_json::json!({}), OpenTimings::default())),
+            })))
+            .expect("the stale answer goes");
+        // Give the loop turns to process it while the live read waits.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            written_frame(&fed.lock().expect("the frame log"), |message| {
+                matches!(message, ServerMessage::Snapshot { subject: Subject::Home, .. })
+            })
+            .is_none(),
+            "a stale answer wrote the released subject's record",
+        );
+
+        // **And the live read is untouched**: releasing it answers its own
+        // subscribe.
+        page_hold.release.add_permits(1);
+        let answered = until_frame(&fed, |message| {
+            matches!(
+                message,
+                ServerMessage::Snapshot { subject: Subject::Session(slot), .. }
+                    if slot == &orchestrator()
+            )
+        })
+        .await;
+        assert!(answered, "the stale answer aborted the read installed after it");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A read past its bound answers unfinished**, so the numbers behind it
+    /// are not held for the connection's life.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_past_its_bound_answers_unfinished() {
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let mut reads = Reads {
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        let seat = orchestrator();
+        let fallback = ServerMessage::Error {
+            what: "more".to_owned(),
+            why: "the page read did not finish".to_owned(),
+            seat: Some(seat.clone()),
+            dispatch_id: None,
+        };
+        reads.serve(0, Some(seat), fallback, std::future::pending::<ServerMessage>());
+        // **The task arms its timer on its first poll**, so the clock moves
+        // after it has run, or the advance lands on a deadline that does not
+        // exist yet.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        advance_and_settle(READ_BOUND + Duration::from_secs(1)).await;
+        let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+            .await
+            .expect("the bounded read answered")
+            .expect("an answer");
+        let Answer::Ordered { seq, message } = answer else {
+            panic!("an ordered answer");
+        };
+        assert_eq!(seq, 0);
+        assert!(
+            matches!(*message, ServerMessage::Error { ref what, .. } if what == "more"),
+            "the answer is the ask's own refusal",
+        );
+    }
+
+    /// **A connection past its in-flight share is answered, not queued**: the
+    /// refusal rides the ask's number, so the wire order still holds.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_past_the_in_flight_cap_is_refused() {
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let mut reads = Reads {
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        let seat = orchestrator();
+        let cap = u64::try_from(MAX_IN_FLIGHT_READS).expect("the cap fits in u64");
+        for seq in 0..cap {
+            reads.serve(
+                seq,
+                Some(seat.clone()),
+                ServerMessage::Pong,
+                std::future::pending::<ServerMessage>(),
+            );
+        }
+        let refused = ServerMessage::Error {
+            what: "more".to_owned(),
+            why: "the page read did not finish".to_owned(),
+            seat: Some(seat.clone()),
+            dispatch_id: None,
+        };
+        reads.serve(cap, Some(seat), refused, std::future::pending::<ServerMessage>());
+
+        let answer = tokio::time::timeout(Duration::from_secs(1), answers.recv())
+            .await
+            .expect("the capped ask is answered now")
+            .expect("an answer");
+        let Answer::Ordered { seq, .. } = answer else {
+            panic!("an ordered answer");
+        };
+        assert_eq!(seq, cap, "the refusal rides the ask's own number");
+    }
+
     /// **The order queue releases strictly by ask number**, whatever order
     /// the tasks answer in, and holds a later answer until the missing one
     /// lands.
@@ -8140,31 +8557,57 @@ mod tests {
         assert!(ordered.take_ready().is_none(), "nothing answers out of turn");
     }
 
-    /// **A read whose task dies still answers its number**, so every answer
-    /// behind it is released rather than held for the connection's life.
+    /// **A read whose task dies still answers its number, in its own ask's
+    /// words, and the answer behind it is released** - one dead read cannot
+    /// strand the wire order.
     #[tokio::test]
     async fn a_panicking_read_answers_so_the_order_cannot_stall() {
         let (reply, mut answers) = mpsc::unbounded_channel();
-        answer_from_a_task(&reply, 0, "more", async {
+        let mut reads = Reads {
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        let seat = orchestrator();
+        let fallback = ServerMessage::Error {
+            what: "more".to_owned(),
+            why: "the page read did not finish".to_owned(),
+            seat: Some(seat.clone()),
+            dispatch_id: None,
+        };
+        let dead = reads.next_ask();
+        reads.serve(dead, Some(seat.clone()), fallback, async {
             panic!("the read died");
         });
-        let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
-            .await
-            .expect("the dead read answered")
-            .expect("an answer");
-        match answer {
-            Answer::Ordered { seq, message } => {
-                assert_eq!(seq, 0);
-                match *message {
-                    ServerMessage::Error { what, why, .. } => {
-                        assert_eq!(what, "more", "the answer is in the ask's own words");
-                        assert!(why.contains("without an answer"), "{why}");
-                    }
-                    _ => panic!("the dead read's answer is its own refusal"),
-                }
-            }
-            _ => panic!("the dead read's number was answered"),
+        // **A live successor behind the dead number**, which is the case the
+        // queue must not stall: both answers are fed to one order queue.
+        let next = reads.next_ask();
+        reads.serve(next, Some(seat), ServerMessage::Pong, async { ServerMessage::Pong });
+
+        let mut ordered = OrderedAnswers::default();
+        for _ in 0..2 {
+            let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+                .await
+                .expect("both reads answered")
+                .expect("an answer");
+            let Answer::Ordered { seq, message } = answer else {
+                panic!("an ordered answer");
+            };
+            ordered.push(seq, *message);
         }
+        let Some(ServerMessage::Error { what, why, seat: refused, .. }) = ordered.take_ready()
+        else {
+            panic!("the dead read's own refusal crossed first");
+        };
+        assert_eq!(what, "more", "the answer is in the ask's own words");
+        assert!(why.contains("did not finish"), "{why}");
+        assert_eq!(refused, Some(orchestrator()), "and it names the ask's seat");
+        let Some(ServerMessage::Pong) = ordered.take_ready() else {
+            panic!("the successor behind the dead read was released");
+        };
     }
 
     /// The seat a logged frame answers a call-output read for.
