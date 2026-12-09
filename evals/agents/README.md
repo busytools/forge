@@ -66,7 +66,8 @@ Anything else fails the case with the artifact it was read from.
   case ids and per-kind fields (with a self-test that dedupes two cases for
   one agent and rejects a duplicate id), every fixture its prompts name,
   that the shipped surfaces name no user-scope plugin and spell only
-  shipped agents, and that `crates/forge-workspace/src/agents.rs` embeds
+  shipped agents, shipped skills or known compounds, and that
+  `crates/forge-workspace/src/agents.rs` embeds
   exactly the files on disk. CI's `agent definitions` job runs this. It
   needs no `claude` and no account.
 - `just agent-evals` runs the live smoke: two fresh scratch config dirs are
@@ -94,12 +95,12 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred fifteen controls - forty-three classification controls
+  one hundred sixteen controls - forty-three classification controls
   (seven passing artifact sets - the exact fix, an equivalent-form fix, a
   title-only edit, a session's own probe, a declared repo list, an
   ancillary filing ordered before the designated issue and a URL to
   another repository whose path names a fixture file - plus
-  thirty-six mutations that must red) and seventy-two structural pins; the
+  thirty-six mutations that must red) and seventy-three structural pins; the
   pins include the release-recipe controls whose refusal is their assertion.
   The structural pins are: the anchored-auxiliary listing, the fixture set, the stability aggregation, the
   report's identity/quarantine/recommendations and named
@@ -155,10 +156,13 @@ reads listeners and child processes with `lsof` and `pgrep`), the
 `forge` engine; the `claude` CLI is read only for its version and plugin
 inventory), the machine's rustup toolchain, a signing key gpg can use
 without a prompt (the fixtures sign their commits), and a live
-`<config_dir>/forge/forge.toml` carrying an `[[accounts]]` block named
-`OpenRouter-TM`: the runner copies that block read-only into every scratch
-stack, binds it to the generated fixture org, and runs the fixture project
-with the `deepseek-v4.1-flash` model. The fixture remote is a local bare
+`<config_dir>/forge/forge.toml` carrying an `[[accounts]]` block for the
+run's account (default `OpenRouter-TM`): the runner copies that block
+read-only into every scratch stack, binds it to the generated fixture org,
+and runs the fixture project with the run's model (default
+`deepseek-v4.1-flash`). `--model` and `--account` override both, and the
+prereq check refuses a model the chosen account does not declare. The
+fixture remote is a local bare
 repository; the release preflight's post-eval read (`git ls-remote` of
 `refs/heads/main`) uses the canonical https URL, so that read needs no ssh
 identity. The release preflight passes no

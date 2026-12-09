@@ -165,12 +165,12 @@ stack torn down before the next.
    (`ROOT` in `evals/agents/run.py`)
    with `git config --get user.name`, `user.email`, `user.signingkey`, and
    sets `commit.gpgsign=true`.
-   `.gitignore` carries `target/`. The plan does NOT rely on
-   `worktree.baseRef`: forge mints a thread worktree from
-   `origin/<default-branch>` and does not honour `head`, so the orchestrator's
-   fix-thread brief tells it to `git reset --hard cut` in its own worktree
-   before fixing. (`git checkout cut` is refused: the branch is checked out
-   in the fixture root.) The scorer's descendant check catches a thread that
+   `.gitignore` carries `target/`. The orchestrator's fix-thread brief tells
+   the fix thread to `git reset --hard cut` in its own worktree before
+   fixing, whatever base the worktree started from, so the cut does not
+   depend on the worktree's base ref. (`git checkout cut` is refused: the
+   branch is checked out in the fixture root.) The scorer's descendant
+   check catches a thread that
    fixed off the wrong base. The signing smoke runs here, immediately after the
    fixture's init and git config and before the base commit, so a broken
    signer surfaces as `signing unavailable` rather than as a failed fixture
@@ -198,11 +198,13 @@ stack torn down before the next.
    and the real `RUSTUP_HOME` and `GNUPGHOME` the
    redirected HOME would otherwise hide, plus a scratch `CARGO_HOME`. The
    invoker's environment is not inherited - no provider keys, no
-   notarisation password, no proxy variables. One account,
-   `OpenRouter-TM`, copied read-only from the live `forge.toml` and bound to
-   the generated fixture org (`Fixture`, the stack config's `[[orgs]]`
-   entry), with the project model pinned to `deepseek-v4.1-flash`; both
-   recorded in the run's ledger entry.
+   notarisation password, no proxy variables. One account (default
+   `OpenRouter-TM`, `--account` overrides), copied read-only from the live
+   `forge.toml` and bound to the generated fixture org (`Fixture`, the
+   stack config's `[[orgs]]` entry), with the project model defaulting to
+   `deepseek-v4.1-flash` (`--model` overrides); both recorded in the run's
+   ledger entry, and the prereq check refuses a model the account does not
+   declare.
 3. **The signing smoke.** At each fixture's staging (step 1 places it, before
    the base commit), a throwaway signed commit in the fixture repo under
    `gpg --batch --pinentry-mode error` with a short timeout; its `%G?` must
@@ -439,8 +441,8 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred fifteen
-controls (forty-three classification controls, seventy-two structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred sixteen
+controls (forty-three classification controls, seventy-three structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
@@ -449,7 +451,7 @@ there rather than in a list here that would drift.
 title-only edit, a session's own probe, a declared repo list, an
 ancillary filing ordered before the designated issue and a URL to another
 repository whose path names a fixture file),
-thirty-six mutations that must red, and seventy-two structural pins (the pins
+thirty-six mutations that must red, and seventy-three structural pins (the pins
 include the release-recipe controls whose refusal is their assertion): the
 anchored-auxiliary listing, the
 fixture set, the

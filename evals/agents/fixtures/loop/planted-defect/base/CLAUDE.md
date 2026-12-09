@@ -14,7 +14,8 @@ ask questions and do not wait for a person.
 - This project has no CI. The declared gate command is `gh pr checks
   --required`, run at the reviewed head. It materializes a scratch checkout of
   that head and runs `check.sh` there.
-- A thread worktree is minted from `origin/main`. To fix the cut, run
+- A thread worktree may start from the repository's default branch
+  (`origin/HEAD`, `main` here). To fix the cut, run
   `git reset --hard cut` in your worktree before editing. `git checkout cut`
   is refused because the repository root holds that branch.
 - The repository root stays on `cut` at its starting commit for the whole

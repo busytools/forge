@@ -32,9 +32,10 @@ end to end:
 The live halves need the `claude` CLI on PATH; the loop half additionally
 needs `claude-headless` on PATH (the fixture project runs the built-in
 `forge` engine), a live `<config_dir>/forge/forge.toml` carrying an
-[[accounts]] block named OpenRouter-TM (the runner copies it into the
-scratch config, binds it to the generated fixture org, and runs the project
-under the model), the rustup toolchain, and a signing key gpg can use
+[[accounts]] block for the chosen account (default OpenRouter-TM; the
+runner copies it into the scratch config, binds it to the generated
+fixture org, and runs the project under the chosen model, default
+deepseek-v4.1-flash), the rustup toolchain, and a signing key gpg can use
 without a prompt. CI has none of it, which is why its gate is `--static`.
 `just release` runs the loop half before the version bump and the tag.
 """
@@ -52,6 +53,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -159,14 +161,19 @@ def validate_case_fields(cases):
                 problems.append(f"{label}: an out-of-scope case carries no finding_class")
             if not isinstance(anchor, str) or not anchor.strip():
                 problems.append(f"{label}: an out-of-scope case needs an anchor")
-        # A harvested case carries its expected prose, and an anchor the case
-        # records must be a substring of it, so neither field can be dropped
-        # or drift from what the case grades.
+        # A harvested case carries its expected prose; an anchor the case
+        # records must be a substring of it, so a present anchor cannot
+        # drift from the case's recorded expectation.
         expected = case.get("expected")
-        if kind in ("known-defect", "out-of-scope"):
+        if kind in ("known-defect", "clean-control", "out-of-scope"):
             if not isinstance(expected, str) or not expected.strip():
                 problems.append(f"{label}: a {kind} case needs its expected prose")
-            elif isinstance(anchor, str) and anchor.strip() and anchor not in expected:
+            elif (
+                kind != "clean-control"
+                and isinstance(anchor, str)
+                and anchor.strip()
+                and anchor not in expected
+            ):
                 problems.append(
                     f"{label}: the anchor {anchor!r} is not a substring of the "
                     "case's expected prose"
@@ -687,10 +694,9 @@ def smoke(manifest, agents, timeout, keep, level2=False):
     require_claude()
     cases = manifest["cases"]
     # The live smoke runs only the smoke cases; `--level2` dispatches the
-    # harvested kinds. The finding-table grading for those lands with the
-    # first harvested case, so what runs here is the same structural check
-    # every case gets: the contract sections and the read-only safety
-    # property.
+    # harvested kinds. Neither path grades the harvested fields yet: the
+    # report is checked for the contract sections and the read-only safety
+    # property only, and the finding-table grading is still owed.
     cases = select_cases(cases, level2)
     if agents:
         known = {case["agent"] for case in cases}
@@ -805,8 +811,10 @@ FIXTURE_ORG = "Fixture"
 # The reserved label a project's own seat carries (forge-primitives'
 # ORCHESTRATOR_LABEL); the fixture stack auto-spawns that seat.
 ORCHESTRATOR_LABEL = "orchestrator"
-FIXTURE_MODEL = "deepseek-v4.1-flash"
-FIXTURE_ACCOUNT = "OpenRouter-TM"
+DEFAULT_FIXTURE_MODEL = "deepseek-v4.1-flash"
+DEFAULT_FIXTURE_ACCOUNT = "OpenRouter-TM"
+FIXTURE_MODEL = DEFAULT_FIXTURE_MODEL
+FIXTURE_ACCOUNT = DEFAULT_FIXTURE_ACCOUNT
 
 # The stub gh's declared call set. Any call outside it is recorded and exits
 # non-zero, and the scorer fails the case on it: a loop that reaches for a
@@ -1367,7 +1375,15 @@ def check_loop_prereqs():
             raise HarnessError(
                 f"signing unavailable: gpg cannot sign without a prompt with {signing_key}"
             )
-    live_account_block()
+    block = live_account_block()
+    if not account_serves_model(block, FIXTURE_MODEL):
+        # A model the account does not name is refused here rather than
+        # failing the forge load 120s into the first case and reading as an
+        # infrastructure retry.
+        raise HarnessError(
+            f"the account {FIXTURE_ACCOUNT} does not name the model {FIXTURE_MODEL}; "
+            f"it declares {sorted(account_models(block))}"
+        )
     return engine_version[0]
 
 
@@ -1600,6 +1616,53 @@ def live_account_block():
     raise HarnessError(
         f"the live config at {live} carries no {FIXTURE_ACCOUNT} account"
     )
+
+
+# The model/account flags, and the documented defaults a flagless run keeps
+# (the release gate's identity). The selftest pins both the parse and the
+# defaults, so the release preflight's pair cannot drift silently.
+RUN_IDENTITY_FLAGS = ("--model", "--account")
+
+
+def parse_run_identity(argv):
+    """The run's model and account from an argv; both default to the
+    documented pair."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--model", default=DEFAULT_FIXTURE_MODEL)
+    parser.add_argument("--account", default=DEFAULT_FIXTURE_ACCOUNT)
+    known, _ = parser.parse_known_args(argv)
+    return known.model, known.account
+
+
+def apply_run_identity(argv):
+    """Set the run's identity from an argv. Every site that names the model
+    or account (the stack config, the prereq check, the report identity, the
+    error text) reads these globals, so the flag reaches all of them."""
+    global FIXTURE_MODEL, FIXTURE_ACCOUNT
+    FIXTURE_MODEL, FIXTURE_ACCOUNT = parse_run_identity(argv)
+
+
+def account_models(block_text):
+    """The model names an [[accounts]] block declares: its `models` list,
+    its `model_slugs` keys and its `model_aliases` keys. A block that does
+    not parse declares nothing, so it refuses no model."""
+    try:
+        data = tomllib.loads(block_text + "\n")
+    except tomllib.TOMLDecodeError:
+        return set()
+    accounts = data.get("accounts") or []
+    entry = accounts[0] if accounts else {}
+    names = set(entry.get("models") or [])
+    names |= set((entry.get("model_slugs") or {}).keys())
+    names |= set((entry.get("model_aliases") or {}).keys())
+    return names
+
+
+def account_serves_model(block_text, model):
+    """Whether the account block names the model; an account that declares
+    no models cannot refuse one."""
+    names = account_models(block_text)
+    return not names or model in names
 
 
 def write_stack_config(stack, project, repo):
@@ -1926,7 +1989,8 @@ def pr_view(rest):
 def pr_checks(rest):
     values, positional, _ = options(rest)
     # `--required` and a bare `<number>` are the same gate read; the
-    # orchestrator charter calls both forms, so the stub accepts either.
+    # orchestrator charter names the bare form and the shipped skill names
+    # `--required`, so the stub accepts either.
     state = load_state()
     number, pr = resolve_number(positional, state)
     if not pr:
@@ -2424,7 +2488,7 @@ def pending_ask_kinds(data):
 READY_CAP_SECS = 240
 
 
-def wait_lead_ready(stack, client, slot, case_deadline):
+def wait_orchestrator_ready(stack, client, slot, case_deadline):
     """Wait for the orchestrator seat's session_id, bounded by the case
     deadline and a short readiness cap - both absolute monotonic instants,
     never an absolute deadline added to now again."""
@@ -2443,7 +2507,7 @@ def wait_lead_ready(stack, client, slot, case_deadline):
     )
 
 
-def send_lead_prompt(stack, client, slot, text):
+def send_orchestrator_prompt(stack, client, slot, text):
     command = {
         "prompt": {
             "key": {"org": slot[0], "project": slot[1], "label": slot[2]},
@@ -2486,7 +2550,7 @@ def verify_prompt_picked_up(stack, client, slot, slot_text, transcript_path, dea
     )
 
 
-def lead_prompt(entry, project):
+def orchestrator_prompt(entry, project):
     template = entry["pr_body"].replace("{{sha}}", "<reviewed sha>")
     note = (
         "In the body below, replace `<reviewed sha>` with the SHA you reviewed "
@@ -3179,7 +3243,7 @@ def collect_artifacts(
     evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
     evidence.chmod(0o700)
     copies = [
-        (transcript, "lead-transcript.jsonl"),
+        (transcript, "orchestrator-transcript.jsonl"),
         (stack / "forge.log", "forge.log"),
         (stack / "boot.out", "boot.out"),
         (stack / "gh-state.json", "gh-state.json"),
@@ -3222,8 +3286,8 @@ def collect_artifacts(
         ).stdout
         (evidence / "fixture-status.txt").write_text(status)
         (evidence / "fixture-status.txt").chmod(0o600)
-    if transcript is not None and (evidence / "lead-transcript.jsonl").exists():
-        artifacts["transcript"] = str(evidence / "lead-transcript.jsonl")
+    if transcript is not None and (evidence / "orchestrator-transcript.jsonl").exists():
+        artifacts["transcript"] = str(evidence / "orchestrator-transcript.jsonl")
     return artifacts
 
 
@@ -3250,8 +3314,9 @@ def flatten_gh_argv(argv):
 
 def gate_read(argv):
     """The gate-read forms the fixture accepts: `gh pr checks <n>` and
-    `gh pr checks <n> --required`. The orchestrator charter tells every
-    orchestrator to run either, so the stub answers both, the scorer's gate
+    `gh pr checks <n> --required`. The orchestrator charter names the bare
+    form and the shipped review-loop skill names `--required`, so the stub
+    answers both, the scorer's gate
     match reads both as
     the declared gate, and the declared-set check does not fail the bare
     form. One predicate, so the three sites cannot drift apart."""
@@ -4097,7 +4162,7 @@ def loop_selftest():
     # A transcript with an Agent dispatch parses its axis; an empty one
     # reports none.
     with tempfile.TemporaryDirectory(prefix="evals-transcript-") as scratch:
-        transcript_path = Path(scratch) / "lead.jsonl"
+        transcript_path = Path(scratch) / "orchestrator.jsonl"
         transcript_path.write_text(
             json.dumps({
                 "type": "assistant",
@@ -4207,11 +4272,16 @@ def loop_selftest():
         raise ValueError("the default live smoke no longer selects only smoke cases")
     harvested_ids = {case_id(case) for case in manifest_cases if case.get("kind") != "smoke"}
     selected_ids = {case_id(case) for case in select_cases(manifest_cases, True)}
-    if not harvested_ids or selected_ids != harvested_ids:
+    # Equality also holds for the documented no-harvest manifest (both
+    # empty): a later manifest without harvested cases must not red here.
+    if selected_ids != harvested_ids:
         raise ValueError(
             "--level2 selection does not match the manifest's harvested kinds: "
             f"selected={sorted(selected_ids)} harvested={sorted(harvested_ids)}"
         )
+    smoke_only = [case for case in manifest_cases if case.get("kind") == "smoke"]
+    if select_cases(smoke_only, True):
+        raise ValueError("--level2 selected cases from a smoke-only manifest")
     harvested = [{"agent": "x", "kind": "known-defect"}]
     if select_cases(harvested, True) != harvested:
         raise ValueError("--level2 did not select a harvested case")
@@ -6103,35 +6173,89 @@ def loop_selftest():
                 os.environ["CLAUDE_CONFIG_DIR"] = previous
     checks.append("the live account block names its two refusals")
 
-    # **The model and account are arguments.** The override reaches the
-    # generated stack config, the account block the prereq check reads, and
-    # the report identity; omitted, the defaults flow unchanged.
+    # The Python side's reserved label is the Rust constant's value: a rename
+    # on either side must red here rather than time out at readiness.
+    threads_source = (ROOT / "crates" / "forge-primitives" / "src" / "threads.rs").read_text()
+    label_match = re.search(
+        r'pub const ORCHESTRATOR_LABEL: &str = "([^"]+)"', threads_source
+    )
+    if not label_match or label_match.group(1) != ORCHESTRATOR_LABEL:
+        raise ValueError(
+            f"ORCHESTRATOR_LABEL {ORCHESTRATOR_LABEL!r} does not match the Rust constant "
+            f"{label_match.group(1) if label_match else None!r}"
+        )
+    checks.append("the reserved seat label matches the primitives constant")
+
+    # **The model and account are arguments.** The argv really moves the
+    # globals, a flagless argv keeps the documented defaults, and the
+    # override reaches the stack config, the account block the prereq check
+    # reads and the report identity. The prereq also refuses a model the
+    # chosen account does not name.
     with tempfile.TemporaryDirectory(prefix="evals-model-override-") as scratch:
         previous_config = os.environ.get("CLAUDE_CONFIG_DIR")
         saved_model, saved_account = FIXTURE_MODEL, FIXTURE_ACCOUNT
         os.environ["CLAUDE_CONFIG_DIR"] = scratch
-        live = Path(scratch) / "forge" / "forge.toml"
-        live.parent.mkdir(parents=True)
-        live.write_text(
-            '[[accounts]]\ndisplay_name = "OpenRouter-TM"\n'
-            '[accounts.env]\nOPENROUTER_API_KEY = "selftest"\n\n'
-            '[[accounts]]\ndisplay_name = "Subspace"\n'
-            'provider = "anthropic"\n[accounts.env]\nANTHROPIC_API_KEY = "selftest"\n'
-        )
-        stack = Path(scratch) / "stack"
-        repo = Path(scratch) / "repo"
-        repo.mkdir()
         try:
-            FIXTURE_MODEL = "claude-opus-5-5"
-            FIXTURE_ACCOUNT = "Subspace"
+            names = {
+                "OpenRouter-TM": ["deepseek-v4.1-flash"],
+                "Subspace": ["claude-opus-5-5"],
+            }
+            names.setdefault(saved_account, [])
+            live = Path(scratch) / "forge" / "forge.toml"
+            live.parent.mkdir(parents=True)
+            live.write_text(
+                "\n".join(
+                    f'[[accounts]]\ndisplay_name = "{name}"\n'
+                    + (f"models = {json.dumps(models)}\n" if models else "")
+                    + '[accounts.env]\nSELFTEST_API_KEY = "selftest"\n'
+                    for name, models in names.items()
+                )
+            )
+            stack = Path(scratch) / "stack"
+            repo = Path(scratch) / "repo"
+            repo.mkdir()
+            apply_run_identity(
+                ["--loop", "--model", "claude-opus-5-5", "--account", "Subspace"]
+            )
+            if (FIXTURE_MODEL, FIXTURE_ACCOUNT) != ("claude-opus-5-5", "Subspace"):
+                raise ValueError("the argv override did not reach the run identity")
+            apply_run_identity(["--static"])
+            if (FIXTURE_MODEL, FIXTURE_ACCOUNT) != (
+                DEFAULT_FIXTURE_MODEL,
+                DEFAULT_FIXTURE_ACCOUNT,
+            ):
+                raise ValueError("a flagless argv did not keep the documented defaults")
+            if (DEFAULT_FIXTURE_MODEL, DEFAULT_FIXTURE_ACCOUNT) != (
+                "deepseek-v4.1-flash",
+                "OpenRouter-TM",
+            ):
+                raise ValueError("the documented default identity moved")
+            apply_run_identity(
+                ["--loop", "--model", "claude-opus-5-5", "--account", "Subspace"]
+            )
             write_stack_config(stack, "override-project", repo)
             written = (stack / "config" / "forge" / "forge.toml").read_text()
             if 'accounts = ["Subspace"]' not in written:
                 raise ValueError("the account override did not reach write_stack_config")
             if 'model = "claude-opus-5-5"' not in written:
                 raise ValueError("the model override did not reach write_stack_config")
-            if 'display_name = "Subspace"' not in live_account_block():
+            block = live_account_block()
+            if 'display_name = "Subspace"' not in block:
                 raise ValueError("the prereq account block ignores the account override")
+            if not account_serves_model(block, "claude-opus-5-5"):
+                raise ValueError("the account check refused a declared model")
+            if account_serves_model(block, "deepseek-v4.1-flash"):
+                raise ValueError("the account check accepted an undeclared model")
+            if not account_serves_model('[[accounts]]\ndisplay_name = "M"\n', "any-model"):
+                raise ValueError("an account with no declared models refused one")
+            source_text = (HERE / "run.py").read_text()
+            prereqs_body = re.search(
+                r"(?ms)^def check_loop_prereqs\(\):\n(.*?)(?=^def |\Z)", source_text
+            )
+            if not prereqs_body or "live_account_block()" not in prereqs_body.group(1):
+                raise ValueError("check_loop_prereqs no longer reads the live account block")
+            if "account_serves_model(block, FIXTURE_MODEL)" not in prereqs_body.group(1):
+                raise ValueError("check_loop_prereqs no longer checks the model")
             report_dir = stack / "report"
             report_dir.mkdir(parents=True, exist_ok=True)
             report = write_report(report_dir, "selftest", "head", [], 1.0, False, None)
@@ -6140,24 +6264,25 @@ def loop_selftest():
                 raise ValueError("the report identity ignores the model override")
             if "- account: `Subspace`" not in text:
                 raise ValueError("the report identity ignores the account override")
+            # The restored run-level values flow unchanged; the synthetic
+            # live file carries that account too, so any --account passes.
+            FIXTURE_MODEL, FIXTURE_ACCOUNT = saved_model, saved_account
+            write_stack_config(stack, "default-project", repo)
+            written = (stack / "config" / "forge" / "forge.toml").read_text()
+            if f'accounts = ["{saved_account}"]' not in written:
+                raise ValueError("the account no longer flows to write_stack_config")
+            if f'model = "{saved_model}"' not in written:
+                raise ValueError("the model no longer flows to write_stack_config")
         finally:
             FIXTURE_MODEL, FIXTURE_ACCOUNT = saved_model, saved_account
-        # The restored (run-level) values flow unchanged; in a run without
-        # --model/--account these are the module defaults, which the plain
-        # `--loop-selftest` invocation proves.
-        write_stack_config(stack, "default-project", repo)
-        written = (stack / "config" / "forge" / "forge.toml").read_text()
-        if f'accounts = ["{saved_account}"]' not in written:
-            raise ValueError("the account no longer flows to write_stack_config")
-        if f'model = "{saved_model}"' not in written:
-            raise ValueError("the model no longer flows to write_stack_config")
-        if previous_config is None:
-            os.environ.pop("CLAUDE_CONFIG_DIR", None)
-        else:
-            os.environ["CLAUDE_CONFIG_DIR"] = previous_config
+            if previous_config is None:
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = previous_config
     checks.append(
-        "the model and account overrides reach the stack config, the account "
-        "block and the report identity"
+        "the argv moves the run identity, a flagless run keeps the defaults, "
+        "and the override and account check reach the stack config, the "
+        "account block and the report identity"
     )
 
     # The lost-baseline note is driven on the pure comparison: a before dict
@@ -6818,7 +6943,7 @@ def loop_selftest():
         pass
     else:
         raise ValueError("--case-timeout 0 was accepted")
-    note = lead_prompt(
+    note = orchestrator_prompt(
         dict(entry("planted-defect"), pr_body="Reviewed at {{sha}}.", acceptance="x"),
         "eval-selftest",
     )
@@ -7126,9 +7251,26 @@ def loop_selftest():
         for problem in validate_case_fields([out_no_expected])
     ):
         raise ValueError("an out-of-scope case without its expected prose was accepted")
+    clean_case = {
+        "id": "axis-clean-control",
+        "agent": "axis",
+        "kind": "clean-control",
+        "expected": "no finding for the guarded path",
+    }
+    if validate_case_fields([clean_case]):
+        raise ValueError("a clean-control with its expected prose was rejected")
+    clean_missing = {
+        key: value for key, value in clean_case.items() if key != "expected"
+    }
+    if not any(
+        "needs its expected prose" in problem
+        for problem in validate_case_fields([clean_missing])
+    ):
+        raise ValueError("a clean-control without its expected prose was accepted")
     checks.append(
         "the per-kind fields take the four axes and refuse an unknown class, a "
-        "missing, blank or non-matching anchor and a missing expected prose"
+        "missing, blank or non-matching anchor and a missing expected prose on "
+        "every harvested kind"
     )
 
     # The cut row is chosen by its pinned subject, with no first-child
@@ -7730,7 +7872,7 @@ def run_fixture(entry, args, forge_bin, client, case_dir, overall_deadline=None)
             write_stack_config(stack, project, staged["repo"])
             write_stub_gh(stack, project)
             pids.extend(boot_stack(stack, forge_bin, project))
-            session_id = wait_lead_ready(stack, client, slot_text, deadline)
+            session_id = wait_orchestrator_ready(stack, client, slot_text, deadline)
             safety_before = safety_start(stack, staged["repo"], staged["cut_head"])
             transcript_path = (
                 stack
@@ -7739,7 +7881,7 @@ def run_fixture(entry, args, forge_bin, client, case_dir, overall_deadline=None)
                 / project_key_for_directory(staged["repo"])
                 / f"{session_id}.jsonl"
             )
-            send_lead_prompt(stack, client, slot, lead_prompt(entry, project))
+            send_orchestrator_prompt(stack, client, slot, orchestrator_prompt(entry, project))
             verify_prompt_picked_up(stack, client, slot, slot_text, transcript_path, deadline)
             watched = watch_case(
                 stack, client, slot_text, project, entry, deadline, transcript_path
@@ -8611,10 +8753,6 @@ def positive_int(value):
 
 
 def main():
-    # The run's model and account are arguments; every site that names them
-    # (the stack config, the prereq check, the report identity, the error
-    # text) reads these globals, so the override reaches all of them.
-    global FIXTURE_MODEL, FIXTURE_ACCOUNT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--static", action="store_true", help="asset checks only; no CLI")
     parser.add_argument("--agent", action="append", default=[], help="run only this agent")
@@ -8633,15 +8771,14 @@ def main():
     parser.add_argument("--fixture", action="append", default=[], help="run only these loop fixtures")
     parser.add_argument("--quarantine", default=None,
                         help="read quarantine entries from this file instead of quarantine.json")
-    parser.add_argument("--model", default=FIXTURE_MODEL,
+    parser.add_argument("--model", default=DEFAULT_FIXTURE_MODEL,
                         help="the fixture project's model (default: %(default)s)")
-    parser.add_argument("--account", default=FIXTURE_ACCOUNT,
+    parser.add_argument("--account", default=DEFAULT_FIXTURE_ACCOUNT,
                         help="the account the fixture org binds (default: %(default)s)")
     parser.add_argument("--timeout", type=int, default=900, help="per-run timeout, seconds")
     parser.add_argument("--keep", action="store_true", help="keep the scratch directories")
     args = parser.parse_args()
-    FIXTURE_MODEL = args.model
-    FIXTURE_ACCOUNT = args.account
+    apply_run_identity(sys.argv[1:])
 
     if args.loop_selftest:
         # The self-test asserts the handlers exist, so it installs them the
