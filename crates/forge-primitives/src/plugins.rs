@@ -60,8 +60,7 @@ pub struct MarketplaceSourceEntry {
     pub source: Option<String>,
     pub repo: Option<String>,
     /// On-disk clone or directory the CLI maintains for this
-    /// marketplace; a git-backed one here is what makes a rollback
-    /// possible.
+    /// marketplace; a git-backed one has a HEAD the update path records.
     pub install_location: Option<String>,
 }
 
@@ -346,9 +345,9 @@ pub fn update_availability(
 }
 
 /// What forge remembers after a plugin moved. `marketplace_ref_before`
-/// is the marketplace clone's HEAD before the update - the ref a
-/// rollback checks out. `cwd_raw` is where the update ran, so a
-/// rollback of a project/local entry works on the same install.
+/// is the marketplace clone's HEAD before the update. `cwd_raw` is where
+/// the update ran, so a later update of a project/local entry works on
+/// the same install.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PluginUpdateRecord {
     pub plugin_id: String,

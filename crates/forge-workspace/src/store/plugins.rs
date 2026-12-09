@@ -1,7 +1,7 @@
 //! Plugin update history on the redb `plugin_updates` table: one row
 //! per installed entry (key `plugin_id|scope`), holding the latest
 //! update forge applied to it - what moved, from where, and the
-//! marketplace ref a rollback can restore. Values are serde-json.
+//! marketplace ref that preceded the update. Values are serde-json.
 
 use std::collections::BTreeMap;
 
@@ -63,19 +63,6 @@ pub fn update_records(db: &Db) -> anyhow::Result<BTreeMap<String, PluginUpdateRe
     Ok(out)
 }
 
-/// Drop the record for one installed entry - the rollback a record
-/// made possible has been used, and there is no earlier version to go
-/// back to behind it.
-pub fn clear_update_record(db: &Db, plugin_id: &str, scope: &str) -> anyhow::Result<()> {
-    let txn = db.database().begin_write()?;
-    {
-        let mut table = txn.open_table(PLUGIN_UPDATES)?;
-        table.remove(record_key(plugin_id, scope).as_str())?;
-    }
-    txn.commit()?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,27 +115,5 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("db.redb")).expect("open db");
         assert!(update_records(&db).expect("read").is_empty());
-    }
-
-    /// A consumed rollback drops its record; the record's promise is
-    /// one rollback, not a permanent one.
-    #[test]
-    fn clear_removes_only_the_target_record() {
-        let dir = tempdir().expect("tempdir");
-        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        record_updates(
-            &db,
-            &[
-                record("hello@probe-market", "0.2.0"),
-                record("pensive@claude-night-market", "1.7.3"),
-            ],
-        )
-        .expect("write");
-
-        clear_update_record(&db, "hello@probe-market", "user").expect("clear");
-
-        let records = update_records(&db).expect("read");
-        assert_eq!(records.len(), 1, "only the rolled-back entry is forgotten");
-        assert!(records.contains_key("pensive@claude-night-market|user"));
     }
 }

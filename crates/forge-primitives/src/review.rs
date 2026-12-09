@@ -211,12 +211,6 @@ pub fn is_doc_scope(base_ref: &str) -> bool {
     base_ref.starts_with(DOC_SCOPE_PREFIX)
 }
 
-/// The document's resolved path a doc scope ref carries, or `None` for a
-/// branch scope.
-pub fn doc_scope_path(base_ref: &str) -> Option<&str> {
-    base_ref.strip_prefix(DOC_SCOPE_PREFIX)
-}
-
 /// A tree scope's scope prefix: a seat's own tree as the scope key, so the
 /// files page's comments follow the SEAT (a thread's worktree, the orchestrator's
 /// checkout) rather than any branch the tree happens to be on.
@@ -264,15 +258,13 @@ mod tests {
     /// branch named `docs/fix` is the control - it starts with the same
     /// letters and is still not a doc scope.
     #[test]
-    fn a_doc_scope_ref_is_recognised_and_carries_its_path() {
+    fn a_doc_scope_ref_is_recognised() {
         assert_eq!(doc_scope_ref("/proj/docs/plan.md"), "doc:/proj/docs/plan.md");
         assert!(is_doc_scope("doc:/proj/docs/plan.md"));
-        assert_eq!(doc_scope_path("doc:/proj/docs/plan.md"), Some("/proj/docs/plan.md"));
 
         assert!(!is_doc_scope("docs/fix"), "a branch is not a doc scope");
         assert!(!is_doc_scope("main"));
         assert!(!is_doc_scope(""), "nor is nothing a scope");
-        assert_eq!(doc_scope_path("main"), None);
     }
 
     /// The anchor's hash crosses as decimal digits, and a JSON number is

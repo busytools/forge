@@ -1,7 +1,7 @@
 //! The host's local IANA timezone, resolved dynamically, and time
-//! spans between RFC-3339 instants. A generic OS-env probe shared by
-//! the usage scan's day-bucketing, the SCHEDULES schedule formatter
-//! and the turn rows a view draws from a transcript.
+//! spans between RFC-3339 instants. `system_timezone` serves the usage
+//! scan's day-bucketing; `millis_between` serves the transcript span a
+//! view draws from a session's rows.
 
 use time::format_description::well_known::Rfc3339;
 use time_tz::{Tz, timezones};

@@ -3544,10 +3544,9 @@ impl Workspace {
         self.config_arc().dictate.enabled
     }
 
-    /// Remember plugin updates applied by a pane run or by boot
-    /// auto-update: the visible record of what moved, from where, and
-    /// the ref a rollback restores. One transaction for the whole
-    /// batch. A no-op with a warn when the store is closed.
+    /// Remember plugin updates applied by a pane run: the visible record
+    /// of what moved, from where. One transaction for the whole batch. A
+    /// no-op with a warn when the store is closed.
     pub fn record_plugin_updates(&self, records: &[forge_primitives::plugins::PluginUpdateRecord]) {
         if let Some(db) = self.db.lock().as_ref()
             && let Err(error) = crate::store::plugins::record_updates(db, records)

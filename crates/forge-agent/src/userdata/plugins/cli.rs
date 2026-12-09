@@ -525,7 +525,7 @@ impl UpdateRunner {
 
 /// Everything one update batch needs beyond its queued rows. The
 /// caller owns plan capture: which plugins, their per-row cwd, and the
-/// marketplace clone HEADs a later rollback restores.
+/// marketplace clone HEADs captured before the batch.
 pub struct BatchPlan {
     pub cwd_context: String,
     pub claude_path: Option<PathBuf>,
@@ -536,7 +536,7 @@ pub struct BatchPlan {
     pub run: PluginUpdateRun,
 }
 
-/// The batch's outcome: the finished run, the rollback records for the
+/// The batch's outcome: the finished run, the update records for the
 /// rows that moved, the plugins whose update stated the restart
 /// contract, and the post-batch inventory when the refresh landed.
 pub struct BatchOut {
@@ -636,7 +636,7 @@ pub async fn execute_update_batch(
         });
         let Some(version_after) = version_after else {
             // An entry that vanished from the inventory has no
-            // observable outcome and must not yield a rollback record
+            // observable outcome and must not yield an update record
             // naming a version nobody can see.
             tracing::warn!(
                 target: "forge_agent::userdata::plugins",
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(
             parsed_sources[0].install_location.as_deref(),
             Some("/tmp/claude/plugins/marketplaces/claude-plugins-official"),
-            "rollback and ref recording need the clone location"
+            "ref recording needs the clone location"
         );
     }
 }

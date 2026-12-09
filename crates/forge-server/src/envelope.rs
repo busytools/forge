@@ -20,8 +20,8 @@
 ///
 /// Wire envelopes carry fields (the send's id, the originating org) that
 /// the previous chrome surfaced as DIM meta chunks. The redesigned chat
-/// block hides those by default - the parser still retains them, and the
-/// id is what the chat-streak grouping keys a messaging group on.
+/// block hides those by default; the parser retains them as parsed
+/// payload.
 #[derive(Debug)]
 pub enum PeerInboundKind {
     /// `[Message id=m-... from agent 'X' (org 'Y')]\n\n<body>`
@@ -49,24 +49,23 @@ pub enum PeerInboundKind {
     /// `[Gotify - app 'X', priority N]\n<title>\n<message>` - an inbound
     /// external Gotify notification delivered as a user turn. Rendered
     /// with distinct chrome (the ◈ gotify glyph, `Gotify` source label) so it
-    /// reads as an external event, not agent traffic. Never groups with
-    /// peer envelopes.
+    /// reads as an external event, not agent traffic.
     Gotify { app: String, title: String, message: String, priority: u8 },
     /// `[Cron]\n\n<prompt>` - a durable cron that fired into this session,
     /// delivered as a user turn. Rendered with the ◴ cron glyph + a `Cron`
     /// source label so it reads as a scheduled internal event, not agent
-    /// traffic. Never groups with peer envelopes.
+    /// traffic.
     Cron { prompt: String },
     /// `[Voice]\n\n<note>` - forge telling the seat's session the reader is
     /// listening or has stopped, delivered as a user turn. The note is for
     /// the agent, so it draws as an information row rather than as the
-    /// reader's own turn. Never groups with peer envelopes.
+    /// reader's own turn.
     Voice { note: String },
     /// `[Slack - workspace 'X', <channel>] id ... ts ...` then one
     /// `<author>: <text> [ts ...]` line per delivered message - a
     /// conversation's news, delivered as a user turn. Rendered with the
     /// ◇ glyph + a `Slack` source label so it reads as an external event,
-    /// not agent traffic. Never groups with peer envelopes.
+    /// not agent traffic.
     Slack {
         workspace: String,
         channel: String,
@@ -82,12 +81,10 @@ pub enum PeerInboundKind {
 }
 
 impl PeerInboundKind {
-    /// The `sender_org` field threaded through every variant - drives
-    /// same-project envelope grouping in a view's chat iteration.
-    /// Variants that carry an explicit org return it; the
-    /// thread-spawn-failure notice has no org of its own (it's
-    /// orchestrator-local, with no sending project) so it returns an empty
-    /// string and naturally groups with adjacent orchestrator-local envelopes.
+    /// The `sender_org` field threaded through every variant. Variants
+    /// that carry an explicit org return it; the thread-spawn-failure
+    /// notice has no org of its own (it's orchestrator-local, with no
+    /// sending project) so it returns an empty string.
     pub fn org(&self) -> &str {
         match self {
             Self::Message { org, .. } | Self::DeliveryFailure { org, .. } => org,

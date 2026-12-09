@@ -1,13 +1,13 @@
-//! File-index walker + filesystem watcher for the user's project
-//! tree. Speaks the language of paths, `ignore::WalkBuilder` walks,
-//! and `notify::Watcher` events; produces typed snapshots and change
-//! reports without knowing anything about session routing.
+//! File-index walker and change watch for the user's project tree.
+//! Speaks the language of paths, `ignore::WalkBuilder` walks, and
+//! `notify::Watcher` events, and produces file candidates without
+//! knowing anything about session routing.
 //!
-//! View consumers wrap these streams with their per-session
-//! `SessionSlot` + generation routing; the env layer is route-blind.
+//! View consumers wrap the walk with their per-session `SessionSlot` +
+//! generation routing; the env layer is route-blind.
 //!
-//! Pattern mirrors `env::git_diff` (env owns subprocess + parsing,
-//! workspace mediates, a view consumes via channel).
+//! Pattern mirrors `env::git_diff`: this layer owns the walk and the
+//! watch, and the workspace mediates what a seat reads.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,11 +43,11 @@ impl Drop for CancelToken {
 /// Spawn a recursive watch rooted at `root` that reports ONE message per
 /// burst of changes the tree saw.
 ///
-/// The same notify wiring, burst drain and ignore filter the index watch
-/// above uses, without its per-path classification: a caller that only needs
-/// to know the tree moved should not pay for the walk a created directory
-/// costs the index. Paths under `.git` are ignored by the filter, so a commit
-/// or a stage fires nothing at all - those ride the caller's own cadence.
+/// Notify wiring, burst drain and ignore filter, with no per-path
+/// classification: a caller that only needs to know the tree moved should
+/// not pay for the walk a created directory costs. Paths under `.git` are
+/// ignored by the filter, so a commit or a stage fires nothing at all -
+/// those ride the caller's own cadence.
 pub fn start_change_watch(root: PathBuf, respect_gitignore: bool) -> (Receiver<()>, CancelToken) {
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_clone = Arc::clone(&cancel);
@@ -81,8 +81,8 @@ pub fn start_change_watch(root: PathBuf, respect_gitignore: bool) -> (Receiver<(
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => break,
             };
-            // Drained the way the index watch drains one, so a build is one
-            // report rather than one per event.
+            // Drained as one burst, so a build is one report rather than
+            // one per event.
             let mut batch = vec![first];
             while let Ok(event) = watch_rx.try_recv() {
                 batch.push(event);
@@ -123,14 +123,15 @@ pub fn start_change_watch(root: PathBuf, respect_gitignore: bool) -> (Receiver<(
 }
 
 /// Synchronous walk that returns every candidate under `walk_root`.
-/// Used by inline subtree refreshes triggered by watcher events.
+/// `FileIndex::scan` uses it for the whole-tree walk; walking a subtree
+/// is the same call with a nested `walk_root`.
 pub fn collect_candidates(
     root: &Path,
     walk_root: &Path,
     respect_gitignore: bool,
 ) -> Vec<FileCandidate> {
     let mut candidates = Vec::new();
-    for_each_candidate(root, walk_root, respect_gitignore, None, &mut |candidate| {
+    for_each_candidate(root, walk_root, respect_gitignore, &mut |candidate| {
         candidates.push(candidate);
         true
     });
@@ -146,12 +147,11 @@ fn is_under_git(rel: &Path) -> bool {
 /// Walk `walk_root` (rooted relative to `root`), invoking `emit` for
 /// each `FileCandidate`. `emit` returning `false` cancels the walk.
 /// Returns `true` when the walk completed naturally, `false` when
-/// cancelled (either by `emit`'s return or the optional cancel flag).
+/// cancelled by `emit`.
 fn for_each_candidate(
     root: &Path,
     walk_root: &Path,
     respect_gitignore: bool,
-    cancel: Option<&Arc<AtomicBool>>,
     emit: &mut impl FnMut(FileCandidate) -> bool,
 ) -> bool {
     let mut builder = ignore::WalkBuilder::new(walk_root);
@@ -167,9 +167,6 @@ fn for_each_candidate(
         .sort_by_file_path(std::cmp::Ord::cmp);
 
     for result in builder.build() {
-        if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
-            return false;
-        }
         let Ok(entry) = result else { continue };
         let Some(candidate) = candidate_from_entry(root, &entry) else { continue };
         if !emit(candidate) {
@@ -352,8 +349,8 @@ mod tests {
     }
 
     /// The ruling is on the index root's own `.git` and nothing else: a
-    /// nested checkout is the user's content, so the subtree walk a watcher
-    /// event runs keeps its rows.
+    /// nested checkout is the user's content, so a walk into a nested
+    /// directory keeps its rows.
     #[test]
     fn a_nested_checkouts_git_survives_a_subtree_walk() {
         let dir = fixture();
@@ -416,5 +413,72 @@ mod tests {
                 panic!("the change watch ended without reporting the write")
             }
         }
+    }
+
+    /// A root `.gitignore` rule suppresses a path through its parents: the
+    /// matcher is asked with `matched_path_or_any_parents`, because a plain
+    /// match would miss `target/debug/x` against a `/target` rule and every
+    /// build write would mark the tree dirty.
+    #[test]
+    fn the_filter_applies_parent_gitignore_rules() {
+        let dir = fixture();
+        let root = dir.path();
+        let filter = WatchFilter::new(root, true);
+
+        assert!(filter.is_ignored(root, &root.join("target/debug/liba.rlib")));
+        assert!(!filter.is_ignored(root, &root.join("src/main.rs")));
+    }
+
+    /// The watcher reports canonical paths (`/private/var/...` for a
+    /// `/var/...` root on macOS), so the filter rebases onto the canonical
+    /// root. Without that fallback every path reads as unignored and the
+    /// filter silently passes everything.
+    #[test]
+    fn the_filter_matches_a_canonical_event_path() {
+        let dir = fixture();
+        let root = dir.path();
+        let canonical = root.canonicalize().expect("canonical root");
+        let filter = WatchFilter::new(root, true);
+
+        assert!(filter.is_ignored(root, &canonical.join("target/debug/liba.rlib")));
+    }
+
+    /// The matcher's own read of `.gitignore` is an event too; a read must
+    /// not force a rebuild or the matcher feeds itself.
+    #[test]
+    fn reading_the_ignore_files_is_not_a_rebuild_signal() {
+        let dir = fixture();
+        let root = dir.path();
+
+        assert!(!is_content_change(notify::EventKind::Access(notify::event::AccessKind::Read,)));
+        assert!(matches_ignore_semantics_change(root, &[root.join(".gitignore")]));
+    }
+
+    /// A content change to any ignore file forces the matcher to come back
+    /// with the new rules.
+    #[test]
+    fn an_ignore_file_edit_is_a_rebuild_signal() {
+        let dir = fixture();
+        let root = dir.path();
+
+        for path in [root.join(".gitignore"), root.join(".ignore"), root.join(".git/info/exclude")]
+        {
+            assert!(
+                matches_ignore_semantics_change(root, std::slice::from_ref(&path)),
+                "{}",
+                path.display(),
+            );
+        }
+        assert!(!matches_ignore_semantics_change(root, &[root.join("src/main.rs")]));
+    }
+
+    /// The control for the filter: with gitignore off nothing is filtered.
+    #[test]
+    fn ignoring_is_off_when_gitignore_is_not_respected() {
+        let dir = fixture();
+        let root = dir.path();
+        let filter = WatchFilter::new(root, false);
+
+        assert!(!filter.is_ignored(root, &root.join("target/debug/liba.rlib")));
     }
 }

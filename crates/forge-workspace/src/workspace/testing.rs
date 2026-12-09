@@ -10,7 +10,6 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
 use crate::config::LoadedConfig;
-use crate::domain_session::PendingInteractions;
 use crate::protocol::SessionUpdate;
 use crate::target::{ProjectKey, SessionSlot};
 use crate::update_fanout::{SeatUpdate, SubscriberRole, UpdateFanout};
@@ -918,8 +917,6 @@ impl Workspace {
         });
     }
 
-    /// Set the gateway listener's ready flag, so a cross-crate test
-    /// can render each of the preflight gateway row's states. Test-only.
     #[cfg(any(test, feature = "testing"))]
     /// Stand in a stub handle for the next cold spawn, so a test can read
     /// the launch settings the spawn hands its child. Consumed by that
@@ -939,6 +936,7 @@ impl Workspace {
         self.test_spawn_server.lock().clone()
     }
 
+    /// Set the gateway listener's ready flag. Test-only.
     pub fn seed_test_gateway_ready(&self, ready: bool) {
         self.gateway_ready.store(ready, std::sync::atomic::Ordering::Release);
     }
@@ -1115,25 +1113,6 @@ impl Workspace {
     #[cfg(any(test, feature = "testing"))]
     pub fn seed_test_pending_interaction(&self, slot: &SessionSlot, kind: PendingInteractionKind) {
         self.seed_test_asks(slot, kind, 1);
-    }
-
-    /// Let go of everything parked on `slot`, which is half of what
-    /// answering does: the other half is the update that says so. Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn clear_test_pending(&self, slot: &SessionSlot) {
-        if let Some(domain) = self.domain_session_for(slot) {
-            domain.lock().pending_interactions = PendingInteractions::default();
-        }
-    }
-
-    /// Hold `slot` waiting to be let in, the state a session that cannot
-    /// authenticate reads as. Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_awaiting_login(&self, slot: &SessionSlot) {
-        let domain = self
-            .domain_session_for(slot)
-            .unwrap_or_else(|| self.register_domain_session(slot.clone(), None));
-        domain.lock().awaiting_login = true;
     }
 
     /// Park `count` unanswered asks of `kind` on `slot` under distinct ids,
