@@ -320,10 +320,10 @@ one that restarted without material keeps the token for its next release,
 which seals the blob it opens; one that never releases falls back to the
 password once. **A rewrite that answers `false` could not bring the sealed
 blob current**, and the client sends `vault_lock` so the shared session
-locks rather than a next start discover a stale blob. The claim is a routing
-signal inside the socket's trust boundary, not proof of possession: any peer
-that holds the id can name it, and the core's purpose-row check is what
-bounds what a claim earns.
+locks rather than have a next start discover a stale blob. The claim is a
+routing signal inside the socket's trust boundary, not proof of possession:
+any peer that holds the id can name it, and the core's purpose-row check is
+what bounds what a claim earns.
 
 ## Subjects
 
