@@ -19,7 +19,7 @@ writes: the reviewed range on the row.
 
 Select the axes by paths and risk with the axis table below; invoke forge-review-loop and forge-dispatching-parallel-agents; score the findings with forge-evaluation-framework and judge per family.
 
-- Rust crate: the three Rust family agents; `forge-rust-review` only when no family agent applies.
+- Rust crate: the family's selected axes; `forge-rust-review` only when no family agent applies.
 - Go package: the Go family agents; `forge-api-review` for an exported API with no family agent.
 - TypeScript or Svelte: the TS logic and UI agents; `forge-ux-review`, `forge-accessibility` and `forge-touch-and-mobile` for UI, `forge-design-review` for rendered states.
 - Shell or Nix: forge-shell-reviewer; `forge-shell-review` fallback.

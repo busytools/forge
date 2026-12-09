@@ -6271,6 +6271,17 @@ fix the parser, then the client row.";
         }
     }
 
+    /// **The review stage's axis table defers to the selection tables.** A
+    /// review-only thread reads forge-review, so its Rust row must not
+    /// restate the full family over forge-review-loop's under-50 shortcut.
+    #[test]
+    fn the_review_skill_defers_the_rust_axis_selection() {
+        assert!(
+            FORGE_REVIEW.contains("Rust crate: the family's selected axes"),
+            "the review skill's Rust row overrides the selection tables",
+        );
+    }
+
     /// **The anchor track is a bounded look, not a round.** It reads the
     /// reviewed SHA once, checks the ledger closed and the deferred list
     /// accounted for, and rules the merge ready - the orchestrator's half of
