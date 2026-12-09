@@ -23,7 +23,6 @@ pub mod android;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
-
 /// Whether this platform can answer at all, and with which gesture.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Availability {

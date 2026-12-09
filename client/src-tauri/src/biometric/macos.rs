@@ -339,8 +339,8 @@ mod tests {
         let first = format!("test-first-{}", std::process::id());
         let second = format!("test-second-{}", std::process::id());
 
-        let status = KeychainGate::add_now(&first, b"first consumer's shape")
-            .expect("the first is written");
+        let status =
+            KeychainGate::add_now(&first, b"first consumer's shape").expect("the first is written");
         assert_eq!(status, SEC_SUCCESS, "the first is added: {}", message(status));
         let status = KeychainGate::add_now(&second, b"second").expect("the second is written");
         assert_eq!(status, SEC_SUCCESS, "the second is added: {}", message(status));
