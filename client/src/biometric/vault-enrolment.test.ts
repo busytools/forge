@@ -33,7 +33,6 @@ const gateStore = vi.hoisted(() => vi.fn<(purpose: string, blob: string) => Prom
 
 vi.mock('./index', () => ({
   release: vi.fn(),
-  store: gateStore,
   // A promise, like the real one: the release's cleanup chains `.catch`.
   remove: vi.fn(() => Promise.resolve()),
 }));
