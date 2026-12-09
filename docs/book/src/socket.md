@@ -304,8 +304,8 @@ network the config names.
 **A device's enrolment is kept current, not created, over the socket.** No
 command creates one: a client that already holds a sealed row keeps it
 current through the commands below, and one that never enrolled falls back
-to the password. The gate holds the wrapping key under the platform
-authenticator and the core holds the bytes sealed under it:
+to the password. The client's biometric gate holds the wrapping key under the
+platform authenticator and the core holds the bytes sealed under it:
 `biometric_release {enrolment, purpose}` answers through `reply_to` with the
 sealed blob, or `null` when that purpose is not enrolled - the state a client
 falls back to the password on. When the session's refresh token rotates - its
