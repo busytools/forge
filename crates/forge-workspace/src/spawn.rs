@@ -12633,6 +12633,81 @@ mod orchestrator_charter_tests {
         );
     }
 
+    /// The stage-skill and fan-out rule reaches the orchestrator at the
+    /// three moments it composes a cut: the plan step names the cut's
+    /// stage skill and decides the slices, the dispatch step names the
+    /// thread's stage shape (all three mappings, not `forge-thread`
+    /// alone), and the fan-out line states the threshold, the three
+    /// exceptions and the dispatch list. The old "a judgment needing the
+    /// chain's context" exception is pinned absent: it read as licence for
+    /// any inline build.
+    #[test]
+    fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
+        for (clause, why) in [
+            (
+                "For a cut that builds, the plan names the cut's stage skill and the expected \
+                 file-disjoint build slices, or the named reason it cannot split, so the \
+                 fan-out is decided before the branch is cut.",
+                "the plan step decides the stage skill and the slices before the branch",
+            ),
+            (
+                "Say so in the charter as an instruction: name the thread's stage skill - \
+                 `forge-thread` for a cut's whole chain, `forge-build` for a build-only \
+                 thread, `forge-review` for a review-only thread (the long-lived reviewer) - \
+                 and, for a thread that builds, the expected file-disjoint build slices or the \
+                 reason the build cannot be split; require every thread's report to carry its \
+                 dispatch list - one line per subagent with its `subagent_type` and what it \
+                 did, and the reason for any slice that stayed inline",
+                "the dispatch step names the thread's stage shape, all three mappings, and the \
+                 dispatch-list duty every thread owes",
+            ),
+            (
+                "A thread fans a build out through `forge-build`: a build that splits into two \
+                 or more file-disjoint slices dispatches one `Agent` subagent per slice; a \
+                 build stays inline only as a single slice (one file, or several that cannot \
+                 be split) or when one of three exceptions is named: a tool a slice's subagent \
+                 lacks (that slice stays inline; the other slices still fan out), a shared \
+                 file that must stay serialized (only its slice stays inline; the other \
+                 slices still fan out), or a direct conversation in one of the four direct \
+                 cases (that part stays inline; the rest still fan out); knowing the code \
+                 better than the subagent would is not a reason.",
+                "the fan-out line carries the threshold and the three bounded exceptions",
+            ),
+            (
+                "Every thread's report carries its dispatch list: one line per subagent with \
+                 its `subagent_type` and what it did, and the reason for any slice that stayed \
+                 inline.",
+                "the dispatch list is a report duty",
+            ),
+            (
+                "except a hand-over wait (a `kind: orchestrator` wait with no question), \
+                 which is not a question - leave it waiting; complete the row at the cut's \
+                 merge, or cancel it with the close's verdict (a completed row with no \
+                 children and no epic above it is deleted then)",
+                "a hand-over wait is not a question the sweep answers",
+            ),
+            (
+                "or `orchestrator` (a thread's block on your answer, or a hand-over wait with \
+                 no question held to the cut's merge or close)",
+                "the board section's kind list names the hand-over wait's custody",
+            ),
+        ] {
+            assert!(
+                DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+                "the orchestrator charter does not carry the stage skill and fan-out rule \
+                 ({why}): {clause}",
+            );
+        }
+        assert!(
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("a judgment needing the chain's context"),
+            "the wide inline exception is gone: it covered every single-file fix",
+        );
+        assert!(
+            !DEFAULT_ORCHESTRATOR_CHARTER.contains("chain's whole context"),
+            "the retired context exception must not come back in any wording",
+        );
+    }
+
     /// A change to what a person sees, and any capability a cut adds, removes
     /// or restores, is settled with the user in the plan. The review checks
     /// the implementation against the spec, so a spec that changed the
@@ -13329,7 +13404,7 @@ mod orchestrator_charter_tests {
                 "answer every `kind: orchestrator` wait - reply to its thread with the answer \
                  and move the row off waiting"
             ),
-            "the sweep answers an orchestrator wait and moves its row: {section}",
+            "the sweep answers an answer wait and leaves a hand-over wait: {section}",
         );
 
         for (clause, why) in [
@@ -13374,7 +13449,7 @@ mod orchestrator_charter_tests {
             ),
             ("dispatch the next ready and unowned row", "the dispatch pick"),
             (
-                "report one line: attested, withdrawn, parked, answered, closed, dispatched, \
+                "report one line: attested, withdrawn, parked, answered, held, closed, dispatched, \
                  and the decisions still waiting on the user",
                 "the sweep answers in one line",
             ),
