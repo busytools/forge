@@ -1,0 +1,17 @@
+{
+  "note": "The static gate's manifest self-test: two cases for one agent and a duplicate id. --static asserts the expected-file dedupe accepts the two cases as one asset and the id check rejects the duplicate, the way the frontmatter self-test proves the parser's strictness.",
+  "cases": [
+    {
+      "id": "forge-code-reviewer-smoke",
+      "agent": "forge-code-reviewer",
+      "kind": "smoke",
+      "read_only": true
+    },
+    {
+      "id": "forge-code-reviewer-smoke",
+      "agent": "forge-code-reviewer",
+      "kind": "smoke",
+      "read_only": true
+    }
+  ]
+}

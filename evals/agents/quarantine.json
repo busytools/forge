@@ -1,0 +1,4 @@
+{
+  "note": "The loop cases the release gate may skip. Only the orchestrator writes this file, through a normal PR; the runner never touches it. Each entry names the case, the reason, the date and whether it blocks the gate. A blocking entry fails the run; a non-blocking one is skipped and printed.",
+  "entries": []
+}

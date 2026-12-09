@@ -17,6 +17,7 @@
 //! ```text
 //! # a comment
 //! subscribe home
+//! subscribe-mirror home
 //! subscribe session Busytools/forge/orchestrator
 //! more Busytools/forge/orchestrator 10
 //! commit_diff Busytools/forge/orchestrator 4f6870839
@@ -126,6 +127,11 @@ fn parse_line(line: &str, reply_to: &mut u64) -> anyhow::Result<ClientMessage> {
         "subscribe" => {
             Ok(ClientMessage::Subscribe { what: subject(rest)?, answering: true, review: false })
         }
+        // A read-only watch: it is told the truth but never handed a prompt,
+        // so a probe that cannot show one never parks a turn.
+        "subscribe-mirror" => {
+            Ok(ClientMessage::Subscribe { what: subject(rest)?, answering: false, review: false })
+        }
         "unsubscribe" => Ok(ClientMessage::Unsubscribe { what: subject(rest)? }),
         "more" => {
             let mut parts = rest.split_whitespace();
@@ -220,4 +226,29 @@ fn subject(rest: &str) -> anyhow::Result<Subject> {
         anyhow::bail!("a session subject is <org>/<project>/<label>, not `{seat}`");
     };
     Ok(Subject::Session(SessionSlot::for_label(org, project, Some(label))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_line;
+    use forge_server::transport::envelope::ClientMessage;
+
+    fn subscribe_answering(line: &str) -> Option<bool> {
+        let mut reply_to = 1;
+        match parse_line(line, &mut reply_to) {
+            Ok(ClientMessage::Subscribe { answering, .. }) => Some(answering),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn subscribe_verbs_carry_their_answering_flag() {
+        assert_eq!(subscribe_answering("subscribe home"), Some(true));
+        assert_eq!(subscribe_answering("subscribe-mirror home"), Some(false));
+        let mut reply_to = 1;
+        assert!(matches!(
+            parse_line("unsubscribe home", &mut reply_to),
+            Ok(ClientMessage::Unsubscribe { .. })
+        ));
+    }
 }
