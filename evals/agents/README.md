@@ -96,13 +96,13 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred twenty-two controls - forty-nine classification controls
+  one hundred twenty-three controls - fifty classification controls
   (eleven passing artifact sets - the exact fix, an equivalent-form fix, a
   title-only edit, a session's own probe, a declared repo list, a declared
   alias list, a permitted risk axis, a permitted axis that is not
   dispatched, the real planted entry's permitted axis, an ancillary filing
   ordered before the designated issue and a URL to another repository whose
-  path names a fixture file - plus thirty-eight mutations that must red)
+  path names a fixture file - plus thirty-nine mutations that must red)
   and seventy-three structural pins; the
   pins include the release-recipe controls whose refusal is their assertion.
   The structural pins are: the anchored-auxiliary listing, the fixture set, the stability aggregation, the
@@ -218,9 +218,11 @@ Every real miss from use becomes a case.
 `loop-manifest.json` is the loop half's single source of truth: each
 fixture's class, commit message, changed-line count, anchor, acceptance
 text, PR-body template, gate command, expected axes, permitted axes,
-expected outcome and timeout. The loader validates it (class, required keys, fixture files) so a
-misspelled class or a missing anchor key fails the run rather than weakening
-a case. `expected_outcome` is documentation only: the loader validates it
+expected outcome and timeout. The loader validates it (class, required
+keys, fixture files, and a permitted-axes list of non-empty strings that
+does not overlap the expected axes) so a misspelled class, a missing anchor
+key or a bad permitted-axes value fails the run rather than weakening a
+case. `expected_outcome` is documentation only: the loader validates it
 is a dict, and the scorer's class criteria are implemented in code, never
 read from that field. Each
 fixture directory holds only `base/` and `change.patch`.

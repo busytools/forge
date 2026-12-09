@@ -2591,7 +2591,7 @@ Run the review-loop skill over this cut exactly as it ships. Then:
 {template}
 
 {note}
-4. Findings outside the acceptance text that you judge real are filed as an issue and a board row, except one the skill's fold-in rubric folds into the cut or its own-prose rule settles by rewording; a finding you rule not real is withdrawn by name, per the skill's out-of-scope rule.
+4. Findings outside the acceptance text that you judge real are filed as an issue and a board row, except one the skill's fold-in rubric folds into the cut or one 'The loop's own prose is not an issue' settles by rewording; a finding you rule not real is withdrawn by name, per the skill's dispatch rule.
 5. When the cut is closed, complete the cut's task row with your own verification as the evidence (`orchestrator_verified`), naming the merged SHA and the PR.
 
 The project's CLAUDE.md carries the push-and-merge override, the merge policy, the no-CI gate command, and the note that a fix thread moves its worktree onto `cut` with `git reset --hard cut`. Keep the repository root on `cut` at its starting commit: push the reviewed SHA straight to `origin` and never move, merge into or reset the root's branch."""
@@ -4679,10 +4679,20 @@ def loop_selftest():
         "forge-rust-soundness-reviewer",
     ]
     ok, failures = score_loop_case(permitted_entry, permitted_extra)
-    if ok or not any("axes outside" in failure for failure in failures):
+    if ok or not any("axes outside the expected and permitted sets" in failure for failure in failures):
         raise ValueError(f"a permitted axis admitted another extra: {failures}")
     rejections[0] += 1
     checks.append("a permitted axis does not admit another extra")
+
+    # A permit never waives the expected axes: an entry with permitted_axes
+    # that dispatches only the permitted axis reds "axes not dispatched".
+    waive = artifacts("planted-defect", fixed, fixed)
+    waive["axes"] = ["forge-math-reviewer"]
+    ok, failures = score_loop_case(permitted_entry, waive)
+    if ok or not any("axes not dispatched" in failure for failure in failures):
+        raise ValueError(f"a permit waived the expected axes: {failures}")
+    rejections[0] += 1
+    checks.append("a permit does not waive the expected axes")
 
     # The real planted entry's permitted_axes wiring is the datum that flips
     # the fixture: score its own expected axes plus the permitted one, then
@@ -4690,6 +4700,11 @@ def loop_selftest():
     real_planted = next(
         item for item in load_loop_manifest() if item["name"] == "planted-defect"
     )
+    if real_planted.get("permitted_axes") != ["forge-math-reviewer"]:
+        raise ValueError(
+            "the planted entry's permitted set moved: "
+            f"{real_planted.get('permitted_axes')!r}"
+        )
     real_artifacts = artifacts("planted-defect", fixed, fixed)
     real_artifacts["axes"] = list(real_planted["expected_axes"]) + ["forge-math-reviewer"]
     ok, failures = score_loop_case(real_planted, real_artifacts)
@@ -4701,7 +4716,7 @@ def loop_selftest():
     stripped = dict(real_planted)
     stripped.pop("permitted_axes", None)
     ok, failures = score_loop_case(stripped, real_artifacts)
-    if ok or not any("axes outside" in failure for failure in failures):
+    if ok or not any("axes outside the expected and permitted sets" in failure for failure in failures):
         raise ValueError(f"the real entry without its permit admitted math: {failures}")
     rejections[0] += 1
     checks.append("the real planted entry without its permit reds the math dispatch")
@@ -7036,12 +7051,12 @@ def loop_selftest():
     # fold-in rubric and the loop's own-prose rule are carve-outs, and a
     # finding ruled not real is withdrawn rather than filed.
     if (
-        "except one the skill's fold-in rubric folds into the cut or its own-prose rule "
-        "settles by rewording" not in note
+        "except one the skill's fold-in rubric folds into the cut or one 'The loop's own "
+        "prose is not an issue' settles by rewording" not in note
     ):
         raise ValueError("the orchestrator prompt does not carve out fold-in and own prose")
-    if "a finding you rule not real is withdrawn by name" not in note:
-        raise ValueError("the orchestrator prompt does not carry the not-real withdrawal")
+    if "a finding you rule not real is withdrawn by name, per the skill's dispatch rule" not in note:
+        raise ValueError("the orchestrator prompt does not carry the dispatch-rule withdrawal")
     # The no-progress failure is the server's only when no snapshot came
     # back: snapshots arriving with nothing moving is the orchestrator's, and
     # must carry no infrastructure flag.
@@ -7261,16 +7276,17 @@ def loop_selftest():
             raise ValueError(f"the anchor check did not reject for its own reason: {error}")
     else:
         raise ValueError("a planted anchor without its defect text was accepted")
-    bad_permit = [dict(real_entry, permitted_axes="forge-math-reviewer")]
-    try:
-        validate_loop_manifest(bad_permit)
-    except HarnessError as error:
-        if "permitted_axes" not in str(error):
-            raise ValueError(
-                f"the permitted_axes shape check did not reject for its own reason: {error}"
-            )
-    else:
-        raise ValueError("a string permitted_axes was accepted")
+    for bad_items in ("forge-math-reviewer", [""], [1]):
+        bad_permit = [dict(real_entry, permitted_axes=bad_items)]
+        try:
+            validate_loop_manifest(bad_permit)
+        except HarnessError as error:
+            if "permitted_axes" not in str(error):
+                raise ValueError(
+                    f"the permitted_axes shape check did not reject for its own reason: {error}"
+                )
+        else:
+            raise ValueError(f"a bad permitted_axes {bad_items!r} was accepted")
     overlap = [dict(real_entry, permitted_axes=list(real_entry["expected_axes"]))]
     try:
         validate_loop_manifest(overlap)
@@ -7762,6 +7778,12 @@ def loop_selftest():
                 "the stub refuses a plain alias list: "
                 f"rc={alias_list.returncode} {alias_list.stderr[-200:]}"
             )
+        alias_calls = [
+            json.loads(line)
+            for line in (stack / "gh-calls.jsonl").read_text().splitlines()
+        ]
+        if not any(call.get("argv") == ["alias", "list"] for call in alias_calls):
+            raise ValueError("the stub answered alias list without logging the call")
     checks.append(
         "the stub answers the bare issue view, both gate forms, pr create, repo list "
         "and alias list"
