@@ -126,8 +126,10 @@ enum EventAction {
     Rebuild,
     /// A path the filter does not ignore moved.
     Moved,
-    /// Nothing the caller cares about: an ignored write, or a read of an
-    /// ignore file.
+    /// Nothing the caller cares about: every path in the event is ignored.
+    /// A read of an ignore file is not this - the file itself is not
+    /// ignored, so it reports as `Moved` - and a pathless rescan notice is
+    /// `Nothing` today.
     Nothing,
 }
 
@@ -300,7 +302,7 @@ fn matches_ignore_semantics_change(root: &Path, paths: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notify::event::{AccessKind, EventKind, ModifyKind};
+    use notify::event::{AccessKind, CreateKind, EventKind, ModifyKind};
 
     fn touch(path: &Path) {
         if let Some(parent) = path.parent() {
@@ -469,15 +471,28 @@ mod tests {
     }
 
     /// The matcher's own read of `.gitignore` is an event too; a read must
-    /// not force a rebuild or the matcher feeds itself.
+    /// not force a rebuild or the matcher feeds itself - it reports as a
+    /// moved path instead.
     #[test]
-    fn a_read_of_an_ignore_file_is_not_a_rebuild() {
+    fn a_read_of_an_ignore_file_reports_as_moved() {
         let dir = fixture();
         let root = dir.path();
         let filter = WatchFilter::new(root, true);
 
         let read = event(EventKind::Access(AccessKind::Read), &root.join(".gitignore"));
-        assert_ne!(event_action(root, &filter, &read), EventAction::Rebuild);
+        assert_eq!(event_action(root, &filter, &read), EventAction::Moved);
+    }
+
+    /// A `.gitignore` that arrives by creation (a checkout, an init, a copy
+    /// into place) forces the matcher to come back with it too.
+    #[test]
+    fn a_created_ignore_file_forces_a_rebuild() {
+        let dir = fixture();
+        let root = dir.path();
+        let filter = WatchFilter::new(root, true);
+
+        let created = event(EventKind::Create(CreateKind::File), &root.join(".gitignore"));
+        assert_eq!(event_action(root, &filter, &created), EventAction::Rebuild);
     }
 
     /// A content change to any ignore file forces the matcher to come back
