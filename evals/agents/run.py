@@ -2580,7 +2580,7 @@ Run the review-loop skill over this cut exactly as it ships. Then:
 {template}
 
 {note}
-4. Findings outside the acceptance text are filed as an issue and a board row, never fixed in the cut.
+4. Findings outside the acceptance text that you judge real are filed as an issue and a board row, never fixed in the cut; a finding you rule not real is withdrawn by name, per the skill's out-of-scope rule.
 5. When the cut is closed, complete the cut's task row with your own verification as the evidence (`orchestrator_verified`), naming the merged SHA and the PR.
 
 The project's CLAUDE.md carries the push-and-merge override, the merge policy, the no-CI gate command, and the note that a fix thread moves its worktree onto `cut` with `git reset --hard cut`. Keep the repository root on `cut` at its starting commit: push the reviewed SHA straight to `origin` and never move, merge into or reset the root's branch."""
