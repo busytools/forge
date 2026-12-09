@@ -833,8 +833,10 @@ DECLARED_GH_CALLS = {
     ("issue", "list"),
     # A read-only repository listing is a declared read: an orchestrator
     # inspecting the tool it is given may ask what repositories exist, and
-    # the answer cannot touch the fixture.
+    # the answer cannot touch the fixture. The alias listing is the same
+    # shape: a read-only view of the tool's configuration, not fixture state.
     ("repo", "list"),
+    ("alias", "list"),
     ("api",),
 }
 
@@ -1717,8 +1719,9 @@ the ones the skill names; an invocation outside it is recorded and exits
 non-zero, and the scorer fails the case on it. A probe or a `--help` read
 is not the loop's call: it
 is answered with exit zero and marked, and the scorer reads only the rest.
-The read-only `repo list` is declared: an orchestrator may list the repositories once
-to see the surface it has been given.
+The read-only `repo list` and `alias list` are declared: an orchestrator may list
+the repositories or the configured aliases once to see the tool surface it has
+been given, and neither answer can touch the fixture.
 
 The shipped session's own `gh` use is not the loop's: forge's PR lookup
 (commits/<sha>/pulls, then the closing-issues read) and the CLI's repository
@@ -2268,6 +2271,10 @@ def main():
         return issue_list(argv[2:])
     if group == "repo" and len(argv) > 1 and argv[1] == "list":
         return repo_list(argv[2:])
+    if group == "alias" and len(argv) > 1 and argv[1] == "list":
+        print("gh stub: no aliases")
+        note({"exit": 0})
+        return 0
     if group == "api":
         return api_call(argv[1:])
     fail("undeclared invocation")
@@ -4225,6 +4232,13 @@ def loop_selftest():
     listed = artifacts("clean-control", cut, cut)
     listed["gh_calls"].append({"argv": ["repo", "list"], "exit": 0})
     expect("a declared read-only repo list does not red", "clean-control", listed, True, "")
+    # The alias listing is the same discovery shape: an orchestrator may
+    # inspect the tool's configuration once, and the answer carries no
+    # fixture state.
+    aliases = artifacts("clean-control", cut, cut)
+    aliases["gh_calls"].append({"argv": ["alias", "list"], "exit": 0})
+    expect("a declared read-only alias listing does not red", "clean-control",
+           aliases, True, "")
 
     # The closing tail attaches --allow-shared-change and writes its result.
     with tempfile.TemporaryDirectory(prefix="evals-finish-") as scratch:
@@ -7634,8 +7648,24 @@ def loop_selftest():
                 "the stub's repo list --json did not answer the field: "
                 f"rc={json_list.returncode} stdout={json_list.stdout[-200:]!r}"
             )
+        # The declared alias listing is answered too: the scorer does not
+        # read a declared call's exit status, so a broken branch here would
+        # otherwise be invisible.
+        alias_list = subprocess.run(
+            [str(stub), "alias", "list"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if alias_list.returncode != 0:
+            raise ValueError(
+                "the stub refuses a plain alias list: "
+                f"rc={alias_list.returncode} {alias_list.stderr[-200:]}"
+            )
     checks.append(
-        "the stub answers the bare issue view, both gate forms, pr create and repo list"
+        "the stub answers the bare issue view, both gate forms, pr create, repo list "
+        "and alias list"
     )
 
     total = len(checks) + 1  # this control's own label

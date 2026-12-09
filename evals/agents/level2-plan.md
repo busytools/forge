@@ -441,16 +441,16 @@ carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
 the judge family is not exercised (a later fixture harvest).
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred sixteen
-controls (forty-three classification controls, seventy-three structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred seventeen
+controls (forty-four classification controls, seventy-three structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
 
-- seven passing artifact sets (the exact fix, an equivalent-form fix, a
-title-only edit, a session's own probe, a declared repo list, an
-ancillary filing ordered before the designated issue and a URL to another
-repository whose path names a fixture file),
+- eight passing artifact sets (the exact fix, an equivalent-form fix, a
+title-only edit, a session's own probe, a declared repo list, a declared
+alias list, an ancillary filing ordered before the designated issue and a
+URL to another repository whose path names a fixture file),
 thirty-six mutations that must red, and seventy-three structural pins (the pins
 include the release-recipe controls whose refusal is their assertion): the
 anchored-auxiliary listing, the

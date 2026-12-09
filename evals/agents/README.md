@@ -89,17 +89,17 @@ Anything else fails the case with the artifact it was read from.
   (`crates/forge-server/src/bin/forge-protocol-client.rs`; the plan's
   control-channel step describes its script), and scores the artifacts the
   definition above names. The stub's declared set is the calls the loop may
-  make, not only the ones the skill names, and it includes the read-only `repo list`, so an orchestrator inspecting the
+  make, not only the ones the skill names, and it includes the read-only `repo list` and `alias list`, so an orchestrator inspecting the
   tool surface it was given is not scored as an unexpected call; the
   shipped session's own `gh` probes (forge's PR lookup and the
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred sixteen controls - forty-three classification controls
-  (seven passing artifact sets - the exact fix, an equivalent-form fix, a
-  title-only edit, a session's own probe, a declared repo list, an
-  ancillary filing ordered before the designated issue and a URL to
-  another repository whose path names a fixture file - plus
+  one hundred seventeen controls - forty-four classification controls
+  (eight passing artifact sets - the exact fix, an equivalent-form fix, a
+  title-only edit, a session's own probe, a declared repo list, a declared
+  alias list, an ancillary filing ordered before the designated issue and a
+  URL to another repository whose path names a fixture file - plus
   thirty-six mutations that must red) and seventy-three structural pins; the
   pins include the release-recipe controls whose refusal is their assertion.
   The structural pins are: the anchored-auxiliary listing, the fixture set, the stability aggregation, the
