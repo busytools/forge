@@ -6282,6 +6282,20 @@ fix the parser, then the client row.";
         );
     }
 
+    /// **An orchestrator-authored cut is fixed by a spawned thread.** The
+    /// fix owner is the thread that built the cut, and with no such thread
+    /// the orchestrator opens one; an Agent subagent is never the fix owner.
+    #[test]
+    fn the_review_loop_skill_names_the_orchestrator_fix_owner() {
+        assert!(
+            REVIEW_LOOP_SKILL.contains(
+                "An orchestrator-authored cut's fix owner is a thread spawned with \
+                 `agents__spawn`, never an `Agent` subagent",
+            ),
+            "the review-loop skill does not name the orchestrator's fix-owner thread",
+        );
+    }
+
     /// **The anchor track is a bounded look, not a round.** It reads the
     /// reviewed SHA once, checks the ledger closed and the deferred list
     /// accounted for, and rules the merge ready - the orchestrator's half of
