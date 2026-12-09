@@ -4266,7 +4266,15 @@ where
             // slow behind a loaded box must not stop this connection's
             // keepalive.
             let count = records.len();
-            if !crate::perf_log::enqueue(records) {
+            if count > crate::perf_log::MAX_PERF_BATCH_RECORDS {
+                tracing::debug!(
+                    event_name = "client_perf_write_dropped",
+                    records = count,
+                    cap = crate::perf_log::MAX_PERF_BATCH_RECORDS,
+                    "a client's perf batch was dropped: it carries more records than one batch \
+                     holds",
+                );
+            } else if !crate::perf_log::enqueue(records) {
                 tracing::debug!(
                     event_name = "client_perf_write_dropped",
                     records = count,
