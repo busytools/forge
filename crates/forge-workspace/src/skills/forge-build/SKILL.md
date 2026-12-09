@@ -29,7 +29,7 @@ writes: the failing-then-passing tests and the root cause.
 
 ## Step 4
 
-Parallelize with forge-subagent-driven-development and forge-dispatching-parallel-agents on file-disjoint slices; serialize shared files and migrations.
+Parallelize with forge-subagent-driven-development and forge-dispatching-parallel-agents on file-disjoint slices: a build that splits into two or more file-disjoint slices dispatches one subagent per slice; a build stays inline only as a single slice (one file, or several that cannot be split) or when one of these is named: a tool a slice's subagent lacks (that slice stays inline; the other slices still fan out), a shared file that must stay serialized (only its slice stays inline; the other slices still fan out), or a direct conversation in one of the four direct cases (that part stays inline; the rest still fan out), and the report names the reason. Serialize shared files and migrations.
 
 writes: the subagent reports.
 
@@ -47,6 +47,6 @@ writes: the commits.
 
 ## Step 7
 
-Hand over the local head, branch and repo with evidence. On a swap write the note with forge-handoff.
+Hand over the local head, branch and repo with evidence. The hand-over carries the dispatch list - one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline, and move your row off in-progress in the same turn, as the always-on block states. On a swap write the note with forge-handoff.
 
 writes: the hand-over message.

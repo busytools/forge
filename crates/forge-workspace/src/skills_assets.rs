@@ -326,3 +326,53 @@ pub(crate) const FORGE_SLIDES: &str = include_str!("skills/forge-slides/SKILL.md
 
 /// Multi-format banners with art-direction options.
 pub(crate) const FORGE_BANNER: &str = include_str!("skills/forge-banner/SKILL.md");
+
+#[cfg(test)]
+mod tests {
+    use super::{FORGE_BUILD, FORGE_THREAD};
+
+    /// The two stage skills a thread reads at its build and hand-over
+    /// carry the fan-out threshold and the dispatch list, so the same rule
+    /// the charter states reaches the thread through the skill it invokes.
+    /// The dispatch list says what each subagent did, not only its type.
+    #[test]
+    fn the_build_and_thread_skills_carry_the_dispatch_list() {
+        for (name, text) in [("forge-thread", FORGE_THREAD), ("forge-build", FORGE_BUILD)] {
+            assert!(text.contains("dispatch list"), "the {name} skill drops the dispatch list");
+            assert!(
+                text.contains("`subagent_type` and what it did"),
+                "the {name} skill drops what the dispatch list says each subagent did",
+            );
+            assert!(
+                text.contains("two or more file-disjoint slices dispatches one subagent per slice"),
+                "the {name} skill drops the two-or-more-slices threshold",
+            );
+            assert!(
+                text.contains("a build stays inline only as a single slice"),
+                "the {name} skill drops the inline rule",
+            );
+            assert!(
+                text.contains(
+                    "one of these is named: a tool a slice's subagent lacks (that slice stays \
+                     inline; the other slices still fan out), a shared file that must stay \
+                     serialized (only its slice stays inline; the other slices still fan out), \
+                     or a direct conversation in one of the four direct cases (that part stays \
+                     inline; the rest still fan out)"
+                ),
+                "the {name} skill drops the bounded inline exceptions",
+            );
+            assert!(
+                text.contains("move your row off in-progress in the same turn"),
+                "the {name} skill drops the row move at hand-over",
+            );
+        }
+        assert!(
+            !FORGE_THREAD.contains("go inline only where a subagent cannot"),
+            "forge-thread carries the retired fallback wording",
+        );
+        assert!(
+            !FORGE_BUILD.contains("go inline only where a subagent cannot"),
+            "forge-build carries the retired fallback wording",
+        );
+    }
+}
