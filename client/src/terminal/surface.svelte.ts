@@ -492,8 +492,3 @@ export function controlTerminal(take: boolean): void {
 export function clearControlRefusal(): void {
   surface.control_reason = null;
 }
-
-/** Whether a terminal surface is up. */
-export function terminalIsUp(): boolean {
-  return surface.phase !== 'closed';
-}

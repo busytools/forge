@@ -719,17 +719,6 @@ export function headline(name: string, input: unknown): string {
   );
 }
 
-/**
- * A path without the working directory the reader is already in, which is what
- * the row draws: a conversation is one session in one tree, so the prefix is
- * the same on every row and says nothing.
- */
-export function shortPath(path: string, cwd: string | null): string {
-  if (cwd === null) return path;
-  const cut = `${cwd.replace(/\/$/, '')}/`;
-  return path.startsWith(cut) ? path.slice(cut.length) : path;
-}
-
 /** One hit of a search call: where it is, and the line the match sits in. */
 interface SearchHit {
   path: string;

@@ -691,21 +691,9 @@ pub struct Socket {
 
 impl Socket {
     /// Dial `url` and keep the connection up for as long as this handle
-    /// lives. Events land on `events`; the task ends on [`Socket::close`].
-    pub fn open(url: String, events: mpsc::UnboundedSender<SocketEvent>) -> Self {
-        Self::open_with_reply_bound(
-            url,
-            events,
-            Arc::new(|_| {}),
-            Arc::new(|_| {}),
-            Arc::new(|_| {}),
-            REPLY_BOUND,
-        )
-    }
-
-    /// [`Socket::open`] with the browser-frame, audio and terminal sinks
-    /// given: every relayed frame, each packet of the page's sound and each
-    /// terminal chunk lands there, drawn or dropped by the viewer.
+    /// lives. Every relayed frame, each packet of the page's sound and each
+    /// terminal chunk lands on the given sinks, drawn or dropped by the
+    /// viewer.
     pub fn open_with_frames(
         url: String,
         events: mpsc::UnboundedSender<SocketEvent>,
@@ -3056,7 +3044,16 @@ pub(crate) mod tests {
     /// Open a socket against a fresh stub, with its event stream.
     fn opened(stub: &Stub) -> (Socket, mpsc::UnboundedReceiver<SocketEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Socket::open(stub.url.clone(), tx), rx)
+        (
+            Socket::open_with_frames(
+                stub.url.clone(),
+                tx,
+                Arc::new(|_| {}),
+                Arc::new(|_| {}),
+                Arc::new(|_| {}),
+            ),
+            rx,
+        )
     }
 
     /// Open a socket and wait until the connection is really up, so a test's
@@ -4724,7 +4721,13 @@ pub(crate) mod tests {
         });
 
         let (tx, _rx) = mpsc::unbounded_channel();
-        let _socket = Socket::open(format!("ws://{addr}/socket"), tx);
+        let _socket = Socket::open_with_frames(
+            format!("ws://{addr}/socket"),
+            tx,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        );
         let real = std::time::Instant::now() + PAUSED_WAIT;
         while accepted.load(std::sync::atomic::Ordering::Relaxed) == 0 {
             assert!(std::time::Instant::now() < real, "the dial reached the peer");
@@ -5053,7 +5056,8 @@ pub(crate) mod tests {
     async fn a_slow_frame_is_not_called_dead() {
         let (url, finish) = partial_frame_stub(512 * 1024, 64 * 1024).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let _socket = Socket::open(url, tx);
+        let _socket =
+            Socket::open_with_frames(url, tx, Arc::new(|_| {}), Arc::new(|_| {}), Arc::new(|_| {}));
         loop {
             if let SocketEvent::Status(Status::Open) =
                 next_event_paused(&mut rx, "the socket opened").await

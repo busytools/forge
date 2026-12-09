@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { joinOfEvents } from '../chat/join';
-import { outcomesFrom, outcomesOf } from '../chat/outcomes';
+import { joinFrom, outcomesOf } from '../chat/outcomes';
 import { machineInForce } from '../composer/wire';
 import { startPerfProbe, type PerfRecord } from '../perf';
 import type { SessionUpdate } from '../protocol';
@@ -293,7 +293,7 @@ describe('applyUpdate', () => {
         toolResult('call-stop', 'Successfully stopped task: t-launch'),
         taskFrame({ subtype: 'task_notification', tool_use_id: 'call-plain', status: 'failed' }),
       ];
-      const whole = outcomesFrom([{ messages: frames }]);
+      const whole = outcomesOf(joinFrom([{ messages: frames }]));
       let held = empty();
       for (const frame of frames) held = landed(held, frame);
       expect(held.conversation.outcomes, 'the live fold drifted from the whole walk').toEqual(
@@ -473,7 +473,7 @@ describe('applyUpdate', () => {
       expect(
         held.conversation.outcomes,
         'the folded join drifted from a whole walk of the frames it holds',
-      ).toEqual(outcomesFrom([{ messages: frames }]));
+      ).toEqual(outcomesOf(joinFrom([{ messages: frames }])));
 
       // One more turn and the ending's turn is the first the window drops. The
       // surviving frames are the reference: what the window keeps, it keeps
@@ -500,7 +500,7 @@ describe('applyUpdate', () => {
       expect(
         held.conversation.outcomes,
         'the replay of the surviving window drifted from a whole walk of it',
-      ).toEqual(outcomesFrom([{ messages: frames.slice(3) }]));
+      ).toEqual(outcomesOf(joinFrom([{ messages: frames.slice(3) }])));
 
       // A frame after the replay folds into the window it just replayed.
       const after = taskFrame({
@@ -517,7 +517,7 @@ describe('applyUpdate', () => {
       expect(
         held.conversation.outcomes,
         'a frame after the trim drifted from a whole walk of the new window',
-      ).toEqual(outcomesFrom([{ messages: [...frames.slice(3), after] }]));
+      ).toEqual(outcomesOf(joinFrom([{ messages: [...frames.slice(3), after] }])));
     });
   });
 

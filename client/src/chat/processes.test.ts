@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { BackgroundTask, ProcessSnapshot } from '../session/wire';
-import { outcomesFrom } from './outcomes';
+import { joinFrom, outcomesOf } from './outcomes';
 import { Processes } from './processes.svelte';
 
 const walk = (processes: ProcessSnapshot['processes'], tick = 0): ProcessSnapshot => ({
@@ -340,7 +340,12 @@ describe('the batch rows', () => {
       store.rows().find((held) => held.key === `task:${task}`);
 
     const store = new Processes();
-    store.sync(scanned, [row, other], true, outcomesFrom([{ messages: [launch, launched] }]));
+    store.sync(
+      scanned,
+      [row, other],
+      true,
+      outcomesOf(joinFrom([{ messages: [launch, launched] }])),
+    );
     expect(store.running(), 'the registry is the only voice before the stop').toBe(2);
     expect(rowOf(store, TASK), 'and the running row adopts its process').toMatchObject({
       pid: 8842,
@@ -352,7 +357,7 @@ describe('the batch rows', () => {
       scanned,
       [row, other],
       true,
-      outcomesFrom([{ messages: [launch, launched, stop, stopped] }]),
+      outcomesOf(joinFrom([{ messages: [launch, launched, stop, stopped] }])),
     );
     expect(store.running(), 'and the conversation ends the one it stopped').toBe(1);
     expect(store.settledCount(), 'the row it draws settled is counted as one').toBe(1);
@@ -408,10 +413,10 @@ describe('the batch rows', () => {
     });
 
     const store = new Processes();
-    store.sync(walk([]), [row], true, outcomesFrom([]));
+    store.sync(walk([]), [row], true, outcomesOf(joinFrom([])));
     expect(store.running(), 'the registry is the only voice before the stop').toBe(1);
 
-    store.sync(walk([]), [row], true, outcomesFrom([{ messages: [stop, stopped] }]));
+    store.sync(walk([]), [row], true, outcomesOf(joinFrom([{ messages: [stop, stopped] }])));
     expect(store.running(), "the stop's own task id ends a task the page cannot link").toBe(0);
     expect(store.settledCount(), 'and the row it draws settled is counted').toBe(1);
     expect(store.rows()[0], 'the row is kept, with no call to reveal').toMatchObject({

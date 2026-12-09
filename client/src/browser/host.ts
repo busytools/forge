@@ -9,7 +9,6 @@
  */
 
 import type { BrowserTabList } from '../protocol';
-import type { SessionSlot } from '../wire/types';
 
 /**
  * Whether this page runs inside the client shell: the Tauri marker is the one
@@ -219,6 +218,3 @@ function slotLabel(owner: unknown): string {
   const parts = [slot.org, slot.project, slot.label];
   return parts.every((part) => typeof part === 'string') ? parts.join('/') : '';
 }
-
-/** The seat a browser call names, or `null` for the page's own. */
-export type BrowserSeat = SessionSlot | null;
