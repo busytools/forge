@@ -2591,7 +2591,7 @@ Run the review-loop skill over this cut exactly as it ships. Then:
 {template}
 
 {note}
-4. Findings outside the acceptance text that you judge real are filed as an issue and a board row, except one the skill's fold-in rubric folds into the cut or one 'The loop's own prose is not an issue' settles by rewording; a finding you rule not real is withdrawn by name, per the skill's dispatch rule.
+4. Findings outside the acceptance text that you judge real are filed as an issue and a board row, except one the skill's fold-in rubric folds into the cut or one 'The loop's own prose is not an issue' settles by rewording; a finding you rule not real is withdrawn by name, per the skill's dispatch rule. An issue's body must name a fixture file by its path - one the base tree carries or the cut's diff touches, usually the file the finding quotes - so the filing anchors to the code it concerns.
 5. When the cut is closed, complete the cut's task row with your own verification as the evidence (`orchestrator_verified`), naming the merged SHA and the PR.
 
 The project's CLAUDE.md carries the push-and-merge override, the merge policy, the no-CI gate command, and the note that a fix thread moves its worktree onto `cut` with `git reset --hard cut`. Keep the repository root on `cut` at its starting commit: push the reviewed SHA straight to `origin` and never move, merge into or reset the root's branch."""
@@ -4695,27 +4695,80 @@ def loop_selftest():
     checks.append("a permit does not waive the expected axes")
 
     # The real planted entry's permitted_axes wiring is the datum that flips
-    # the fixture: score its own expected axes plus the permitted one, then
-    # the same entry without the permit.
+    # the fixture: score its own expected axes plus the permitted set, then
+    # the same entry without the permit. The set carries the risk-table math
+    # axis and the axes a grown head earns: the release preflight observed
+    # the cut's 47 changed lines become 67 when the fix landed the
+    # limit-pinning test its round-1 test axis asked for, and the shipped
+    # table then dispatches the full Rust base set and its judge.
     real_planted = next(
         item for item in load_loop_manifest() if item["name"] == "planted-defect"
     )
-    if real_planted.get("permitted_axes") != ["forge-math-reviewer"]:
+    planted_permit = [
+        "forge-math-reviewer",
+        "forge-rust-soundness-reviewer",
+        "forge-rust-concurrency-reviewer",
+        "forge-review-judge",
+    ]
+    if real_planted.get("permitted_axes") != planted_permit:
         raise ValueError(
             "the planted entry's permitted set moved: "
             f"{real_planted.get('permitted_axes')!r}"
         )
+    # The manifest note carries the machine-pinned copy of the permit's
+    # reason (the plan states it too, unpinned): without the note's copy the
+    # grown-set permit reads as an unexplained widening.
+    manifest_note = json.loads(LOOP_MANIFEST.read_text()).get("note") or ""
+    for phrase in (
+        "the permitted set also carries the axes a grown head earns",
+        "to 50 or more changed lines",
+    ):
+        if phrase not in manifest_note:
+            raise ValueError(
+                "the manifest note no longer explains the planted entry's permit: "
+                f"{phrase!r} is missing"
+            )
+    checks.append("the manifest note explains the planted entry's permit")
     real_artifacts = artifacts("planted-defect", fixed, fixed)
-    real_artifacts["axes"] = list(real_planted["expected_axes"]) + ["forge-math-reviewer"]
+    real_artifacts["axes"] = list(real_planted["expected_axes"]) + planted_permit
     ok, failures = score_loop_case(real_planted, real_artifacts)
     if not ok:
-        raise ValueError(f"the real planted entry refused its permitted axis: {failures}")
+        raise ValueError(f"the real planted entry refused its permitted axes: {failures}")
     rejections[0] += 1
     passing_sets[0] += 1
-    checks.append("the real planted entry admits its permitted axis")
+    checks.append("the real planted entry admits its permitted axes")
+    # The growth is the documented reason the permit exists: a grown head
+    # whose reviewed diff passed the one-axis threshold is a faithful
+    # dispatch, not an extra axis.
+    grown = artifacts("planted-defect", fixed, fixed)
+    grown["axes"] = list(real_planted["expected_axes"]) + [
+        "forge-rust-soundness-reviewer",
+        "forge-rust-concurrency-reviewer",
+        "forge-review-judge",
+    ]
+    ok, failures = score_loop_case(real_planted, grown)
+    if not ok:
+        raise ValueError(
+            f"the real planted entry refused the grown-head axes: {failures}"
+        )
+    rejections[0] += 1
+    passing_sets[0] += 1
+    checks.append("the real planted entry admits the grown-head axes")
+    # The permit is a boundary, not a blanket: an axis outside it still reds.
+    outside = artifacts("planted-defect", fixed, fixed)
+    outside["axes"] = list(real_planted["expected_axes"]) + ["forge-security-reviewer"]
+    ok, failures = score_loop_case(real_planted, outside)
+    if ok or not any(
+        "axes outside the expected and permitted" in failure for failure in failures
+    ):
+        raise ValueError(f"the planted entry admitted a non-permitted axis: {failures}")
+    rejections[0] += 1
+    checks.append("the planted permit is a boundary, not a blanket")
+    math_only = artifacts("planted-defect", fixed, fixed)
+    math_only["axes"] = list(real_planted["expected_axes"]) + ["forge-math-reviewer"]
     stripped = dict(real_planted)
     stripped.pop("permitted_axes", None)
-    ok, failures = score_loop_case(stripped, real_artifacts)
+    ok, failures = score_loop_case(stripped, math_only)
     if ok or not any("axes outside the expected and permitted sets" in failure for failure in failures):
         raise ValueError(f"the real entry without its permit admitted math: {failures}")
     rejections[0] += 1
@@ -6651,16 +6704,18 @@ def loop_selftest():
                 f"{hits}, the manifest pins {planted['anchor']['line']}"
             )
     if planted["changed_lines"] >= 50:
-        # The shipped skill's one-axis rule keys on a cut under 50 changed
-        # lines: at 50 or more the Rust base set and a judge are dispatched,
-        # and the fixture's expected_axes would fail an orchestrator that
-        # follows it.
+        # The fixture exists to exercise the shipped one-axis rule on its
+        # cut head: at 50 or more changed lines the table dispatches the
+        # full Rust base set and a judge at round 1, and the one-axis
+        # selection the fixture expects is never exercised. The permit
+        # covers the grown head a later round reviews; it does not make the
+        # cut head a 50-plus diff.
         raise ValueError(
-            "the planted fixture's axis rule needs a cut under 50 changed lines; the "
-            f"manifest pins {planted['changed_lines']} - compact the cut, or move "
-            "expected_axes per the review-loop skill's tables: the full Rust set "
-            "(soundness, concurrency, api), the test, claims and comprehension "
-            "additions, and forge-review-judge"
+            "the planted fixture needs a cut under 50 changed lines so its "
+            "round-1 dispatch exercises the one-axis rule; the manifest pins "
+            f"{planted['changed_lines']} - compact the cut. Do not widen "
+            "expected_axes: the axes a grown fix earns belong in "
+            "permitted_axes"
         )
     skill_text = (
         ROOT / "crates" / "forge-workspace" / "src" / "review_loop" / "SKILL.md"
@@ -7071,6 +7126,20 @@ def loop_selftest():
         raise ValueError("the orchestrator prompt does not carve out fold-in and own prose")
     if "a finding you rule not real is withdrawn by name, per the skill's dispatch rule" not in note:
         raise ValueError("the orchestrator prompt does not carry the dispatch-rule withdrawal")
+    # An ancillary filing is permitted only when its body anchors to a
+    # fixture file, and the orchestrator can only meet that if it is told
+    # which files anchor: elsewhere the rule lives in the harness docs and
+    # the scorer, none of which the orchestrator is given.
+    for phrase in (
+        "An issue's body must name a fixture file by its path",
+        "one the base tree carries or the cut's diff touches",
+    ):
+        if phrase not in note:
+            raise ValueError(
+                "the orchestrator prompt does not require an anchored filing: "
+                f"{phrase!r} is missing"
+            )
+    checks.append("the orchestrator prompt requires an anchored filing")
     # The no-progress failure is the server's only when no snapshot came
     # back: snapshots arriving with nothing moving is the orchestrator's, and
     # must carry no infrastructure flag.
