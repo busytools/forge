@@ -108,8 +108,9 @@ Recorded from the 2026-12-04 discussion; not derivable from the tree.
 - The harness changes no loop rule: it measures the loop as it ships. The
   shipped-text wording fixes riding this branch (the selected-axes dispatch,
   the own-prose disposition, the orchestrator fix-owner sentence and the
-  thread-scoped fan-out) are clarity edits; they change what the text says,
-  not what the harness measures.
+  thread-scoped fan-out) are clarity edits; the harness's scoring conditions
+  are unchanged by them, though the axes a loop dispatches can change with
+  the text.
 - No per-agent Level-2 grading in this cut; the fields exist, the grading of
   a harvested case's findings table lands with its first case.
 - No model benchmarking across providers.
