@@ -834,6 +834,11 @@ pub struct Conversations {
     /// through it.
     #[cfg(any(test, feature = "testing"))]
     page_hold: Mutex<Option<(SessionSlot, Arc<PageHold>)>>,
+    /// A test's hold on the next id-less read's work, so a driven connection
+    /// can be caught with one read in flight and its loop proved still
+    /// answering. One-shot: the read that finds it takes it.
+    #[cfg(any(test, feature = "testing"))]
+    read_hold: Mutex<Option<Arc<PageHold>>>,
 }
 
 /// Where a held transcript seed parks.
@@ -1222,6 +1227,25 @@ impl Conversations {
                 _ => None,
             }
         };
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
+    }
+
+    /// Hold the next id-less read's work, whatever family it serves, so a
+    /// test can catch a connection with one read in flight.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_reads(&self, hold: Arc<PageHold>) {
+        *self.read_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Park at a test's read hold when one is armed: say it has arrived, then
+    /// wait to be let go. One-shot - the hold is cleared here, so a later read
+    /// does not park behind it.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_read_hold(&self) {
+        let hold = self.read_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(hold) = hold {
             hold.entered.notify_one();
             let _release = hold.release.acquire().await;
@@ -1703,6 +1727,31 @@ mod tests {
             !conversation.holds_occupant(Some(&previous)),
             "and the previous run no longer reads as the seat's",
         );
+    }
+
+    /// **The occupant check never waits on the fold**: a copy mid-fold still
+    /// answers whether it is the seat's, without the condvar the fold holds -
+    /// the worker starvation this cut removed from the loop.
+    #[tokio::test]
+    async fn the_occupant_check_does_not_wait_for_a_running_fold() {
+        let occupant = SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45");
+        let mut seeded = Conversation::new(vec![a_frame("kept")], 0, 0);
+        seeded.set_occupant(Some(occupant.clone()));
+        let held = Arc::new(Held::new(seeded));
+        let folding = Folding::begin(&held).expect("a fold is due");
+        let probe = Arc::clone(&held);
+        let wanted = occupant.clone();
+        // **A worker, not the test's own thread**: if the check took the fold
+        // lock it would park here, and the timeout is what fails the test.
+        let checked = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || probe.holds_occupant(Some(&wanted))),
+        )
+        .await
+        .expect("the check did not wait on the fold")
+        .expect("the check thread finished");
+        assert!(checked, "a mid-fold check still answers for its occupant");
+        drop(folding);
     }
 
     fn a_model() -> forge_primitives::runtime::CurrentModel {

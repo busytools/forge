@@ -1510,10 +1510,28 @@ enum Answer {
 /// early waits here, not on the connection's loop: the keepalive keeps
 /// beating and the socket keeps being read, which is the whole point of
 /// serving the reads from tasks.
-#[derive(Default)]
 struct OrderedAnswers {
     next: u64,
     held: std::collections::BTreeMap<u64, ServerMessage>,
+    /// The measured size of each held answer that was measured.
+    sizes: std::collections::BTreeMap<u64, usize>,
+    /// The sum of [`OrderedAnswers::sizes`].
+    bytes: usize,
+    /// What those answers may weigh together; a test hands in a smaller
+    /// budget than [`MAX_ORDERED_BYTES`].
+    byte_cap: usize,
+}
+
+impl Default for OrderedAnswers {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            held: std::collections::BTreeMap::new(),
+            sizes: std::collections::BTreeMap::new(),
+            bytes: 0,
+            byte_cap: MAX_ORDERED_BYTES,
+        }
+    }
 }
 
 impl OrderedAnswers {
@@ -1523,9 +1541,25 @@ impl OrderedAnswers {
     /// **The number the queue is waiting for is always taken**, even at the
     /// bound: it is the one that drains, and refusing it would end a
     /// connection that could have released everything behind it.
+    ///
+    /// **The depth is bounded twice**: by count, and - once the queue is deep
+    /// enough that memory matters - by the encoded bytes an answer weighs, so
+    /// a missing front cannot park half a gigabyte of pages behind it.
     fn push(&mut self, seq: u64, message: ServerMessage) -> bool {
         if seq != self.next && self.held.len() >= MAX_ORDERED_ANSWERS {
             return false;
+        }
+        let measured = if self.held.len() >= ORDERED_BYTES_CHECK_FROM {
+            serde_json::to_vec(&message).map_or(usize::MAX, |bytes| bytes.len())
+        } else {
+            0
+        };
+        if seq != self.next && self.bytes.saturating_add(measured) > self.byte_cap {
+            return false;
+        }
+        if measured != 0 {
+            self.bytes = self.bytes.saturating_add(measured);
+            self.sizes.insert(seq, measured);
         }
         self.held.insert(seq, message);
         true
@@ -1534,6 +1568,9 @@ impl OrderedAnswers {
     /// The next answer in ask order, when every ask before it has answered.
     fn take_ready(&mut self) -> Option<ServerMessage> {
         let message = self.held.remove(&self.next)?;
+        if let Some(size) = self.sizes.remove(&self.next) {
+            self.bytes = self.bytes.saturating_sub(size);
+        }
         self.next += 1;
         Some(message)
     }
@@ -1766,6 +1803,19 @@ const MAX_WAITING_SUBSCRIBES: usize = 64;
 /// what it still needs, where growing the map without bound would let one
 /// stuck number spend memory on every poll for the connection's life.
 const MAX_ORDERED_ANSWERS: usize = 1024;
+
+/// How many bytes the answers waiting for a missing number may weigh.
+///
+/// **The count bound alone does not bound memory**: 1024 answers of a More
+/// page's 512 KB cap is half a gigabyte. The byte budget is measured only
+/// once the queue is deep enough for memory to matter, so the common path
+/// never encodes an answer twice.
+const MAX_ORDERED_BYTES: usize = 64 * 1024 * 1024;
+
+/// The queue depth from which each held answer is measured against
+/// [`MAX_ORDERED_BYTES`]. Below it the count bound holds the queue to a small
+/// multiple of one answer's own cap.
+const ORDERED_BYTES_CHECK_FROM: usize = 64;
 
 /// The bound one id-less read may take before it answers as unfinished.
 ///
@@ -3023,9 +3073,9 @@ fn more_unanswered(why: ReadUnanswered, seat: &SessionSlot) -> ServerMessage {
 /// Error (see `seat_range`).
 fn seat_range_unanswered(
     slot: &SessionSlot,
-    epoch: &Option<forge_primitives::SessionId>,
+    epoch: Option<&forge_primitives::SessionId>,
 ) -> ServerMessage {
-    ServerMessage::SeatFrames { slot: slot.clone(), epoch: epoch.clone(), frames: Vec::new() }
+    ServerMessage::SeatFrames { slot: slot.clone(), epoch: epoch.cloned(), frames: Vec::new() }
 }
 
 /// A document read's refusal, in its family's own words.
@@ -3060,12 +3110,12 @@ fn file_content_unanswered(
     why: ReadUnanswered,
     session: &SessionSlot,
     path: &str,
-    sha: &Option<String>,
+    sha: Option<&str>,
 ) -> ServerMessage {
     ServerMessage::FileContent {
         session: session.clone(),
         path: path.to_owned(),
-        sha: sha.clone(),
+        sha: sha.map(str::to_owned),
         content: FileContentWire::Failed {
             why: match why {
                 ReadUnanswered::Busy => {
@@ -3725,7 +3775,7 @@ where
                 seq,
                 Some(slot.clone()),
                 "seat_range",
-                move |_| seat_range_unanswered(&refused_slot, &refused_epoch),
+                move |_| seat_range_unanswered(&refused_slot, refused_epoch.as_ref()),
                 async move { seat_range(&state, slot, epoch, from, to).await },
             );
             Ok(())
@@ -3777,7 +3827,12 @@ where
                 Some(session.clone()),
                 "file_content",
                 move |why| {
-                    file_content_unanswered(why, &refused_session, &refused_path, &refused_sha)
+                    file_content_unanswered(
+                        why,
+                        &refused_session,
+                        &refused_path,
+                        refused_sha.as_deref(),
+                    )
                 },
                 async move { file_content(&state, session, path, sha).await },
             );
@@ -4178,29 +4233,20 @@ where
         ClientMessage::ClientPerf { records } => {
             // **A page's own instrument, not forge's health**: a batch that
             // could not be written is one client's lost diagnostic, so it is
-            // read at `debug` and names where it went. The write runs on the
-            // blocking pool - a file append has no business on a socket's
-            // async task - and the loop does not wait for it: a page flushes
-            // its records on its own clock, and a disk that is slow behind a
-            // loaded box must not stop this connection's keepalive.
+            // read at `debug` and names where it went. The batch goes to the
+            // log's one writer, which bounds what a slow disk can queue and
+            // keeps arrival order; the loop does not wait for it, because a
+            // page flushes its records on its own clock and a disk that is
+            // slow behind a loaded box must not stop this connection's
+            // keepalive.
             let count = records.len();
-            tokio::spawn(async move {
-                match tokio::task::spawn_blocking(move || crate::perf_log::append(&records)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(why)) => tracing::debug!(
-                        event_name = "client_perf_write_failed",
-                        records = count,
-                        %why,
-                        "a client's perf batch could not be written",
-                    ),
-                    Err(why) => tracing::debug!(
-                        event_name = "client_perf_write_failed",
-                        records = count,
-                        %why,
-                        "a client's perf batch could not be written",
-                    ),
-                }
-            });
+            if !crate::perf_log::enqueue(records) {
+                tracing::debug!(
+                    event_name = "client_perf_write_dropped",
+                    records = count,
+                    "a client's perf batch was dropped: the log's writer is at its bound",
+                );
+            }
             Ok(())
         }
         ClientMessage::Unsubscribe { what } => {
@@ -6310,6 +6356,8 @@ async fn seat_range(
     from: u64,
     to: u64,
 ) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
     let cap = state.surface.tool_record_cap_bytes();
     let Some(cwd) = state.surface.roster().cwd_for(&slot) else {
         return ServerMessage::Error {
@@ -6364,6 +6412,8 @@ async fn document_read(
     path: String,
     reviewable: bool,
 ) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
     let surface = Arc::clone(&state.surface);
     let seat = session.clone();
     let outcome =
@@ -6379,6 +6429,8 @@ async fn commit_diff(
     session: SessionSlot,
     sha: String,
 ) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
     // The same seat resolution the session record takes, so a commit scope
     // reads the tree the record's own content read.
     let Some(cwd) = state.surface.roster().cwd_for(&session) else {
@@ -6403,6 +6455,8 @@ async fn file_content(
     path: String,
     sha: Option<String>,
 ) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
     // The seat resolution the document read takes, so a file reads out of the
     // tree the record's own content read describes. A read that could not run
     // answers as itself rather than as an error - the refusal's own sentence
@@ -8556,6 +8610,98 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// Drive a connection with one id-less read parked at the test hold, and
+    /// prove the loop still answers a ping while the read waits.
+    ///
+    /// **The partition this pins is the handler's**: a family that awaits its
+    /// read inline never reaches the task, so the hold never parks and the
+    /// ping waits behind the read - the 25.7 s silence of row a40b8164
+    /// through that family's door.
+    async fn a_ping_crosses_while_this_read_waits(message: ClientMessage, what: &str) {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        to_server
+            .send(Message::Text(serde_json::to_string(&message).expect("the read encodes").into()))
+            .expect("the read goes");
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .unwrap_or_else(|_| panic!("the {what} read never reached its task"));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the ping goes");
+        until(
+            || written_frame(&fed.lock().expect("the frame log"), is_pong).is_some(),
+            &format!("the ping was answered while the {what} read waited"),
+        )
+        .await;
+        hold.release.add_permits(1);
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A seat_range read runs off the loop**: the range is read from a task,
+    /// so the connection keeps beating while it waits; an inline await would
+    /// stall the loop and the ping would wait behind it.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_seat_range_read_runs() {
+        a_ping_crosses_while_this_read_waits(
+            ClientMessage::SeatRange { slot: orchestrator(), epoch: None, from: 1, to: 2 },
+            "seat_range",
+        )
+        .await;
+    }
+
+    /// **A document read runs off the loop**: a hand-off's document loading
+    /// must not stop the connection's keepalive.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_document_read_runs() {
+        a_ping_crosses_while_this_read_waits(
+            ClientMessage::DocumentRead {
+                session: orchestrator(),
+                path: "doc.md".to_owned(),
+                reviewable: false,
+            },
+            "document_read",
+        )
+        .await;
+    }
+
+    /// **A commit scan runs off the loop**: git I/O over a whole tree must not
+    /// stop the connection's keepalive.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_commit_diff_read_runs() {
+        a_ping_crosses_while_this_read_waits(
+            ClientMessage::CommitDiff { session: orchestrator(), sha: "0bde6a8d2".to_owned() },
+            "commit_diff",
+        )
+        .await;
+    }
+
+    /// **A file read runs off the loop**: a read out of the tree scope must
+    /// not stop the connection's keepalive.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_file_content_read_runs() {
+        a_ping_crosses_while_this_read_waits(
+            ClientMessage::FileContent {
+                session: orchestrator(),
+                path: "src/main.rs".to_owned(),
+                sha: None,
+            },
+            "file_content",
+        )
+        .await;
+    }
+
     /// **An id-less answer keeps its ask's place on the wire while the loop
     /// stays free.** Two call-output polls are asked in order; the first
     /// waits on its seat's conversation lock, the second answers at once.
@@ -8845,6 +8991,14 @@ mod tests {
             refusal_why.as_deref().is_some_and(|why| why.contains("did not finish")),
             "the bound's refusal names its own cause: {refusal_why:?}",
         );
+        // **A refused subscribe gives its seat's hold back**, or a view of a
+        // seat whose read never answered keeps the watch scanning for a
+        // connection that no longer wants it.
+        assert_eq!(
+            fleet.workspace().held_seat_count(&orchestrator()),
+            0,
+            "a refused subscribe gives its hold back",
+        );
 
         drop(to_server);
         let _ = driven.await;
@@ -9034,6 +9188,106 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// **A release takes a completed subscription before a queued ask**: the
+    /// completed watch is the older want, so one unsubscribe gives it back and
+    /// the queued ask - a want the client still holds - is served.
+    #[tokio::test]
+    async fn a_release_takes_the_completed_subscription_before_a_queued_ask() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_page(&orchestrator(), Arc::clone(&page_hold));
+
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        let subscribe = |what: Subject| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            )
+        };
+        let home_snapshots = || {
+            let frames = fed.lock().expect("the frame log");
+            frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        Message::Text(text)
+                            if serde_json::from_str::<ServerMessage>(text).is_ok_and(|message| {
+                                matches!(
+                                    message,
+                                    ServerMessage::Snapshot { subject: Subject::Home, .. }
+                                )
+                            })
+                    )
+                })
+                .count()
+        };
+        let released_subscribes = || {
+            let frames = fed.lock().expect("the frame log");
+            frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        Message::Text(text)
+                            if serde_json::from_str::<ServerMessage>(text).is_ok_and(|message| {
+                                matches!(
+                                    message,
+                                    ServerMessage::Error { ref what, seat: None, .. }
+                                        if what == "subscribe"
+                                )
+                            })
+                    )
+                })
+                .count()
+        };
+        // The first Home subscribe completes, so its watch is a completed
+        // want when the release comes.
+        to_server.send(subscribe(Subject::Home)).expect("the first home ask goes");
+        until(|| home_snapshots() >= 1, "the first home ask was served").await;
+        // The seat's read parks, so the next Home ask queues behind it.
+        to_server.send(subscribe(Subject::Session(orchestrator()))).expect("the seat goes");
+        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+            .await
+            .expect("the seat read is in flight at its page hold");
+        to_server.send(subscribe(Subject::Home)).expect("the second home ask goes");
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe { what: Subject::Home })
+                    .expect("the release encodes")
+                    .into(),
+            ))
+            .expect("the release goes");
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        // **The kept ask is served once the seat's read frees the lane.**
+        page_hold.release.add_permits(1);
+        until(|| home_snapshots() >= 2, "the kept home ask was served").await;
+        assert_eq!(
+            released_subscribes(),
+            0,
+            "the release took the completed subscription, not the queued ask",
+        );
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
     /// **A read past its bound answers unfinished**, so the numbers behind it
     /// are not held for the connection's life.
     #[tokio::test(start_paused = true)]
@@ -9178,9 +9432,9 @@ mod tests {
             other => panic!("a failed file content frame, got {other:?}"),
         };
         let file_busy =
-            file_why(file_content_unanswered(ReadUnanswered::Busy, &seat, "a.rs", &None));
+            file_why(file_content_unanswered(ReadUnanswered::Busy, &seat, "a.rs", None));
         let file_unfinished =
-            file_why(file_content_unanswered(ReadUnanswered::Unfinished, &seat, "a.rs", &None));
+            file_why(file_content_unanswered(ReadUnanswered::Unfinished, &seat, "a.rs", None));
         assert!(file_busy.contains("too many reads"), "{file_busy}");
         assert!(file_unfinished.contains("did not finish"), "{file_unfinished}");
         assert_ne!(file_busy, file_unfinished, "the file's causes read apart");
@@ -9197,7 +9451,7 @@ mod tests {
         assert!(!truncated, "nothing was read, so nothing was withheld");
 
         let epoch = Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45"));
-        let range = seat_range_unanswered(&seat, &epoch);
+        let range = seat_range_unanswered(&seat, epoch.as_ref());
         let ServerMessage::SeatFrames { slot, epoch: answered, frames } = range else {
             panic!("a range refusal is an empty stretch, never the family's error");
         };
@@ -9429,6 +9683,34 @@ mod tests {
             "the front answer is taken at the bound, where it drains the queue",
         );
         for expected in 0..=bound {
+            assert!(ordered.take_ready().is_some(), "answer {expected} drains in order");
+        }
+        assert!(ordered.take_ready().is_none(), "nothing answers out of turn");
+    }
+
+    /// **The queue is bounded in bytes as well as count**: once it is deep
+    /// enough to measure, an answer past the byte budget is refused rather
+    /// than parking half a gigabyte of pages behind a missing number.
+    #[test]
+    fn the_order_queue_refuses_a_later_answer_past_its_byte_budget() {
+        let depth = u64::try_from(ORDERED_BYTES_CHECK_FROM).expect("the depth fits in u64");
+        let mut ordered = OrderedAnswers { byte_cap: 8 * 1024, ..OrderedAnswers::default() };
+        for seq in 1..=depth {
+            assert!(ordered.push(seq, ServerMessage::Pong), "a small answer fills the queue");
+        }
+        let big = ServerMessage::Error {
+            what: "x".repeat(9 * 1024),
+            why: String::new(),
+            seat: None,
+            dispatch_id: None,
+        };
+        assert!(
+            !ordered.push(depth + 1, big),
+            "an answer past the byte budget is refused while the front is missing",
+        );
+        // **The front is taken at any bound**: it is the answer that drains.
+        assert!(ordered.push(0, ServerMessage::Pong), "the front is accepted");
+        for expected in 0..=depth {
             assert!(ordered.take_ready().is_some(), "answer {expected} drains in order");
         }
         assert!(ordered.take_ready().is_none(), "nothing answers out of turn");
