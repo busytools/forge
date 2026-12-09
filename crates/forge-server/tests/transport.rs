@@ -8452,11 +8452,22 @@ async fn a_subscribe_behind_a_review_read_is_answered_while_it_waits() {
         },
     )
     .await;
-    match next_server_within(&mut conn, 5_000).await {
-        Some(ServerMessage::Reply { reply_to, .. }) => {
-            assert_eq!(reply_to, 7, "the command was answered while the read waited");
+    // **News may cross first**: the seat's watch announces its first
+    // `WorkChanged` on a task of its own, so the reply is found by what it is
+    // rather than by being the next frame, within the same bound that makes
+    // it the discriminator.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        match next_server_within(&mut conn, left_ms).await {
+            Some(ServerMessage::Update { .. } | ServerMessage::Settings { .. }) => {}
+            Some(ServerMessage::Reply { reply_to, .. }) => {
+                assert_eq!(reply_to, 7, "the command was answered while the read waited");
+                break;
+            }
+            other => panic!("no reply arrived while the review read waited: {other:?}"),
         }
-        other => panic!("no reply arrived while the review read waited: {other:?}"),
     }
 
     drop(in_flight);
@@ -8799,8 +8810,9 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
     // is encoded while the notice is already in flight, so the frame is held
     // and written behind the snapshot rather than drawn over a page that has
     // not arrived. A frame that overtook the answer reds here, and so does a
-    // notice that never crossed at all.
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // notice that never crossed at all. The bound is generous: it only ends a
+    // failure, where the frame's own path takes milliseconds.
+    let deadline = Instant::now() + Duration::from_secs(10);
     while held_update_at.is_none() && Instant::now() < deadline {
         let left = deadline.saturating_duration_since(Instant::now());
         let Some(frame) =
@@ -9962,6 +9974,14 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
         }
         other => panic!("no answer arrived for the abandoned subscribe: {other:?}"),
     }
+    // **One release gives back exactly one hold**: the plain subscription's
+    // hold is still the connection's. The base's double give-back read 0 here,
+    // and a missing give-back reads 2.
+    assert_eq!(
+        fleet.workspace().held_seat_count(&orchestrator_seat()),
+        1,
+        "one release gave back more than its own hold",
+    );
     // And the ask queued behind it is served, though the fetch is still held.
     match next_server_within(&mut conn, 5_000).await {
         Some(ServerMessage::Snapshot { subject, .. }) => {
