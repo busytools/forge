@@ -18,11 +18,11 @@ use crate::mcp::agents::target::{AgentTarget, TargetError};
 // so an ungated import is unused in the configuration install.sh builds.
 #[cfg(any(test, feature = "testing"))]
 use crate::mcp::peers::facade::WorkspaceFacade;
-use crate::mcp::peers::types::{MessageId, PeerStatus, WrappedKind, WrappedPrompt};
 use crate::mcp::threads::facade::{
     DespawnOutcome, ThreadCapSource, ThreadDespawnError, ThreadFacade, ThreadSpawnError,
     ThreadUpdateError,
 };
+use crate::peers::{MessageId, PeerStatus, WrappedKind, WrappedPrompt};
 use crate::protocol::SessionChoice;
 
 /// Attach the four any-caller verbs to an existing
@@ -110,7 +110,7 @@ struct TargetArgs {
 /// own orchestrator at all: without it a thread messaging another project carried
 /// the bare project name, which is exactly what its orchestrator sends.
 fn sender_identity(slot: &SessionSlot) -> (String, String) {
-    (crate::mcp::peers::types::seat_name(slot), slot.org().to_owned())
+    (crate::peers::seat_name(slot), slot.org().to_owned())
 }
 
 impl TargetArgs {
@@ -1283,11 +1283,11 @@ mod tests {
     use crate::ProjectKey;
     use crate::mcp::agents::target::{AgentTarget, ORCHESTRATOR_LABEL};
     use crate::mcp::peers::facade::{MockWorkspaceFacade, WorkspaceFacade};
-    use crate::mcp::peers::types::PeerLiveness;
     use crate::mcp::test_support::text_of;
     use crate::mcp::threads::facade::{
         CallerProject, MockThreadFacade, ThreadCapacity, ThreadFacade,
     };
+    use crate::peers::PeerLiveness;
     use crate::protocol::ThreadSpawnReply;
     use forge_primitives::{ThreadLiveness, ThreadStatus};
 

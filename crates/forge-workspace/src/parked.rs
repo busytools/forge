@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::SessionSlot;
-use crate::mcp::gotify::types::GotifyNotification;
-use crate::mcp::peers::types::{PeerFailureReason, WrappedPrompt};
+use crate::gotify::GotifyNotification;
+use crate::peers::{PeerFailureReason, WrappedPrompt};
 
 /// A cron prompt buffered for a sleeping slot: the raw prompt plus whether
 /// this fire is overdue (delivered with a missed marker on drain), the
@@ -112,7 +112,7 @@ impl crate::Workspace {
     pub(crate) fn peer_prompt_is_parked(
         &self,
         slot: &SessionSlot,
-        id: &crate::mcp::peers::types::MessageId,
+        id: &crate::peers::MessageId,
     ) -> bool {
         self.parked_by_slot
             .lock()
@@ -267,7 +267,7 @@ impl crate::Workspace {
 mod tests {
     use super::ParkedForSlot;
     use crate::SessionSlot;
-    use crate::mcp::peers::types::{MessageId, PeerFailureReason, WrappedKind, WrappedPrompt};
+    use crate::peers::{MessageId, PeerFailureReason, WrappedKind, WrappedPrompt};
     use crate::protocol::SessionUpdate;
 
     fn slot(label: Option<&str>) -> SessionSlot {

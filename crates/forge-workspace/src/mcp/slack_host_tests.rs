@@ -2777,7 +2777,7 @@ fn live_thread(ws: &Workspace, project: &str, label: &str) -> SessionSlot {
         .key;
     ws.insert_live_thread(
         &project_key,
-        crate::mcp::threads::types::ThreadEntry {
+        crate::threads::ThreadEntry {
             label: label.into(),
             charter: "c".into(),
             slot: slot.clone(),
@@ -3305,7 +3305,7 @@ async fn subscribed_targets_scopes_to_the_callers_role() {
         .key;
     ws.insert_live_thread(
         &project_key,
-        crate::mcp::threads::types::ThreadEntry {
+        crate::threads::ThreadEntry {
             label: "tester".into(),
             charter: "c".into(),
             slot: thread_key.clone(),

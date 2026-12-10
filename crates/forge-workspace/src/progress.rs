@@ -301,9 +301,9 @@ mod tests {
     #[test]
     fn every_seat_carrying_command_names_its_seat() {
         let seat = || SessionSlot::new("Busytools", "forge", "orchestrator");
-        let wrapped = crate::mcp::peers::types::WrappedPrompt {
-            id: crate::mcp::peers::types::MessageId("m-1".to_owned()),
-            kind: crate::mcp::peers::types::WrappedKind::Message,
+        let wrapped = crate::peers::WrappedPrompt {
+            id: crate::peers::MessageId("m-1".to_owned()),
+            kind: crate::peers::WrappedKind::Message,
             sender_name: "orchestrator".to_owned(),
             sender_org: "Busytools".to_owned(),
             body: "a message".to_owned(),

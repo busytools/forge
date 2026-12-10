@@ -16,7 +16,7 @@ use forge_primitives::{AvailableAgent, AvailableCommand, Message, SDKSessionInfo
 use std::io::Write as _;
 
 use crate::gotify::GotifySubsystem;
-use crate::mcp::peers::types::{MessageId, WrappedKind, WrappedPrompt};
+use crate::peers::{MessageId, WrappedKind, WrappedPrompt};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::Instrument;
@@ -861,7 +861,7 @@ pub struct Workspace {
     /// wiped on forge restart by design (threads are ephemeral at the
     /// forge UI level; their JSONLs persist on disk). Mutated via
     /// `insert_live_thread` / `remove_latest_thread` / `drain_live_threads`.
-    live_threads: Mutex<HashMap<ProjectKey, Vec<crate::mcp::threads::types::ThreadEntry>>>,
+    live_threads: Mutex<HashMap<ProjectKey, Vec<crate::threads::ThreadEntry>>>,
     /// Fires between a Slack delivery's thread lookup and its park, so a
     /// test can close the thread in that window and prove a park with no
     /// drainer is refused (#3284, judge L3).
@@ -943,8 +943,7 @@ pub struct Workspace {
     /// [`Self::review_resolve`] and drained into one notice per review at
     /// the caller's turn end ([`Self::drain_review_activity`]).
     /// `pub(crate)` so the impl block in [`crate::review`] can reach it.
-    pub(crate) review_activity:
-        Mutex<HashMap<SessionSlot, Vec<crate::mcp::review::ReviewActivity>>>,
+    pub(crate) review_activity: Mutex<HashMap<SessionSlot, Vec<crate::review::ReviewActivity>>>,
     /// The process's subsystem supervisor: every long-lived background task
     /// registers here, so a death is named and a restart is bounded.
     pub(crate) supervisor: Arc<forge_supervise::Supervisor>,
@@ -3675,9 +3674,9 @@ impl Workspace {
     /// session's launch settings. No-op for a thread.
     fn apply_orchestrator_delegation(
         settings: &mut SessionLaunchSettings,
-        kind: crate::mcp::SessionKind,
+        kind: crate::protocol::SessionKind,
     ) {
-        if matches!(kind, crate::mcp::SessionKind::Orchestrator) {
+        if matches!(kind, crate::protocol::SessionKind::Orchestrator) {
             settings.delegation_preamble = Some(ORCHESTRATOR_DELEGATION_PREAMBLE.to_owned());
         }
     }
@@ -3759,8 +3758,8 @@ impl Workspace {
         // states the kind, and the slot it is checked against below cannot
         // disagree with it.
         let spawn_kind = match role {
-            crate::protocol::SpawnRole::Orchestrator => crate::mcp::SessionKind::Orchestrator,
-            crate::protocol::SpawnRole::Thread { .. } => crate::mcp::SessionKind::Thread,
+            crate::protocol::SpawnRole::Orchestrator => crate::protocol::SessionKind::Orchestrator,
+            crate::protocol::SpawnRole::Thread { .. } => crate::protocol::SessionKind::Thread,
         };
         // `interactive` is passed as `true` because this point cannot know
         // it, and the question denial must not be decided wrongly here: a
@@ -4074,14 +4073,14 @@ impl Workspace {
         // orchestrator or a thread. Both kinds reach any other session by its
         // slot; an orchestrator additionally gets the four verbs that act on its
         // own project (spawn / despawn / update / capacity). See
-        // `crate::mcp::SessionKind` for the rationale.
+        // `crate::protocol::SessionKind` for the rationale.
         // One source for both answers: the slot's label decides the kind,
         // so a thread's tool surface and a thread's address cannot
         // disagree.
         let session_kind = if session_slot.is_orchestrator() {
-            crate::mcp::SessionKind::Orchestrator
+            crate::protocol::SessionKind::Orchestrator
         } else {
-            crate::mcp::SessionKind::Thread
+            crate::protocol::SessionKind::Thread
         };
         let forge_server = {
             let workspace_facade = crate::mcp::peers::facade::ProdWorkspaceFacade::from_arc(self);
@@ -5460,17 +5459,19 @@ impl Workspace {
                 .map(|setting| setting.engine);
         }
         let kind = if slot.is_orchestrator() {
-            crate::mcp::SessionKind::Orchestrator
+            crate::protocol::SessionKind::Orchestrator
         } else {
-            crate::mcp::SessionKind::Thread
+            crate::protocol::SessionKind::Thread
         };
         // An orchestrator is the session whose row the user is looking at, so the
         // question is never denied to it. A thread's row answers for it,
         // and a row that never carried the flag was spawned under the
         // non-interactive default.
         let interactive = match kind {
-            crate::mcp::SessionKind::Orchestrator => true,
-            crate::mcp::SessionKind::Thread => self.stored_interactive_for(slot).unwrap_or(false),
+            crate::protocol::SessionKind::Orchestrator => true,
+            crate::protocol::SessionKind::Thread => {
+                self.stored_interactive_for(slot).unwrap_or(false)
+            }
         };
         crate::spawn::apply_blocked_tools(launch_settings, kind, interactive);
         // **A respawn rebuilds both of an orchestrator's blocks.** A thread's charter
@@ -5478,7 +5479,7 @@ impl Workspace {
         // stored row to read one from - its two blocks are stamped at spawn
         // and were lost here, so a `/new`, a `/resume` or a handoff handed
         // back an orchestrator with neither its mission nor its delegation rules.
-        if matches!(kind, crate::mcp::SessionKind::Orchestrator) {
+        if matches!(kind, crate::protocol::SessionKind::Orchestrator) {
             crate::spawn::apply_orchestrator_charter(launch_settings);
             // **A failed policy read does not stop the spawn.** The orchestrator
             // still needs its charter and delegation rules; the notes are
@@ -7282,7 +7283,7 @@ impl Workspace {
                 self.notice_undelivered_message(
                     sender,
                     key,
-                    crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                    crate::peers::PeerFailureReason::TargetConnectionFailed,
                 );
             }
         }
@@ -8923,14 +8924,14 @@ impl Workspace {
                 |cwd| Some(std::path::PathBuf::from(cwd)),
             );
             if let Some(root) = root.as_deref()
-                && !crate::mcp::threads::types::thread_row_can_start(
+                && !crate::threads::thread_row_can_start(
                     root,
                     &thread.label,
                     thread.is_git_repo,
                     resume_existing.is_some(),
                 )
             {
-                let wanted = crate::mcp::threads::types::thread_tag_dir(
+                let wanted = crate::threads::thread_tag_dir(
                     root,
                     &thread.label,
                     matches!(thread.is_git_repo, Some(true)),
@@ -9188,7 +9189,7 @@ impl Workspace {
                     .flatten()
                     .unwrap_or_else(|| forge_agent::env::worktree::is_git_repo(&view.path));
                 let root = resolve_existing_prefix(&view.path);
-                let dir = crate::mcp::threads::types::thread_tag_dir(&root, label, is_git);
+                let dir = crate::threads::thread_tag_dir(&root, label, is_git);
                 let dir = resolve_existing_prefix(&dir);
                 dir == composed || key_of(&dir) == key
             })
@@ -9447,7 +9448,7 @@ impl Workspace {
         // are told, rather than letting them wait out the timeout.
         self.expire_parked_for_slot(
             session_key,
-            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+            crate::peers::PeerFailureReason::TargetConnectionFailed,
         );
         self.domain_handles.lock().remove(session_key);
         let removed = self.pool.lock().remove(session_key);
@@ -9689,10 +9690,7 @@ impl Workspace {
     /// Snapshot the live threads for `project_key`. Returns an empty
     /// Vec when no threads exist (rather than `None`) so a view's tree-
     /// child render can branch only on `is_empty`.
-    pub fn list_live_threads(
-        &self,
-        project_key: &ProjectKey,
-    ) -> Vec<crate::mcp::threads::types::ThreadEntry> {
+    pub fn list_live_threads(&self, project_key: &ProjectKey) -> Vec<crate::threads::ThreadEntry> {
         self.live_threads.lock().get(project_key).cloned().unwrap_or_default()
     }
 
@@ -9705,14 +9703,14 @@ impl Workspace {
     /// every call.
     pub fn live_thread_states_by_project(
         &self,
-    ) -> HashMap<ProjectKey, Vec<crate::mcp::threads::types::LiveThreadState>> {
+    ) -> HashMap<ProjectKey, Vec<crate::threads::LiveThreadState>> {
         self.live_threads
             .lock()
             .iter()
             .map(|(project, threads)| {
                 let states = threads
                     .iter()
-                    .map(|w| crate::mcp::threads::types::LiveThreadState {
+                    .map(|w| crate::threads::LiveThreadState {
                         label: w.label.clone(),
                         status: w.status,
                         slot: w.slot.clone(),
@@ -9930,7 +9928,7 @@ impl Workspace {
     /// `domain_handles` and then the `DomainSession`.
     pub fn thread_activity(
         &self,
-        entry: &crate::mcp::threads::types::ThreadEntry,
+        entry: &crate::threads::ThreadEntry,
     ) -> forge_primitives::SessionLifecycleState {
         use forge_primitives::{SessionLifecycleState as L, ThreadLiveness};
 
@@ -10175,7 +10173,7 @@ impl Workspace {
     /// is the event-path one that leaves `activity` unset.
     pub fn thread_status_snapshot(
         &self,
-        entry: &crate::mcp::threads::types::ThreadEntry,
+        entry: &crate::threads::ThreadEntry,
     ) -> forge_primitives::ThreadStatus {
         let heal = self.heal_progress(&entry.slot);
         forge_primitives::ThreadStatus {
@@ -10262,7 +10260,7 @@ impl Workspace {
         kick: Option<&str>,
         resume_kick: Option<&str>,
         interactive: bool,
-        tree: crate::mcp::threads::types::ThreadTree,
+        tree: crate::threads::ThreadTree,
         mcp_families: Option<&[String]>,
         engine: Option<forge_agent::client::Engine>,
     ) -> anyhow::Result<()> {
@@ -10538,7 +10536,7 @@ impl Workspace {
                 })
             });
             if failed_live
-                || crate::mcp::threads::types::thread_row_can_start(
+                || crate::threads::thread_row_can_start(
                     row.cwd.as_deref().map_or(view.path.as_path(), std::path::Path::new),
                     &row.label,
                     row.is_git_repo,
@@ -10882,11 +10880,7 @@ impl Workspace {
     /// one-live-thread-per-label invariant is enforced by
     /// [`Self::insert_live_thread_if_label_absent`]; this raw push is for
     /// callers (tests, re-tag) that already own that guarantee.
-    pub fn insert_live_thread(
-        &self,
-        project_key: &ProjectKey,
-        entry: crate::mcp::threads::types::ThreadEntry,
-    ) {
+    pub fn insert_live_thread(&self, project_key: &ProjectKey, entry: crate::threads::ThreadEntry) {
         self.live_threads.lock().entry(project_key.clone()).or_default().push(entry);
     }
 
@@ -10906,7 +10900,7 @@ impl Workspace {
     pub fn insert_live_thread_if_label_absent(
         &self,
         project_key: &ProjectKey,
-        entry: crate::mcp::threads::types::ThreadEntry,
+        entry: crate::threads::ThreadEntry,
         cap: Option<usize>,
     ) -> Result<(), LiveThreadRefusal> {
         // The cleanup marker is read while holding the live registry's lock,
@@ -10918,15 +10912,16 @@ impl Workspace {
         if self.despawn_cleanup_pending(project_key, &entry.label) {
             return Err(LiveThreadRefusal::CleanupPending);
         }
-        if let Some(existing) = threads.get(project_key).and_then(|entries| {
-            crate::mcp::threads::types::live_thread_with_label(entries, &entry.label)
-        }) {
+        if let Some(existing) = threads
+            .get(project_key)
+            .and_then(|entries| crate::threads::live_thread_with_label(entries, &entry.label))
+        {
             return Err(LiveThreadRefusal::LabelLive(existing.slot.clone()));
         }
         if let Some(cap) = cap {
             let live = threads
                 .get(project_key)
-                .map_or(0, |entries| crate::mcp::threads::types::live_thread_count(entries));
+                .map_or(0, |entries| crate::threads::live_thread_count(entries));
             if live >= cap {
                 return Err(LiveThreadRefusal::AtCap { live, cap });
             }
@@ -10989,7 +10984,7 @@ impl Workspace {
         self.live_threads
             .lock()
             .get(project_key)
-            .map_or(0, |entries| crate::mcp::threads::types::live_thread_count(entries))
+            .map_or(0, |entries| crate::threads::live_thread_count(entries))
     }
 
     /// Drop any failed tombstone for `label` before a restore appends its
@@ -11015,7 +11010,7 @@ impl Workspace {
         &self,
         project_key: &ProjectKey,
         label: &str,
-    ) -> Option<crate::mcp::threads::types::ThreadEntry> {
+    ) -> Option<crate::threads::ThreadEntry> {
         let mut map = self.live_threads.lock();
         let entries = map.get_mut(project_key)?;
         let last_match_idx = entries.iter().rposition(|e| e.label == label)?;
@@ -11032,7 +11027,7 @@ impl Workspace {
     pub fn remove_thread_by_session_key(
         &self,
         session_key: &SessionSlot,
-    ) -> Option<(ProjectKey, crate::mcp::threads::types::ThreadEntry)> {
+    ) -> Option<(ProjectKey, crate::threads::ThreadEntry)> {
         let mut map = self.live_threads.lock();
         for (project_key, entries) in map.iter_mut() {
             if let Some(idx) = entries.iter().position(|e| e.slot == *session_key) {
@@ -11071,10 +11066,7 @@ impl Workspace {
 
     /// Drain every thread entry for `project_key` and return them in
     /// insertion order.
-    pub fn drain_live_threads(
-        &self,
-        project_key: &ProjectKey,
-    ) -> Vec<crate::mcp::threads::types::ThreadEntry> {
+    pub fn drain_live_threads(&self, project_key: &ProjectKey) -> Vec<crate::threads::ThreadEntry> {
         self.live_threads.lock().remove(project_key).unwrap_or_default()
     }
 
@@ -11085,7 +11077,7 @@ impl Workspace {
     /// connected session is a thread (and what tag to write).
     /// `is_git_repo_at_spawn` lets the tag-write path route to the
     /// worktree-derived JSONL via `thread_tag_dir` in
-    /// `crate::mcp::threads::types`, and `needs_tag` says whether that
+    /// `crate::threads`, and `needs_tag` says whether that
     /// write has ever landed - the rollback reads it to tell a thread
     /// that never established itself from one that is simply re-tagging.
     /// `cwd` is the tree the spawn resolved, which every composed
@@ -11194,7 +11186,7 @@ impl Workspace {
             let Some(root) = self.live_thread_root(&key, cwd.as_deref()) else {
                 continue;
             };
-            let other = crate::mcp::threads::types::thread_tag_dir(&root, &label, is_git);
+            let other = crate::threads::thread_tag_dir(&root, &label, is_git);
             let other = std::fs::canonicalize(&other).unwrap_or(other);
             if other == composed {
                 let project = self
@@ -11247,7 +11239,7 @@ impl Workspace {
                 // direction.
                 let root =
                     row.cwd.as_deref().map_or_else(|| view.path.clone(), std::path::PathBuf::from);
-                let other = crate::mcp::threads::types::thread_tag_dir(&root, &row.label, true);
+                let other = crate::threads::thread_tag_dir(&root, &row.label, true);
                 let other = std::fs::canonicalize(&other).unwrap_or(other);
                 if other == composed {
                     return Some(format!(
@@ -11383,7 +11375,7 @@ impl Workspace {
             let Some(root) = self.live_thread_root(&key, cwd.as_deref()) else {
                 continue;
             };
-            let other = crate::mcp::threads::types::thread_tag_dir(&root, &label, is_git);
+            let other = crate::threads::thread_tag_dir(&root, &label, is_git);
             let other = std::fs::canonicalize(&other).unwrap_or(other);
             if other == composed {
                 let project = self
@@ -11448,11 +11440,7 @@ impl Workspace {
             );
             return None;
         };
-        Some(
-            crate::mcp::threads::types::thread_tag_dir(&root, &label, is_git)
-                .to_string_lossy()
-                .into_owned(),
-        )
+        Some(crate::threads::thread_tag_dir(&root, &label, is_git).to_string_lossy().into_owned())
     }
 
     /// The extra document roots the seat's project declares: its
@@ -11612,7 +11600,7 @@ impl Workspace {
             );
             return cwd_raw.to_path_buf();
         };
-        crate::mcp::threads::types::thread_tag_dir(&root, &label, true)
+        crate::threads::thread_tag_dir(&root, &label, true)
     }
 
     /// Handle an async thread-spawn failure. Two paths, branching
@@ -11674,7 +11662,7 @@ impl Workspace {
         // drain it, so its bucket goes with the spawn.
         self.expire_parked_for_slot(
             &entry.slot,
-            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+            crate::peers::PeerFailureReason::TargetConnectionFailed,
         );
         // Classify against the entry's recorded is_git_repo_at_spawn
         // flag - same heuristic the sync agents__spawn path uses.
@@ -11798,7 +11786,7 @@ impl Workspace {
         let Some(root) = self.live_thread_root(&project_key, root.as_deref()) else {
             return false;
         };
-        let path = crate::mcp::threads::types::thread_tag_dir(&root, &label, true);
+        let path = crate::threads::thread_tag_dir(&root, &label, true);
         let Some(reason) = forge_agent::env::worktree::worktree_missing_reason(&path) else {
             return false;
         };
@@ -11897,7 +11885,7 @@ impl Workspace {
     /// that stated none. For git-repo threads
     /// (`is_git_repo_at_spawn = true`) the tag-write is routed to
     /// `<base>/.claude/worktrees/<label>` via
-    /// [`crate::mcp::threads::types::thread_tag_dir`], `base` the CLI's
+    /// [`crate::threads::thread_tag_dir`], `base` the CLI's
     /// main working tree, so the lookup matches where claude's
     /// `--worktree <label>` actually wrote the JSONL.
     ///
@@ -11915,11 +11903,8 @@ impl Workspace {
         minted_row: bool,
         config_dir: &std::path::Path,
     ) {
-        let effective_cwd = crate::mcp::threads::types::thread_tag_dir(
-            std::path::Path::new(cwd),
-            label,
-            is_git_repo_at_spawn,
-        );
+        let effective_cwd =
+            crate::threads::thread_tag_dir(std::path::Path::new(cwd), label, is_git_repo_at_spawn);
         // **The spawn checked the path before claude created it; nothing
         // read it again.** A worktree removed before the session connected
         // otherwise left the thread reading live with nowhere to work
@@ -12033,7 +12018,7 @@ impl Workspace {
                         // released for re-offer (#3284).
                         workspace.expire_parked_for_slot(
                             &entry.slot,
-                            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                            crate::peers::PeerFailureReason::TargetConnectionFailed,
                         );
                         // The row goes with the thread only when all
                         // three hold: this connection is the first of a
@@ -12135,11 +12120,8 @@ impl Workspace {
         let session_key = session_key.clone();
         let session_id = session_id.to_owned();
         let label = label.to_owned();
-        let effective_cwd = crate::mcp::threads::types::thread_tag_dir(
-            std::path::Path::new(cwd),
-            &label,
-            is_git_repo_at_spawn,
-        );
+        let effective_cwd =
+            crate::threads::thread_tag_dir(std::path::Path::new(cwd), &label, is_git_repo_at_spawn);
         let config_dir = config_dir.to_path_buf();
         let span = tracing::info_span!(
             "forge_workspace::thread_tag_write",
@@ -12462,19 +12444,19 @@ impl Workspace {
         self: &Arc<Self>,
         sender: &SessionSlot,
         target: &SessionSlot,
-        reason: crate::mcp::peers::types::PeerFailureReason,
+        reason: crate::peers::PeerFailureReason,
     ) {
         // Body carries the human-readable failure reason - the sender's
         // chat block surfaces it underneath the bracket header.
         let body = match reason {
-            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed => {
+            crate::peers::PeerFailureReason::TargetConnectionFailed => {
                 "target session connection lost".to_owned()
             }
         };
         let notice = WrappedPrompt {
             id: MessageId::mint(),
             kind: WrappedKind::DeliveryFailureNotice,
-            sender_name: crate::mcp::peers::types::seat_name(target),
+            sender_name: crate::peers::seat_name(target),
             sender_org: target.org().to_owned(),
             body,
         };
@@ -12643,7 +12625,7 @@ pub(crate) fn transition_thread_to_failed(
     // messages rather than reading them delivered (#3284).
     workspace.expire_parked_for_slot(
         session_key,
-        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+        crate::peers::PeerFailureReason::TargetConnectionFailed,
     );
 }
 
@@ -14572,7 +14554,7 @@ path = "{}"
             None,
             None,
             false,
-            crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
+            crate::threads::ThreadTree { is_git_repo: true, cwd: None },
             None,
             None,
         )
@@ -15598,7 +15580,7 @@ provider = "anthropic"
                 None,
                 None,
                 true,
-                crate::mcp::threads::types::ThreadTree {
+                crate::threads::ThreadTree {
                     is_git_repo: false,
                     cwd: Some(project.path().to_string_lossy().into_owned()),
                 },
@@ -16485,7 +16467,7 @@ provider = "anthropic"
                 Some("the first kick"),
                 Some("the stored resume kick"),
                 true,
-                crate::mcp::threads::types::ThreadTree {
+                crate::threads::ThreadTree {
                     is_git_repo: false,
                     cwd: Some(project.path().to_string_lossy().into_owned()),
                 },
@@ -16574,7 +16556,7 @@ provider = "anthropic"
                 None,
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -16582,7 +16564,7 @@ provider = "anthropic"
         let slot = SessionSlot::thread("Default", "forge", "labourer");
         workspace.insert_live_thread(
             &project_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "labourer".to_owned(),
                 charter: "the stored charter".to_owned(),
                 slot: slot.clone(),
@@ -16663,7 +16645,7 @@ provider = "anthropic"
                 None,
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -16671,7 +16653,7 @@ provider = "anthropic"
         let slot = SessionSlot::thread("Default", "forge", "labourer");
         workspace.insert_live_thread(
             &project_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "labourer".to_owned(),
                 charter: "the stored charter".to_owned(),
                 slot: slot.clone(),
@@ -16900,7 +16882,7 @@ provider = "anthropic"
             Some("original kick"),
             Some("original resume"),
             false,
-            crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+            crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
             Some(forge_agent::client::Engine::Forge),
         )
@@ -16992,8 +16974,8 @@ provider = "anthropic"
         );
     }
 
-    fn live_thread_entry(label: &str, key: &str) -> crate::mcp::threads::types::ThreadEntry {
-        crate::mcp::threads::types::ThreadEntry {
+    fn live_thread_entry(label: &str, key: &str) -> crate::threads::ThreadEntry {
+        crate::threads::ThreadEntry {
             label: label.to_owned(),
             charter: "c".to_owned(),
             slot: SessionSlot::from_str_for_test(key),
@@ -17171,7 +17153,7 @@ provider = "anthropic"
                 None,
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -22126,7 +22108,7 @@ provider = "anthropic"
     /// used to carry it is gone.
     #[tokio::test]
     async fn notice_undelivered_message_names_the_target_and_reaches_the_sender() {
-        use crate::mcp::peers::types::PeerFailureReason;
+        use crate::peers::PeerFailureReason;
 
         let (ws, mut rx) = Workspace::testing_stub();
         ws.enable_test_dispatch_intercept();
@@ -22192,7 +22174,7 @@ provider = "anthropic"
         workspace.seed_test_project("forge", "/tmp/forge-capture-overlap");
         workspace.insert_live_thread(
             &project,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "w".to_owned(),
                 charter: "c".to_owned(),
                 slot: SessionSlot::thread("Default", "forge", "w"),
@@ -22261,7 +22243,7 @@ provider = "anthropic"
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod threads_state_tests {
     use super::*;
-    use crate::mcp::threads::types::ThreadEntry;
+    use crate::threads::ThreadEntry;
     use forge_primitives::ThreadLiveness;
     use std::time::SystemTime;
 
@@ -22458,8 +22440,8 @@ mod threads_state_tests {
 #[cfg(test)]
 mod thread_activity_tests {
     use super::*;
-    use crate::mcp::threads::types::ThreadEntry;
     use crate::protocol::PendingInteractionSlot;
+    use crate::threads::ThreadEntry;
     use forge_primitives::{SessionLifecycleState as L, ThreadLiveness};
     use std::time::SystemTime;
 
@@ -23644,7 +23626,7 @@ mod thread_activity_tests {
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod release_session_cascade_tests {
     use super::*;
-    use crate::mcp::threads::types::ThreadEntry;
+    use crate::threads::ThreadEntry;
     use forge_primitives::ThreadLiveness;
     use std::fs;
     use std::time::SystemTime;
@@ -24066,8 +24048,8 @@ mod tag_retry_tests {
         label: &str,
         session_key: &SessionSlot,
         needs_tag: bool,
-    ) -> crate::mcp::threads::types::ThreadEntry {
-        crate::mcp::threads::types::ThreadEntry {
+    ) -> crate::threads::ThreadEntry {
+        crate::threads::ThreadEntry {
             label: label.into(),
             charter: "test".into(),
             slot: session_key.clone(),
@@ -24117,7 +24099,7 @@ mod tag_retry_tests {
                 Some("kick"),
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -24204,7 +24186,7 @@ mod tag_retry_tests {
         let session_key = SessionSlot::thread("TestOrg", "proj-x", "builder");
         workspace.insert_live_thread(
             &project_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "builder".to_owned(),
                 charter: "charter".to_owned(),
                 slot: session_key.clone(),
@@ -24316,7 +24298,7 @@ mod tag_retry_tests {
                 None,
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: true, cwd: None },
                 None,
                 None,
             )
@@ -24324,7 +24306,7 @@ mod tag_retry_tests {
         let session_key = SessionSlot::thread("TestOrg", "proj-x", "builder");
         workspace.insert_live_thread(
             &project_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "builder".to_owned(),
                 charter: "charter".to_owned(),
                 slot: session_key.clone(),
@@ -24382,7 +24364,7 @@ mod tag_retry_tests {
                 Some("kick"),
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -24855,8 +24837,8 @@ mod thread_respawn_tests {
     /// A live thread entry for the `demo` project, keyed by the slot the
     /// thread's spawn names - the triple `thread_lookup_for_session`
     /// matches on.
-    fn thread_entry(label: &str) -> crate::mcp::threads::types::ThreadEntry {
-        crate::mcp::threads::types::ThreadEntry {
+    fn thread_entry(label: &str) -> crate::threads::ThreadEntry {
+        crate::threads::ThreadEntry {
             label: label.to_owned(),
             charter: "test".to_owned(),
             slot: SessionSlot::thread("TestOrg", "demo", label),
@@ -24886,7 +24868,7 @@ mod thread_respawn_tests {
     /// registration.
     fn forge_tool_surface(
         workspace: &Arc<Workspace>,
-        kind: crate::mcp::SessionKind,
+        kind: crate::protocol::SessionKind,
     ) -> Vec<String> {
         let server = crate::mcp::build_forge_server(
             crate::mcp::ForgeServerFacades {
@@ -24951,13 +24933,13 @@ mod thread_respawn_tests {
     #[test]
     fn only_a_orchestrator_session_gets_the_delegation_block() {
         let mut thread = SessionLaunchSettings::default();
-        Workspace::apply_orchestrator_delegation(&mut thread, crate::mcp::SessionKind::Thread);
+        Workspace::apply_orchestrator_delegation(&mut thread, crate::protocol::SessionKind::Thread);
         assert_eq!(thread.delegation_preamble, None, "a thread gets no delegation block");
 
         let mut orchestrator = SessionLaunchSettings::default();
         Workspace::apply_orchestrator_delegation(
             &mut orchestrator,
-            crate::mcp::SessionKind::Orchestrator,
+            crate::protocol::SessionKind::Orchestrator,
         );
         let preamble = orchestrator.delegation_preamble.expect("an orchestrator does get it");
         assert!(
@@ -25179,7 +25161,7 @@ mod thread_respawn_tests {
                 None,
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 Some(recorded),
             )
@@ -25224,9 +25206,9 @@ mod thread_respawn_tests {
         let slot = Workspace::slot_for_spawn(&role, &project);
         assert_eq!(slot.label(), "implementer", "the slot names the thread");
         let kind = if slot.is_orchestrator() {
-            crate::mcp::SessionKind::Orchestrator
+            crate::protocol::SessionKind::Orchestrator
         } else {
-            crate::mcp::SessionKind::Thread
+            crate::protocol::SessionKind::Thread
         };
         assert!(
             !forge_tool_surface(&ws, kind).contains(&"agents__spawn".to_owned()),
@@ -25257,7 +25239,7 @@ mod thread_respawn_tests {
     fn a_orchestrator_tool_surface_keeps_its_orchestrator_only_verbs() {
         let (ws, _rx) = Workspace::testing_stub();
         assert!(
-            forge_tool_surface(&ws, crate::mcp::SessionKind::Orchestrator)
+            forge_tool_surface(&ws, crate::protocol::SessionKind::Orchestrator)
                 .contains(&"agents__spawn".to_owned()),
             "an orchestrator keeps the verbs only an orchestrator may call",
         );
@@ -25373,7 +25355,7 @@ mod thread_respawn_tests {
                     None,
                     None,
                     false,
-                    crate::mcp::threads::types::ThreadTree { is_git_repo: is_git, cwd: None },
+                    crate::threads::ThreadTree { is_git_repo: is_git, cwd: None },
                     None,
                     None,
                 )
@@ -25860,7 +25842,7 @@ mod thread_respawn_tests {
                 Some("go"),
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -25907,7 +25889,7 @@ mod thread_respawn_tests {
                 None,
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -25992,7 +25974,7 @@ provider = "anthropic"
             false,
             // `demo` is not a git repo, so the thread runs in the project
             // root and has no worktree the wave must find.
-            crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+            crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
             None,
         )
@@ -26737,7 +26719,7 @@ provider = "anthropic"
             None,
             None,
             false,
-            crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
+            crate::threads::ThreadTree { is_git_repo: true, cwd: None },
             None,
             None,
         )
@@ -26843,7 +26825,7 @@ provider = "anthropic"
             None,
             None,
             false,
-            crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
+            crate::threads::ThreadTree { is_git_repo: true, cwd: None },
             None,
             None,
         )
@@ -26856,7 +26838,7 @@ provider = "anthropic"
             &["worktree", "add", "-q", "-b", "worktree-shared", shared.to_str().expect("utf8")],
         );
         // proj-a's thread holds the tree, first as a live seat...
-        let entry = crate::mcp::threads::types::ThreadEntry {
+        let entry = crate::threads::ThreadEntry {
             label: "shared".to_owned(),
             charter: "test".to_owned(),
             slot: SessionSlot::thread("TestOrg", "proj-a", "shared"),
@@ -26911,7 +26893,7 @@ provider = "anthropic"
             None,
             None,
             false,
-            crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
+            crate::threads::ThreadTree { is_git_repo: true, cwd: None },
             None,
             None,
         )
@@ -27684,7 +27666,7 @@ provider = "anthropic"
             None,
             None,
             false,
-            crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+            crate::threads::ThreadTree { is_git_repo: false, cwd: None },
             None,
             None,
         )
@@ -28296,7 +28278,7 @@ provider = "anthropic"
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod async_thread_spawn_failure_tests {
     use super::*;
-    use crate::mcp::threads::types::ThreadEntry;
+    use crate::threads::ThreadEntry;
     use forge_agent::client::SpawnFailureKind;
 
     fn fake_thread(
@@ -28820,7 +28802,7 @@ mod async_thread_spawn_failure_tests {
     /// deliver it to, and nothing re-delivers it later.
     #[tokio::test]
     async fn async_thread_spawn_failure_acknowledges_the_parked_message() {
-        use crate::mcp::peers::types::{MessageId, WrappedKind, WrappedPrompt};
+        use crate::peers::{MessageId, WrappedKind, WrappedPrompt};
         let (workspace, mut update_rx) = Workspace::testing_stub();
         let project_key = ProjectKey::new("proj-x");
         let thread_key = "builder-uuid";
@@ -28957,7 +28939,7 @@ mod async_thread_spawn_failure_tests {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod git_scan_cwd_tests {
     use super::*;
-    use crate::mcp::threads::types::ThreadEntry;
+    use crate::threads::ThreadEntry;
     use forge_primitives::ThreadLiveness;
     use forge_primitives::document::DocumentHandOffEnding;
     use std::time::SystemTime;
@@ -29667,7 +29649,7 @@ provider = "anthropic"
             &ws.resume_cwd_for_slot(&session_key),
         ));
         let scoped_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
-            crate::mcp::threads::types::thread_tag_dir(&project_root, "gpt-tutor", true)
+            crate::threads::thread_tag_dir(&project_root, "gpt-tutor", true)
                 .to_string_lossy()
                 .as_ref(),
         ));

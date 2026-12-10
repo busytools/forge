@@ -24,7 +24,7 @@
 
 use std::sync::{Arc, Weak};
 
-use crate::mcp::peers::types::{PeerLiveness, PeerStatus, WrappedPrompt};
+use crate::peers::{PeerLiveness, PeerStatus, WrappedPrompt};
 
 use crate::SessionSlot;
 use crate::protocol::Command;
@@ -309,7 +309,7 @@ impl WorkspaceFacade for MockWorkspaceFacade {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::peers::types::{MessageId, WrappedKind};
+    use crate::peers::{MessageId, WrappedKind};
     use std::path::PathBuf;
 
     fn fake_key(s: &str) -> SessionSlot {
@@ -420,7 +420,7 @@ mod tests {
 #[cfg(all(test, feature = "test-helpers"))]
 mod orchestrator_resolution_tests {
     use super::{DeliverError, HandoffError, ProdWorkspaceFacade, orchestrator_for};
-    use crate::mcp::peers::types::WrappedKind;
+    use crate::peers::WrappedKind;
     use crate::target::ProjectKey;
     use crate::views::{ProjectView, SessionView};
     use crate::workspace::Workspace;

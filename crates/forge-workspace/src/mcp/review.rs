@@ -6,11 +6,11 @@
 //! `mcp__forge__review__*`, and each reply appends to the comment thread
 //! and flips it `Open` -> `Addressed`.
 //!
-//! This module holds the JSON view shapes the tools return plus the pure
-//! mappers from the durable [`forge_primitives::review`] types. The store
-//! I/O lives in [`crate::store::review`]; the `Workspace::review_*`
-//! wrappers surface it; the `Tool` impls + caller resolution live beside
-//! this (the `facade` submodule and the tool structs).
+//! This module holds the `Tool` impls and their caller resolution. The
+//! JSON view shapes and the pure mappers from the durable
+//! [`forge_primitives::review`] types live in [`crate::review`], beside the
+//! `Workspace::review_*` wrappers; the store I/O lives in
+//! [`crate::store::review`].
 
 use std::sync::Arc;
 
@@ -21,246 +21,13 @@ use forge_sdk::mcp::server::McpServer;
 use forge_sdk::mcp::server::McpServerBuilder;
 use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
 
-use forge_primitives::review::{
-    ReviewAuthor, ReviewSet, ReviewSide, ReviewStatus, ReviewThread, is_doc_scope, is_tree_scope,
-    tree_scope_ref,
-};
+use forge_primitives::review::{is_doc_scope, is_tree_scope, tree_scope_ref};
 
 use crate::SessionSlot;
 use crate::mcp::review::facade::{ReviewFacade, ReviewScope};
+use crate::review::ReviewSummary;
 
 pub mod facade;
-
-/// One row of `review__list`: a submitted review plus its member-comment
-/// tally by state.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ReviewSummary {
-    pub review_id: String,
-    pub number: u32,
-    pub summary: Option<String>,
-    pub created_at: String,
-    pub comment_count: usize,
-    pub open: usize,
-    pub addressed: usize,
-    pub resolved: usize,
-    pub outdated: usize,
-}
-
-/// `review__get`: a review's overview plus the comments filed under it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ReviewDetail {
-    pub review_id: String,
-    pub number: u32,
-    pub summary: Option<String>,
-    pub comments: Vec<ReviewCommentView>,
-}
-
-/// One comment in `review__get`, carrying the anchored code so the thread
-/// can locate the spot regardless of the comment's diff scope (a
-/// commit-scoped comment's line may not match the current working tree).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ReviewCommentView {
-    pub comment_id: String,
-    pub file: String,
-    pub line: u32,
-    pub side: &'static str,
-    pub status: &'static str,
-    /// The captured lines around the anchored spot
-    /// ([`forge_primitives::review::ReviewAnchor::context`]), so a shifted
-    /// line number still locates the code the comment refers to.
-    pub context: Vec<String>,
-    pub thread: Vec<ReviewTurnView>,
-}
-
-/// One turn in a comment thread: `author` is `"you"` for the reviewer or
-/// the agent's label for a thread reply. `review` is the number of the
-/// review that sealed the turn, so a thread spanning several rounds shows
-/// which turns belong to which; `None` on agent replies and on a turn no
-/// review has sealed yet.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ReviewTurnView {
-    pub author: String,
-    pub text: String,
-    pub at: String,
-    pub review: Option<u32>,
-}
-
-/// What `review__reply` and `review__resolve` answer with: where the
-/// comment is anchored and the review round its latest turn belongs to,
-/// alongside the state it now holds. `number` is the review's 1-based
-/// ordinal, null while the thread is filed in no round.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct CommentAnchorView {
-    pub comment_id: String,
-    pub file: String,
-    pub line: u32,
-    pub side: &'static str,
-    pub status: &'static str,
-    pub number: Option<u32>,
-}
-
-/// Build the anchor echo for `thread`, whose state just became `status`.
-pub(crate) fn comment_anchor(
-    thread: &ReviewThread,
-    reviews: &[ReviewSet],
-    status: ReviewStatus,
-) -> CommentAnchorView {
-    CommentAnchorView {
-        comment_id: thread.id.clone(),
-        file: thread.anchor.path.clone(),
-        line: thread.anchor.line,
-        side: side_str(thread.anchor.side),
-        status: status_str(status),
-        number: thread
-            .latest_review()
-            .and_then(|id| reviews.iter().find(|r| r.id == id).map(|r| r.number)),
-    }
-}
-
-/// One thread review action recorded during a turn, accumulated per
-/// caller and drained at the turn's end into a single notice per review.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ReviewActivity {
-    pub project: String,
-    pub branch: String,
-    pub review_id: String,
-    /// `true` for a reply, `false` for a resolve.
-    pub replied: bool,
-}
-
-/// The reviewer-facing one-line summary a thread's review turn produces:
-/// `thread addressed review #N - A replied, B resolved, C open. Open /diff.`
-/// `open` is the review's current open-comment count after the turn, and
-/// `scope` names the review itself, because **each scope's comments open in
-/// a door of their own**: the document viewer, the files page, or the diff
-/// overlay (the orchestrator's gate, 2026-10-17: a tree scope pointed at `/diff`,
-/// which never carries one - the same hole the doc scope's door had closed).
-pub(crate) fn notice_message(
-    number: u32,
-    replied: usize,
-    resolved: usize,
-    open: usize,
-    scope: &str,
-) -> String {
-    let door = if forge_primitives::review::is_doc_scope(scope) {
-        "Open the document."
-    } else if forge_primitives::review::is_tree_scope(scope) {
-        "Open the files page."
-    } else {
-        "Open /diff."
-    };
-    format!(
-        "thread addressed review #{number} - {replied} replied, {resolved} resolved, \
-         {open} open. {door}"
-    )
-}
-
-fn side_str(side: ReviewSide) -> &'static str {
-    match side {
-        ReviewSide::Old => "old",
-        ReviewSide::New => "new",
-    }
-}
-
-fn status_str(status: ReviewStatus) -> &'static str {
-    match status {
-        ReviewStatus::Open => "open",
-        ReviewStatus::Addressed => "addressed",
-        ReviewStatus::Resolved => "resolved",
-        ReviewStatus::Outdated => "outdated",
-    }
-}
-
-fn author_str(author: &ReviewAuthor) -> String {
-    match author {
-        ReviewAuthor::User => "you".to_owned(),
-        ReviewAuthor::Agent { label } => label.clone(),
-    }
-}
-
-/// Build the `review__list` rows for `reviews` given every thread on the
-/// branch, newest review first. A review's members are the threads with a
-/// turn filed into it, so a thread the reviewer replied on across rounds
-/// counts under each of them.
-pub(crate) fn summarize(reviews: &[ReviewSet], threads: &[ReviewThread]) -> Vec<ReviewSummary> {
-    reviews
-        .iter()
-        .rev()
-        .map(|review| {
-            let (mut open, mut addressed, mut resolved, mut outdated) = (0, 0, 0, 0);
-            let mut count = 0;
-            for t in threads.iter().filter(|t| t.is_in_review(&review.id)) {
-                count += 1;
-                match t.status {
-                    ReviewStatus::Open => open += 1,
-                    ReviewStatus::Addressed => addressed += 1,
-                    ReviewStatus::Resolved => resolved += 1,
-                    ReviewStatus::Outdated => outdated += 1,
-                }
-            }
-            ReviewSummary {
-                review_id: review.id.clone(),
-                number: review.number,
-                summary: review.summary.clone(),
-                created_at: review.created_at.clone(),
-                comment_count: count,
-                open,
-                addressed,
-                resolved,
-                outdated,
-            }
-        })
-        .collect()
-}
-
-/// Build the `review__get` detail for `review_id`, or `None` when no such
-/// review exists on the branch.
-pub(crate) fn detail(
-    reviews: &[ReviewSet],
-    threads: &[ReviewThread],
-    review_id: &str,
-) -> Option<ReviewDetail> {
-    let review = reviews.iter().find(|r| r.id == review_id)?;
-    let comments = threads
-        .iter()
-        .filter(|t| t.is_in_review(review_id))
-        .map(|t| comment_view(t, reviews))
-        .collect();
-    Some(ReviewDetail {
-        review_id: review.id.clone(),
-        number: review.number,
-        summary: review.summary.clone(),
-        comments,
-    })
-}
-
-/// Map one thread to its `review__get` view. The whole conversation is
-/// carried, not just the requested review's turns, so the thread reads a
-/// later round with the earlier exchange as context; each turn's `review`
-/// says which round it came from.
-fn comment_view(thread: &ReviewThread, reviews: &[ReviewSet]) -> ReviewCommentView {
-    ReviewCommentView {
-        comment_id: thread.id.clone(),
-        file: thread.anchor.path.clone(),
-        line: thread.anchor.line,
-        side: side_str(thread.anchor.side),
-        status: status_str(thread.status),
-        context: thread.anchor.context.clone(),
-        thread: thread
-            .comments
-            .iter()
-            .map(|c| ReviewTurnView {
-                author: author_str(&c.author),
-                text: c.text.clone(),
-                at: c.at.clone(),
-                review: c
-                    .review_id
-                    .as_deref()
-                    .and_then(|id| reviews.iter().find(|r| r.id == id).map(|r| r.number)),
-            })
-            .collect(),
-    }
-}
 
 /// Build a standalone `forge` MCP server carrying only the four
 /// review-conversation tools. Test-only; production shares one `forge`
@@ -728,10 +495,15 @@ impl Tool for ReviewResolve {
 mod tests {
     use super::*;
     use crate::mcp::test_support::{block_text, text_of};
-    use forge_primitives::review::{ReviewAnchor, ReviewComment};
+    use crate::review::{CommentAnchorView, ReviewDetail, detail};
+    use forge_primitives::review::{
+        ReviewAnchor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
+    };
 
-    fn review(id: &str, number: u32, summary: Option<&str>) -> ReviewSet {
-        ReviewSet {
+    // The view/mapper fixtures whose tests moved to `crate::review`; the
+    // tool tests below still build their inputs with them.
+    fn review(id: &str, number: u32, summary: Option<&str>) -> forge_primitives::review::ReviewSet {
+        forge_primitives::review::ReviewSet {
             id: id.to_owned(),
             number,
             summary: summary.map(str::to_owned),
@@ -751,7 +523,7 @@ mod tests {
                 base_ref: "main".to_owned(),
             },
             comments: vec![ReviewComment {
-                author: ReviewAuthor::User,
+                author: forge_primitives::review::ReviewAuthor::User,
                 text: format!("look at {id}"),
                 at: "2026-07-23T10:00:00Z".to_owned(),
                 review_id: review_id.map(str::to_owned),
@@ -761,125 +533,6 @@ mod tests {
             updated_at: "2026-07-23T10:00:00Z".to_owned(),
             commit: None,
         }
-    }
-
-    #[test]
-    fn summarize_tallies_members_newest_first() {
-        let reviews = vec![review("r1", 1, Some("first")), review("r2", 2, None)];
-        let threads = vec![
-            thread("a", Some("r1"), ReviewStatus::Open),
-            thread("b", Some("r1"), ReviewStatus::Addressed),
-            thread("c", Some("r1"), ReviewStatus::Resolved),
-            thread("d", Some("r2"), ReviewStatus::Outdated),
-            thread("e", None, ReviewStatus::Open),
-        ];
-        let rows = summarize(&reviews, &threads);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].review_id, "r2", "newest review leads");
-        assert_eq!(rows[0].comment_count, 1);
-        assert_eq!(rows[0].outdated, 1);
-        assert_eq!(rows[1].review_id, "r1");
-        assert_eq!(rows[1].comment_count, 3, "the unfiled thread does not tally into r1");
-        assert_eq!(rows[1].open, 1);
-        assert_eq!(rows[1].addressed, 1);
-        assert_eq!(rows[1].resolved, 1);
-        assert_eq!(rows[1].summary.as_deref(), Some("first"));
-    }
-
-    #[test]
-    fn detail_maps_comments_with_anchor_context() {
-        let reviews = vec![review("r1", 1, Some("overview"))];
-        let mut t = thread("a", Some("r1"), ReviewStatus::Addressed);
-        t.anchor.side = ReviewSide::Old;
-        t.comments.push(ReviewComment {
-            author: ReviewAuthor::Agent { label: "implementer".to_owned() },
-            text: "done".to_owned(),
-            at: "2026-07-23T11:00:00Z".to_owned(),
-            review_id: None,
-        });
-        let got = detail(&reviews, &[t], "r1").expect("review found");
-        assert_eq!(got.number, 1);
-        assert_eq!(got.summary.as_deref(), Some("overview"));
-        assert_eq!(got.comments.len(), 1);
-        let c = &got.comments[0];
-        assert_eq!(c.comment_id, "a");
-        assert_eq!(c.file, "src/x.rs");
-        assert_eq!(c.line, 42);
-        assert_eq!(c.side, "old");
-        assert_eq!(c.status, "addressed");
-        assert_eq!(c.context, vec!["fn f() {".to_owned(), "    todo!()".to_owned()]);
-        assert_eq!(c.thread.len(), 2, "user comment + agent reply");
-        assert_eq!(c.thread[0].author, "you");
-        assert_eq!(c.thread[1].author, "implementer");
-        assert_eq!(c.thread[1].text, "done");
-    }
-
-    /// A thread the reviewer replied on after the agent answered belongs to
-    /// both rounds, and each round's view says which turn is new.
-    #[test]
-    fn detail_shows_a_multi_round_thread_under_every_review() {
-        let reviews = vec![review("r1", 1, None), review("r2", 2, Some("round two"))];
-        let mut t = thread("a", Some("r1"), ReviewStatus::Open);
-        t.comments.push(ReviewComment {
-            author: ReviewAuthor::Agent { label: "implementer".to_owned() },
-            text: "done".to_owned(),
-            at: "2026-07-23T11:00:00Z".to_owned(),
-            review_id: None,
-        });
-        t.comments.push(ReviewComment {
-            author: ReviewAuthor::User,
-            text: "still not right".to_owned(),
-            at: "2026-07-23T12:00:00Z".to_owned(),
-            review_id: Some("r2".to_owned()),
-        });
-        let threads = [t];
-
-        for (id, number) in [("r1", 1), ("r2", 2)] {
-            let got = detail(&reviews, &threads, id).expect("review found");
-            assert_eq!(got.number, number);
-            assert_eq!(got.comments.len(), 1, "the thread is a member of {id}");
-            assert_eq!(
-                got.comments[0].thread.iter().map(|t| t.review).collect::<Vec<_>>(),
-                vec![Some(1), None, Some(2)],
-                "the whole conversation is carried, tagged by round",
-            );
-        }
-
-        let rows = summarize(&reviews, &threads);
-        assert_eq!(rows[0].comment_count, 1, "r2 counts it");
-        assert_eq!(rows[1].comment_count, 1, "and so does r1");
-    }
-
-    #[test]
-    fn detail_is_none_for_unknown_review() {
-        let reviews = vec![review("r1", 1, None)];
-        assert!(detail(&reviews, &[], "nope").is_none());
-    }
-
-    #[test]
-    fn notice_message_reads_as_a_tally_line() {
-        assert_eq!(
-            notice_message(3, 2, 1, 4, "feat"),
-            "thread addressed review #3 - 2 replied, 1 resolved, 4 open. Open /diff.",
-        );
-    }
-
-    /// A document's review names the viewer as its door; `/diff` carries no
-    /// doc scope, so pointing there would send the reader nowhere.
-    #[test]
-    fn notice_message_for_a_document_names_the_viewer() {
-        let message = notice_message(1, 1, 0, 1, "doc:/proj/plan.md");
-        assert!(message.contains("Open the document."), "{message}");
-        assert!(!message.contains("/diff"), "{message}");
-    }
-
-    /// **A seat's tree has its own door too** (the orchestrator's gate, 2026-10-17):
-    /// the files page carries the tree scope, and `/diff` never does.
-    #[test]
-    fn notice_message_for_a_seat_tree_names_the_files_page() {
-        let message = notice_message(1, 1, 0, 1, "tree:Busytools/forge/orchestrator");
-        assert!(message.contains("Open the files page."), "{message}");
-        assert!(!message.contains("/diff"), "{message}");
     }
 
     use crate::mcp::review::facade::{MockReviewFacade, ProdReviewFacade, ScopeError};
