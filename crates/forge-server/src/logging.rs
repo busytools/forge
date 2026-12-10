@@ -581,7 +581,7 @@ mod tests {
         // pointing at a name no record carries; matched as a whole directive
         // rather than a substring, so a prefix ending in this target cannot
         // satisfy the pin.
-        let scan_directive = format!("{}=debug", forge_agent::logging::targets::CATALOG_SCAN);
+        let scan_directive = format!("{}=debug", forge_workspace::logging::targets::CATALOG_SCAN);
         assert!(
             DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == scan_directive),
             "the lite-read target has a directive of its own ({scan_directive}): \

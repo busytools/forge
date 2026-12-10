@@ -226,12 +226,20 @@ pub mod env {
         pub use forge_agent::env::timezone::*;
     }
 }
+pub mod logging {
+    pub use forge_agent::logging::*;
+}
 pub mod tooling {
     pub use forge_agent::tooling::*;
 }
 pub mod translate {
     pub use forge_agent::translate::*;
 }
+// The engine client's own budgets a host derives its waits from: the spawn's
+// init handshake and the child's close wait. Re-exported so a caller that
+// reads the workspace (the server's headless tests) never needs a direct
+// `forge-sdk` dependency.
+pub use forge_sdk::{CLOSE_WAIT_TIMEOUT, INIT_HANDSHAKE_TIMEOUT};
 /// Pass-through for the agent's typed tool-input parsers
 /// (`AskUserQuestion`, `Monitor`), which the server reads when folding
 /// a tool call into the block a view draws.

@@ -51,7 +51,6 @@ pub mod hooks;
 pub(crate) mod logging;
 pub mod mcp;
 mod options;
-pub mod paths;
 pub(crate) mod permissions;
 pub mod request_id;
 pub mod transport;
@@ -66,7 +65,10 @@ pub use hooks::{
     UserPromptSubmitInput,
 };
 pub use options::{Options, OptionsBuilder, PermissionMode, SystemPromptKind};
-pub use paths::{app_support_dir, config_dir_hash, config_dir_store_key, projects_dir_for};
+// The machine-local path helpers live in their own leaf; re-exported here
+// for the callers that already depend on this crate. A crate that needs
+// only the paths should depend on `forge-paths` directly.
+pub use forge_paths::{app_support_dir, config_dir_hash, config_dir_store_key, projects_dir_for};
 pub use permissions::CanUseToolCallback;
 pub use transport::process::CLOSE_WAIT_TIMEOUT;
 

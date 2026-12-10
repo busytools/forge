@@ -1,6 +1,6 @@
 # Architecture
 
-Seventeen crates, layered so the dependency graph stays acyclic.
+Eighteen crates, layered so the dependency graph stays acyclic.
 
 ```
 forge-primitives      leaf: data shapes + the ask seam; no logic, no I/O, no async
@@ -12,13 +12,14 @@ forge-system-one      leaf: decision-model client, depends on no forge-* crate
 forge-terminal        leaf: the PTY and screen model, depends on no forge-* crate
 forge-supervise       leaf: subsystem supervision, depends on no forge-* crate
 forge-mcp             leaf: the MCP tool-provider seam, depends on no forge-* crate
+forge-paths           leaf: machine-local path helpers, depends on no forge-* crate
 forge-gateway     ->  primitives
 forge-tools       ->  primitives + mcp
-forge-sdk         ->  primitives + mcp
+forge-sdk         ->  primitives + mcp + paths
 forge-agent       ->  primitives + sdk + gateway
 forge-workspace   ->  primitives + agent + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills
-forge-browser     ->  primitives + sdk
-forge-server      ->  primitives + workspace + sdk + browser
+forge-browser     ->  primitives + paths
+forge-server      ->  primitives + workspace + browser
 forge-test-harness->  primitives + sdk
 ```
 
@@ -34,6 +35,7 @@ forge-test-harness->  primitives + sdk
 | `forge-supervise`    | Supervision for forge's long-lived background tasks: one registry that starts a member's future, restarts a death with bounded backoff, refuses to resurrect a deliberate stop, and answers a snapshot of what is running. A leaf: it depends on no forge-* crate, and a member's own loop stays in the crate that owns it. |
 | `forge-gateway`      | The account pool: one backend per provider token (credential resolution, the usage probe's HTTP and payload mapping), plus account selection by declared models, account health, probe scheduling and backoff. Depends on forge-primitives only; the `claude --version` user agent and TLS-trust plumbing arrive through the host port forge-agent implements.                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `forge-mcp`          | The MCP tool-provider seam: a tool's description (name, description, input schema), the output it answers with, the `ToolProvider` trait a crate owning a tool family implements, and the composition a host uses to ask its providers in order. A leaf: it depends on no forge-* crate and knows nothing about a server, a transport or the CLI subprocess, so an owning crate brings its own tools without depending on forge-sdk. |
+| `forge-paths`        | The machine-local path helpers: forge's app-support base (the logs, the single-instance lock and the state store sit under it), the config-dir digests the lock and the store key on, and the CLI layout's `projects/` join for a caller that already holds a resolved `config_dir`. A leaf: it depends on no forge-* crate, and nothing here reads the launch directory (hard rule 14). |
 | `forge-tools`        | One module per integration: the Gotify and Slack connectors, the cron scheduler's family, the outbound Vaultwarden client, and the vault family's own session, thirteen held tools and parked calls. Depends on forge-primitives and forge-mcp; Gotify's workspace state and message dispatch arrive through the host port forge-workspace implements. The Slack family's clients, subscriptions, durable records, pumps, held drafts, facade and fifteen tools live here behind `SlackStore`, `SlackEmit`, the shared `AskSink` and `SlackFacadeHost`, which the workspace implements. The cron family's durable schedules, mutation policy, fire pass and three tools live here behind `CronStore`, `CronEmit`, `CronHost` and `CronFacadeHost`, which the workspace implements. The vault family owns its tool descriptions, its ask registry and the policy behind answering one; the workspace keeps the machine-wide `[vault]` session and the registry handle, implements `VaultHost` and `VaultEmit`, and registers the family's `ToolProvider` and `AskSource`. |
 | `forge-sdk`          | The agent subprocess: the certified `claude-headless` port, or the `claude` CLI when the `cli` engine is named. Stream-json codec, transport, control dispatch, the in-process MCP host, and the options builder.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `forge-agent`        | Drives one SDK client behind a channel-based `Agent` and `AgentHandle`. Owns user-data reads, cloud calls, environment probes, event translation and tooling. Async, may shell out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -132,6 +134,11 @@ Work top-down; the first match wins.
     charter) goes in `forge-skills`. Data only: it depends on no forge-*
     crate, and the installer, the install paths and the byte comparison
     stay in `forge-workspace`.
+16. **A machine-local path helper** (forge's app-support base, a
+    config-dir digest, the CLI's `projects/` join) goes in `forge-paths`.
+    A leaf: it depends on no forge-* crate, and nothing there may read the
+    launch directory (hard rule 14). A crate that needs no other sdk
+    surface depends on this rather than on `forge-sdk`.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,

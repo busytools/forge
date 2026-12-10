@@ -15,6 +15,9 @@ workspace = true
 
 [dependencies]
 forge-primitives = { workspace = true }
+# The machine-local path helpers a host and a view both need; a leaf beside
+# this crate, so the browser and server reach them without an sdk edge.
+forge-paths = { workspace = true }
 # The tool-provider seam an owning family implements; the host consumes it,
 # so the family never depends on this crate.
 forge-mcp = { workspace = true }
@@ -27,9 +30,7 @@ async-trait = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
 parking_lot = { workspace = true }
-dirs = { workspace = true }
 rustix = { workspace = true }
-sha2 = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -214,7 +214,7 @@ hard rule 27).
 
 ## Where code goes
 
-The workspace is seventeen crates with a strictly acyclic dependency graph,
+The workspace is eighteen crates with a strictly acyclic dependency graph,
 and putting something in the wrong one is the most common structural
 review comment. The
 [architecture page](https://busytools.github.io/forge/architecture.html)
@@ -225,7 +225,8 @@ resampler and the frames - goes in `forge-capture`,
 a shipped asset or the table that names one goes in `forge-skills`,
 decision-model I/O goes in `forge-system-one`,
 a terminal's PTY, screen model and command marks go in `forge-terminal`,
-cross-crate types go in `forge-primitives`,
+cross-crate types go in `forge-primitives`, machine-local path helpers go in
+`forge-paths`,
 provider credentials, probes, account selection and account
 health go in `forge-gateway`,
 integration clients, matching, held asks and tools, inbound or outbound,
