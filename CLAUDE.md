@@ -722,7 +722,7 @@ inspected.
     user-scope skill, command or plugin, since a fresh install has none;
     the charter is guarded token by token by
     `bundled_orchestrator_charter_assumes_no_local_environment`
-    (`crates/forge-workspace/src/spawn.rs`) and other surfaces are
+    (`crates/forge-skills/tests/charter_pins.rs`) and other surfaces are
     guarded unevenly, so grep for an assertion rather than assuming
     either way.
 18. **The published documentation is a separate obligation from the
