@@ -5168,8 +5168,9 @@ base_url = "http://localhost:18765"
             let dir = tempdir().expect("tempdir");
             write_config(dir.path(), &format!("{}{stanza}", minimal_config()));
             let err = load_from_dir(dir.path()).expect_err("a retired key must not load");
+            let message = err.to_string();
             assert!(
-                err.to_string().contains(named),
+                message.contains(&format!("unknown field `{named}`")),
                 "{label} must name `{named}` as the load fails: {err}",
             );
         }
