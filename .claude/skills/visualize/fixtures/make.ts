@@ -303,7 +303,15 @@ function clipsFor(explanation: Explanation, audio: string): ClipManifest["varian
  */
 export function voiceManifest(name: FixtureName): ClipManifest {
   const audio = silentWav(500);
-  const manifest: ClipManifest = { voice: "af_heart", model: "fixture-silence", variants: {} };
+  const manifest: ClipManifest = {
+    voice: "af_heart",
+    model: "fixture-silence",
+    // A stub identity: the final build requires one, and the gate compares
+    // the record against it, but no fixture is a real Kokoro synthesis.
+    revision: "fixture-revision",
+    modelFiles: [{ path: "fixture/model_quantized.onnx", sha256: "f".repeat(64) }],
+    variants: {},
+  };
   try {
     manifest.variants = clipsFor(makeExplanation(name), audio);
   } catch {
