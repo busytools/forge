@@ -701,10 +701,6 @@ pub struct Workspace {
     /// dispatch hold a `Weak<Workspace>`, which does not exist while the
     /// value is still being constructed.
     pub(crate) voice: std::sync::OnceLock<Arc<crate::voice::VoiceService>>,
-    /// The last voice preview's render failure, for a client to draw. Cleared
-    /// when the next preview is asked for, and no shipped client draws it
-    /// since the settings page's removal.
-    pub(crate) voice_preview_error: std::sync::Mutex<Option<String>>,
     /// Catalog of sessions per project. Populated by the background
     /// catalog scan once [`Workspace::start_catalog_scan`] runs;
     /// mutated in-place by [`Workspace::record_connected_session`]
@@ -2815,7 +2811,6 @@ impl Workspace {
             wall_clock: Mutex::new(None),
             systemone: parking_lot::RwLock::new(systemone),
             voice: std::sync::OnceLock::new(),
-            voice_preview_error: std::sync::Mutex::new(None),
             catalog,
             app_support,
             app_support_error,

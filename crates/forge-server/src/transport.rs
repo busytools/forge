@@ -453,10 +453,19 @@ pub mod wire;
 /// costs the picture and not the row. `baselines/socket/47/` is the record a
 /// v47 server emits.
 ///
+/// **v48 removes the voice preview's last field.** The speaking read loses
+/// its always-null `preview_error`: the command that could set it went in
+/// v46, no server has written a value since, and no shipped client reads it.
+/// The numbers still move because the field was part of the shape a v47
+/// client decoded; a v47 client reading a v48 frame draws the same speaking
+/// role it already drew, with nothing missing from any page. The dead
+/// preview service behind the field goes with it. `baselines/socket/48/` is
+/// the record a v48 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 47;
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long
