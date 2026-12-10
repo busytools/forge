@@ -1,9 +1,9 @@
 import * as THREE from "three";
 import {
   airVolume, baseMount, boxPlate, createStudioStage, cutawayCylinder, flowRibbon, spring,
-  type CameraPresetConfig,
+  type CameraPresetConfig, type StudioTheme,
 } from "../../kit/engine-a/engine-a.ts";
-import { billboard, registerSpatialPart, stack } from "../../kit/spatial/index.ts";
+import { billboard, labelSprite, registerSpatialPart, stack } from "../../kit/spatial/index.ts";
 import type { SceneModule } from "../../kit/model/types.ts";
 
 /**
@@ -12,8 +12,12 @@ import type { SceneModule } from "../../kit/model/types.ts";
  * its signal ribbon to the right, and the PCM frame pile under the text.
  */
 
+const HERO_CAMERA: CameraPresetConfig = {
+  position: [-3.8, 3.0, 11.0], target: [-0.9, -0.1, 0], zoom: 0.9,
+};
+
 const CAMERA_PRESETS: Record<string, CameraPresetConfig> = {
-  hero: { position: [-3.8, 3.0, 11.0], target: [-0.9, -0.1, 0], zoom: 0.9 },
+  hero: HERO_CAMERA,
   wave: { position: [-6.2, 2.4, 9.0], target: [-4.2, 0.2, 0], zoom: 1.15 },
   diaphragm: { position: [-4.4, 2.0, 8.4], target: [-2.9, 0.2, 0], zoom: 1.5 },
   coil: { position: [-4.2, 2.2, 8.6], target: [-2.3, 0.2, 0], zoom: 1.4 },
@@ -21,6 +25,22 @@ const CAMERA_PRESETS: Record<string, CameraPresetConfig> = {
   frames: { position: [2.6, 1.8, 9.2], target: [3.0, -0.8, 0], zoom: 1.25 },
   text: { position: [3.0, 2.8, 9.4], target: [3.1, 0.6, 0], zoom: 1.15 },
 };
+
+/**
+ * A portrait frame gives the subtitle and the dock the bottom of the
+ * screen, and the wide framing puts the wave off the left edge. The hero
+ * and the model view recentre the machine and the frame pile in the band
+ * that is still drawn.
+ */
+const NARROW_CAMERAS: Partial<Record<string, CameraPresetConfig>> = {
+  hero: { position: [-4.3, 3.1, 12.0], target: [-3.5, 0.0, 0], zoom: 0.85 },
+  frames: { position: [2.9, 1.75, 10.6], target: [3.0, -0.85, 0], zoom: 0.95 },
+  text: { position: [3.1, 2.6, 11.6], target: [3.3, -0.15, 0], zoom: 0.66 },
+};
+
+const NARROW_WIDTH = 700;
+const FRAME_PLATE_COUNT = 5;
+const FRAME_LABEL_HEIGHT = 0.4;
 
 const scene: SceneModule = {
   PRIMITIVES: [
@@ -32,6 +52,7 @@ const scene: SceneModule = {
       theme: ctx.theme, frustumSize: 9.5, cameraPresets: CAMERA_PRESETS,
       initialCamera: "hero", pixelRatioCap: 2,
     });
+    let currentTheme: StudioTheme = ctx.theme;
     stage.root.add(baseMount({ y: -2.4, radius: 6.4 }));
 
     const capsule = new THREE.Group();
@@ -92,9 +113,45 @@ const scene: SceneModule = {
     stage.registerPart("adc", adc, { anchor: [0, 0.45, 0.35], accent: "cobalt" });
 
     const frames = stack({
-      label: "plates", position: [3.3, -1.5, 0], count: 5,
+      label: "frames", position: [3.3, -1.5, 0], count: FRAME_PLATE_COUNT,
       size: [0.9, 0.22, 0.7], theme: ctx.theme,
     });
+
+    // The stack labels its schematic plate count, which sits beside the
+    // sim's real frame count and contradicts it. Drop that label and draw
+    // the count the model reports instead; the plates stay a schematic.
+    let frameLabelY = 1.04;
+    const stockLabel = frames.object.children.find(
+      (child) => child.userData["isBillboardLabel"] === true,
+    );
+    if (stockLabel !== undefined) {
+      frameLabelY = stockLabel.position.y;
+      frames.object.remove(stockLabel);
+      if (stockLabel instanceof THREE.Sprite) {
+        stockLabel.material.map?.dispose();
+        stockLabel.material.dispose();
+      }
+    }
+
+    let frameLabel: THREE.Sprite | null = null;
+    let frameLabelText = "";
+    let frameLabelTheme: StudioTheme = ctx.theme;
+    function setFrameLabel(text: string): void {
+      if (frameLabel !== null && text === frameLabelText && frameLabelTheme === currentTheme) {
+        return;
+      }
+      if (frameLabel !== null) {
+        frameLabel.removeFromParent();
+        frameLabel.material.map?.dispose();
+        frameLabel.material.dispose();
+      }
+      frameLabelText = text;
+      frameLabelTheme = currentTheme;
+      frameLabel = labelSprite(text, { theme: currentTheme, height: FRAME_LABEL_HEIGHT });
+      frameLabel.position.set(0, frameLabelY, 0);
+      frames.object.add(frameLabel);
+    }
+
     registerSpatialPart(stage, "frames", frames, { accent: "gold" });
 
     const text = billboard({
@@ -105,9 +162,26 @@ const scene: SceneModule = {
     let lastPreset = "hero";
     let lastZoom: number | undefined;
     function applyCamera(): void {
-      const narrow = canvas.clientWidth > 0 && canvas.clientWidth < 700;
-      const base = lastZoom ?? CAMERA_PRESETS[lastPreset]?.zoom ?? 1;
-      stage.goToCamera(lastPreset, narrow ? base * 0.88 : base);
+      const narrow = canvas.clientWidth > 0 && canvas.clientWidth < NARROW_WIDTH;
+      const base = CAMERA_PRESETS[lastPreset] ?? HERO_CAMERA;
+      const narrowPreset = narrow ? NARROW_CAMERAS[lastPreset] : undefined;
+      const preset = narrowPreset ?? base;
+      let zoom: number;
+      if (lastZoom !== undefined) zoom = lastZoom;
+      else if (narrowPreset !== undefined) zoom = narrowPreset.zoom ?? 1;
+      else if (narrow) zoom = (base.zoom ?? 1) * 0.88;
+      else zoom = base.zoom ?? 1;
+      stage.setCameraPreset(lastPreset, preset);
+      stage.goToCamera(lastPreset, zoom);
+      if (narrow) {
+        // A step cut from a portrait view arrives too late for a glide to
+        // read: settle at once so the step's own framing is what is drawn.
+        stage.camera.position.set(...preset.position);
+        stage.controls.target.set(...preset.target);
+        stage.camera.zoom = zoom;
+        stage.camera.updateProjectionMatrix();
+        stage.controls.update();
+      }
     }
     let elapsed = 0;
 
@@ -116,15 +190,19 @@ const scene: SceneModule = {
       setReveal(ids) { stage.setReveal(ids); },
       setCamera(preset, zoom) { lastPreset = preset; lastZoom = zoom; applyCamera(); },
       resetCamera() { stage.resetCamera(); },
-      setTheme(theme) { stage.setTheme(theme); },
+      setTheme(theme) { currentTheme = theme; stage.setTheme(theme); },
       resize() { stage.resize(); applyCamera(); },
       getCalloutPos(id) { return stage.projectAnchor(id); },
-      update(dt, _sim, _params, _step) {
+      update(dt, sim, _params, _step) {
         const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0.016;
         elapsed += safeDt;
         const wobble = Math.sin(elapsed * 9) * 0.02;
         diaphragm.position.x = -3.0 + wobble;
         coil.position.x = -2.4 + wobble;
+        const framesFact = sim["frames"];
+        if (framesFact !== undefined) {
+          setFrameLabel(`${Math.round(framesFact.value)} frames`);
+        }
         wave.update(safeDt);
         signal.update(safeDt);
         stage.render(safeDt);
