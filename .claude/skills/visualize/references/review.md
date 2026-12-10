@@ -1,6 +1,6 @@
 # The verifier and the record
 
-Step 7 dispatches a fresh subagent that is not the builder. That subagent is the verifier: it reads the page and the model with fresh eyes, writes the two record files, and stands behind the verdict the gate reads. `review.json` and `review-report.md` live in the lesson root and are committed beside `evidence.json`; `dist/`, `shots/` and `voice.json` are gitignored.
+Step 7 dispatches a fresh subagent that is not the builder. That subagent is the verifier: it reads the page and the model with fresh eyes, writes the two record files, and stands behind the verdict the gate reads. `review.json` and `review-report.md` live in the lesson root and are committed beside `evidence.json`. They attest to what this machine's check and browser produced: `dist/`, `shots/` and `voice.json` are gitignored, so a clone must regenerate its own shots and evidence and re-verify before the record can hold there. SKILL.md carries the clean-clone recipe.
 
 ## The brief
 
@@ -9,7 +9,8 @@ Give the verifier:
 - this file;
 - the built page at `dist/<sceneId>.html`, the `dist/<sceneId>.rendered.json` sidecar and every shot under `<root>/shots/`;
 - `model.ts`, `model.test.ts`, `explanation.ts`, the scene files and `scene-manifest.ts`;
-- `evidence.json`, and the sources the story names (fetch them where a URL exists).
+- `evidence.json`, and the sources the story names (fetch them where a URL exists);
+- the builder's agent id, to write into `builder.agent`.
 
 Ask it to:
 
@@ -18,9 +19,11 @@ Ask it to:
 3. Read the model and its tests against the sources: is the model right, and does the story teach what its coverage claims?
 4. Check each claim word for word against its step's narration, and read the story for what the automated checks cannot judge.
 5. Write `review-report.md`: the verdict, the artifact sha256 it reviewed, the hashes it recomputed, what it checked, its findings, and any known limitations that are not findings.
-6. Write `review.json` in the shape below, recording its own agent id as `verifier.agent`, the report's filename as `verifier.report`, and the report's sha256 as `verifier.reportSha256`.
+6. Write `review.json` in the shape below, recording its own agent id as `verifier.agent`, the report's filename as `verifier.report`, the report's sha256 as `verifier.reportSha256`, and the `voice` block copied from `voice.json`.
 
-The verifier must be a fresh context that wrote none of the page. Its agent id goes in `verifier.agent`; the builder records its own id in `builder.agent`; the gate refuses a record where the two are equal.
+Fetch a source only from an `https` URL that resolves to a public address. Refuse loopback, private, link-local and `file:` URLs rather than fetching them: a refused URL is a finding in the record (the source could not be verified from here), not a fetch and not a silent skip.
+
+The verifier must be a fresh context that wrote none of the page. An agent id is the label that names the seat that did the work, not the role it played: the builder's is the session or thread label the page was built under (the branch or worktree label the example records carry), and the verifier's is the name or id the fresh subagent was dispatched under. The brief hands the verifier the builder's id; the verifier writes `builder.agent` from it and its own dispatch name in `verifier.agent` as it writes the rest of the record. The gate compares the two as opaque strings: a record whose ids are absent or equal fails, so two seats that both call themselves `visualize` are not two seats.
 
 ## review.json
 
@@ -46,6 +49,12 @@ The verifier must be a fresh context that wrote none of the page. Its agent id g
     "report": "review-report.md",
     "reportSha256": "<sha256 of review-report.md>",
     "artifactSha256": "<sha256 of the artifact the verifier read; equals artifactSha256>"
+  },
+  "voice": {
+    "voice": "<the voice id, from voice.json>",
+    "model": "<the model id, from voice.json>",
+    "revision": "<the resolved model revision, from voice.json>",
+    "modelFiles": [{ "path": "<model file path>", "sha256": "<that file's sha256>" }]
   }
 }
 ```
@@ -60,6 +69,7 @@ The gate checks each of these against the current files:
 - `builder.agent` differs from `verifier.agent`.
 - `verifier.artifactSha256` equals the artifact, so the verifier records what it actually read.
 - The file at `verifier.report` exists, hashes to `verifier.reportSha256`, and contains `artifactSha256` in its text.
+- `voice` equals the identity in the root's `voice.json`: the voice id, model id, revision, and each model file's path and sha256. A missing block or a stale revision fails the gate.
 
 ## The verdict and its findings
 
@@ -71,6 +81,6 @@ A fail verdict or an open finding is not the end. The builder fixes the lesson (
 
 fail -> fix -> rebuild -> re-check -> new evidence and shots -> a fresh verifier records again -> gate.
 
-Every rebuild moves `artifactSha256`, because the HTML is built again. An edit to `explanation.ts` moves `storySha256`, and an edit to `model.ts` moves `modelSha256`; either one can move `renderedSha256` when a printed text changes, and a scene edit moves only the artifact, since the scene is bundled into the HTML. The re-check then writes new `shots/` and a new `evidence.json` (the evidence itself records the artifact hash and the shot hashes). A record written before the re-check binds old shots and an old artifact; a gate run against the new files calls it stale. The verifier must be dispatched again for the new artifact: a report that names the old `artifactSha256` fails the report check, and the previous verifier's verdict does not carry over.
+A rebuild after a change moves `artifactSha256`; a no-op rebuild is byte-identical, which `build.ts <root> --check-repro` proves. An edit to `explanation.ts` moves `storySha256`, and an edit to `model.ts` moves `modelSha256`, because the gate hashes those files; either one can move `renderedSha256` when a printed text changes. A scene edit is seen only through the artifact, and only when the edit changes the bundled bytes: the bundle is minified, so a comment-only or spacing-only change can produce the same script. The re-check then writes new `shots/` and a new `evidence.json` (the evidence itself records the artifact hash and the shot hashes). A record written before the re-check binds old shots and an old artifact; a gate run against the new files calls it stale. The verifier must be dispatched again for the new artifact: a report that names the old `artifactSha256` fails the report check, and the previous verifier's verdict does not carry over.
 
-The record is the page's receipt. Any later edit to the model, the story or a scene changes what the build produces; once that is rebuilt, the record's hashes no longer match, and the gate says so rather than trusting the old verdict.
+The record is the page's receipt. A later edit to `model.ts` or `explanation.ts` always moves its own hash, and an edit that changes the bundled script or a printed text moves the artifact or the rendered hash; once the change is rebuilt, the record no longer matches, and the gate says so rather than trusting the old verdict.

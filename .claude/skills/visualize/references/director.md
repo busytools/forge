@@ -9,6 +9,7 @@ A scene module exports `mount(canvas, ctx)` and `PRIMITIVES`. `ctx` is `{ mode, 
 - `setFocus(ids, accents)`: the focused parts stay crisp; the rest recede.
 - `setReveal(ids)`: which parts are shown.
 - `setCamera(preset, zoom)`, `resetCamera()`.
+- `settle()` (optional): land the eased camera, reveal and focus targets in one frame. The shell probes for it and calls it after a state change under reduced motion, where the per-frame delta is zero and the springs would otherwise never arrive; a scene that omits it will not place a step change for a reduced-motion reader.
 - `setTheme(theme)`, `resize()`.
 - `getCalloutPos(id)`: `{ x, y, visible }` in CSS pixels, or null.
 - `update(dt, sim, params, step)`: called every frame.
@@ -34,7 +35,7 @@ Top bar: title, about, step pills, telemetry, mode toggle, theme, sound, caption
 
 Keyboard: left and right steps, space plays, T opens the tune drawer, D switches the theme, M mutes, C toggles captions, R resets the camera. The shell rewrites the hash on every state change as `#step=<1-based>&theme=light|dark&variant=<name>&mode=2d|3d`, and it reads those four keys back on load and on `hashchange`, so a deep link opens the page at that step, theme, variant and mode.
 
-Reduced motion: under `prefers-reduced-motion: reduce` the shell hands the scene a zero delta, so the drawing stays still; the transport keeps running, so the narration and its progress bar carry on.
+Reduced motion: under `prefers-reduced-motion: reduce` the shell hands the scene a zero delta every frame, so the drawing stays still, and a step change lands its camera and reveal in one settle pass rather than a glide. The transport keeps running: the narration plays, the steps advance, and the progress strip stays visible and advances with the clock.
 
 Touch: every control takes a 44px target under `pointer: coarse`. The page is checked at 430 wide with touch emulation.
 

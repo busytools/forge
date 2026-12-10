@@ -9,7 +9,7 @@ Every number a reader sees in a step's title, narration, callout label, telemetr
 - a fact of that step and variant. A slot resolves to a fact, and a literal number passes when its value matches a fact at the printed precision.
 - an `allow` entry, `{ value, unit, why }`.
 - a source entry's `value`, `{ value, unit }` inside `sources[]`.
-- an illustrative phrase: an entry in `illustrative[]` that contains the number as printed and appears in the same text (case is ignored).
+- an illustrative phrase: an entry in `illustrative[]` that appears in the same text (case is ignored) and carries the printed number as its own whole quantity, with the same value and the same unit. A phrase whose digits only contain the number as a substring, or whose unit differs, backs nothing.
 
 Units of one family convert (mm/m, ms/s, Hz/kHz) and the printed half-step converts with the value, so a coarse unit cannot pass a finer fact. A printed number with no unit, or with the unit `count`, is compared by value alone. A hedge widens the match in its own direction: about, at least, at most. The parser reads digits with thousands separators and decimals, number words of three or more, and the hedges. Rounding is half away from zero. The failure names the number, the facts considered, the allow list and the source values.
 

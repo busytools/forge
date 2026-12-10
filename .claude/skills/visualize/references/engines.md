@@ -12,7 +12,8 @@ Two renderers, one contract. The 2D kit is the tactile studio; the 3D kit is the
 - `stage.stageNode(id, { x, y, value, sublabel, state, accent, shape })`: a ceramic tile or dial.
 - `stage.flowPipe(id, { from, to, rate, active, accent, label, laneOffset })`: a conduit with moving packets.
 - `stage.removeMissing(activeIds)`: remove anything not in the set. Call it every update.
-- `stage.setFocus`, `setReveal`, `setTheme`, `render(dt)`.
+- `stage.setFocus`, `setReveal`, `setCamera(preset, zoom?)`, `resetCamera`, `settle()`, `setTheme`, `resize`, `render(dt)`, `destroy()`. `settle()` lands the camera springs and every eased entity in one frame, which the shell uses to place a step change under reduced motion.
+- `stage.projectAnchor(id)`: the entity's anchor in CSS pixels as `{ x, y, scale, visible }`; an unknown or hidden entity comes back not visible at an off-canvas point, never as an exception. The controller's `getCalloutPos(id)` forwards to it, and a dynamic scene may also read it to decide whether a connector's target is on screen.
 
 Use strips for sequences, tracks for queues and recency, arcs for links, nodes for endpoints and states, pipes for messages.
 
@@ -22,7 +23,7 @@ Use strips for sequences, tracks for queues and recency, arcs for links, nodes f
 
 - `registerPart(id, object, { anchor, accent })`: add a part and, optionally, the local anchor a callout tethers to.
 - `projectAnchor(id)`: the registered anchor in CSS pixels as `{ x, y, visible }`, or null for an unknown id.
-- `setFocus`, `setReveal`, `goToCamera`, `resetCamera`, `setCameraPreset`, `setTheme`, `render`, `resize`.
+- `setFocus`, `setReveal`, `goToCamera`, `resetCamera`, `settle()`, `setCameraPreset`, `setTheme`, `render`, `resize`.
 
 Machine parts: `cutawayCylinder`, `bladeRing`, `combustorRing`, `shaft`, `pipe`, `spring`, `gear`, `glassVessel`, `liquidVolume`, `gasVolume`, `boxPlate`, `pistonPlunger`, `mistCone`, `baseMount`, `airVolume`, `jetPlume`, `flowRibbon`. Use them for physical subjects: a microphone capsule, a vessel, a machine.
 
@@ -50,3 +51,7 @@ Structural geometry uses only the four monochrome tones (`clayLight`, `clayMid`,
 ## Focus, reveal, camera
 
 One thing is lit per step. In 3D the rest dims its colour toward a dim tint and drops its edge opacity; in 2D the rest drops to a dim opacity. Reveal builds or peels the assembly in both, and it is opacity-driven too. A camera preset per step frames the part the step is about; the 2D camera only zooms and pans.
+
+## Camera presets
+
+Both stage factories merge a `cameraPresets` table over their own defaults. The 3D defaults are `hero`, `iso`, `side`, `front`, `intake`, `rear`, `exhaust`, `top` and `closeup`; the 2D defaults are `hero` and `overview`, both framed on the stage centre at zoom 1. A step's `camera.preset` must be a key in the table the scene passes, because the table is the scene's: a dual-mode story must define the same names in both. The story validator cannot see the tables; an unknown name logs a console error from the engine and falls back to a default, and the check fails on the console error.
