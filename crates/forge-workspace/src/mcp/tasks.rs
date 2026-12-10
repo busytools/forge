@@ -502,17 +502,15 @@ struct Update {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UpdateArgs {
     id: String,
+    /// The pinned derive refuses leftovers beside a flatten
+    /// (`serde_derive` 1.0.229's `collected_deny_unknown_fields`), though
+    /// serde documents the combination as unsupported; the refusal test
+    /// reds if a bump stops honouring it.
     #[serde(flatten)]
     patch: TaskPatch,
-    /// Every top-level key `TaskPatch` does not name. The input schema
-    /// advertises `additionalProperties: false`, so an invented field is
-    /// refused by name rather than read and dropped - the catch-all is
-    /// here because `deny_unknown_fields` cannot ride a struct that
-    /// flattens.
-    #[serde(flatten)]
-    unknown: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 #[async_trait::async_trait]
@@ -761,9 +759,6 @@ impl Tool for Update {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
         };
-        if let Some(field) = args.unknown.keys().next() {
-            return tool_error(format!("invalid arguments: unknown field `{field}`"));
-        }
         // Every write names the version it read: an update that skipped
         // the check could silently overwrite another writer's move.
         if args.patch.version.is_none() {
