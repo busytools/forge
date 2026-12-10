@@ -1760,7 +1760,7 @@ describe("the connection's own facts", () => {
     vi.mocked(noteSubscribeWritten).mockClear();
 
     fire('client://framed', { subject, bytes: 2_200_000, parse_ms: 38.5 });
-    expect(noteSnapshot).toHaveBeenCalledWith(subject, 2_200_000, 38.5);
+    expect(noteSnapshot).toHaveBeenCalledWith(subject, 2_200_000, 38.5, 'wire');
 
     fire('client://written', { key: subjectKey(subject), declared: false, waited_ms: 12.5 });
     expect(noteSubscribeWritten).toHaveBeenCalledWith(

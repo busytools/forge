@@ -1462,7 +1462,10 @@ export function connect(
         // main-thread cost between a click and its subscribe's answer, so the
         // record carries the frame's length and the time the parse took.
         if (message.kind === 'snapshot') {
-          noteSnapshot(message.subject, raw.length, performance.now() - at);
+          // **A parsed frame is a wire frame here**: this transport has no
+          // stored record to hand over, and its own parse can quantise to
+          // zero on a coarse clock (#aa9ff6bf).
+          noteSnapshot(message.subject, raw.length, performance.now() - at, 'wire');
         }
       } catch (why) {
         report('the server sent a frame this client could not read', why);

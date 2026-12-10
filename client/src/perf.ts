@@ -184,8 +184,12 @@ export interface ChatMove {
  * - `refresh`: a bound or retry re-asking for a subject already held.
  * - `reread`: a seat's record asked again because a frame said it moved.
  * - `resubscribe`: a transport re-asking what it held after a reconnect.
+ * - `shell`: a whole read the desktop shell asked on its own - a park's
+ *   catch-up read or its internal reconnect re-ask - which no page call made.
+ *   Without it those answers read `unsolicited`, indistinguishable from a
+ *   server push, which is the question this field exists to settle.
  */
-export type Ask = 'open' | 'read' | 'refresh' | 'reread' | 'resubscribe';
+export type Ask = 'open' | 'read' | 'refresh' | 'reread' | 'resubscribe' | 'shell';
 
 /** One line of the perf log, as the shell writes it. */
 export interface PerfRecord {
@@ -342,9 +346,12 @@ export interface PerfRecord {
   /** A `snapshot`: how long its JSON.parse took, at the boundary. */
   parse_ms?: number;
   /**
-   * A `subscribe` or `snapshot`: why the page asked for the subject, from
-   * [`Ask`]. A `snapshot` with no ask outstanding when it landed reads
-   * `unsolicited` - the case a page's own bookkeeping cannot explain.
+   * A `subscribe` or `snapshot`: why the whole read went out, from [`Ask`].
+   *
+   * A `subscribe` always names one - `shell` where the desktop shell asked on
+   * its own - so `unsolicited` appears only on a `snapshot`: a frame that
+   * landed with no ask outstanding, the case no transport's bookkeeping
+   * explains.
    */
   ask?: Ask | 'unsolicited';
   /**
@@ -478,6 +485,7 @@ interface PerfProbe {
     parseMs: number,
     subject?: string,
     ask?: Ask | 'unsolicited',
+    via?: 'wire' | 'handoff',
   ): void;
   /** One gesture handed to the browser, as it leaves this side (#2645). */
   noteBrowserInput(kind: string, tab: number, profile: string | null): void;
@@ -1454,6 +1462,7 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
       parseMs: number,
       subject?: string,
       ask?: Ask | 'unsolicited',
+      via?: 'wire' | 'handoff',
     ): void {
       lastSnapshotAt = now();
       connSnapshotChars += chars;
@@ -1466,10 +1475,11 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
         ts_ms: Date.now(),
         chars,
         parse_ms: parseMs,
-        // **A frame no parse time touched is the shell's hand-off** - the
-        // stored record it hands over already is text, so only a frame that
-        // crossed the wire paid a parse (#aa9ff6bf).
-        via: parseMs === 0 ? 'handoff' : 'wire',
+        // **The transport says what the frame is**; the parse time is only
+        // the fallback a direct caller has, because a browser's own parse can
+        // quantise to zero on a coarse clock and would read as a hand-off
+        // the browser cannot have (#aa9ff6bf).
+        via: via ?? (parseMs === 0 ? 'handoff' : 'wire'),
         ...(subject === undefined ? {} : { subject }),
         ...(ask === undefined ? {} : { ask }),
         ...(seat === null ? {} : { session: seat }),
@@ -1698,18 +1708,36 @@ export function noteSubscribeWritten(
   // from the desktop names itself the way the browser's does (#3063): a
   // `session:...` key is the seat this record's `session` field already names.
   const subject = key.startsWith('session:') ? 'session' : key;
-  running?.noteSubscribe(seat, declare, waitedMs, subject, peekAsk(key));
+  // **A write with no page ask behind it is the shell's own read** - a
+  // park's catch-up or its internal reconnect re-ask (#aa9ff6bf). Naming it
+  // keeps its answer out of `unsolicited`, which is reserved for a frame no
+  // transport asked for; the ask stays recorded so the answer pairs with it.
+  const ask = peekAsk(key);
+  if (ask === undefined) noteAsk(key, 'shell');
+  running?.noteSubscribe(seat, declare, waitedMs, subject, ask ?? 'shell');
 }
 
 /** One snapshot frame was parsed, with its length and parse time (#2513). */
-export function noteSnapshot(subject: Subject, chars: number, parseMs: number): void {
+export function noteSnapshot(
+  subject: Subject,
+  chars: number,
+  parseMs: number,
+  via?: 'wire' | 'handoff',
+): void {
   const key = perfSubjectKey(subject);
+  const origin = via ?? (parseMs === 0 ? 'handoff' : 'wire');
+  // **A hand-off spends nothing.** The shell hands its stored record over
+  // whether or not a page read is in flight, so it must not take the ask the
+  // wire answer owns - that answer would then read `unsolicited` and the pair
+  // would misstate itself (#aa9ff6bf). A wire answer is the one that spends.
+  const ask = origin === 'handoff' ? (peekAsk(key) ?? 'unsolicited') : takeAsk(key);
   running?.noteSnapshot(
     typeof subject === 'string' ? null : seatLabel(subject.session),
     chars,
     parseMs,
     typeof subject === 'string' ? subject : 'session',
-    takeAsk(key),
+    ask,
+    origin,
   );
 }
 

@@ -426,7 +426,10 @@ class RustConnection implements Connection {
     this.stops.push(
       await listen<FramedPayload>('client://framed', (event) => {
         const { subject, bytes, parse_ms: parseMs } = event.payload;
-        noteSnapshot(subject, bytes, parseMs);
+        // **The shell's hand-offs carry parse_ms 0.0 by construction**: the
+        // stored record is already text, so only a frame it forwarded from
+        // the wire paid a parse (#aa9ff6bf).
+        noteSnapshot(subject, bytes, parseMs, parseMs === 0 ? 'handoff' : 'wire');
       }),
     );
     this.stops.push(
