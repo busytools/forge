@@ -172,6 +172,17 @@ const UNIT_SCALES: Record<string, UnitScale> = {
   N: { family: "force", toBase: 1 },
   "N·m": { family: "torque", toBase: 1 },
   "N·mm": { family: "torque", toBase: 0.001 },
+  // Area and volume are families of their own: their scales are the base
+  // unit raised to the power, and a length family would let `1 m² + 1 m`
+  // convert and add.
+  "m²": { family: "area", toBase: 1 },
+  "cm²": { family: "area", toBase: 0.0001 },
+  "mm²": { family: "area", toBase: 0.000001 },
+  "km²": { family: "area", toBase: 1000000 },
+  "m³": { family: "volume", toBase: 1 },
+  "cm³": { family: "volume", toBase: 0.000001 },
+  "mm³": { family: "volume", toBase: 1e-9 },
+  "km³": { family: "volume", toBase: 1e9 },
 };
 
 /**

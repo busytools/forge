@@ -262,6 +262,26 @@ test("arithmetic: an area or volume result is its own unit, not the base", () =>
   assert.ok(cube.problems.some((problem) => problem.includes("do not combine")), cube.problems.join("\n"));
 });
 
+test("arithmetic: a power sum converts across prefixes and keeps its own family", () => {
+  const area = checkArithmetic([{ where: "t", text: "1 m² + 100 cm² = 1.01 m²" }]);
+  assert.equal(area.checked, 1);
+  assert.deepEqual(area.problems, [], "100 cm² is 0.01 m²");
+
+  const volume = checkArithmetic([{ where: "t", text: "1 m³ + 1000 cm³ = 1.001 m³" }]);
+  assert.equal(volume.checked, 1);
+  assert.deepEqual(volume.problems, []);
+
+  const same = checkArithmetic([{ where: "t", text: "2 m² + 3 m² = 5 m²" }]);
+  assert.equal(same.checked, 1);
+  assert.deepEqual(same.problems, []);
+
+  for (const text of ["1 m² + 1 m = 2 m²", "1 m² + 1 m³ = 2 m²"]) {
+    const mixed = checkArithmetic([{ where: "t", text }]);
+    assert.equal(mixed.checked, 1, text);
+    assert.ok(mixed.problems.some((problem) => /mixes/.test(problem)), mixed.problems.join("\n"));
+  }
+});
+
 test("arithmetic: a negative result is checked and tokens are read", () => {
   const negative = checkArithmetic([{ where: "t", text: "2 + 3 = -1" }]);
   assert.equal(negative.checked, 1);
