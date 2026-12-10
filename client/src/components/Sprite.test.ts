@@ -63,6 +63,22 @@ describe('the icon sprite', () => {
   });
 
   /**
+   * The ask bar picks its mark at runtime, so the mockup scan above cannot
+   * see it: a kind whose mark the sprite lacks draws an empty box where the
+   * glyph should be.
+   */
+  it('carries every mark the ask bar can draw', () => {
+    const dock = readFileSync(repoPath('client/src/composer/Dock.svelte'), 'utf8');
+    const block = /const barMark = \$derived\.by\(\(\) => \{([\s\S]*?)\n {2}\}\);/.exec(dock)?.[1];
+    expect(block, 'the ask bar mark block moved, so this pin reads nothing').toBeDefined();
+    const marks = captures(block ?? '', /return '([a-z0-9-]+)'/g);
+    expect(marks.length, 'the ask bar returns no marks').toBeGreaterThan(0);
+    for (const id of marks) {
+      expect(ICONS, `the ask bar draws #i-${id}, which the sprite does not carry`).toContain(id);
+    }
+  });
+
+  /**
    * **The three notice levels are three shapes.** A notice carries its level
    * on the glyph alone, so a sprite that copied info under `i-warning` would
    * paint every level as the same circle - the id would exist and the row
