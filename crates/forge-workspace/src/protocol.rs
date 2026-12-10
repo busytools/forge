@@ -1453,7 +1453,7 @@ pub enum SpawnRole {
 /// for. Drives the tool-surface filter in `crate::mcp::build_forge_server`
 /// (crate-private, so linked by name rather than a rustdoc path).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionKind {
+pub(crate) enum SessionKind {
     /// Project orchestrator: the session representing a project. Sees all
     /// eight `agents__*` verbs.
     Orchestrator,
