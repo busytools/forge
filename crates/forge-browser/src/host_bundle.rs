@@ -88,11 +88,6 @@ fn prune_other_versions_in(
     removed
 }
 
-/// The executable inside the bundle that runs as a host.
-pub fn executable() -> Result<PathBuf, String> {
-    path().map(|app| app.join(EXECUTABLE))
-}
-
 /// The host executable, checked against this server's own version.
 ///
 /// **A bundle another version staged is refused rather than run**: the ring

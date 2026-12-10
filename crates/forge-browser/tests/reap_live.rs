@@ -161,7 +161,7 @@ async fn a_stale_host_is_ended_and_its_trail_cleared() {
             "the installed bundle's host is the identity the reaper signals (binary ours \
              {binary}, running {}, expected {:?}, pid {}, profile {}, port {port}, log: {})",
             running_path(host.pid()).unwrap_or_default(),
-            forge_browser::host_bundle::executable(),
+            forge_browser::host_bundle::checked_executable(),
             host.pid(),
             profile.display(),
             host.log(),

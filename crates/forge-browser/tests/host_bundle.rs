@@ -81,8 +81,12 @@ async fn the_server_bundle_starts_paints_one_frame_and_exits_on_sigterm() {
     assert!(settled, "no whole frame was readable (log: {})", host.log());
 
     // The browser really exists: the host's devtools endpoint names its page.
-    let page = forge_browser::spawn::page_url(port).await;
-    assert_eq!(page.as_deref(), Some("about:blank"), "the windowless browser opened blank");
+    let pages = forge_browser::spawn::page_targets(port).await;
+    assert_eq!(
+        pages.first().map(|(_, url)| url.as_str()),
+        Some("about:blank"),
+        "the windowless browser opened blank: {pages:?}",
+    );
 
     // A signal is a shutdown: the host closes its browser and exits cleanly.
     let status = host.terminate(EXIT_BOUND);
