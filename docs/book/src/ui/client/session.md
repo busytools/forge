@@ -677,7 +677,10 @@ The seat's column carries two stream states above its conversation: a
 `Catching up with the server...` line while a version gap is answered with one
 whole read (the record stays drawn under it), and an `N server updates for
 the seat could not be read and were kept` line for frames this client cannot
-place, held and said rather than dropped (rule 25).
+place, held and said rather than dropped (rule 25). **A patch held while the
+seat's first answer is in flight is not that line**: the answer on its way
+carries it, and the column withholds the unread-update line while the store is
+loading; a later version gap draws it beside the catching-up line.
 
 - **A seat with a conversation**, which is the ordinary case.
 - **Waking**: a seat nothing has started. Opening an orchestrator's page starts it,

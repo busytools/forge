@@ -137,6 +137,95 @@ describe('the router at the home address', () => {
     expect(body, 'the failed read is not drawn').toContain('a bad frame');
     expect(body, 'the held patch was dropped with the failed read').toContain('1 server update');
   });
+
+  /**
+   * **A patch held while the home's first read is in flight is not a
+   * failure.** The answer on its way carries it, so the loading state draws
+   * the read wait and no unread-update line.
+   */
+  it('does not draw a pre-answer hold as an unread update', () => {
+    const body = render(Router, {
+      props: {
+        route: { name: 'home' },
+        settings: DEFAULT_SETTINGS,
+        address: '127.0.0.1:8790',
+        home: {
+          wire: null,
+          refused: null,
+          failed: null,
+          report: null,
+          heldPatches: [{}],
+        },
+        failure: null,
+        connected: true,
+        connection: untouched(),
+        notice: null,
+        onconnect: () => {},
+      },
+    }).body;
+
+    expect(body, 'a pre-answer hold was drawn as an unread update').not.toContain(
+      'could not be read and',
+    );
+  });
+
+  /**
+   * **An answered home with a patch it could not place is still said.** The
+   * held-updates line's draw condition has another arm: a record has landed,
+   * so the held patch is not a pre-answer one and the line draws.
+   */
+  it('draws a held patch over an answered home', () => {
+    const body = render(Router, {
+      props: {
+        route: { name: 'home' },
+        settings: DEFAULT_SETTINGS,
+        address: '127.0.0.1:8790',
+        home: {
+          wire: homeWire,
+          refused: null,
+          failed: null,
+          report: null,
+          heldPatches: [{}],
+        },
+        failure: null,
+        connected: true,
+        connection: untouched(),
+        notice: null,
+        onconnect: () => {},
+      },
+    }).body;
+
+    expect(body, 'the held patch over an answered home was dropped').toContain('1 server update');
+  });
+
+  /**
+   * **A refused home still says the patches it kept.** The draw condition's
+   * third arm: the read was turned down, so a held patch is not a pre-answer
+   * one and the rule-25 line draws with the refusal.
+   */
+  it('draws a held patch over a refused home', () => {
+    const body = render(Router, {
+      props: {
+        route: { name: 'home' },
+        settings: DEFAULT_SETTINGS,
+        address: '127.0.0.1:8790',
+        home: {
+          wire: null,
+          refused: 'not this client',
+          failed: null,
+          report: null,
+          heldPatches: [{}],
+        },
+        failure: null,
+        connected: true,
+        connection: untouched(),
+        notice: null,
+        onconnect: () => {},
+      },
+    }).body;
+
+    expect(body, 'the held patch over a refused home was dropped').toContain('1 server update');
+  });
 });
 
 describe('the router at a session address', () => {

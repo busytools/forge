@@ -63,6 +63,13 @@ export interface SessionRead {
    */
   heldPatches?: unknown[];
   /**
+   * The first answer is still on its way - a fresh subscribe, or a seat
+   * replacement that reset the store. A patch held now is spent by that
+   * answer, so the page withholds the unread-update line while the answer is
+   * due; the record it draws stays the one it had.
+   */
+  loading?: boolean;
+  /**
    * The stream skipped a version: the record stays drawn, and this says it
    * may be a beat behind while one whole read lands.
    */
@@ -697,6 +704,7 @@ function createSeat(
       refused: seat.refused,
       review: seat.readReview,
       heldPatches: store?.unexpected() ?? [],
+      loading: store?.state().kind === 'loading',
       resyncing: store?.state().kind === 'resyncing',
     });
   }

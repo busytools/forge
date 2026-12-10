@@ -200,8 +200,11 @@ happening to it, and nothing about it is the reader's to act on.
   #2955). A frame the store cannot apply is held and said, with one whole
   read asked.
 - **Held updates**: a frame this client cannot place is counted and said
-  above the fleet, whether or not the home's read landed, so a stream out of
-  step with this build is visible rather than silent (rule 25).
+  above the fleet once a read has landed, failed or been refused, so a stream
+  out of step with this build is visible rather than silent (rule 25). **A
+  patch that lands while the home's first read is still in flight is not
+  one**: it is held with the store and the answer on its way carries it, so
+  the page draws the read wait and no unread-update line.
 - **A connection that dropped, or one that stopped answering**: the page
   keeps what it last read and says so above it, and the notice stays until a
   fresh read lands rather than clearing the moment the socket reopens - the

@@ -1291,6 +1291,77 @@ describe('frames from the bridge', () => {
   });
 
   /**
+   * **A patch that lands before its subscribe's answer is not a lost read.**
+   * The snapshot is already on its way and is at least as new as the patch,
+   * so the patch is held with the store, the page withholds it, and the
+   * answer seeds the store.
+   * Asking for a whole read here sent a subject's first answer and a second
+   * whole encode back to back - row f6ec21b7's 2026-12-10 06:21:39Z board
+   * pair (11:51:39 IST), two board snapshots 79 ms apart on one live
+   * connection.
+   */
+  it('holds a patch that lands before its first snapshot, without a second read', async () => {
+    const connection = await opened();
+    const store = connection.subscribe('board');
+    invoke.mockClear();
+    fire('client://inbound', {
+      kind: 'patch',
+      subject: 'board',
+      version: 1,
+      data: { projects: [] },
+    });
+    expect(store.unexpected(), 'the unplaced patch was dropped').toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
+      'a read already in flight was asked for again',
+    ).toEqual([]);
+
+    // The subscribe's own answer seeds the store and spends the held patch.
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject: 'board',
+      version: 2,
+      data: { projects: [] },
+    });
+    expect(store.state().kind).toBe('ready');
+    expect(store.unexpected(), 'the answer did not spend the held patch').toEqual([]);
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
+      'the answer bought a whole read',
+    ).toEqual([]);
+  });
+
+  /**
+   * **A seat's patch before its first answer is held the same way.** A seat
+   * patch carries no version, so the store's loading state is what says the
+   * answer is on its way; the answer - the server's record or the shell's
+   * catch-up - spends the held patch, and no read is asked for beside it.
+   */
+  it('holds a seat patch that lands before its first snapshot, without a second read', async () => {
+    const connection = await opened();
+    const store = connection.subscribe(subject);
+    invoke.mockClear();
+    fire('client://inbound', {
+      kind: 'patch',
+      subject,
+      data: { composer: { machine: 'compacting', bind: 'hold', mode: 'toggle' } },
+    });
+    expect(store.unexpected(), 'the unplaced seat patch was dropped').toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
+      'a seat read already in flight was asked for again',
+    ).toEqual([]);
+
+    fire('client://inbound', { kind: 'snapshot', subject, data: { header: {} } });
+    expect(store.state().kind).toBe('ready');
+    expect(store.unexpected(), 'the answer did not spend the held seat patch').toEqual([]);
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
+      'the answer bought a whole seat read',
+    ).toEqual([]);
+  });
+
+  /**
    * **A refused subject's gap ends with it.** Left behind, the resync entry
    * says a whole read is still in flight for a subject that will never
    * answer, and the next real gap's ask is swallowed for the connection's

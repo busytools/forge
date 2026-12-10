@@ -389,10 +389,13 @@ is.
 **`subscribe {what, answering, review}`** - answered with a `snapshot` of the
 whole subject and the `version` it is at. **That is the subscription's only
 whole read**: from there it hears `patch` frames carrying only the fields
-that moved, each the next version, and a patch numbered anything but one
-past the version it holds is a gap - the client keeps the record it has and
-asks for one whole read (`subscribe` again), once, never in a loop. Nothing
-is re-sent on a clock: a subject that does not change sends nothing at all.
+that moved, each the next version. **A patch that lands before the
+subscription's first answer is not a gap**: it is held with the store and
+the answer already in flight seeds it, because that read is at least as new
+as the patch. Any other number out of sequence is a gap - the client
+keeps the record it has and asks for one whole read (`subscribe` again),
+once, never in a loop. Nothing is re-sent on a clock: a subject that does
+not change sends nothing at all.
 The browser is not a capability a client declares: it lives on the server,
 and a client attaches to it as a viewer (`browser_view` below).
 
@@ -1055,8 +1058,11 @@ of prose on either side.
   `removed` entries addressed by id (`{"op": "set", "id": …, "record": …}`
   and `{"op": "removed", "id": …}`). `version` is the next number of the
   subject's stream; a client applies it only as exactly one past the version
-  its store holds, and treats any other number - or a patch for a subject it
-  has never read - as a gap answered by one whole read. **A seat's patch
+  its store holds. **A patch that lands before the subject's first answer is
+  held with the store and that answer seeds it**; any other number out of
+  sequence is a gap answered by one whole read, and a patch for a subject the
+  client never subscribed has no store to apply into and is reported with its
+  payload rather than answered. **A seat's patch
   carries no `version` and only the fields its frames do not**: the resolved
   composer (`machine_turn`'s abort says only "not a handoff"), the review
   rows, `/resume`'s list and the branch diff. The server watches the four
