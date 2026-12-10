@@ -7141,10 +7141,14 @@ def loop_selftest():
             )
     checks.append("the orchestrator prompt requires an anchored filing")
     # The close contract is what the scorer reads: the cut row's links carry
-    # the PR URL and, for an out-of-scope filing, the designated issue's URL,
-    # and the issue's own board row links it. The 2026-12-10 run filed the
-    # issue and added its row, then completed the cut row with the PR link
-    # only, so the prompt must state the whole close.
+    # the PR URL and, for the out-of-scope fixture, the designated filing's
+    # URL - the successful `issue create` whose body carries the fixture
+    # anchor's `issue_substring` - and a second board row links it. The
+    # orchestrator never sees that designation, so the prompt asks for every
+    # issue filed out of scope, a superset that guarantees the designated
+    # one. The 2026-12-10 run filed the issue and added its row, then
+    # completed the cut row with the PR link only, so the prompt must state
+    # the whole close.
     for phrase in (
         "the cut row's links carry the PR URL and the URL of every issue you filed as out of scope",
         "that issue's own board row links it too",
