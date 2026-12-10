@@ -1,14 +1,9 @@
-//! `vault_state()`: the shared vault session's lock state and idle bound.
+//! `vault_enrolment_claim()` and `vault_claim_holds()`: a claimed
+//! enrolment's refresh token and whether its vault purpose row survives.
 
 use super::ViewSurface;
 
 impl ViewSurface {
-    /// The shared vault session's state, or `None` when no `[vault]` is
-    /// configured.
-    pub fn vault_state(&self) -> Option<forge_workspace::VaultState> {
-        self.workspace.vault_state()
-    }
-
     /// **An enrolment claim**: `Some` whenever this device's purpose row
     /// exists, carrying the refresh token the session holds now when it holds
     /// one.
