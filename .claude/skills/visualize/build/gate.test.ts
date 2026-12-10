@@ -387,6 +387,29 @@ const reviewCases: { name: string; edit: (fixture: ReviewFixture) => void; expec
     },
     expect: /sceneId does not match/,
   },
+  {
+    name: "empty builder agent",
+    edit: (fixture) => {
+      fixture.record.builder.agent = "";
+    },
+    expect: /has no non-empty "builder\.agent" string/,
+  },
+  {
+    name: "empty verifier agent",
+    edit: (fixture) => {
+      fixture.record.verifier.agent = "";
+    },
+    expect: /has no non-empty "verifier\.agent" string/,
+  },
+  {
+    // An empty report names the root directory itself; the gate must name
+    // that as a problem rather than throw EISDIR out of readFileSync.
+    name: "empty verifier report",
+    edit: (fixture) => {
+      fixture.record.verifier.report = "";
+    },
+    expect: /has no non-empty "verifier\.report" string/,
+  },
 ];
 
 for (const reviewCase of reviewCases) {

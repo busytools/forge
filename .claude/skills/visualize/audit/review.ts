@@ -105,8 +105,12 @@ function narrowReview(value: unknown): ReviewRecord | string[] {
 
   const builderValue = value["builder"];
   let builderAgent = "";
-  if (!isRecord(builderValue) || typeof builderValue["agent"] !== "string") {
-    problems.push('review: review.json has no "builder" object with an "agent" string');
+  if (
+    !isRecord(builderValue) ||
+    typeof builderValue["agent"] !== "string" ||
+    builderValue["agent"].length === 0
+  ) {
+    problems.push('review: review.json has no non-empty "builder.agent" string');
   } else {
     builderAgent = builderValue["agent"];
   }
@@ -121,10 +125,14 @@ function narrowReview(value: unknown): ReviewRecord | string[] {
   if (!isRecord(verifierValue)) {
     problems.push('review: review.json has no "verifier" object');
   } else {
+    // Empty strings pass the type check and fail later: an empty agent ties
+    // the builder, and an empty report names the root directory itself.
     const fields = ["agent", "report", "reportSha256", "artifactSha256"] as const;
-    const missing = fields.filter((field) => typeof verifierValue[field] !== "string");
-    for (const field of missing) {
-      problems.push(`review: review.json has no "verifier.${field}" string`);
+    for (const field of fields) {
+      const entry = verifierValue[field];
+      if (typeof entry !== "string" || entry.length === 0) {
+        problems.push(`review: review.json has no non-empty "verifier.${field}" string`);
+      }
     }
     verifier = {
       agent: typeof verifierValue["agent"] === "string" ? verifierValue["agent"] : "",
@@ -205,7 +213,13 @@ export function verifyReview(inputs: ReviewInputs): string[] {
   if (!existsSync(reportPath)) {
     problems.push("review: the verifier report is missing");
   } else {
-    const report = readFileSync(reportPath);
+    let report: Buffer;
+    try {
+      report = readFileSync(reportPath);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return [...problems, `review: the verifier report ${record.verifier.report} cannot be read (${reason})`];
+    }
     if (sha256(report) !== record.verifier.reportSha256) {
       problems.push("review: the verifier report hash is stale");
     }

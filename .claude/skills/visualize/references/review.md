@@ -11,7 +11,7 @@ Give the verifier:
 - `model.ts`, `model.test.ts`, `explanation.ts`, the scene files and `scene-manifest.ts`;
 - `evidence.json`, and the sources the story names (fetch them where a URL exists);
 - `voice.json`, which the voice step wrote and the gate reads; it is gitignored, so a clone regenerates it before the record can be written;
-- the builder's agent id, to write into `builder.agent`.
+- the builder's agent id and the verifier's own dispatch name, to write into `builder.agent` and `verifier.agent`.
 
 Ask it to:
 
@@ -20,11 +20,11 @@ Ask it to:
 3. Read the model and its tests against the sources: is the model right, and does the story teach what its coverage claims?
 4. Check each claim word for word against its step's narration, and read the story for what the automated checks cannot judge.
 5. Write `review-report.md`: the verdict, the artifact sha256 it reviewed, the hashes it recomputed, what it checked, its findings, and any known limitations that are not findings.
-6. Write `review.json` in the shape below, recording its own agent id as `verifier.agent`, the report's filename as `verifier.report`, the report's sha256 as `verifier.reportSha256`, and the `voice` block copied from `voice.json`.
+6. Write `review.json` in the shape below, recording its dispatch name as `verifier.agent`, the report's filename as `verifier.report`, the report's sha256 as `verifier.reportSha256`, and the `voice` block copied from `voice.json`.
 
 Fetch a source only from an `https` URL that resolves to a public address. Refuse loopback, private, link-local and `file:` URLs rather than fetching them: a refused URL is a finding in the record (the source could not be verified from here), not a fetch and not a silent skip.
 
-The verifier must be a fresh context that wrote none of the page. An agent id is the label that names the seat that did the work, not the role it played: the builder's is the session or thread label the page was built under (the branch or worktree label the example records carry), and the verifier's is the name or id the fresh subagent was dispatched under. The brief hands the verifier the builder's id; the verifier writes `builder.agent` from it and its own dispatch name in `verifier.agent` as it writes the rest of the record. The gate compares the two as opaque strings: a record whose ids are absent or equal fails, so two seats that both call themselves `visualize` are not two seats.
+The verifier must be a fresh context that wrote none of the page. An agent id is the label that names the seat that did the work, not the role it played: the builder's is the session or thread label the page was built under (the branch or worktree label the example records carry), and the verifier's is the name or id the fresh subagent was dispatched under. The brief hands the verifier the builder's id and its own dispatch name - a fresh subagent cannot read the name it was dispatched under, so the dispatcher writes both into the brief. The verifier writes `builder.agent` and `verifier.agent` from them as it writes the rest of the record. The gate compares the two as opaque strings: a record whose ids are absent, empty or equal fails, so two seats that both call themselves `visualize` are not two seats.
 
 ## review.json
 
