@@ -433,10 +433,28 @@ pub mod wire;
 /// click a stale page would send is a refusal now. `baselines/socket/46/` is
 /// the record a v46 server emits.
 ///
+/// **v47 is the user attachment's picture.** The user turn's display block
+/// now carries the image's base64 (`source.data`) so the attachment row can
+/// open onto it, the same shape a tool result's image already crosses as; a
+/// document's block stays stripped with its measured size, and an image the
+/// wire sent without a payload draws the mime-and-size line it always did.
+/// The record's corpus grows with the image-only user-message capture
+/// (`baselines/sdk/2.1.280/user_message_image_only.jsonl`), whose frames also
+/// enumerate the reference CLI's own tool-result image metadata:
+/// `/tool_use_result/file` gains `base64`, `dimensions`, `originalSize` and
+/// `type` with a nested `dimensions` block, and a tool result's nested image
+/// adds `/message/content[]/content[]/source`. The page reads that nested
+/// source - it is the tool-result picture it already drew - and treats the
+/// `tool_use_result` metadata as opaque; `totalLines` stays in the record. A
+/// v46 client reading a v47 frame draws the text line (it never rendered the
+/// payload), and a v47 client reading a v46 frame does the same, so the skew
+/// costs the picture and not the row. `baselines/socket/47/` is the record a
+/// v47 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 46;
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long
