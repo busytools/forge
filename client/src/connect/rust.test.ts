@@ -2019,16 +2019,19 @@ describe("the connection's own facts", () => {
 describe('a read on a delivering shell', () => {
   // **One named subject**, isolated by `afterEach`'s mock reset and a fresh
   // connection per case, so a bound another test left ticking cannot be
-  // counted as this read's re-ask.
-  const USAGE: Subject = 'usage';
+  // counted as this read's re-ask. `archived` is the one named subject no
+  // other case in this file subscribes: a closed connection's leftover bound
+  // still re-asks into the shared `invoke` mock, and a subject every case
+  // used would land in this window.
+  const ARCHIVED: Subject = 'archived';
   /** A short read bound, injected: the shipping figure is five seconds. */
   const SHORT_READ_BOUND_MS = 40;
 
-  /** The whole re-reads this page asked for `usage`. */
-  function usageRefreshes(): unknown[] {
+  /** The whole re-reads this page asked for `archived`. */
+  function archivedRefreshes(): unknown[] {
     return invoke.mock.calls.filter(
       ([command, args]) =>
-        command === 'client_refresh' && (args as { what?: unknown } | undefined)?.what === USAGE,
+        command === 'client_refresh' && (args as { what?: unknown } | undefined)?.what === ARCHIVED,
     );
   }
 
@@ -2038,21 +2041,21 @@ describe('a read on a delivering shell', () => {
     // **Both clocks are driven together**, so a loaded test process cannot
     // push a frame past the bound and read a delivering link as quiet.
     vi.useFakeTimers();
-    connection.subscribe(USAGE);
+    connection.subscribe(ARCHIVED);
     expect(invoke).toHaveBeenCalledWith(
       'client_subscribe',
-      expect.objectContaining({ what: USAGE }),
+      expect.objectContaining({ what: ARCHIVED }),
     );
 
     for (let pass = 0; pass < 6; pass += 1) {
       fire('client://inbound', { kind: 'pong' });
       await vi.advanceTimersByTimeAsync(SHORT_READ_BOUND_MS / 2);
     }
-    expect(usageRefreshes(), 'a delivering shell bought a whole re-read').toEqual([]);
+    expect(archivedRefreshes(), 'a delivering shell bought a whole re-read').toEqual([]);
 
     // The link falls quiet and the read is still loading: now it is lost.
     await vi.advanceTimersByTimeAsync(SHORT_READ_BOUND_MS);
-    expect(usageRefreshes().length, 'a quiet link left a lost read unanswered').toBe(1);
+    expect(archivedRefreshes().length, 'a quiet link left a lost read unanswered').toBe(1);
   });
 
   /**
@@ -2067,14 +2070,14 @@ describe('a read on a delivering shell', () => {
     const connection = await opened(OPEN, 10, SHORT_READ_BOUND_MS);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     vi.useFakeTimers();
-    connection.subscribe(USAGE);
+    connection.subscribe(ARCHIVED);
     for (let pass = 0; pass < 6; pass += 1) {
       fire('client://progress', undefined);
       await vi.advanceTimersByTimeAsync(SHORT_READ_BOUND_MS / 2);
     }
-    expect(usageRefreshes(), 'in-flight bytes were read as a quiet link').toEqual([]);
+    expect(archivedRefreshes(), 'in-flight bytes were read as a quiet link').toEqual([]);
 
     await vi.advanceTimersByTimeAsync(SHORT_READ_BOUND_MS);
-    expect(usageRefreshes().length, 'a quiet shell left a lost read unanswered').toBe(1);
+    expect(archivedRefreshes().length, 'a quiet shell left a lost read unanswered').toBe(1);
   });
 });
