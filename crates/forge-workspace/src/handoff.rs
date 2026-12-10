@@ -5304,13 +5304,12 @@ fix the parser, then the client row.";
         );
     }
 
-    /// The `forge-*` compounds the eval runner's guidance check allows
-    /// (`GUIDANCE_COMPOUNDS` in `evals/agents/run.py`), because they name the
-    /// project rather than an agent type. **Every skill asset that ships in
-    /// the tree is a `forge-*` name too** - the three pre-existing bodies and
-    /// the ninety-two assets the portfolio registers - and a shipped skill
-    /// may name its neighbours; a skill token is not an agent type, so the
-    /// surface guard allows the set.
+    /// The `forge-*` compounds the shipped-surface guard allows, because they
+    /// name the project rather than an agent type. **Every skill asset that
+    /// ships in the tree is a `forge-*` name too** - the three pre-existing
+    /// bodies and the ninety-two assets the portfolio registers - and a
+    /// shipped skill may name its neighbours; a skill token is not an agent
+    /// type, so the surface guard allows the set.
     const GUIDANCE_COMPOUNDS: [&str; 99] = [
         "forge-driven",
         "forge-reserved",
