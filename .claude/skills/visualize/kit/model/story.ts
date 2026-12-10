@@ -118,6 +118,13 @@ export function validateStory(
           `story: step ${step.step} accents paints "${part}" with the unknown accent "${accent}"; use ${[...KNOWN_ACCENTS].join(", ")}`,
         );
       }
+      // The accent vocabulary is reserved for focus: a key outside the
+      // step's focus can only be a typo, and the scene paints nothing for it.
+      if (step.focus === null || !step.focus.includes(part)) {
+        problems.push(
+          `story: step ${step.step} accents paints "${part}", which the step does not focus; an accent marks a focused part`,
+        );
+      }
     }
   });
 

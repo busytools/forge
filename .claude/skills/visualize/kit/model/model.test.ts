@@ -399,10 +399,13 @@ test("story: a control's bounds must be finite and ordered", () => {
   assert.deepEqual(finite, []);
 });
 
-test("story: a step accent must be one of the palette's five tokens", () => {
+test("story: a step accent must be one of the palette's five tokens and a focused part", () => {
   const unknown = validateStory(
     story({
-      steps: [step({ step: 1, accents: { composer: "mauve" } }), step({ step: 2 })],
+      steps: [
+        step({ step: 1, focus: ["composer"], accents: { composer: "mauve" } }),
+        step({ step: 2 }),
+      ],
     }),
     { "2d": stubScene("strip") },
   );
@@ -410,11 +413,29 @@ test("story: a step accent must be one of the palette's five tokens", () => {
 
   const known = validateStory(
     story({
-      steps: [step({ step: 1, accents: { composer: "teal" } }), step({ step: 2 })],
+      steps: [
+        step({ step: 1, focus: ["composer"], accents: { composer: "teal" } }),
+        step({ step: 2 }),
+      ],
     }),
     { "2d": stubScene("strip") },
   );
   assert.deepEqual(known, []);
+
+  // A key the step does not focus is a typo the scene silently drops.
+  const unfocused = validateStory(
+    story({
+      steps: [
+        step({ step: 1, focus: ["composer"], accents: { composr: "teal" } }),
+        step({ step: 2 }),
+      ],
+    }),
+    { "2d": stubScene("strip") },
+  );
+  assert.ok(
+    unfocused.some((problem) => problem.includes('"composr"') && problem.includes("does not focus")),
+    unfocused.join("\n"),
+  );
 });
 
 test("story: at most two callouts per step, a kebab-case scene id, and a manifest scene per mode", () => {
