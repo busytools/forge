@@ -5153,9 +5153,10 @@ base_url = "http://localhost:18765"
         assert!(err.to_string().contains("[vault] `email` is required"), "{err}");
     }
 
-    /// The `[plugins]` section and the two retired ghost keys are refused
-    /// like any unknown key: a forge.toml still carrying one fails the load
-    /// by name rather than booting with the key ignored.
+    /// The `[plugins]` section and the two keys the loader used to accept
+    /// and ignore are refused like any unknown key: a forge.toml still
+    /// carrying one fails the load by name rather than booting with the key
+    /// ignored.
     #[test]
     fn retired_plugin_and_ghost_keys_fail_the_load() {
         let cases = [
