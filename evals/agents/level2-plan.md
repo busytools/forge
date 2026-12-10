@@ -472,8 +472,8 @@ deferred to when the judge's per-agent case is harvested, though the planted
 entry permits it and the rest of the Rust base set a fix earns by growing
 the reviewed diff to 50 or more changed lines.
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred twenty-eight
-controls (fifty-three classification controls, seventy-five structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred twenty-nine
+controls (fifty-three classification controls, seventy-six structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
@@ -493,7 +493,8 @@ stability aggregation, the report's
 identity/quarantine/recommendations (a failing report carries a
 recommendation, a flake names its failing run, a retried run is named), the
 justfile's release dependency and guard order with its pinned origin and
-pin layout, the `--static` manifest self-test, the retry and skip classes
+pin layout, the `--static` manifest self-test, the orchestrator prompt's
+close contract, the retry and skip classes
 with their backoff, the bounds and the merged gate's own bound, the build
 target's key and prune, the probe's marker, the signal paths, the safety
 set, the transcript parse, the closing tail, the home state, the `--level2`
