@@ -1918,9 +1918,9 @@ interface Driveable extends Omit<Connection, 'status'> {
    */
   loseWants(): void;
   /** Every subscribe's declaration, in order. */
-  opens: { answering?: boolean; review?: boolean }[];
+  opens: { answering?: boolean; review?: boolean; ask?: string }[];
   /** Every re-ask's own options, in order. */
-  refreshes: { review?: boolean }[];
+  refreshes: { review?: boolean; ask?: string }[];
   /** Every declaration the page made, in order: nothing asked for. */
   declarations: { review: boolean }[];
   /** How many subscriptions were given back. */
@@ -1956,8 +1956,8 @@ function drivable(
   /** The subjects whose subscriptions this connection holds, by key. */
   const wants = new Set<string>();
   const ranges: { slot: SessionSlot; epoch: string | null; from: number; to: number }[] = [];
-  const opens: { answering?: boolean; review?: boolean }[] = [];
-  const refreshes: { review?: boolean }[] = [];
+  const opens: { answering?: boolean; review?: boolean; ask?: string }[] = [];
+  const refreshes: { review?: boolean; ask?: string }[] = [];
   const declarations: { review: boolean }[] = [];
 
   const seatState = (): StoreState =>
@@ -4379,6 +4379,7 @@ describe('the read, and the answer a frame has outrun', () => {
     );
     expect(connection.refreshes.at(-1), 'the want was served as the scope it asked for').toEqual({
       review: true,
+      ask: 'reread',
     });
 
     // A clean answer lands, and the want is NOT served a second time: it was
@@ -4433,6 +4434,7 @@ describe('the read, and the answer a frame has outrun', () => {
     );
     expect(connection.refreshes.at(-1), 'the want was served as the scope it asked for').toEqual({
       review: true,
+      ask: 'reread',
     });
     page.stop();
   });
@@ -5396,7 +5398,7 @@ describe('the review read', () => {
     const stop = view.subscribe(() => {});
 
     expect(connection.opens, 'the seat opens as the review read').toEqual([
-      { answering: true, review: true },
+      { answering: true, review: true, ask: 'open' },
     ]);
 
     // The open's answer lands, so the next ask is a fresh one.
@@ -5406,6 +5408,7 @@ describe('the review read', () => {
     connection.land(updateOf(occupant('e2')));
     expect(connection.refreshes.at(-1), 'the replacement frame re-asks as a review read').toEqual({
       review: true,
+      ask: 'reread',
     });
     connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'e2', seq: 1 }));
 
@@ -5414,6 +5417,7 @@ describe('the review read', () => {
     connection.land(updateOf(occupant('e3')));
     expect(connection.refreshes.at(-1), 'a released intent asks an ordinary read').toEqual({
       review: false,
+      ask: 'reread',
     });
     stop();
   });
@@ -5434,7 +5438,7 @@ describe('the review read', () => {
 
     connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'e1', seq: 1 }));
     expect(connection.refreshes, 'the want is asked the moment the answer lands').toEqual([
-      { review: true },
+      { review: true, ask: 'reread' },
     ]);
     stop();
   });
@@ -5456,6 +5460,7 @@ describe('the review read', () => {
     const reviewStop = review.subscribe(() => {});
     expect(connection.refreshes.at(-1), 'the visited seat is re-read as a review read').toEqual({
       review: true,
+      ask: 'reread',
     });
     reviewStop();
     stop();
@@ -5520,11 +5525,15 @@ describe('the review read', () => {
 
     const again = watchSession(connection, ORCHESTRATOR, true, { review: true });
     const stopAgain = again.subscribe(() => {});
-    expect(connection.refreshes, 'the second open asks one read').toEqual([{ review: true }]);
+    expect(connection.refreshes, 'the second open asks one read').toEqual([
+      { review: true, ask: 'reread' },
+    ]);
 
     // The answer lands and the held record moves on without another ask.
     connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'e1', seq: 2 }));
-    expect(connection.refreshes, 'and the answer asks nothing more').toEqual([{ review: true }]);
+    expect(connection.refreshes, 'and the answer asks nothing more').toEqual([
+      { review: true, ask: 'reread' },
+    ]);
     stopAgain();
   });
 
@@ -5544,10 +5553,12 @@ describe('the review read', () => {
     rereadSeat(connection, other);
     expect(connection.refreshes.at(-1), 'the other seat keeps its own review scope').toEqual({
       review: true,
+      ask: 'reread',
     });
     rereadSeat(connection, ORCHESTRATOR);
     expect(connection.refreshes.at(-1), 'and the seat it let go asks an ordinary read').toEqual({
       review: false,
+      ask: 'reread',
     });
     firstStop();
     secondStop();

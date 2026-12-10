@@ -2,13 +2,18 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  noteAsk,
+  peekAsk,
   perfProbe,
   perfSink,
+  perfSubjectKey,
   perfSurface,
   seatLabel,
   setPerfSocket,
+  takeAsk,
   type PerfRecord,
 } from './perf';
+import { subjectKey } from './protocol';
 
 /**
  * **jsdom answers `hasFocus()` from the last focused element, and these tests
@@ -2018,5 +2023,63 @@ describe('the column machinery marks', () => {
     ).toEqual([3, 12]);
     expect(walks.at(-1)?.target, 'the turn it walked toward').toBe('forge_nudge_12_ab12cd34');
     expect(walks.at(-1)?.stopped, 'the closing line says why it stopped').toBe('limit');
+  });
+});
+
+/**
+ * **The ask behind a whole read** (row aa9ff6bf): a snapshot record must say
+ * which page ask it answers, or that this page asked nothing at all.
+ *
+ * The window that motivated it: 71 whole seat records of ~1.31-1.34 MB parsed
+ * in 70 minutes while the page's own connection counters showed no subscribe
+ * in the seconds of their arrival. The pairing here is what names that case
+ * (`unsolicited`) instead of leaving it to another forensic pass.
+ */
+describe('the ask behind a whole read', () => {
+  const home = 'home';
+
+  it('carries the ask a subscribe went out with, and pairs its snapshot', () => {
+    const h = harness();
+    noteAsk(home, 'refresh');
+    h.probe.noteSubscribe(null, false, undefined, home, peekAsk(home));
+    const subscribe = h.records.flat().find((record) => record.kind === 'subscribe');
+    expect(subscribe?.ask, 'the subscribe names why it went').toBe('refresh');
+
+    h.probe.noteSnapshot(null, 198_317, 2.5, home, takeAsk(home));
+    const snapshot = h.records.flat().find((record) => record.kind === 'snapshot');
+    expect(snapshot?.ask, 'the snapshot names the ask it answers').toBe('refresh');
+    expect(snapshot?.via, 'a parsed frame came over the wire').toBe('wire');
+  });
+
+  it('names a snapshot with no ask outstanding as unsolicited', () => {
+    const h = harness();
+    noteAsk(home, 'open');
+    takeAsk(home);
+    h.probe.noteSnapshot(null, 1_310_000, 7.5, home, takeAsk(home));
+    const snapshot = h.records.flat().find((record) => record.kind === 'snapshot');
+    expect(snapshot?.ask, 'no page ask was outstanding').toBe('unsolicited');
+  });
+
+  it('marks the shell hand-off by its zero parse', () => {
+    const h = harness();
+    noteAsk(home, 'reread');
+    h.probe.noteSnapshot(null, 1_340_000, 0, home, takeAsk(home));
+    const snapshot = h.records.flat().find((record) => record.kind === 'snapshot');
+    expect(snapshot?.via, 'a zero parse is the stored-record hand-off').toBe('handoff');
+    expect(snapshot?.ask, 'the ask it answers is still named').toBe('reread');
+  });
+
+  it('keys a wire subject and a typed subject to one address', () => {
+    const slot = { org: 'Busytools', project: 'forge', label: 'visualize-native' };
+    expect(perfSubjectKey({ session: slot }), 'a typed subject').toBe(
+      subjectKey({ session: slot }),
+    );
+    expect(
+      perfSubjectKey({
+        session: { org: 'Busytools', project: 'forge', label: 'visualize-native' },
+      }),
+      'a wire value',
+    ).toBe(subjectKey({ session: slot }));
+    expect(perfSubjectKey('home'), 'a named subject').toBe('home');
   });
 });

@@ -28,7 +28,7 @@ import {
   type Skew,
   type Subject,
 } from './protocol';
-import { noteSnapshot, noteSubscribe, type PerfRecord } from './perf';
+import { noteAsk, noteSnapshot, noteSubscribe, type Ask, type PerfRecord } from './perf';
 import { Stores, type Store } from './stores';
 import { coversHome } from './wire/fleet';
 import { SubjectStreams } from './wire/apply';
@@ -61,7 +61,7 @@ export interface Connection {
    * subscribes to one subject are two subscriptions, and one unsubscribe must
    * not take the seat out of the set the other is still watching.
    */
-  subscribe(what: Subject, options?: { answering?: boolean; review?: boolean }): Store;
+  subscribe(what: Subject, options?: { answering?: boolean; review?: boolean; ask?: Ask }): Store;
   unsubscribe(what: Subject): void;
   /**
    * Whether this connection holds a subscription for `what`.
@@ -97,7 +97,7 @@ export interface Connection {
    * server refreshes the branch diff's base before it encodes the record,
    * which every other read does not wait on.
    */
-  refresh(what: Subject, options?: { review?: boolean }): boolean;
+  refresh(what: Subject, options?: { review?: boolean; ask?: Ask }): boolean;
   /**
    * Tell the server which seat is on screen.
    *
@@ -772,7 +772,7 @@ export function connect(
    */
   const streams = new SubjectStreams({
     store: (subject) => stores.get(subject),
-    refresh: (subject) => refresh(subject),
+    refresh: (subject, options) => refresh(subject, options),
     report,
   });
   /**
@@ -1059,7 +1059,10 @@ export function connect(
   const subscribed = new Map<string, number>();
 
   /** One subscribe on the wire, remembered as outstanding until it is answered. */
-  function askFor(what: Subject, answering: boolean, review = false): void {
+  function askFor(what: Subject, answering: boolean, review = false, ask: Ask = 'refresh'): void {
+    // **The ask goes on the record before the frame does** (row aa9ff6bf), so
+    // the snapshot that answers it can name why the page asked.
+    noteAsk(subjectKey(what), ask);
     sendNow({ kind: 'subscribe', what, answering, review });
     if (typeof what !== 'string') gate?.askSent(what.session);
     const key = subjectKey(what);
@@ -1266,7 +1269,7 @@ export function connect(
       // order, so the home must be on the wire first.
       status = 'open';
       const home = held.get('home');
-      if (home !== undefined) askFor(home.subject, home.answering, home.review);
+      if (home !== undefined) askFor(home.subject, home.answering, home.review, 'resubscribe');
       for (const fn of statuses) fn('open');
       retryDelay = RETRY_MS;
       // A fresh link starts its quiet here: no probe is out and nothing has
@@ -1289,7 +1292,7 @@ export function connect(
         // again.
         const already = subscribed.get(subjectKey(subject)) ?? 0;
         for (let remaining = stores.count(subject) - already; remaining > 0; remaining -= 1) {
-          askFor(subject, answering, review);
+          askFor(subject, answering, review, 'resubscribe');
         }
       }
       if (shown !== null) sendNow({ kind: 'showing', seat: shown });
@@ -1539,7 +1542,10 @@ export function connect(
     retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
   }
 
-  function subscribe(what: Subject, options?: { answering?: boolean; review?: boolean }): Store {
+  function subscribe(
+    what: Subject,
+    options?: { answering?: boolean; review?: boolean; ask?: Ask },
+  ): Store {
     if (status === 'closed') {
       // Nothing replays a subscribe made after the socket went, so a live
       // store here would promise a snapshot that is never coming.
@@ -1568,7 +1574,12 @@ export function connect(
 
     if (isOpen()) {
       const declaration = held.get(key);
-      askFor(what, declaration?.answering ?? answering, declaration?.review ?? review);
+      askFor(
+        what,
+        declaration?.answering ?? answering,
+        declaration?.review ?? review,
+        options?.ask ?? 'open',
+      );
     }
     return store;
   }
@@ -1682,7 +1693,7 @@ export function connect(
     const answering = existing?.answering === true || options?.answering === true;
     const review = options?.review === true;
     held.set(key, { subject: what, answering, review });
-    if (isOpen()) askFor(what, answering, review);
+    if (isOpen()) askFor(what, answering, review, 'resubscribe');
   }
 
   /** The held declaration only: nothing on the wire, no store, no reader. */
@@ -1692,7 +1703,7 @@ export function connect(
   }
 
   /** `true` when the pair went, which is what a bound re-arms on. */
-  function refresh(what: Subject, options?: { review?: boolean }): boolean {
+  function refresh(what: Subject, options?: { review?: boolean; ask?: Ask }): boolean {
     // Nothing to ask when the socket is down: the reconnect re-subscribes
     // everything held, and that answer is fresher than this ask would be.
     if (!isOpen()) return false;
@@ -1715,7 +1726,7 @@ export function connect(
     // ordinary record would undo the review read it is retrying.
     const review = options?.review ?? declaration?.review ?? false;
     if (declaration !== undefined) declaration.review = review;
-    askFor(what, declaration?.answering ?? false, review);
+    askFor(what, declaration?.answering ?? false, review, options?.ask ?? 'refresh');
     return true;
   }
 

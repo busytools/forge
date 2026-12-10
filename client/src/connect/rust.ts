@@ -45,7 +45,7 @@ import {
 import { playPacket } from '../browser/audio';
 import { observeForeground } from '../foreground';
 import { cannotPaint } from '../paint';
-import { noteSnapshot, noteSubscribeWritten, seatLabel } from '../perf';
+import { noteAsk, noteSnapshot, noteSubscribeWritten, seatLabel, type Ask } from '../perf';
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from '../read-bound';
 import { refused } from '../refusals';
 import { StreamGate } from '../session/stream';
@@ -360,7 +360,7 @@ class RustConnection implements Connection {
    */
   private readonly streams = new SubjectStreams({
     store: (subject) => this.stores.get(subject),
-    refresh: (subject) => this.refresh(subject),
+    refresh: (subject, options) => this.refresh(subject, options),
     report,
   });
 
@@ -770,7 +770,7 @@ class RustConnection implements Connection {
     }
   }
 
-  subscribe(what: Subject, options?: { answering?: boolean; review?: boolean }): Store {
+  subscribe(what: Subject, options?: { answering?: boolean; review?: boolean; ask?: Ask }): Store {
     if (this.state === 'closed') {
       // Nothing replays a subscribe made after the connection went, so a live
       // store here would promise a snapshot that is never coming.
@@ -778,7 +778,13 @@ class RustConnection implements Connection {
     }
     const store = this.stores.open(what);
     if (typeof what !== 'string') this.gate.askSent(what.session);
-    this.ask('client_subscribe', what, options?.answering ?? false, options?.review === true);
+    this.ask(
+      'client_subscribe',
+      what,
+      options?.answering ?? false,
+      options?.review === true,
+      options?.ask ?? 'open',
+    );
     // The read this ask owes is bounded from here: nothing else would ask
     // again for a snapshot that simply never came.
     this.bounds.arm(what, this.boundMs);
@@ -837,6 +843,7 @@ class RustConnection implements Connection {
     what: Subject,
     answering: boolean,
     review: boolean,
+    ask: Ask,
   ): void {
     const key = subjectKey(what);
     this.held.set(key, { seat: typeof what !== 'string', answering, review });
@@ -848,6 +855,10 @@ class RustConnection implements Connection {
     const send = (): void => {
       const instance = this.socket;
       if (instance === null) return;
+      // **The ask is on the record before the command crosses** (row
+      // aa9ff6bf), so the answer the shell forwards can name why the page
+      // asked - including an ask held until the dial answered.
+      noteAsk(key, ask);
       void invoke(command, { what, answering, review, instance }).catch((why: unknown) => {
         report(
           `a ${command === 'client_subscribe' ? 'subscribe' : 'relist'} could not reach the shell`,
@@ -1046,6 +1057,7 @@ class RustConnection implements Connection {
       what,
       (held?.answering ?? false) || options?.answering === true,
       options?.review === true,
+      'resubscribe',
     );
     // **A relist owes its answer a deadline like a subscribe does.** The
     // snapshot can be lost the same way, and the page's lost-ask retry
@@ -1113,11 +1125,12 @@ class RustConnection implements Connection {
   }
 
   /** `true` when the ask went, which is what a bound re-arms on. */
-  refresh(what: Subject, options?: { review?: boolean }): boolean {
+  refresh(what: Subject, options?: { review?: boolean; ask?: Ask }): boolean {
     // Nothing to ask when the socket is down: the reconnect re-subscribes
     // everything held, and that answer is fresher than this ask would be.
     if (this.state !== 'open') return false;
     if (typeof what !== 'string') this.gate.askSent(what.session);
+    noteAsk(subjectKey(what), options?.ask ?? 'refresh');
     // **A re-ask that states no scope keeps the shell's held one.** The
     // bound arms either way: a sessionless review read's wait is bounded
     // server-side, and the bound's slow-retry trade covers a check that
