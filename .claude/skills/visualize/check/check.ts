@@ -455,6 +455,11 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
         for (const variant of matrix.variants) {
           for (const mode of matrix.modes) {
             await call(page, "setTheme", theme);
+            if (process.env["VIZ_FAULT"] === "stale-state") {
+              // Plant a page that keeps the theme it had, so the state
+              // read-back is what has to catch the lost request.
+              await call(page, "setTheme", theme === "light" ? "dark" : "light");
+            }
             await call(page, "setVariant", variant);
             await call(page, "setMode", mode);
             for (let index = 0; index < stepCount; index += 1) {

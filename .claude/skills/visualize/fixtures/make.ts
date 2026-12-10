@@ -296,12 +296,12 @@ function clipsFor(explanation: Explanation, audio: string): ClipManifest["varian
 }
 
 /**
- * A stub clip manifest for one fixture, keyed by variant and step. A fault
- * whose narration cannot render (a dangling slot, a silent deferral) falls
- * back to the clean fixture's clips; those folders exist only so the fault
- * suite has a named root.
+ * A stub clip manifest for an explanation, keyed by variant and step. A
+ * fault whose narration cannot render (a dangling slot, a silent deferral)
+ * falls back to the clean fixture's clips; those folders exist only so the
+ * fault suite has a named root.
  */
-export function voiceManifest(name: FixtureName): ClipManifest {
+export function voiceManifestFor(explanation: Explanation): ClipManifest {
   const audio = silentWav(500);
   const manifest: ClipManifest = {
     voice: "af_heart",
@@ -313,11 +313,16 @@ export function voiceManifest(name: FixtureName): ClipManifest {
     variants: {},
   };
   try {
-    manifest.variants = clipsFor(makeExplanation(name), audio);
+    manifest.variants = clipsFor(explanation, audio);
   } catch {
     manifest.variants = clipsFor(makeExplanation("clean"), audio);
   }
   return manifest;
+}
+
+/** The stub clip manifest for one named fixture. */
+export function voiceManifest(name: FixtureName): ClipManifest {
+  return voiceManifestFor(makeExplanation(name));
 }
 
 /**

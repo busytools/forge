@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -9,7 +9,8 @@ import { pathToFileURL } from "node:url";
 import type { Browser } from "puppeteer-core";
 
 import type { EvidenceManifest } from "../kit/model/records.ts";
-import { voiceManifest } from "../fixtures/make.ts";
+import type { Explanation } from "../kit/model/types.ts";
+import { voiceManifest, voiceManifestFor } from "../fixtures/make.ts";
 import { buildPage } from "../build/build.ts";
 import { scanPage } from "../build/artifact.ts";
 import { CSP_POLICY } from "../build/csp.ts";
@@ -811,7 +812,48 @@ const faultCases: FaultCase[] = [
   { fault: "navigation", expect: /load failure https:\/\/example\.com\/egress|navigated away/ },
   { fault: "missing-cell", expect: /is missing|captured 1 of 2 cells/ },
   { fault: "blank-stage", expect: /is blank \(\d+ colours\)/ },
+  { fault: "stale-state", expect: /did not reach a requested theme, variant, mode or step/ },
 ];
+
+/**
+ * A root whose first step carries two voice markers. Two links on one step
+ * is the case a links[0] regression would silently pass: with one link per
+ * step, the exercised-window count equals the link count either way.
+ */
+async function makeTwoMarkerRoot(): Promise<string> {
+  const dir = join(skillRoot, "fixtures", ".gen", "two-markers");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "explanation.ts"),
+    [
+      'import { makeExplanation } from "../../make.ts";',
+      "",
+      'const explanation = makeExplanation("clean");',
+      'explanation.story.sceneId = "two-markers";',
+      // The markers open at the first character and close on the last, so no
+      // point of the narration is outside every window: the exercised-window
+      // count is the link count when every link is walked, and 1 when only
+      // links[0] is.
+      'explanation.story.steps[0].narration = "[The composer sends one frame|composer] ' +
+        '[Each call adds one frame|frames] over {calls}, so the turn carries {frames}. ' +
+        '[A {pad} gap separates the frames.|frames]";',
+      "export default explanation;",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(dir, "scene-manifest.ts"),
+    ['import { sceneManifest } from "../../make.ts";', 'export default sceneManifest("clean");', ""].join(
+      "\n",
+    ),
+  );
+  const module = (await import(pathToFileURL(join(dir, "explanation.ts")).href)) as {
+    default: Explanation;
+  };
+  writeFileSync(join(dir, "voice.json"), JSON.stringify(voiceManifestFor(module.default), null, 2));
+  return dir;
+}
 
 for (const faultCase of faultCases) {
   test(`the check's ${faultCase.fault} fault hook fails the run`, async (t) => {
@@ -840,6 +882,31 @@ for (const faultCase of faultCases) {
     }
   });
 }
+
+test("the check exercises every voice link on a step with two markers", async (t) => {
+  const browser = await browserOrSkip(t);
+  if (browser === null) return;
+  const root = await makeTwoMarkerRoot();
+  try {
+    const result = spawnSync(
+      process.execPath,
+      ["check/check.ts", "fixtures/.gen/two-markers"],
+      { cwd: skillRoot, encoding: "utf8", timeout: 240000 },
+    );
+    const evidencePath = join(root, "evidence.json");
+    assert.ok(
+      existsSync(evidencePath),
+      `the check wrote no evidence: ${result.stdout}\n${result.stderr}`,
+    );
+    const evidence = JSON.parse(readFileSync(evidencePath, "utf8")) as EvidenceManifest;
+    assert.ok(evidence.voiceLed.links >= 2, JSON.stringify(evidence.voiceLed));
+    assert.ok(evidence.voiceLed.windows >= 2, JSON.stringify(evidence.voiceLed));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(join(skillRoot, "dist", "two-markers.html"), { force: true });
+    rmSync(join(skillRoot, "dist", "two-markers.rendered.json"), { force: true });
+  }
+});
 
 test("the check fails a step change its scene never settles", async (t) => {
   const browser = await browserOrSkip(t);
