@@ -11039,6 +11039,27 @@ mod tests {
         );
     }
 
+    /// **A clean end leaves no chooser and no staged files behind.** The
+    /// stop is forge shutting down; nothing of a gone profile's chooser or
+    /// its staged uploads stays on disk.
+    #[tokio::test]
+    async fn a_clean_stop_clears_a_profiles_chooser_and_uploads() {
+        use forge_primitives::browser::BrowserFileAsk;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        let uploads = profile.dir.join("uploads");
+        std::fs::create_dir_all(&uploads).expect("the uploads dir");
+        std::fs::write(uploads.join("stale.txt"), b"stale").expect("a staged file");
+        profile.files.send_replace(Some(BrowserFileAsk { id: 3, tab: 1, multiple: false }));
+
+        service.stop_all().await;
+        assert!(profile.files.borrow().is_none(), "the chooser is gone with the profile");
+        assert!(!uploads.exists(), "and so are its staged files");
+    }
+
     /// **A parked hand-off holds the close.** A person being asked to act in
     /// the page must not have it closed under them; once the hold lifts, the
     /// next pass closes it.
