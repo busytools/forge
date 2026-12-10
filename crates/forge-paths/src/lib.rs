@@ -31,6 +31,17 @@ pub enum Error {
     NoAppSupportDir,
 }
 
+impl Error {
+    /// The failure's own sentence, without any display context a caller puts
+    /// around it. `forge-sdk` maps this into its connection error, whose
+    /// display supplies the context the sdk has always rendered.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::NoAppSupportDir => "no resolvable data/cache/home dir for forge app-support path",
+        }
+    }
+}
+
 /// Resolve forge's machine-local application-support directory
 /// (`~/Library/Application Support/forge` on macOS,
 /// `$XDG_DATA_HOME/forge` on Linux). Distinct from the `claude`
