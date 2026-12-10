@@ -15,7 +15,12 @@ export const EVIDENCE_THEMES: readonly string[] = ["light", "dark"];
  */
 export const MIN_CELL_SETTLE_MS = 500;
 
-/** A shot with fewer sampled colours than this is a blank frame. */
+/**
+ * A cell whose drawing region samples fewer colours than this is a blank
+ * frame. The region is the canvas minus the chrome over it, so the count
+ * speaks for what the scene drew, not for the pill and subtitle that are
+ * always there.
+ */
 export const MIN_CELL_COLORS = 3;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

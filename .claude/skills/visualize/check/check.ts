@@ -50,21 +50,54 @@ export async function framesEqual(left: Uint8Array, right: Uint8Array): Promise<
   return true;
 }
 
+/** A rectangle in the shot's own pixels. */
+export interface ShotRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Where to sample a shot: the drawing's own region, minus chrome painted over it. */
+export interface ColorRegion {
+  rect: { x: number; y: number; width: number; height: number };
+  exclude?: ShotRect[];
+}
+
 /**
- * How many distinct colours a shot samples, capped at 64. A shot that renders
- * one colour is a blank frame: the capture saw a page that drew nothing.
+ * How many distinct colours a shot samples, capped at 64. With no region the
+ * whole image is sampled; a cell passes the canvas's rect and the chrome
+ * boxes over it, because the full-page shot always carries the pills and
+ * subtitle, so its colour count could never say the drawing was blank.
  */
-export async function shotColors(png: Uint8Array): Promise<number> {
+export async function shotColors(png: Uint8Array, region?: ColorRegion): Promise<number> {
   const { default: sharp } = await import("sharp");
-  const { data } = await sharp(Buffer.from(png)).ensureAlpha().raw().toBuffer({
+  const { data, info } = await sharp(Buffer.from(png)).ensureAlpha().raw().toBuffer({
     resolveWithObject: true,
   });
+  const width = info.width;
+  const height = info.height;
+  const x0 = region === undefined ? 0 : Math.max(0, Math.floor(region.rect.x));
+  const y0 = region === undefined ? 0 : Math.max(0, Math.floor(region.rect.y));
+  const x1 = region === undefined ? width : Math.min(width, Math.ceil(region.rect.x + region.rect.width));
+  const y1 = region === undefined ? height : Math.min(height, Math.ceil(region.rect.y + region.rect.height));
+  const exclude = region?.exclude ?? [];
   const colors = new Set<number>();
-  for (let index = 0; index < data.length; index += 8) {
-    const key =
-      ((data[index] ?? 0) << 16) | ((data[index + 1] ?? 0) << 8) | (data[index + 2] ?? 0);
-    colors.add(key);
-    if (colors.size >= 64) break;
+  for (let y = y0; y < y1; y += 1) {
+    for (let x = x0; x < x1; x += 2) {
+      if (
+        exclude.some(
+          (box) => x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h,
+        )
+      ) {
+        continue;
+      }
+      const index = (y * width + x) * 4;
+      const key =
+        ((data[index] ?? 0) << 16) | ((data[index + 1] ?? 0) << 8) | (data[index + 2] ?? 0);
+      colors.add(key);
+      if (colors.size >= 64) return 64;
+    }
   }
   return colors.size;
 }
@@ -282,6 +315,60 @@ async function chromeRects(
   });
 }
 
+/**
+ * The region a cell's colour count samples: the canvas, minus the chrome and
+ * callout chips painted over it. The chrome is DOM, not the drawing, and the
+ * full-page shot always carries it. The excluded boxes are padded by their
+ * drop shadow's reach, which paints outside the border box.
+ */
+const CHROME_PAD = 48;
+
+async function stageSample(page: Page): Promise<ColorRegion> {
+  return page.evaluate((pad: number) => {
+    const canvas = document.getElementById("studio-canvas");
+    const rect = canvas === null ? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight } : canvas.getBoundingClientRect();
+    const selectors = [
+      ".sd-top",
+      ".sd-dock",
+      ".sd-subtitle-wrap",
+      ".sd-challenge",
+      ".sd-tune",
+      ".sd-callout-chip",
+    ];
+    const exclude: { x: number; y: number; w: number; h: number }[] = [];
+    for (const selector of selectors) {
+      for (const node of document.querySelectorAll(selector)) {
+        if (node.hasAttribute("hidden")) continue;
+        const style = getComputedStyle(node);
+        if (style.display === "none" || style.visibility === "hidden") continue;
+        const box = node.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0) continue;
+        exclude.push({ x: box.x - pad, y: box.y - pad, w: box.width + pad * 2, h: box.height + pad * 2 });
+      }
+    }
+    return { rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, exclude };
+  }, CHROME_PAD);
+}
+
+/**
+ * The blank-stage fault: stop the page drawing at all, so the sampled
+ * canvas region is one flat colour. The canvas and callout layer are hidden
+ * and the page's gradient background is flattened; without that, "nothing
+ * drew" still samples a great many colours from the backdrop.
+ */
+async function blankStageDrawing(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const canvas = document.getElementById("studio-canvas");
+    if (canvas !== null) canvas.style.visibility = "hidden";
+    const callouts = document.querySelector(".sd-callouts");
+    if (callouts instanceof HTMLElement) callouts.style.visibility = "hidden";
+    // Both elements carry the gradient: the html rule paints the viewport
+    // even when the body's own background-image is cleared.
+    document.documentElement.style.backgroundImage = "none";
+    document.body.style.backgroundImage = "none";
+  });
+}
+
 export async function runCheck(skillRoot: string, rootArg: string): Promise<CheckResult> {
   const built = await buildPage(skillRoot, rootArg, false);
   const name = assertSceneId(built.name);
@@ -373,6 +460,7 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
             for (let index = 0; index < stepCount; index += 1) {
               await call(page, "seekStep", index);
               await wait(CELL_SETTLE_MS);
+              if (process.env["VIZ_FAULT"] === "blank-stage") await blankStageDrawing(page);
               const state = await getState(page);
               if (state.mode !== mode) modeReached = false;
               else if (!reachedModes.includes(mode)) reachedModes.push(mode);
@@ -398,7 +486,7 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
                 shotSha256: sha256(Buffer.from(shot)),
                 file,
                 settleMs: CELL_SETTLE_MS,
-                colors: await shotColors(shot),
+                colors: await shotColors(shot, await stageSample(page)),
               });
               const cell = rendered.steps.find(
                 (entry) => entry.variant === variant && entry.step === index + 1,

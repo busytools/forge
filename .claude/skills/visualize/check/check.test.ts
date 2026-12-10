@@ -696,6 +696,13 @@ test("shotColors tells a blank shot from a drawn one", async () => {
   drawn[2 * 3 + 1] = 20;
   drawn[4 * 3 + 2] = 30;
   assert.ok((await shotColors(await encode(drawn))) >= 3);
+
+  // A region samples only its rect: the drawing colour outside it does not
+  // count, and an excluded box inside it does not count either.
+  const region = { rect: { x: 0, y: 0, width: 2, height: 2 }, exclude: [] };
+  assert.equal(await shotColors(await encode(drawn), region), 2);
+  const excluded = { rect: { x: 0, y: 0, width: 8, height: 8 }, exclude: [{ x: 0, y: 0, w: 1, h: 1 }] };
+  assert.equal(await shotColors(await encode(twoTone), excluded), 1);
 });
 
 test("stepDrawingTarget compares drawing targets, not the step label", () => {
@@ -803,6 +810,7 @@ const faultCases: FaultCase[] = [
   { fault: "external-request", expect: /request outside the page: https:\/\/example\.com\/planted\.css|CSP violation|load failure https:/ },
   { fault: "navigation", expect: /load failure https:\/\/example\.com\/egress|navigated away/ },
   { fault: "missing-cell", expect: /is missing|captured 1 of 2 cells/ },
+  { fault: "blank-stage", expect: /is blank \(\d+ colours\)/ },
 ];
 
 for (const faultCase of faultCases) {
