@@ -228,6 +228,7 @@ const scene: SceneModule = {
       resetCamera() { stage.resetCamera(); },
       settle() { stage.settle(); },
       appliedTarget() { return stage.getAppliedTarget(); },
+      drawn() { return stage.getDrawnCount(); },
       setTheme(theme) { stage.setTheme(theme); },
       resize() { stage.resize(); applyCamera(); },
       getCalloutPos(id) { return stage.projectAnchor(id); },

@@ -3817,6 +3817,8 @@ export interface StudioStage {
   settle(): void;
   /** What settle() last landed: the revealed ids, null when all are shown, and the camera preset. */
   getAppliedTarget(): { reveal: string[] | null; camera: string };
+  /** How many registered parts the last render pass drew revealed, apart from the room and its floor. */
+  getDrawnCount(): number;
   setCameraPreset(name: string, config: CameraPresetConfig): void;
   getRegisteredIds(): string[];
   getCameraPresets(): string[];
@@ -3983,6 +3985,10 @@ export function createStudioStage(
   let pendingReveal: string[] | null = null;
   let appliedCamera = initialCameraName;
   let appliedReveal: string[] | null = null;
+  // Registered parts the last render pass actually drew; the room, shadow
+  // floor and ring are the stage's backdrop, not registered parts, so they
+  // never count.
+  let drawnParts = 0;
   const onControlStart = (): void => {
     // Immediately yield Director camera transition when the user drags/zooms.
     cameraTransition = null;
@@ -4346,6 +4352,7 @@ export function createStudioStage(
     // Update progressive reveal + dim & illuminate per registered part
     const dimTint = currentTheme === "dark" ? dimTargetDark : dimTargetLight;
 
+    let drawn = 0;
     for (const part of parts.values()) {
       // Reveal glide
       part.revealAlpha += (part.revealTarget - part.revealAlpha) * ease;
@@ -4356,6 +4363,7 @@ export function createStudioStage(
       const isVisible = part.revealAlpha > 0.01;
       part.object.visible = isVisible;
       part.object.userData.revealAlpha = part.revealAlpha;
+      if (isVisible) drawn += 1;
 
       if (part.revealAlpha < 0.999) {
         part.wasRevealing = true;
@@ -4489,6 +4497,7 @@ export function createStudioStage(
       }
     }
 
+    drawnParts = drawn;
     renderer.render(scene, camera);
   };
 
@@ -4542,6 +4551,7 @@ export function createStudioStage(
     resetCamera,
     settle,
     getAppliedTarget: () => ({ reveal: appliedReveal, camera: appliedCamera }),
+    getDrawnCount: () => drawnParts,
     setCameraPreset,
     getRegisteredIds,
     getCameraPresets,

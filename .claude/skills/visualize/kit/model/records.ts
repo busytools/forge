@@ -25,8 +25,11 @@ export interface EvidenceCell {
   file: string;
   /** How long the capture let the camera springs settle before the shot. */
   settleMs: number;
-  /** Distinct colours sampled from the shot; a single-colour shot is blank. */
-  colors: number;
+  /**
+   * Content primitives the scene reported drawing in the cell's last frame;
+   * null when the scene cannot say, which no cell may record.
+   */
+  drawn: number | null;
 }
 
 export interface EvidenceManifest {

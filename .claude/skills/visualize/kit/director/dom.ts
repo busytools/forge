@@ -1155,6 +1155,15 @@ export function createDirector(
         return null;
       }
     },
+    getDrawn: () => {
+      if (controller === null) return null;
+      try {
+        return controller.drawn?.() ?? null;
+      } catch (error) {
+        recordShellIssue("scene-drawn", `step:${state.step}`, error);
+        return null;
+      }
+    },
     dispatch: (action) => commit(action),
     diagnostics,
   });

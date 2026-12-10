@@ -15,14 +15,6 @@ export const EVIDENCE_THEMES: readonly string[] = ["light", "dark"];
  */
 export const MIN_CELL_SETTLE_MS = 500;
 
-/**
- * A cell whose drawing region samples fewer colours than this is a blank
- * frame. The region is the canvas minus the chrome over it, so the count
- * speaks for what the scene drew, not for the pill and subtitle that are
- * always there.
- */
-export const MIN_CELL_COLORS = 3;
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -114,7 +106,14 @@ export function narrowEvidence(value: unknown): EvidenceManifest | string[] {
       const shotSha256 = cellValue["shotSha256"];
       const file = cellValue["file"];
       const settleMs = cellValue["settleMs"];
-      const colors = cellValue["colors"];
+      // A missing `drawn` narrows to null so the verify pass can name it as
+      // a scene that drew nothing; a value of the wrong type is a typed-field
+      // problem.
+      const drawn = cellValue["drawn"];
+      const drawnOk =
+        drawn === undefined ||
+        drawn === null ||
+        (typeof drawn === "number" && Number.isFinite(drawn));
       const invalid =
         typeof width !== "number" ||
         !Number.isFinite(width) ||
@@ -133,8 +132,7 @@ export function narrowEvidence(value: unknown): EvidenceManifest | string[] {
         file.length === 0 ||
         typeof settleMs !== "number" ||
         !Number.isFinite(settleMs) ||
-        typeof colors !== "number" ||
-        !Number.isFinite(colors);
+        !drawnOk;
       if (invalid) {
         problems.push(`evidence: evidence.json cell ${index} is missing a typed field`);
         return;
@@ -149,7 +147,7 @@ export function narrowEvidence(value: unknown): EvidenceManifest | string[] {
         shotSha256,
         file,
         settleMs,
-        colors,
+        drawn: typeof drawn === "number" ? drawn : null,
       });
     });
   }
@@ -558,8 +556,8 @@ export function verifyManifest(
         `evidence: cell ${cellKey(cell)} was captured ${cell.settleMs} ms after its seek, under the ${MIN_CELL_SETTLE_MS} ms settle floor`,
       );
     }
-    if (cell.colors < MIN_CELL_COLORS) {
-      problems.push(`evidence: cell ${cellKey(cell)} is blank (${cell.colors} colours)`);
+    if (cell.drawn === null || cell.drawn < 1) {
+      problems.push(`evidence: the scene drew nothing in ${cellKey(cell)}`);
     }
   }
   if (!manifest.callouts.passed) {

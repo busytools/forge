@@ -29,7 +29,25 @@ export function bundlePage(
     `import { mount } from ${spec(join(skillRoot, "app", "app.ts"))};`,
     `import spec from ${spec(join(rootAbs, "explanation.ts"))};`,
   ];
-  if (hasScenes) {
+  if (process.env["VIZ_FAULT"] === "blank-stage") {
+    // The blank-stage fault is a page whose scenes are empty: each one
+    // mounts, draws no primitive, and says so. A capture of a page whose
+    // scenes have nothing to draw is what the check's drawn-count guard has
+    // to fail on; hiding the canvas would only fake the shot.
+    lines.push(`const emptyScene = {`);
+    lines.push(`  PRIMITIVES: [],`);
+    lines.push(`  mount() {`);
+    lines.push(`    return {`);
+    lines.push(`      setFocus() {}, setReveal() {}, setCamera() {}, resetCamera() {},`);
+    lines.push(`      setTheme() {}, resize() {}, getCalloutPos() { return null; },`);
+    lines.push(`      update() {}, dispose() {}, drawn() { return 0; },`);
+    lines.push(`    };`);
+    lines.push(`  },`);
+    lines.push(`};`);
+    lines.push(
+      `const scenes = Object.fromEntries((spec.story.modes ?? []).map((mode) => [mode, emptyScene]));`,
+    );
+  } else if (hasScenes) {
     lines.push(`import scenes from ${spec(join(rootAbs, "scenes.ts"))};`);
   } else {
     lines.push(`const scenes = (spec as { scenes?: Record<string, unknown> }).scenes ?? {};`);

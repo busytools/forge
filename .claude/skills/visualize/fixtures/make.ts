@@ -59,7 +59,19 @@ const STEP2_NARRATION =
 function stubScene(primitive: string): SceneModule {
   return {
     PRIMITIVES: [primitive],
-    mount(): SceneController {
+    mount(canvas): SceneController {
+      // The fixture's scene draws one primitive of its own: a clean page has
+      // to be one a real capture draws something on, so `drawn()` reporting
+      // one is true of the mark painted here.
+      const width = Math.max(1, canvas.clientWidth || window.innerWidth);
+      const height = Math.max(1, canvas.clientHeight || window.innerHeight);
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (ctx !== null) {
+        ctx.fillStyle = "#8a6d3b";
+        ctx.fillRect(width * 0.42, height * 0.42, width * 0.16, height * 0.16);
+      }
       return {
         setFocus() {},
         setReveal() {},
@@ -72,6 +84,9 @@ function stubScene(primitive: string): SceneModule {
         },
         update() {},
         dispose() {},
+        drawn() {
+          return 1;
+        },
       };
     },
   };

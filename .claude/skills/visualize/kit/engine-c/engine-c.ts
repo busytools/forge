@@ -1451,6 +1451,8 @@ export interface EditorialStage {
   settle(): void;
   /** What settle() last landed: the revealed ids, null when all are shown, and the camera preset. */
   getAppliedTarget(): { reveal: string[] | null; camera: string };
+  /** How many content primitives the last render pass drew, apart from the canvas mat and grid. */
+  getDrawnCount(): number;
   setTheme(theme: StudioTheme): void;
   resize(): void;
   projectAnchor(id: string): ProjectedPoint;
@@ -1740,6 +1742,9 @@ export function createEditorialStage(
   // What the last settle landed; the shell reads it back through the stage.
   let appliedReveal: string[] | null = null;
   let appliedCamera = initialPresetName;
+  // Content primitives the last render pass drew; the canvas mat and dot
+  // grid are backdrop, not entities, so they never count.
+  let drawnPrimitives = 0;
 
   let camTarget: CameraState = {
     x: initialPreset.x,
@@ -3057,6 +3062,21 @@ export function createEditorialStage(
     }
 
     ctx2d.restore();
+  }
+
+  /**
+   * Content primitives a pass drew: the entity groups a render pass left
+   * displayed in its SVG layer. The backdrop's mat and dot grid are painted
+   * on the canvas underneath this layer, so they count for nothing here.
+   */
+  function countDrawn(...families: Iterable<{ el: SVGGElement }>[]): number {
+    let count = 0;
+    for (const family of families) {
+      for (const entity of family) {
+        if (entity.el.style.display !== "none") count += 1;
+      }
+    }
+    return count;
   }
 
   // ---- Main Render & Spring Step Loop ----
@@ -4690,7 +4710,19 @@ export function createEditorialStage(
       }
     }
 
-    // 7. Draw 2D canvas backdrop, dot-grid, and packet trails
+    // 7. Count the primitives this pass drew, then paint the backdrop under them
+    drawnPrimitives = countDrawn(
+      zones.values(),
+      nodes.values(),
+      arrayRows.values(),
+      connectors.values(),
+      packets.values(),
+      strips.values(),
+      tracks.values(),
+      arcLinks.values(),
+      stageNodes.values(),
+      flowPipes.values(),
+    );
     drawCanvasBackdrop(cam, scale);
   }
 
@@ -4741,6 +4773,7 @@ export function createEditorialStage(
     resetCamera,
     settle,
     getAppliedTarget: () => ({ reveal: appliedReveal, camera: appliedCamera }),
+    getDrawnCount: () => drawnPrimitives,
     setTheme,
     resize,
     projectAnchor,

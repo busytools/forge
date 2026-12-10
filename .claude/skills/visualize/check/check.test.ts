@@ -19,7 +19,6 @@ import {
   domTextsMatch,
   framesEqual,
   outsideWindowTime,
-  shotColors,
   stepDrawingTarget,
   voiceRevertsTo,
   voiceWindowMatches,
@@ -85,7 +84,7 @@ function manifest(overrides: Partial<EvidenceManifest> = {}): EvidenceManifest {
         shotSha256: "t",
         file: "a.png",
         settleMs: MIN_CELL_SETTLE_MS + 200,
-        colors: 8,
+        drawn: 1,
       },
       {
         width: 1600,
@@ -97,7 +96,7 @@ function manifest(overrides: Partial<EvidenceManifest> = {}): EvidenceManifest {
         shotSha256: "t",
         file: "b.png",
         settleMs: MIN_CELL_SETTLE_MS + 200,
-        colors: 8,
+        drawn: 1,
       },
     ],
     requests: [pageUrl],
@@ -378,12 +377,20 @@ const detectors: DetectorCase[] = [
     expect: /under the 500 ms settle floor/,
   },
   {
-    name: "blank cell",
+    name: "drawn cell",
     edit: (value) => {
       const first = value.cells[0];
-      if (first !== undefined) first.colors = 1;
+      if (first !== undefined) first.drawn = 0;
     },
-    expect: /is blank \(1 colours\)/,
+    expect: /the scene drew nothing in 1600\|light\|quick\|2d\|1/,
+  },
+  {
+    name: "drawn cell with no report",
+    edit: (value) => {
+      const first = value.cells[0] as unknown as Record<string, unknown>;
+      delete first["drawn"];
+    },
+    expect: /the scene drew nothing in 1600\|light\|quick\|2d\|1/,
   },
   {
     name: "modeSwitch",
@@ -681,31 +688,6 @@ test("framesEqual tolerates capture noise but not motion", async () => {
   assert.equal(await framesEqual(same, moved), false);
 });
 
-test("shotColors tells a blank shot from a drawn one", async () => {
-  const { default: sharp } = await import("sharp");
-  const width = 8;
-  const height = 8;
-  const encode = async (pixels: Buffer): Promise<Buffer> =>
-    sharp(pixels, { raw: { width, height, channels: 3 } }).png().toBuffer();
-  const blank = Buffer.alloc(width * height * 3, 240);
-  assert.equal(await shotColors(await encode(blank)), 1);
-  const twoTone = Buffer.from(blank);
-  twoTone[0] = 10;
-  assert.equal(await shotColors(await encode(twoTone)), 2);
-  const drawn = Buffer.from(blank);
-  drawn[0] = 10;
-  drawn[2 * 3 + 1] = 20;
-  drawn[4 * 3 + 2] = 30;
-  assert.ok((await shotColors(await encode(drawn))) >= 3);
-
-  // A region samples only its rect: the drawing colour outside it does not
-  // count, and an excluded box inside it does not count either.
-  const region = { rect: { x: 0, y: 0, width: 2, height: 2 }, exclude: [] };
-  assert.equal(await shotColors(await encode(drawn), region), 2);
-  const excluded = { rect: { x: 0, y: 0, width: 8, height: 8 }, exclude: [{ x: 0, y: 0, w: 1, h: 1 }] };
-  assert.equal(await shotColors(await encode(twoTone), excluded), 1);
-});
-
 test("stepDrawingTarget compares drawing targets, not the step label", () => {
   const step = (reveal: string[] | null, camera: string) => ({
     step: 1,
@@ -811,7 +793,7 @@ const faultCases: FaultCase[] = [
   { fault: "external-request", expect: /request outside the page: https:\/\/example\.com\/planted\.css|CSP violation|load failure https:/ },
   { fault: "navigation", expect: /load failure https:\/\/example\.com\/egress|navigated away/ },
   { fault: "missing-cell", expect: /is missing|captured 1 of 2 cells/ },
-  { fault: "blank-stage", expect: /is blank \(\d+ colours\)/ },
+  { fault: "blank-stage", expect: /the scene drew nothing in \d+\|\w+\|\w+\|\w+\|\d+/ },
   { fault: "stale-state", expect: /did not reach a requested theme, variant, mode or step/ },
 ];
 

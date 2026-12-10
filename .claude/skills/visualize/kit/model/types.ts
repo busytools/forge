@@ -161,6 +161,12 @@ export interface SceneController {
    * camera and reveal really landed rather than only the chrome changing.
    */
   appliedTarget?(): AppliedTarget | null;
+  /**
+   * How many content primitives the scene drew in its last frame, reported
+   * so the check can tell a scene that drew nothing from a page whose
+   * backdrop alone carries colours.
+   */
+  drawn?(): number | null;
   dispose(): void;
 }
 

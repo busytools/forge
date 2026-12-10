@@ -49,6 +49,12 @@ export interface StudioStateView {
    */
   reveal?: string[] | null;
   camera?: string;
+  /**
+   * How many content primitives the scene drew in its last frame; null when
+   * the scene cannot report, which a capture of a page that drew nothing
+   * shares so neither can pass for a drawing.
+   */
+  drawn: number | null;
 }
 
 export interface StepDiagnostic {
@@ -89,6 +95,7 @@ export interface StudioHandles {
   getState(): DirectorState;
   getCalloutBoxes(): CalloutBox[];
   getAppliedTarget(): AppliedTarget | null;
+  getDrawn(): number | null;
   dispatch(action: DirectorAction): void;
   diagnostics(): Diagnostics;
 }
@@ -130,6 +137,7 @@ export function createStudioApi(handles: StudioHandles): StudioApi {
         },
         focus: state.focus === null ? null : [...state.focus],
         voicePart: state.voicePart,
+        drawn: handles.getDrawn(),
       };
       // Both fields appear only when the scene reports them, so a page with
       // no probe reads as unexposed rather than as a blank match.

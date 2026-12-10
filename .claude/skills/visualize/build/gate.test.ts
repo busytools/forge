@@ -56,7 +56,7 @@ async function writeStub(): Promise<void> {
               shotSha256: sha256(bytes),
               file,
               settleMs: 700,
-              colors: 8,
+              drawn: 1,
             });
           }
         }

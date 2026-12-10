@@ -194,6 +194,7 @@ const scene: SceneModule = {
       resetCamera() { stage.resetCamera(); },
       settle() { stage.settle(); },
       appliedTarget() { return stage.getAppliedTarget(); },
+      drawn() { return stage.getDrawnCount(); },
       setTheme(theme) {
         currentTheme = theme;
         stage.setTheme(theme);
