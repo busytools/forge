@@ -485,7 +485,7 @@ the real planted entry's permitted axes, the real planted entry's
 grown-head axes, an ancillary filing ordered before
 the designated issue and a URL to another repository whose path names a
 fixture file),
-forty-one mutations that must red, and seventy-five structural pins (the pins
+forty-one mutations that must red, and seventy-six structural pins (the pins
 include the release-recipe controls whose refusal is their assertion): the
 anchored-auxiliary listing, the
 fixture set, the
