@@ -45,7 +45,7 @@ function manifest(overrides: Partial<EvidenceManifest> = {}): EvidenceManifest {
     telemetry: { passed: true },
     challenge: { passed: true },
     touch: { matched: 10, passed: true },
-    callouts: { passed: true },
+    callouts: { passed: true, problems: [] },
     ...overrides,
   };
 }

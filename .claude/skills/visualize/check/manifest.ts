@@ -44,7 +44,8 @@ export function verifyManifest(
     problems.push("evidence: touch targets failed");
   }
   if (!manifest.callouts.passed) {
-    problems.push("evidence: callout budget or separation failed");
+    const detail = manifest.callouts.problems.slice(0, 3).join("; ");
+    problems.push(`evidence: callout budget or separation failed${detail.length > 0 ? ` (${detail})` : ""}`);
   }
   return problems;
 }

@@ -28,7 +28,7 @@ export interface EvidenceManifest {
   telemetry: { passed: boolean };
   challenge: { passed: boolean };
   touch: { matched: number; passed: boolean };
-  callouts: { passed: boolean };
+  callouts: { passed: boolean; problems: string[] };
 }
 
 export interface ClipManifest {

@@ -47,11 +47,15 @@ export function resolveChrome(): string {
   throw new Error("no Chrome or Chromium found; set CHROME_PATH");
 }
 
-/** Launch headless Chromium. No file-access flag: the page loads only what it inlines. */
+/**
+ * Launch headless Chromium. No file-access flag: the page loads only what it
+ * inlines. `--enable-unsafe-swiftshader` is what gives the 3D scenes a WebGL2
+ * context in headless mode; without it the renderer fails to create one.
+ */
 export function launch(): Promise<Browser> {
   return puppeteer.launch({
     executablePath: resolveChrome(),
     headless: true,
-    args: ["--no-sandbox", "--disable-gpu", "--hide-scrollbars"],
+    args: ["--no-sandbox", "--hide-scrollbars", "--enable-unsafe-swiftshader"],
   });
 }

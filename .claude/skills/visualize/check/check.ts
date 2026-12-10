@@ -208,29 +208,34 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
       afterTune.controlsOpen &&
       afterSpace.playing;
 
-    let calloutsPassed = true;
+    const calloutProblems: string[] = [];
     for (let index = 0; index < stepCount; index += 1) {
       await call(page, "seekStep", index);
       await wait(80);
       const state = await getState(page);
-      if (state.callouts.length > 2) calloutsPassed = false;
+      if (state.callouts.length > 2) {
+        calloutProblems.push(`step ${index + 1}: ${state.callouts.length} callouts`);
+      }
       for (let a = 0; a < state.callouts.length; a += 1) {
         const first = state.callouts[a];
         if (first === undefined) continue;
         for (let b = a + 1; b < state.callouts.length; b += 1) {
           const second = state.callouts[b];
           if (second !== undefined && intersects(inflate(first, 4), inflate(second, 4))) {
-            calloutsPassed = false;
+            calloutProblems.push(`step ${index + 1}: ${first.label} overlaps ${second.label}`);
           }
         }
       }
       const chrome = await chromeRects(page);
       for (const box of state.callouts) {
         for (const rect of chrome) {
-          if (intersects(box, inflate(rect, 8))) calloutsPassed = false;
+          if (intersects(box, inflate(rect, 8))) {
+            calloutProblems.push(`step ${index + 1}: ${box.label} intersects ${rect.name}`);
+          }
         }
       }
     }
+    const calloutsPassed = calloutProblems.length === 0;
 
     let modeSwitchPassed = true;
     const dual = modes.length > 1;
@@ -382,7 +387,7 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
       telemetry: { passed: telemetryPassed },
       challenge: { passed: challengePassed },
       touch: { matched: touch.matched, passed: touchPassed },
-      callouts: { passed: calloutsPassed },
+      callouts: { passed: calloutsPassed, problems: calloutProblems },
     };
     const problems = verifyManifest(manifest, built.artifactSha256, expectedCells);
     writeFileSync(join(rootAbs, "evidence.json"), JSON.stringify(manifest, null, 2));

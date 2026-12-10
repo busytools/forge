@@ -66,7 +66,7 @@ async function writeStub(): Promise<void> {
     telemetry: { passed: true },
     challenge: { passed: true },
     touch: { matched: 10, passed: true },
-    callouts: { passed: true },
+    callouts: { passed: true, problems: [] },
   };
   writeFileSync(join(rootAbs, "evidence.json"), JSON.stringify(evidence, null, 2));
   const report = `# Review\n\nThe artifact ${built.artifactSha256} was read.\n`;
