@@ -573,11 +573,11 @@ describe('the connection', () => {
     });
 
     // Off unless said otherwise, so a read-only client cannot hang a turn.
-    conn.subscribe('usage');
+    conn.subscribe('extensions');
     await until(() => server.received.length === 2, 'the second subscribe');
     expect(server.received[1]).toEqual({
       kind: 'subscribe',
-      what: 'usage',
+      what: 'extensions',
       answering: false,
       review: false,
     });
@@ -1536,28 +1536,28 @@ describe('the connection', () => {
     // The subjects a resume re-asks: a seat is the page's own to re-open, and
     // a visited one is not re-asked by the connection at all.
     const first: Subject = 'home';
-    const second: Subject = 'usage';
+    const second: Subject = 'dictate_models';
     const third: Subject = 'extensions';
 
     const home = conn.subscribe(first);
-    const usage = conn.subscribe(second);
+    const models = conn.subscribe(second);
     await until(() => server.received.length === 2, 'both subscribes');
     server.send({ kind: 'snapshot', subject: first, data: { who: 'home' } });
     await until(() => home.state().kind === 'ready', 'the home to be answered');
 
-    // `usage` is still outstanding when the socket goes.
+    // `dictate_models` is still outstanding when the socket goes.
     server.drop();
     await until(() => server.received.length >= 4, 'both re-asks');
     server.send({ kind: 'snapshot', subject: first, data: { who: 'home' } });
-    server.send({ kind: 'snapshot', subject: second, data: { who: 'usage' } });
-    await until(() => usage.state().kind === 'ready', 'usage to be answered');
+    server.send({ kind: 'snapshot', subject: second, data: { who: 'dictate_models' } });
+    await until(() => models.state().kind === 'ready', 'the models read to be answered');
 
     const extensions = conn.subscribe(third);
     await until(() => server.received.length >= 5, 'the third subscribe');
     server.send({ kind: 'error', what: 'subscribe', why: 'no plugin catalogue here' });
 
     await until(() => extensions.state().kind === 'refused', 'the refusal to land on extensions');
-    expect(usage.state(), 'the refusal went to a subscription already answered').toEqual({
+    expect(models.state(), 'the refusal went to a subscription already answered').toEqual({
       kind: 'ready',
     });
   });

@@ -5,7 +5,7 @@ import type { BackgroundTask, ProcessSnapshot } from '../session/wire';
 import ProcessesSegment from './ProcessesSegment.svelte';
 import { processes } from './processes.svelte';
 
-const walk = (tick: number, memory = 512): ProcessSnapshot => ({
+const walk = (memory = 512): ProcessSnapshot => ({
   processes: [
     {
       pid: 8842,
@@ -15,7 +15,6 @@ const walk = (tick: number, memory = 512): ProcessSnapshot => ({
       memory_bytes: memory,
     },
   ],
-  scanned_at: { secs_since_epoch: tick, nanos_since_epoch: 0 },
 });
 
 const registryRow = (over: Partial<BackgroundTask> = {}): BackgroundTask => ({
@@ -37,7 +36,7 @@ afterEach(() => {
 describe('the processes segment', () => {
   it('carries the glyph, the running count, the combined memory and the mark', () => {
     processes.sync(
-      walk(1),
+      walk(),
       [registryRow(), registryRow({ task_id: 't-2', command: 'tail -f other.log' })],
       true,
     );
@@ -54,8 +53,8 @@ describe('the processes segment', () => {
   });
 
   it('wears the check once everything has settled, never a spinner over zero', () => {
-    processes.sync(walk(1), [registryRow()], true);
-    processes.sync(walk(2), [], true);
+    processes.sync(walk(), [registryRow()], true);
+    processes.sync(walk(), [], true);
     const body = render(ProcessesSegment, {}).body;
 
     expect(body, 'the zero and the settled count read as one spaced line').toContain(
@@ -66,14 +65,14 @@ describe('the processes segment', () => {
   });
 
   it('draws nothing for a seat with no batch work', () => {
-    processes.sync(walk(1), [], true);
+    processes.sync(walk(), [], true);
     const body = render(ProcessesSegment, {}).body;
 
     expect(body, 'no segment at all').not.toContain('sg-seg');
   });
 
   it('draws nothing for a seat whose only registry rows are not batch work', () => {
-    processes.sync(walk(1), [registryRow({ task_type: 'local_agent' })], true);
+    processes.sync(walk(), [registryRow({ task_type: 'local_agent' })], true);
     const body = render(ProcessesSegment, {}).body;
 
     expect(body, 'an agent task draws nothing here').not.toContain('sg-seg');

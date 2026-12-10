@@ -39,10 +39,7 @@ describe('the settings frame store', () => {
     const frame = get(settingsFrame);
     expect(frame.status).toBe('ready');
     if (frame.status !== 'ready') throw new Error("the person's frame drew");
-    expect(frame.document.areas[0]?.keys[0]?.value).toEqual({
-      kind: 'string',
-      text: 'stencil_f',
-    });
+    expect(frame.document.areas[0]?.keys[0]?.value).toBe('stencil_f');
   });
 
   it('keeps a frame that landed before the connection was taken', () => {

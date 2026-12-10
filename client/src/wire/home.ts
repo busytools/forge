@@ -75,24 +75,24 @@ export type TaskStatus =
   'pending' | 'in_progress' | 'waiting' | 'completed' | 'failed' | 'canceled';
 
 /** The default that runs when an ask is ignored past its deadline. */
-export type DefaultIfIgnored = 'escalate' | 'expire' | 'reask';
+type DefaultIfIgnored = 'escalate' | 'expire' | 'reask';
 
 /** A wait's deadline and the named default it runs. */
-export interface DeadlineWire {
+interface DeadlineWire {
   at: WireTime;
   default: DefaultIfIgnored;
 }
 
 /** How long the person's own deferral lasts. */
-export type SnoozeUntilWire = { at: WireTime } | 'activity';
+type SnoozeUntilWire = { at: WireTime } | 'activity';
 
-export interface SnoozeWire {
+interface SnoozeWire {
   until: SnoozeUntilWire;
   since: WireTime;
 }
 
 /** Why a row cannot proceed, when it is waiting. */
-export interface WaitingWire {
+interface WaitingWire {
   /**
    * `null` for a row migrated from the old `blocked` spelling, and for a
    * kind this client is older than - both draw the plain `waiting` chip.
@@ -123,7 +123,7 @@ export interface WaitingWire {
 }
 
 /** What a link points at. Generic to any VCS. */
-export type LinkKind = 'spec' | 'plan' | 'issue' | 'pr' | 'branch' | 'path' | 'other';
+type LinkKind = 'spec' | 'plan' | 'issue' | 'pr' | 'branch' | 'path' | 'other';
 
 /** One reference a row carries. */
 export interface TaskLinkWire {
@@ -133,14 +133,14 @@ export interface TaskLinkWire {
 }
 
 /** What an ask on the person needs back. */
-export type AskKind = 'decision' | 'clarification' | 'exception' | 'teaching';
+type AskKind = 'decision' | 'clarification' | 'exception' | 'teaching';
 
 /** An exception's disposal, enumerated so the door is the same everywhere. */
 export type Disposition = 'retry' | 'rescope' | 'drop' | 'diagnose';
 
 /** The ask on the person: its kind, question and options or class. A look
  *  carries none (it is the verification wait). */
-export interface RequestWire {
+interface RequestWire {
   /** Absent reads as a decision, the kind every pre-revision ask was. */
   kind?: AskKind;
   question: string;
@@ -152,7 +152,7 @@ export interface RequestWire {
  * What a completion rests on: the excerpt a reader sees and the gate's own
  * verdict. `verified_at` absent is `unknown` - never success.
  */
-export interface EvidenceWire {
+interface EvidenceWire {
   /** The project orchestrator's own verification, in words, for an artifact
    *  the gate cannot check mechanically; drawn as the evidence line, with
    *  the excerpt kept behind the same `more`. */
@@ -329,7 +329,7 @@ export interface BoardRow {
 export type ByWire = { seat: SessionSlot } | 'user' | 'system' | 'unknown';
 
 /** One status transition of a row, as the board's detail drawer reads it. */
-export interface BoardTransition {
+interface BoardTransition {
   from: TaskStatus | null;
   to: TaskStatus;
   at: WireTime;
@@ -569,7 +569,7 @@ interface AccountLoadingRow {
   cooling: boolean;
 }
 
-export interface AccountsWire {
+interface AccountsWire {
   loading: AccountLoadingRow[];
   all_loaded: boolean;
   gateway: GatewayWire;
@@ -647,7 +647,7 @@ export interface DictateWire {
 }
 
 /** The speaking role's switch. */
-export interface VoiceWire {
+interface VoiceWire {
   enabled: boolean;
 }
 

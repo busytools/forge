@@ -23,7 +23,6 @@ export function applyPatchFor(subject: Subject, snapshot: unknown, patch: unknow
       return homePatch(snapshot, patch);
     case 'board':
       return boardPatch(snapshot, patch);
-    case 'usage':
     case 'dictate_models':
     case 'extensions':
       return wholeFields(snapshot, patch);
@@ -52,8 +51,8 @@ function projectIdentity(project: unknown): unknown {
  * Every field the patch carries, written over the record.
  *
  * This is the whole rule for the subjects whose lists have no ids (the seat,
- * usage, the models page, extensions), and for every whole field of home and
- * the board.
+ * the models page, extensions), and for every whole field of home and the
+ * board.
  */
 function wholeFields(snapshot: unknown, patch: unknown): unknown {
   if (!isBag(snapshot) || !isBag(patch)) return null;

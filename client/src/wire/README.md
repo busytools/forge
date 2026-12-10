@@ -18,7 +18,6 @@ Taken from `busytools/forge` main at
 
 - `home.json` is blob `2f9254a3a85b826ab837d960e53dddbffc8ae113`
 - `session.json` is blob `8515aaac9fe02b158b625d93a11eb46b31f9612f`
-- `usage.json` is blob `5b068cbab71cf6bf03767fecc3a4415d40fedeef`
 - `board.json` is the board subject's own read (#2517); it has no blob from
   that commit because the subject did not exist there.
 
@@ -61,8 +60,7 @@ these changed before it landed. Each is now drawn:
   client is a different program.
 - Also: `agents[]` briefly gained `peer` and `peer_failure_at` for the peer
   inflight counters, and both are gone again with them - the badge they fed
-  is not drawn any more - while `dictate` gained `enabled` and `device`, and
-  `usage.json` is a third subject that no page in this slice draws.
+  is not drawn any more - while `dictate` gained `enabled` and `device`.
 - **A seat's own working tree crosses on its row.** `agents[]` gained
   `work`, the read of that seat's OWN directory - the worktree for a git
   thread, the project's path for the orchestrator - so a thread's row draws

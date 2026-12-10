@@ -1210,7 +1210,6 @@ function seedStrip(on: boolean): void {
   processes.sync(
     on
       ? {
-          scanned_at: { secs_since_epoch: 1_700_000_000, nanos_since_epoch: 0 },
           processes: [
             { pid: 10, parent_pid: 1, name: 'cargo', command: 'cargo test', memory_bytes: 412 },
           ],

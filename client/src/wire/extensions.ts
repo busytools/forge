@@ -14,7 +14,7 @@
  */
 
 /** One registry entry: what is installed, in which scope. */
-export interface InstalledPlugin {
+interface InstalledPlugin {
   id: string;
   version: string | null;
   scope: string;
@@ -22,7 +22,7 @@ export interface InstalledPlugin {
 }
 
 /** One marketplace catalog entry: a plugin that can be installed. */
-export interface MarketplacePlugin {
+interface MarketplacePlugin {
   plugin_id: string;
   name: string;
   description: string | null;

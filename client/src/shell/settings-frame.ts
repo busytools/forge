@@ -66,9 +66,7 @@ export function clientAxes(
   const values = new Map<string, string>();
   for (const area of frame.document.areas) {
     if (area.id !== 'client') continue;
-    for (const key of area.keys) {
-      if (key.value.kind === 'string') values.set(key.path, key.value.text);
-    }
+    for (const key of area.keys) values.set(key.path, key.value);
   }
   return {
     mark: values.get('client.mark') ?? null,

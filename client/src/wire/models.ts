@@ -22,7 +22,7 @@ export interface ModelFacts {
 }
 
 /** One measured speed row, as the speed line draws it. */
-export interface SpeedFact {
+interface SpeedFact {
   machine: string;
   backend: string;
   quant: string;
@@ -30,13 +30,13 @@ export interface SpeedFact {
 }
 
 /** The preferred quantisation's download size. */
-export interface DownloadFact {
+interface DownloadFact {
   quant: string;
   size_bytes: number;
 }
 
 /** One accuracy figure and the benchmark it was measured on. */
-export interface WerFact {
+interface WerFact {
   dataset: string;
   split: string;
   language: string;
@@ -44,7 +44,7 @@ export interface WerFact {
 }
 
 /** What the feed says about a file the pin names. */
-export interface CatalogueJoin {
+interface CatalogueJoin {
   variant: string;
   display_name: string;
   /** The feed's own byte length for the file, against the pin's size. */
@@ -130,7 +130,7 @@ export interface BenchTarget {
 export type BenchTier = 'consensus' | 'read_aloud' | 'public' | 'other';
 
 /** Where one run's time went, summed over its clips. */
-export interface StageTotals {
+interface StageTotals {
   model_load_ms: number;
   encode_ms: number;
   decode_ms: number;
@@ -150,7 +150,7 @@ export interface BenchMetrics {
 }
 
 /** What two runs are comparable by. */
-export interface CorpusId {
+interface CorpusId {
   clips: number;
   audio_seconds: number;
   sha256: string;
@@ -188,7 +188,7 @@ export type SpeakingBenchState =
 
 /** What one speaking run measured: the round trip, the render's pace and the
  * resident set it needed. */
-export interface SpeakingBenchMetrics {
+interface SpeakingBenchMetrics {
   clips: number;
   round_trip_wer: number;
   first_audio_ms: number;
@@ -222,7 +222,7 @@ export interface ReadAloudRecording {
 /** The read-aloud set: the recordings this machine has, whether one is being
  * recorded right now, the passage they are read from, the terms a run scores
  * them on, and the last write's failure when there was one. */
-export interface ReadAloudState {
+interface ReadAloudState {
   recordings: ReadAloudRecording[];
   recording: boolean;
   error: string | null;
@@ -299,7 +299,7 @@ export type CatalogueCheck =
   | { state: 'unknown' };
 
 /** One speaking model variant the page can install and run. */
-export interface SpeakingVariantWire {
+interface SpeakingVariantWire {
   variant: string;
   file: string;
   quant: string;
@@ -309,10 +309,10 @@ export interface SpeakingVariantWire {
 }
 
 /** Where the active speaking model came from; `unknown` is this client's own. */
-export type SpeakingFrom = 'config' | 'installed' | 'pin' | 'unknown';
+type SpeakingFrom = 'config' | 'installed' | 'pin' | 'unknown';
 
 /** The speaking role's own read: its model, the variants, and its voices. */
-export interface SpeakingWire {
+interface SpeakingWire {
   enabled: boolean;
   models_dir: string | null;
   /** The model's own name, which `[tts] speaking_model` accepts. */

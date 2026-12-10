@@ -25,7 +25,7 @@ export interface ModelFacts {
 }
 
 /** How full the session's context window is. Both halves report independently. */
-export interface ContextUsage {
+interface ContextUsage {
   percent: number | null;
   max_tokens: number | null;
 }
@@ -139,14 +139,14 @@ export interface McpServers {
  * One MCP operation that failed, as `SessionUpdate::McpOperationError`
  * carries it: the servers it was about, and the core's words for it.
  */
-export interface McpOperationFailure {
+interface McpOperationFailure {
   server_name: string | null;
   operation: string;
   message: string;
 }
 
 /** One process the walk found, flat: the tree's shape is `parent_pid`. */
-export interface ProcessEntry {
+interface ProcessEntry {
   pid: number;
   parent_pid: number;
   name: string;
@@ -156,7 +156,6 @@ export interface ProcessEntry {
 
 export interface ProcessSnapshot {
   processes: ProcessEntry[];
-  scanned_at: WireTime;
 }
 
 /**
@@ -185,7 +184,7 @@ export interface BackgroundTask {
 }
 
 /** `MonitorStatus`, snake_case on the wire. */
-export type MonitorStatus = 'running' | 'stopped' | 'completed' | 'timed_out';
+type MonitorStatus = 'running' | 'stopped' | 'completed' | 'timed_out';
 
 /** One Monitor the session has running or has finished. */
 export interface MonitorRecord {
@@ -194,7 +193,6 @@ export interface MonitorRecord {
   description: string;
   command: string;
   persistent: boolean;
-  timeout_ms: number;
   status: MonitorStatus;
   output_file: string | null;
   ended_at: WireTime | null;
@@ -298,7 +296,7 @@ export type ReviewAuthorRecord =
 
 /** Where a thread is anchored, as the record carries it: a durable location
  *  the resolver re-reads against a fresh scan, not a rendered position. */
-export interface ReviewAnchorRecord {
+interface ReviewAnchorRecord {
   path: string;
   side: ReviewSideRecord;
   line: number;
@@ -311,7 +309,7 @@ export interface ReviewAnchorRecord {
 }
 
 /** One turn in a thread. `review_id` is the round that sealed it, when one has. */
-export interface ReviewTurnRecord {
+interface ReviewTurnRecord {
   author: ReviewAuthorRecord;
   text: string;
   at: string;
@@ -967,7 +965,6 @@ export function processesFrom(value: unknown): ProcessSnapshot | null {
         memory_bytes: number(process['memory_bytes']) ?? 0,
       };
     }),
-    scanned_at: time(held['scanned_at']) ?? { secs_since_epoch: 0, nanos_since_epoch: 0 },
   };
 }
 
@@ -1023,14 +1020,14 @@ const SUBAGENT_CALL_STATUSES: SubagentCallStatus[] = [
 ];
 
 /** One call in an instance's tail. */
-export interface SubagentCall {
+interface SubagentCall {
   name: string;
   title: string;
   status: SubagentCallStatus;
 }
 
 /** The usage an instance's last progress frame reported. */
-export interface SubagentUsage {
+interface SubagentUsage {
   total_tokens: number;
   tool_uses: number;
   duration_ms: number;
@@ -1109,7 +1106,6 @@ export function monitorFrom(value: unknown): MonitorRecord {
     description: text(held['description']) ?? '',
     command: text(held['command']) ?? '',
     persistent: held['persistent'] === true,
-    timeout_ms: number(held['timeout_ms']) ?? 0,
     status: narrow(held['status'], MONITOR_STATUSES, FALLBACK_MONITOR),
     output_file: text(held['output_file']),
     ended_at: time(held['ended_at']),
@@ -1231,7 +1227,7 @@ export type DiffLayerRecord =
   | { state: 'unknown'; raw: string };
 
 /** A diff line's kind, as the crate spells it. */
-export type DiffLineKindRecord = 'context' | 'added' | 'removed';
+type DiffLineKindRecord = 'context' | 'added' | 'removed';
 
 /** One rendered diff line: its kind, its text with no marker, and its per-side
  *  line numbers. */
