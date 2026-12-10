@@ -668,13 +668,22 @@ export interface TurnInfo {
  * The wire carries no name: a pasted image is a mime type and a base64
  * payload, and a document the same. So the row draws the mime it does have,
  * with the size the payload's own length states - or the size a turn read off
- * the transcript carries in place of the payload, which the row never draws.
+ * the transcript carries in place of the payload.
  */
 export interface AttachedFile {
   /** The block's own kind, which the row falls back to when there is no mime. */
   kind: string;
   mime: string | null;
   bytes: number | null;
+  /**
+   * An image's base64 payload, which the row opens onto as the picture it
+   * draws - the same click-to-expand shape a tool result's image draws.
+   *
+   * `null` for anything else: a document's row opens onto nothing, so its
+   * payload never rides, and an image the wire sent as a URL or a read turn's
+   * measured row carries none to draw.
+   */
+  data: string | null;
 }
 
 /**
@@ -1122,10 +1131,14 @@ function attachedFile(block: Block): AttachedFile | null {
   // tool result's image is read in too. Bytes come from the payload where it
   // rides, or the size a read turn measured in its place.
   const source = obj(block.source);
+  const data = str(source, 'data');
   return {
     kind: block.type,
     mime: str(source, 'media_type'),
     bytes: payloadBytes(source['data']) ?? measuredBytes(block),
+    // Only an image's row opens onto a picture. A document's payload never
+    // rides the wire, and a stray one would only weigh the unit down.
+    data: block.type === 'image' && data !== null && data !== '' ? data : null,
   };
 }
 

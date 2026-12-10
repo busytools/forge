@@ -411,27 +411,7 @@ impl ForgeSdkBridge {
         // tear down Thinking via the existing wire path. We still
         // log a breadcrumb on mismatch so the bypass is observable.
         self.trace_session_id_bypass(&session_id, "prompt_with_images");
-        let mut chunks: Vec<forge_primitives::PromptChunk> = Vec::with_capacity(1 + images.len());
-        for img in images {
-            if let Err(reason) = forge_primitives::validate_image(&img.data, &img.mime_type) {
-                tracing::warn!(
-                    target: crate::logging::targets::APP_INPUT,
-                    "forge-sdk bridge: skipping invalid image: {reason}"
-                );
-                continue;
-            }
-            chunks.push(forge_primitives::PromptChunk {
-                kind: "image".to_owned(),
-                value: serde_json::json!({
-                    "data": img.data,
-                    "mime_type": img.mime_type,
-                }),
-            });
-        }
-        chunks.push(forge_primitives::PromptChunk {
-            kind: "text".to_owned(),
-            value: Value::String(text),
-        });
+        let chunks = prompt_chunks(text, images);
         self.dispatch_with_failure(
             "prompt",
             move |client| async move { forge_sdk_worker::send_prompt(&client, chunks, &uuid).await },
@@ -1180,6 +1160,50 @@ impl ForgeSdkBridge {
     }
 }
 
+/// The chunks one prompt is sent as: the images that validate, then the words.
+///
+/// **An image alone is a prompt.** A text chunk is pushed only when there are
+/// words, or when no image made it into the list - an empty text block beside
+/// an image is not content a user message carries, so the composer's pasted
+/// screenshot with nothing typed beside it reaches the model as the image it
+/// is. With no image at all the words chunk goes even when empty: an empty
+/// chunk list has no sender to refuse it (the bridge's error is log-only in
+/// the agent's dispatcher), so a prompting caller such as a cron would lose
+/// its prompt while its schedule read as delivered.
+///
+/// An image the server's validation refuses is skipped with the reason in the
+/// log; the composer bounds its pastes to the same validation so a reader's
+/// image is never dropped here in silence.
+fn prompt_chunks(
+    text: String,
+    images: Vec<forge_primitives::ImageAttachment>,
+) -> Vec<forge_primitives::PromptChunk> {
+    let mut chunks: Vec<forge_primitives::PromptChunk> = Vec::with_capacity(1 + images.len());
+    for img in images {
+        if let Err(reason) = forge_primitives::validate_image(&img.data, &img.mime_type) {
+            tracing::warn!(
+                target: crate::logging::targets::APP_INPUT,
+                "forge-sdk bridge: skipping invalid image: {reason}"
+            );
+            continue;
+        }
+        chunks.push(forge_primitives::PromptChunk {
+            kind: "image".to_owned(),
+            value: serde_json::json!({
+                "data": img.data,
+                "mime_type": img.mime_type,
+            }),
+        });
+    }
+    if !text.is_empty() || chunks.is_empty() {
+        chunks.push(forge_primitives::PromptChunk {
+            kind: "text".to_owned(),
+            value: Value::String(text),
+        });
+    }
+    chunks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1710,5 +1734,84 @@ mod tests {
             }
             other => panic!("expected SetModelFailed on the wedged set_model, got {other:?}"),
         }
+    }
+
+    /// **An image alone is a prompt.** The composer sends a pasted screenshot
+    /// with no words, and an empty text chunk is not content a user message
+    /// carries - the prompt is the image block alone.
+    #[test]
+    fn an_image_only_prompt_carries_no_empty_text_chunk() {
+        let chunks = prompt_chunks(
+            String::new(),
+            vec![forge_primitives::ImageAttachment {
+                data: "iVBORw0KGgo=".to_owned(),
+                mime_type: "image/png".to_owned(),
+            }],
+        );
+        assert_eq!(chunks.len(), 1, "the image and nothing else: {chunks:?}");
+        assert_eq!(chunks[0].kind, "image");
+        assert_eq!(chunks[0].value["mime_type"], serde_json::json!("image/png"));
+    }
+
+    /// The words ride after the image when there are words, in the wire's own
+    /// order: the attachment blocks lead and the text follows.
+    #[test]
+    fn words_ride_after_the_image() {
+        let chunks = prompt_chunks(
+            "what is wrong here?".to_owned(),
+            vec![forge_primitives::ImageAttachment {
+                data: "iVBORw0KGgo=".to_owned(),
+                mime_type: "image/png".to_owned(),
+            }],
+        );
+        assert_eq!(
+            chunks.iter().map(|chunk| chunk.kind.as_str()).collect::<Vec<_>>(),
+            ["image", "text"],
+        );
+        assert_eq!(chunks[1].value, serde_json::json!("what is wrong here?"));
+    }
+
+    /// An image the server's validation refuses is skipped, so it never rides
+    /// a prompt as a block the model would read as empty.
+    #[test]
+    fn an_image_validation_refuses_is_skipped() {
+        let chunks = prompt_chunks(
+            "look".to_owned(),
+            vec![forge_primitives::ImageAttachment {
+                data: "not base64!".to_owned(),
+                mime_type: "image/png".to_owned(),
+            }],
+        );
+        assert_eq!(chunks.iter().map(|chunk| chunk.kind.as_str()).collect::<Vec<_>>(), ["text"]);
+    }
+
+    /// **An empty prompt keeps its words chunk.** A cron may carry an empty
+    /// prompt, and a chunk list with nothing in it has no sender to refuse it:
+    /// the bridge's error is consumed by the agent's log-only dispatcher, so a
+    /// prompt would vanish while its schedule read as delivered. With no
+    /// image, the prompt is still the words it was sent as, and the CLI
+    /// answers what it always answered.
+    #[test]
+    fn an_empty_prompt_keeps_the_text_chunk_the_cli_answers() {
+        let chunks = prompt_chunks(String::new(), Vec::new());
+        assert_eq!(chunks.len(), 1, "never an empty chunk list: {chunks:?}");
+        assert_eq!(chunks[0].kind, "text");
+        assert_eq!(chunks[0].value, serde_json::json!(""));
+    }
+
+    /// An image-only prompt whose every image failed validation keeps the
+    /// words chunk too, for the same reason: the validation refusal is a
+    /// logged skip, never a visible one, so the prompt must still go.
+    #[test]
+    fn a_prompt_whose_only_image_is_refused_still_carries_a_chunk() {
+        let chunks = prompt_chunks(
+            String::new(),
+            vec![forge_primitives::ImageAttachment {
+                data: "not base64!".to_owned(),
+                mime_type: "image/png".to_owned(),
+            }],
+        );
+        assert_eq!(chunks.len(), 1, "the empty words chunk, and nothing else: {chunks:?}");
+        assert_eq!(chunks[0].kind, "text");
     }
 }

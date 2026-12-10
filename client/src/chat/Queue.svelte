@@ -404,7 +404,10 @@
       </div>
     </div>
     {#each refused as ending, at (`refused-${at}`)}
-      {#if retryable(ending.source)}
+      <!-- **A retry needs words to send.** A refused image-only press has
+           none, and a button whose handler returns at once reads as broken;
+           the line alone says what happened. -->
+      {#if retryable(ending.source) && ending.text !== ''}
         <div class="ended">
           {endingLine(ending, endingWords)}
           <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
@@ -418,7 +421,7 @@
     {#if line !== null}
       <div class="ended">
         {line}
-        {#if ended !== null && retryable(ended.source)}
+        {#if ended !== null && retryable(ended.source) && ended.text !== ''}
           <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
             retry
           </button>
@@ -431,7 +434,8 @@
        the pile was, because a row that vanishes silently reads as one that was
        delivered. -->
   {#each refused as ending, at (`refused-${at}`)}
-    {#if retryable(ending.source)}
+    <!-- A retry needs words to send, here as on the drawn pile above. -->
+    {#if retryable(ending.source) && ending.text !== ''}
       <div class="ended">
         {endingLine(ending, endingWords)}
         <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
@@ -445,7 +449,7 @@
   {#if line !== null}
     <div class="ended">
       {line}
-      {#if ended !== null && retryable(ended.source)}
+      {#if ended !== null && retryable(ended.source) && ended.text !== ''}
         <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
           retry
         </button>

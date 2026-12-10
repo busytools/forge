@@ -12,11 +12,16 @@ use forge_primitives::{AssistantEnvelope, ContentBlock, Message, UserEnvelope};
 /// identically to live messages, unifying replay + live code paths.
 ///
 /// Replay-specific transforms applied here:
-/// - An image or document block keeps its mime and the size its payload
-///   weighed, and loses that payload: the read draws the same attachment row
-///   the live path draws for it, and that row shows no bytes. A queued
-///   prompt's own block list is walked the same way - its attachments draw the
-///   same row, and a payload left there rides every page read.
+/// - A document block keeps its mime and the size its payload weighed, and
+///   loses that payload: a document's row names the file and opens onto
+///   nothing, so those bytes would ride every page read to a page that never
+///   draws them. A queued prompt's own block list is walked the same way for
+///   its documents.
+///
+///   **An image's payload rides**, top-level or nested in a queued prompt,
+///   because the attachment row opens onto the picture the payload draws -
+///   the same click-to-expand shape a tool result's image already crosses as.
+///   A read that dropped it would draw the row without the thing it opens.
 ///
 ///   **A tool result's nested image is passed through untouched** - payload and
 ///   all - because a call row draws a result's image from its own data URL, and
@@ -152,24 +157,20 @@ pub fn synthesize_replay_messages(messages: &[Value]) -> Vec<Message> {
     out
 }
 
-/// Apply the replay-specific content-block transform: an attachment block
-/// keeps its mime and the size its payload weighed, and loses the payload
-/// itself.
+/// Apply the replay-specific content-block transform: a document keeps its
+/// mime and the size its payload weighed, and loses the payload itself.
 ///
-/// A queued prompt is walked too: its `prompt` is a content-block list, and an
-/// image or document inside it is the same attachment row a typed turn's block
-/// draws - `client/src/chat/units.ts` reads both through `attachedFile`.
-/// Other variants pass through unchanged.
+/// A queued prompt is walked too: its `prompt` is a content-block list, and a
+/// document inside it is the same attachment row a typed turn's block draws -
+/// `client/src/chat/units.ts` reads both through `attachedFile`. An image's
+/// payload rides on both shapes, because the attachment row opens onto the
+/// picture it draws. Other variants pass through unchanged.
 fn transform_replay_content(content: Vec<ContentBlock>) -> Vec<ContentBlock> {
     content.into_iter().map(transform_block).collect()
 }
 
 fn transform_block(block: ContentBlock) -> ContentBlock {
     match block {
-        ContentBlock::Image { source, extras } => {
-            let (source, extras) = without_payload(source, extras);
-            ContentBlock::Image { source, extras }
-        }
         ContentBlock::Document { source, extras } => {
             let (source, extras) = without_payload(source, extras);
             ContentBlock::Document { source, extras }
@@ -186,7 +187,7 @@ fn transform_block(block: ContentBlock) -> ContentBlock {
     }
 }
 
-/// A queued prompt's block list with each nested attachment stripped.
+/// A queued prompt's block list with each nested document stripped.
 ///
 /// **Only a list is walked.** A prompt that reached the transcript as a string
 /// carries no block and no payload; anything else is left as the CLI wrote it.
@@ -194,16 +195,15 @@ fn transform_prompt(prompt: Value) -> Value {
     let Value::Array(blocks) = prompt else {
         return prompt;
     };
-    Value::Array(blocks.into_iter().map(strip_nested_attachment).collect())
+    Value::Array(blocks.into_iter().map(strip_nested_document).collect())
 }
 
-fn strip_nested_attachment(block: Value) -> Value {
+fn strip_nested_document(block: Value) -> Value {
     let Value::Object(mut fields) = block else {
         return block;
     };
-    let is_attachment =
-        matches!(fields.get("type").and_then(Value::as_str), Some("image" | "document"));
-    if !is_attachment {
+    let is_document = matches!(fields.get("type").and_then(Value::as_str), Some("document"));
+    if !is_document {
         return Value::Object(fields);
     }
     let size = fields
@@ -217,14 +217,14 @@ fn strip_nested_attachment(block: Value) -> Value {
     Value::Object(fields)
 }
 
-/// An attachment block as the read path keeps it.
+/// A document block as the read path keeps it.
 ///
 /// The block stays the kind it was so the view's own attachment row draws it,
 /// as the live path already does. The payload dropped here is the block's OWN:
-/// the attachment row prints the size and nothing else, so those bytes would
-/// ride to a page that never draws them. What the block carries instead is
-/// that size, under the `forge_bytes` name - forge's own, so it cannot be read
-/// as a field the CLI wrote.
+/// a document's row prints the size and opens onto nothing, so those bytes
+/// would ride to a page that never draws them. What the block carries instead
+/// is that size, under the `forge_bytes` name - forge's own, so it cannot be
+/// read as a field the CLI wrote.
 fn without_payload(source: Value, extras: Extras) -> (Value, Extras) {
     let Some(data) = source.get("data").and_then(Value::as_str) else {
         return (source, extras);
@@ -323,11 +323,10 @@ mod tests {
 
     #[test]
     fn synthesize_keeps_an_attachment_the_live_path_draws() {
-        // The block stays an image: the view's attachment row is what the live
-        // path draws from the same block, and a text `[image]` drew the words
-        // instead of it. The payload itself does not ride to the page - the row
-        // prints the size, not the picture - so the block carries the size this
-        // side measured.
+        // The block stays an image, and so does its payload: the view's
+        // attachment row opens onto the picture the payload draws, the same
+        // one a tool result's image opens onto - so a read that dropped it
+        // would draw the row without the thing it opens.
         let data = "A".repeat(400);
         let messages = vec![json!({
             "type": "user",
@@ -335,7 +334,7 @@ mod tests {
                 "role": "user",
                 "content": [
                     {"type":"text","text":"the mock I mean"},
-                    {"type":"image","source":{"type":"base64","media_type":"image/png","data": data}}
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data": data.clone()}}
                 ]
             }
         })];
@@ -354,15 +353,11 @@ mod tests {
             "the row names the mime the block carried",
         );
         assert_eq!(
-            source.get("data"),
-            None,
-            "the payload does not ride to a page that draws no bytes",
+            source.get("data").and_then(Value::as_str),
+            Some(data.as_str()),
+            "the payload rides, because the row opens onto the picture it draws",
         );
-        assert_eq!(
-            extras.get("forge_bytes").and_then(Value::as_u64),
-            Some(300),
-            "the size the block weighed is what the row prints",
-        );
+        assert!(extras.is_empty(), "and no measured size stands in for it");
     }
 
     #[test]
@@ -393,12 +388,11 @@ mod tests {
     }
 
     /// **A queued prompt's attachment rides inside its `prompt` array**, and
-    /// the page draws the same attachment row a typed turn's block draws. Left
-    /// whole, a multi-megabyte screenshot queued mid-turn rides every page
-    /// read of the transcript - the cost the top-level transform exists to
-    /// avoid, on the shape it never walked.
+    /// the page draws the same attachment row a typed turn's block draws: a
+    /// queued image keeps the payload its row opens onto, and a queued
+    /// document loses one its row never draws.
     #[test]
-    fn synthesize_strips_an_attachment_nested_in_a_queued_prompt() {
+    fn synthesize_keeps_a_queued_prompts_image_and_strips_its_document() {
         let data = "A".repeat(400);
         let messages = vec![json!({
             "type": "user",
@@ -408,8 +402,8 @@ mod tests {
                     "type": "queued_command",
                     "prompt": [
                         {"type":"text","text":"look at this"},
-                        {"type":"image","source":{"type":"base64","media_type":"image/png","data": data}},
-                        {"type":"document","source":{"type":"base64","media_type":"application/pdf","data": data}}
+                        {"type":"image","source":{"type":"base64","media_type":"image/png","data": data.clone()}},
+                        {"type":"document","source":{"type":"base64","media_type":"application/pdf","data": data.clone()}}
                     ],
                     "commandMode": "prompt",
                     "source_uuid": "u-1"
@@ -433,20 +427,30 @@ mod tests {
             Some("look at this"),
             "a text block inside the prompt is left as it came",
         );
-        for (at, kind) in [(1usize, "image"), (2, "document")] {
-            let block = &blocks[at];
-            assert_eq!(block.get("type").and_then(Value::as_str), Some(kind), "still {kind}");
-            assert_eq!(
-                block.get("source").and_then(|source| source.get("data")),
-                None,
-                "a queued {kind}'s payload does not ride to a page that draws no bytes",
-            );
-            assert_eq!(
-                block.get("forge_bytes").and_then(Value::as_u64),
-                Some(300),
-                "the size the queued {kind} weighed is what its row prints",
-            );
-        }
+        let image = &blocks[1];
+        assert_eq!(image.get("type").and_then(Value::as_str), Some("image"), "still an image");
+        assert_eq!(
+            image.get("source").and_then(|source| source.get("data")).and_then(Value::as_str),
+            Some(data.as_str()),
+            "a queued image's payload rides, because its row opens onto the picture",
+        );
+        assert_eq!(image.get("forge_bytes"), None, "and no measured size stands in for it");
+        let document = &blocks[2];
+        assert_eq!(
+            document.get("type").and_then(Value::as_str),
+            Some("document"),
+            "still a document",
+        );
+        assert_eq!(
+            document.get("source").and_then(|source| source.get("data")),
+            None,
+            "a queued document's payload does not ride to a page that draws no bytes",
+        );
+        assert_eq!(
+            document.get("forge_bytes").and_then(Value::as_u64),
+            Some(300),
+            "the size the queued document weighed is what its row prints",
+        );
     }
 
     /// **A document is an attachment row like an image.** The client draws

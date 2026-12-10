@@ -11240,11 +11240,21 @@ async fn a_prompt_a_client_sends_draws_no_row_at_dispatch() {
     let ServerMessage::Pong = next_server(&mut sender).await else {
         panic!("a ping is answered with a pong")
     };
+    // **A client-sent image rides the routed prompt**, in the shape the
+    // composer sends (`data` and `mime_type`): the route keeps the attachment
+    // and nothing between the socket and the seat drops it.
     assert!(
-        fleet.dispatched().iter().any(
-            |command| matches!(command, Command::PromptUnder { text, .. } if text == "hello there")
-        ),
-        "the prompt reaches the seat",
+        fleet.dispatched().iter().any(|command| matches!(
+            command,
+            Command::PromptUnder { text, attachments, .. }
+                if text == "hello there"
+                    && attachments.as_slice()
+                        == std::slice::from_ref(&ImageAttachment {
+                            data: "iVBORw0KGgo=".to_owned(),
+                            mime_type: "image/png".to_owned(),
+                        })
+        )),
+        "the prompt reaches the seat, the image it was sent with riding it",
     );
 
     // One update every subscriber hears is the barrier: anything the prompt
@@ -11339,11 +11349,11 @@ async fn a_started_prompts_row_reaches_every_client_with_its_attachments() {
             "the row names the mime",
         );
         assert_eq!(
-            extras.get("forge_bytes").and_then(serde_json::Value::as_u64),
-            Some(8),
-            "and the eight bytes the payload weighed, never the payload",
+            source.get("data").and_then(serde_json::Value::as_str),
+            Some(image.data.as_str()),
+            "and carries the payload its row opens onto",
         );
-        assert_eq!(source.get("data"), None, "no base64 payload rides the frame");
+        assert!(extras.get("forge_bytes").is_none(), "with no measured size standing in for it");
     }
 }
 

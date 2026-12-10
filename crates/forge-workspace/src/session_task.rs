@@ -11999,9 +11999,13 @@ mod tests {
             "the row names the mime",
         );
         assert_eq!(
-            extras.get("forge_bytes").and_then(serde_json::Value::as_u64),
-            Some(8),
-            "and the eight bytes the payload weighed, never the payload",
+            source.get("data").and_then(serde_json::Value::as_str),
+            Some("iVBORw0KGgo="),
+            "and the payload its row opens onto, the picture the same shape a tool result draws",
+        );
+        assert!(
+            extras.get("forge_bytes").is_none(),
+            "with no measured size standing in for a payload that rides: {extras:?}",
         );
         assert_eq!(
             message.content.len(),

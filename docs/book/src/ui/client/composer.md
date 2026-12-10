@@ -15,7 +15,7 @@ card shows is a bundled default; every list it opens is a live read.
 | Part | Shows | Read from |
 |---|---|---|
 | Live row | the running turn's figures (mark, clock, thinking, tokens, cached, written, cost) and the seat's segment chips, one line, never wrapping; the ask that waits, and the reader's draft chip | the seat's record, the board's project row, and the segment stores |
-| Body | exactly one of: the field (with its notice above), an ask's dock, a take's card, a blocked line | the host's composer store, `pending_asks`, the dictate subject |
+| Body | exactly one of: the field (with its notice and its pasted images above it), an ask's dock, a take's card, a blocked line | the host's composer store, `pending_asks`, the dictate subject |
 | Menu | one popover above the card: the five lists below | the CLI's advertised commands, this seat's file index, the subagent catalogue, the bundle's emoji set, the sessions this seat can resume |
 | Dialog | the dictation panel: the axes, the models each role runs, the input device | the greeting's dictate axes; `dictate_models` subject |
 
@@ -45,6 +45,23 @@ pile's `sending` card - [the queue page](./queue.md) draws them from there - so 
 never crosses keeps its words on its own item, with the reason and a retry, rather than in the
 box. A core-answered command is the one exception: it draws no card, and its own answer is the
 feedback.
+
+**An image pastes into the draft.** A paste carrying an image takes the image rather than
+typing its name: a chip appears above the words with the picture's thumbnail, the name the
+clipboard gave it, its size and its own way off, and the send carries it as the prompt's
+attachment - [the session page](./session.md) draws it back as the picture the row opens onto.
+The chip draws every state it passes - the bytes still being read, the image ready, and the
+paste the box refused with the reason named on the chip - and a refusal is never silent,
+because the server skips an image its own validation refuses. **An image alone is a prompt**:
+with a chip on the draft the send is offered with no words at all. A send that never crossed
+keeps its images in the box, and the line above the field says the pile's retry sends the
+words alone.
+
+**A paste is bounded where the wire is.** The four mime types the server's image validation
+takes - png, jpeg, gif and webp - 5 MB an image, four images to one prompt, and 15 MB of
+base64 across them, which is what keeps the whole command under the 16 MiB a client's message
+may be. A refusal names the bound it crossed, on the chip or, for the count, on the notice
+row, which is the one refusal with no chip to carry it.
 
 ## The ask's dock
 

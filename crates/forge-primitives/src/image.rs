@@ -18,15 +18,12 @@ pub struct ImageAttachment {
 }
 
 impl ImageAttachment {
-    /// The source object both block shapes share: the mime the row names, and
-    /// the payload only where the model must receive it.
-    fn source(&self, with_payload: bool) -> serde_json::Value {
+    /// The source object the model receives, payload included.
+    fn source(&self) -> serde_json::Value {
         let mut source = serde_json::Map::new();
         source.insert("type".to_owned(), serde_json::Value::String("base64".to_owned()));
         source.insert("media_type".to_owned(), serde_json::Value::String(self.mime_type.clone()));
-        if with_payload {
-            source.insert("data".to_owned(), serde_json::Value::String(self.data.clone()));
-        }
+        source.insert("data".to_owned(), serde_json::Value::String(self.data.clone()));
         serde_json::Value::Object(source)
     }
 
@@ -34,23 +31,24 @@ impl ImageAttachment {
     pub fn wire_block(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "image",
-            "source": self.source(true),
+            "source": self.source(),
         })
     }
 
-    /// The content block a view draws: the mime the row names and the size it
-    /// prints, never the payload - a frame carrying the base64 is re-served by
-    /// every read of the row.
+    /// The content block a view draws.
+    ///
+    /// **The payload rides**, because the turn's attachment row opens onto the
+    /// picture it draws - the same click-to-expand shape a tool result's image
+    /// already crosses as. The block therefore costs what a tool result's image
+    /// costs: its base64 is re-served with every read of the row, which is the
+    /// price of a row that can show the picture at all.
     pub fn display_block(&self) -> ContentBlock {
-        let mut extras = Extras::new();
-        extras.insert("forge_bytes".to_owned(), serde_json::json!(payload_bytes(&self.data)));
-        ContentBlock::Image { source: self.source(false), extras }
+        ContentBlock::Image { source: self.source(), extras: Extras::new() }
     }
 }
 
 /// The image blocks a prompt's attachments draw as: the ones the sender would
-/// keep, in the order they were sent, each carrying the mime and the measured
-/// size rather than its payload.
+/// keep, in the order they were sent, each carrying its mime and its payload.
 pub fn display_blocks(images: &[ImageAttachment]) -> Vec<ContentBlock> {
     images
         .iter()
@@ -127,5 +125,28 @@ mod tests {
             }),
             "the block the CLI receives keeps the payload it was sent",
         );
+    }
+
+    /// **The display block carries it too**, because the turn's attachment
+    /// row opens onto the picture the payload draws - the same click-to-expand
+    /// shape a tool result's image already crosses as. A block stripped to its
+    /// mime and size draws a line that opens onto nothing.
+    #[test]
+    fn the_display_block_carries_the_base64_payload() {
+        let image =
+            ImageAttachment { data: "iVBORw0KGgo=".to_owned(), mime_type: "image/png".to_owned() };
+        let ContentBlock::Image { source, extras } = image.display_block() else {
+            panic!("an image attachment's display block is an image");
+        };
+        assert_eq!(
+            source,
+            serde_json::json!({
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "iVBORw0KGgo=",
+            }),
+            "the block a view draws keeps the payload, for the picture its row opens",
+        );
+        assert!(extras.is_empty(), "and no measured size stands in for it");
     }
 }

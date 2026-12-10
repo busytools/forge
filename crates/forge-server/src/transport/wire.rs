@@ -4781,8 +4781,12 @@ mod patches {
 #[cfg(test)]
 mod tests {
     /// **The queue a view reads is three fields.** The attachments the task
-    /// keeps for the started row are core-side; a base64 payload on every seat
-    /// record read is the thing the row frame itself strips (#2440).
+    /// keeps for the started row are core-side, and the seat read is where
+    /// they are dropped: `QueuedPrompt.attachments` is `#[serde(skip)]`, so no
+    /// seat record read carries a payload (#2440). The started row itself
+    /// carries its images' base64 by design - the attachment row opens onto
+    /// the picture - so the payload rides exactly once, on the frame that
+    /// draws it, and never on the queue copy a view reads every poll.
     #[test]
     fn the_served_queue_carries_no_attachment_payload() {
         let state = super::SessionStateWire {

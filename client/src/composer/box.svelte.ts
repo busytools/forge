@@ -21,6 +21,15 @@ import { subjectKey } from '../protocol';
 import type { DictateAxes } from '../session/wire';
 import type { SessionSlot } from '../wire/types';
 import { Landing } from './landing';
+import {
+  MAX_IMAGES,
+  MAX_TOTAL_BASE64,
+  base64Weight,
+  nextPasteId,
+  readPasted,
+  type PasteFile,
+  type PastedImage,
+} from './paste';
 
 /** The key one seat's box is held under, which is the subject the wire addresses it by. */
 export function boxKey(slot: SessionSlot): string {
@@ -235,6 +244,195 @@ export class Box {
   axes = $state<DictateAxes | null>(null);
   /** The input this seat records from, or `null` for the system default. */
   device = $state<string | null>(null);
+  /**
+   * The images this box's draft carries, in the order they were pasted.
+   *
+   * Part of the draft, per seat like the words: a chip follows the seat it was
+   * pasted into and never walks into the seat being moved to, and a send takes
+   * the ready ones with it. **The list is replaced whole, never mutated in
+   * place**, so a chip settling from `reading` to `ready` is one update.
+   */
+  attachments = $state<PastedImage[]>([]);
+  /**
+   * The line a paste the box refused left, where a chip could not carry it.
+   *
+   * One refusal has no chip to speak through - more images than one prompt
+   * takes - so it says so in the notice row above the field. Per seat like the
+   * words, because the paste happened in this box; typing over the draft
+   * dismisses it the way every other notice goes.
+   */
+  pasteLine = $state<{ tone: string; text: string } | null>(null);
+  /**
+   * The last press whose frame crossed, and whether images rode it.
+   *
+   * A refusal that lands AFTER the crossing (the core refuses a prompt it
+   * already accepted) is matched to the box by its dispatch id, and this is
+   * what lets that box say the images went with the refusal. Not `$state`:
+   * nothing draws from it, only the line it leads to does.
+   */
+  lastCarried: { dispatch: number; images: boolean } | null = null;
+
+  /**
+   * Take one pasted file into the draft.
+   *
+   * **The chip draws before the bytes land.** Reading is a promise off the
+   * clipboard, and a paste that showed nothing until it resolved would read as
+   * ignored; the chip says `reading` and settles into its thumbnail or its
+   * named refusal. Every refusal is named on the chip - the server SKIPS an
+   * image its validation refuses, so a paste that got through would vanish
+   * from the prompt without a word.
+   */
+  async attach(file: PasteFile): Promise<void> {
+    // The name every line about this paste uses, including the chip's.
+    const name = file.name === '' ? 'pasted image' : file.name;
+    // **Refusals are bounded too.** A refused chip stays for its reason, but
+    // the draft keeps at most a prompt-worth of them, oldest first out;
+    // otherwise a run of failed pastes grows the composer without limit.
+    this.evictOldestRefusal();
+    // **Only a chip that could ride takes a slot.** A refusal stays in the
+    // list so its reason is drawn on it, but it never rides and must not
+    // stand a valid paste off with a count it is not part of.
+    const riding = this.attachments.filter((held) => held.state !== 'error').length;
+    if (riding >= MAX_IMAGES) {
+      this.pasteLine = {
+        tone: 'bad',
+        text: `Only ${String(MAX_IMAGES)} images fit in one prompt; ${name} was not added.`,
+      };
+      return;
+    }
+    const id = nextPasteId();
+    this.attachments = [
+      ...this.attachments,
+      {
+        id,
+        name,
+        mime: file.type,
+        state: 'reading',
+        data: null,
+        thumb: null,
+        bytes: null,
+        reason: null,
+      },
+    ];
+    const read = await readPasted(file);
+    this.attachments = this.attachments.map((held) => {
+      if (held.id !== id) return held;
+      if (!read.ok) return { ...held, state: 'error', reason: read.reason };
+      // The whole command has to fit the server's inbound message cap, not
+      // only each image its own: the images that were ready before this one
+      // plus this payload is what the send will carry.
+      const carried = base64Weight(this.attachments.filter((image) => image.state === 'ready'));
+      if (carried + read.data.length > MAX_TOTAL_BASE64) {
+        // **The payload is kept on a weight refusal.** It fits the image and
+        // the prompt may make room for it when another chip leaves, and a
+        // refusal that could never be re-derived would force a re-paste.
+        return {
+          ...held,
+          state: 'error',
+          data: read.data,
+          thumb: read.thumb,
+          bytes: read.bytes,
+          reason: 'The images together are past the 15 MB one prompt can carry.',
+        };
+      }
+      return { ...held, state: 'ready', data: read.data, thumb: read.thumb, bytes: read.bytes };
+    });
+    // **The bound runs on the settle too, not only at the next paste.** One
+    // clipboard gesture attaches several files synchronously, so their chips
+    // are all `reading` when the attach-start bound looks; by the time they
+    // settle, nothing else would trim the overflow.
+    this.evictOldestRefusal();
+    this.capRetainedPayloads();
+  }
+
+  /** Drop the oldest refusal past a prompt-worth of them. */
+  private evictOldestRefusal(): void {
+    const refused = this.attachments.filter((held) => held.state === 'error');
+    if (refused.length <= MAX_IMAGES) return;
+    const oldest = refused[0]?.id;
+    if (oldest === undefined) return;
+    this.attachments = this.attachments.filter((held) => held.id !== oldest);
+  }
+
+  /**
+   * Keep the bytes a weight refusal holds for promotion under the bound the
+   * prompt itself obeys.
+   *
+   * The payload is what lets a refused image be admitted when room frees, so
+   * it is kept - but only up to the same 15 MB the riding images share, oldest
+   * payload first out. A refusal whose payload goes keeps its chip and its
+   * name; its reason turns past tense, because it is now pinned to the list it
+   * was refused against and can never be re-admitted.
+   */
+  private capRetainedPayloads(): void {
+    let retained = this.attachments.reduce(
+      (sum, held) => sum + (held.state === 'error' ? (held.data?.length ?? 0) : 0),
+      0,
+    );
+    if (retained <= MAX_TOTAL_BASE64) return;
+    for (const held of this.attachments) {
+      if (retained <= MAX_TOTAL_BASE64) break;
+      if (held.state !== 'error' || held.data === null) continue;
+      retained -= held.data.length;
+      this.attachments = this.attachments.map((image) =>
+        image.id === held.id
+          ? {
+              ...image,
+              data: null,
+              thumb: null,
+              bytes: null,
+              reason: 'Was past the 15 MB one prompt carries; paste it again once there is room.',
+            }
+          : image,
+      );
+    }
+  }
+
+  /** Take one image off the draft, by the id its chip was drawn under. */
+  removeAttachment(id: string): void {
+    this.attachments = this.attachments.filter((held) => held.id !== id);
+    this.promoteWeightRefusals();
+  }
+
+  /**
+   * Admit the weight refusals that fit now that the draft has shrunk.
+   *
+   * A chip refused for the 15 MB total keeps its payload, so removing another
+   * image can make it valid; the verdict is re-derived here rather than read
+   * once at settle, which would leave it refused against a list it no longer
+   * belongs to.
+   */
+  private promoteWeightRefusals(): void {
+    let carried = base64Weight(this.attachments.filter((held) => held.state === 'ready'));
+    this.attachments = this.attachments.map((held) => {
+      // Only a weight refusal kept its payload; a type or read refusal has
+      // none and is never promoted.
+      if (held.state !== 'error' || held.data === null) return held;
+      if (carried + held.data.length > MAX_TOTAL_BASE64) return held;
+      carried += held.data.length;
+      return { ...held, state: 'ready', reason: null };
+    });
+  }
+
+  /** The images a send carries, in the wire's own shape. */
+  ridingAttachments(): { data: string; mime_type: string }[] {
+    return this.attachments.flatMap((held) =>
+      held.state === 'ready' && held.data !== null
+        ? [{ data: held.data, mime_type: held.mime }]
+        : [],
+    );
+  }
+
+  /**
+   * The draft's images leave once the prompt that carried them crossed.
+   *
+   * **By id, not wholesale**: the crossing is a round trip, and a chip pasted
+   * while it was in flight belongs to the next prompt, not the one that just
+   * went. The caller passes the ids the press saw.
+   */
+  clearAttachments(ids: readonly string[]): void {
+    this.attachments = this.attachments.filter((held) => !ids.includes(held.id));
+  }
 }
 
 /** The boxes one composer holds, one per seat, made the first time a seat is shown. */
@@ -283,6 +481,17 @@ export class Boxes {
   answered(dispatch: number): Box | undefined {
     for (const box of this.#held.values()) {
       if (box.answeredDispatch === dispatch) return box;
+    }
+    return undefined;
+  }
+
+  /**
+   * The box whose last crossed press a dispatch refusal names, when that
+   * press carried images: the one that has to say they did not go.
+   */
+  carriedBy(dispatch: number): Box | undefined {
+    for (const box of this.#held.values()) {
+      if (box.lastCarried?.dispatch === dispatch && box.lastCarried.images) return box;
     }
     return undefined;
   }

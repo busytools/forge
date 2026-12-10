@@ -169,6 +169,24 @@
   .notice + .line { margin-top: 8px; }
   .notice.bad { color: var(--bad); }
   .notice.warn { color: var(--warn); }
+  /* The images a draft carries, above the field's row: one chip per pasted
+     image - its thumbnail, the name the clipboard gave it, its size, and its
+     way off - and a refused paste names its reason on the chip. */
+  .pastes { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px 0; }
+  .paste { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 4px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--s2);
+    font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
+  .paste.bad { border-color: var(--bad); }
+  .paste .thumb { width: 34px; height: 34px; flex: none; border-radius: 5px;
+    display: block; object-fit: cover; border: 1px solid var(--line); }
+  .paste .thumb.wait { display: flex; align-items: center; justify-content: center;
+    background: var(--s3); color: var(--dim); }
+  .paste .name { color: var(--text); }
+  .paste .size { color: var(--dim); }
+  .paste .why { color: var(--bad); }
+  .paste .x { display: grid; place-items: center; width: 24px; height: 24px;
+    color: var(--dim); }
+  @media (pointer: coarse) { .paste .x { width: 44px; height: 44px; } }
   .hint { font-size: var(--fs-base); padding: 10px 14px; }
   .hint.login { color: var(--warn); }
   .hint.login .sub { color: var(--dim); display: block; font-size: var(--fs-data); }
@@ -617,6 +635,51 @@ not fit collapse behind <span class="mono">+N</span>, which lists them.</p>
         </div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">The field grows; the live row does not.</p>
+    </div>
+  </div>
+  <div class="row">
+    <div class="col">
+      <div class="lab">images pasted into the draft <span class="h">142px</span></div>
+      <div class="comp"><div class="surf focus">
+        <div class="live-row">
+          <span class="live-fig"><span class="ring"></span><span>0:42</span></span>
+          <span class="div"></span>
+        </div>
+        <div class="slot">
+          <div class="pastes">
+            <span class="paste"><img class="thumb" alt="preview of shot.png" src="data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='34' height='34'%3E%3Crect width='34' height='34' fill='%23141926'/%3E%3Crect x='5' y='6' width='24' height='4' rx='2' fill='%231b2130'/%3E%3Crect x='5' y='15' width='16' height='4' rx='2' fill='%231b2130'/%3E%3C/svg%3E"/><span class="name">shot.png</span><span class="size">92 KB</span><span class="x"><svg class="ic"><use href="#i-x"/></svg></span></span>
+            <span class="paste"><span class="thumb wait"></span><span class="name">diagram.png</span><span class="size">reading&#8230;</span><span class="x"><svg class="ic"><use href="#i-x"/></svg></span></span>
+          </div>
+          <div class="line">
+            <span class="txt">the second one is the flow I mean<span class="caret"></span></span>
+            <span class="ctls"><span class="mic"><svg class="ic"><use href="#i-mic"/></svg></span>
+              <span class="send"><svg class="ic"><use href="#i-send"/></svg></span></span>
+          </div>
+        </div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A pasted image is part of the draft: it rides the
+      next send as the prompt's attachment, and its chip draws the picture it will open onto.</p>
+    </div>
+    <div class="col">
+      <div class="lab">a paste the box refused <span class="h">142px</span></div>
+      <div class="comp"><div class="surf focus">
+        <div class="live-row">
+          <span class="live-fig"><span class="ring"></span><span>0:42</span></span>
+          <span class="div"></span>
+        </div>
+        <div class="slot">
+          <div class="pastes">
+            <span class="paste bad"><span class="thumb wait"><svg class="ic"><use href="#i-warning"/></svg></span><span class="name">huge.png</span><span class="why">Weighs 7.2 MB; the most is 5 MB.</span><span class="x"><svg class="ic"><use href="#i-x"/></svg></span></span>
+          </div>
+          <div class="line">
+            <span class="txt ph">Type a message...</span>
+            <span class="ctls"><span class="mic"><svg class="ic"><use href="#i-mic"/></svg></span></span>
+          </div>
+        </div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">Every refusal is named where the image would have
+      been: an unsupported type, an image over 5 MB, or a count past what one prompt carries -
+      that one in the notice row, because it has no chip of its own.</p>
     </div>
   </div>
 </div>
