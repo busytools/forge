@@ -9,7 +9,7 @@ A scene module exports `mount(canvas, ctx)` and `PRIMITIVES`. `ctx` is `{ mode, 
 - `setFocus(ids, accents)`: the focused parts stay crisp; the rest recede.
 - `setReveal(ids)`: which parts are shown.
 - `setCamera(preset, zoom)`, `resetCamera()`.
-- `settle()` (optional): land the eased camera, reveal and focus targets in one frame. The shell probes for it and calls it after a state change under reduced motion, where the per-frame delta is zero and the springs would otherwise never arrive; a scene that omits it will not place a step change for a reduced-motion reader.
+- `settle()` (optional; `SceneController` declares it as `settle?()`): land the eased camera, reveal and focus targets in one frame. The shell probes for it and calls it after a state change under reduced motion, where the per-frame delta is zero and the springs would otherwise never arrive; a scene that omits it will not place a step change for a reduced-motion reader.
 - `setTheme(theme)`, `resize()`.
 - `getCalloutPos(id)`: `{ x, y, visible }` in CSS pixels, or null.
 - `update(dt, sim, params, step)`: called every frame.

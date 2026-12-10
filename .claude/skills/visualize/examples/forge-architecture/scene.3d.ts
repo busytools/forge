@@ -142,7 +142,7 @@ const scene: SceneModule = {
         text: `tool calls: ${clamped}`, height: 0.32, theme: currentTheme,
       }).object);
     }
-    const controller: SceneController & { settle(): void } = {
+    const controller: SceneController = {
       setFocus(ids, accents) {
         // The story types accents as plain strings; their values are the
         // engine's own AccentKey set, which is the vocabulary a scene speaks.

@@ -146,6 +146,8 @@ export interface SceneController {
   resize(): void;
   getCalloutPos(id: string): { x: number; y: number; visible: boolean } | null;
   update(dt: number, sim: Sim, params: Params, step: number): void;
+  /** Land the eased camera, reveal and focus targets in one frame. */
+  settle?(): void;
   dispose(): void;
 }
 
