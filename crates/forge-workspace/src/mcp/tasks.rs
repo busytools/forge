@@ -2461,12 +2461,15 @@ mod tests {
         assert_eq!(patch.owner, None, "an unstated field is left alone");
     }
 
-    /// **An invented field is refused by name, never silently dropped.**
-    /// The input schema advertises `additionalProperties: false`, and a
-    /// caller that stacked a `pr` URL on the update (2026-12-10) had it
-    /// ignored while the call answered success, so the row's links stayed
-    /// empty. The write refuses that field by name, and the form the
-    /// schema does name - `links_add` - still lands the link.
+    /// **An invented top-level field is refused by name, never silently
+    /// dropped.** The input schema advertises `additionalProperties:
+    /// false`, and a caller that stacked a `pr` URL on the update
+    /// (2026-12-10) had it ignored while the call answered success, so
+    /// the row's links stayed empty. The write refuses that field by
+    /// name, and the form the schema does name - `links_add` - still
+    /// lands the link. A nested object keeps its own contract:
+    /// `the_json_seam_classifies_claimless_blocks_as_claimless` pins the
+    /// evidence seam's tolerance.
     #[tokio::test]
     async fn update_refuses_an_unknown_field_and_links_add_still_lands() {
         let facade = Arc::new(MockTasksFacade::default());
@@ -2500,10 +2503,10 @@ mod tests {
         assert_eq!(patch.links_add[0].kind, Some(LinkKind::Pr), "the link keeps its kind");
     }
 
-    /// **Every task tool refuses an invented field by name.** The input
-    /// schemas all advertise `additionalProperties: false`, and the seam
-    /// that silently dropped one (2026-12-10) proves the family needs the
-    /// refusal at every door, not only the update's.
+    /// **Every task tool refuses an invented top-level field by name.**
+    /// The input schemas all advertise `additionalProperties: false`, and
+    /// the seam that silently dropped one (2026-12-10) proves the family
+    /// needs the refusal at every door, not only the update's.
     #[tokio::test]
     async fn every_task_tool_refuses_an_invented_field() {
         let facade = MockTasksFacade::new().into_arc();
