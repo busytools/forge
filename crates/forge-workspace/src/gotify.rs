@@ -33,7 +33,8 @@ use crate::workspace::Workspace;
 /// `SessionUpdate::GotifyNotificationAppended`, and [`to_prose`] is the
 /// single source of the user-turn prose that both the session's LLM (via
 /// `Command::PromptUnder`) and a view's chat echo (via
-/// `crate::envelope::detect_inbound`) consume. Workspace-internal -
+/// `crate::envelope::detect_inbound`) consume. The typed payload rides
+/// `SessionUpdate::GotifyNotificationAppended`. Workspace-internal -
 /// only forge-workspace builds it in production (forge-server's tests
 /// construct fixtures through this crate's re-export), so it stays out of
 /// forge-primitives (logic-free wire types only).
