@@ -276,10 +276,10 @@ feature on regardless and so never exercises which configuration
 enables what: the install build leaving `test-helpers` off, or
 `testing` having to forward it.
 
-`just release` gates on both, and its preflight also runs
-`just agent-evals-level2`: the Level-2 agent-eval loop's three fixture cuts
-go through the real review loop against a scratch forge built from the tree,
-and a red blocks the tag before the version bump. Its preconditions are
+`just release` gates on both. `just agent-evals-level2` does not gate the
+release: the Level-2 agent-eval loop's three fixture cuts go through the real
+review loop against a scratch forge built from the tree, and a red there does
+not block the tag. Its preconditions are
 macOS, the `claude-headless` binary on `PATH` (the fixture project runs the
 built-in engine), the rustup toolchain, a signing key gpg can use without a
 prompt, a live `forge.toml` carrying an `OpenRouter-TM` account, and a quiet

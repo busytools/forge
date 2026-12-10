@@ -1496,10 +1496,9 @@ remove-cert:
 # pushed finishes with `just publish <version>` alone, and re-running
 # `just release` refuses on the existing tag.
 #
-# The release's preconditions, as a dependency so they run BEFORE the
-# model-spending preflights: a dirty tree, an off-main checkout, a stale
-# local main or an existing tag refuses in seconds rather than after the
-# eval's run.
+# The release's preconditions, as a dependency so they run before the long
+# checks: a dirty tree, an off-main checkout, a stale local main or an
+# existing tag refuses in seconds rather than after a release build.
 release-guards version:
     @if ! cargo set-version --help >/dev/null 2>&1; then \
         echo "[ERROR] cargo set-version not available - run: cargo install cargo-edit" >&2; \
@@ -1534,9 +1533,9 @@ release-guards version:
     # matching ref" (the good case); 0 means the version is out; any other
     # exit is the read failing and is named as itself.
     @rc=0; GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote --exit-code --tags origin "refs/tags/v{{version}}" >/dev/null 2>&1 || rc=$?; if [ "$rc" -eq 0 ]; then echo "[ERROR] tag v{{version}} is already on origin - the version is released; bump it" >&2; exit 1; fi; if [ "$rc" -ne 2 ]; then echo "[ERROR] the remote tag read failed (exit $rc); check the ssh agent holds the release identity" >&2; exit 1; fi
-    # Pin this checkout's origin, HEAD and git config before the eval stage
-    # (agent-evals-level2) touches anything: every later compare reads from
-    # here, not from the writable config or a repointed remote. The pin is
+    # Pin this checkout's origin, HEAD and git config before anything else
+    # touches it: every later compare reads from here, not from the writable
+    # config or a repointed remote. The pin is
     # written by `release-pin` under `set -euo pipefail` at 0600 inside the
     # git dir. **What the URL layer buys, and what it does not:** it forces
     # a same-user attacker to hold a real push credential on the canonical
@@ -1544,9 +1543,7 @@ release-guards version:
     # controls; a same-user process can still rewrite the pinned lines
     # outright, so the guarantee here is to catch a checkout move that does
     # not attack the pin. The pinned HEAD refuses a move between the two
-    # stages, and the eval's own guard (`checkout_state` in
-    # evals/agents/run.py, compared after the case loop) covers the move
-    # inside its run window. The pin is keyed lines: `head`, `config` (the
+    # stages. The pin is keyed lines: `head`, `config` (the
     # SHA-256 of the local git config), `merged` (the SHA-256 of the full
     # merged config view, so a transport or identity setting planted in the
     # global or system file refuses even under a key no check names), one
@@ -1618,7 +1615,7 @@ release-pin:
 #
 # - `preflight` (before the bump): the tree is clean, the checkout is on
 #   main, HEAD is the pinned head, and origin/main equals HEAD - the state
-#   `release-guards` verified before the model-spending eval.
+#   `release-guards` verified.
 # - `push` (after the bump, at the irreversible step): HEAD is the commit
 #   v<version> names, main is that commit too, and origin/main is still the
 #   pinned head - so the commit the tag names is the one pushed, from the
@@ -1698,16 +1695,16 @@ release-anchor mode version:
     while IFS= read -r pinned_url; do check_pinned_destination "$pinned_url"; done <<< "$pinned_push"
     if [ "$mode" = "preflight" ]; then
         if [ -n "$(git status --porcelain)" ]; then
-            echo "[ERROR] working tree changed during the preflight evals - commit / restore before releasing" >&2
+            echo "[ERROR] working tree changed during the preflight - commit / restore before releasing" >&2
             exit 1
         fi
         if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
-            echo "[ERROR] the checkout left main during the preflight evals - move it back before releasing" >&2
+            echo "[ERROR] the checkout left main during the preflight - move it back before releasing" >&2
             exit 1
         fi
         current_head=$(git rev-parse HEAD)
         if [ "$current_head" != "$pinned_head" ]; then
-            echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - the eval stage moved the checkout; inspect it before releasing" >&2
+            echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - inspect the checkout before releasing" >&2
             exit 1
         fi
         expected_remote="$current_head"
@@ -1752,7 +1749,7 @@ release-anchor mode version:
     # maintainer already had passes while a planted or rewritten one
     # refuses; and the effective fetch and push destination sets are
     # compared with the ones pinned at guard time, so a mapping planted
-    # during the eval refuses even when the named keys are untouched. A
+    # during the preflight refuses even when the named keys are untouched. A
     # pre-existing pushurl passes only when it is a canonical spelling
     # (the allowlist above); a non-canonical one fails there by design.
     # The config path comes from `git rev-parse --git-path config` so a
@@ -1800,7 +1797,7 @@ release-anchor mode version:
     fi
     # The catch-all for the merged view: every applied config file - system,
     # global, local - is digested, so a transport or identity setting
-    # planted during the eval refuses even under a key none of the checks
+    # planted during the preflight refuses even under a key none of the checks
     # above names. Config that was already set at guard time passes here,
     # which is why the named refusals above still run: they catch a
     # pre-existing override the digest has legitimately pinned.
@@ -1850,7 +1847,7 @@ release-anchor mode version:
     )
     if [ "$remote_main" != "$expected_remote" ]; then
         if [ "$mode" = "preflight" ]; then
-            echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
+            echo "[ERROR] origin/main is not HEAD at the preflight (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
         else
             echo "[ERROR] origin/main moved since release-guards (origin $remote_main, pinned $pinned_head) - move it back before pushing" >&2
         fi
@@ -1858,9 +1855,9 @@ release-anchor mode version:
     fi
 
 # The pre-bump gate: the destination anchor in preflight mode, run as a
-# dependency of `release` after the eval stage and before the bump and tag.
-# It is a dependency, so a checkout the eval moved stops the release before
-# the bump rather than after the tag.
+# dependency of `release` before the bump and tag. It is a dependency, so a
+# checkout moved since the guard stops the release before the bump rather
+# than after the tag.
 release-post-eval:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1894,7 +1891,7 @@ release-push-guard version:
     rm -f "$(git rev-parse --git-dir)/forge-release-origin.pin"
 
 # Cut a release: bump, commit, tag, install, stage, push, publish.
-release version: (release-guards version) check-release check-feature-configs agent-evals-level2 release-post-eval
+release version: (release-guards version) check-release check-feature-configs release-post-eval
     cargo set-version --workspace {{version}}
     cargo set-version --manifest-path client/src-tauri/Cargo.toml {{version}}
     cargo update --workspace

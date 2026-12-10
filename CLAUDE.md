@@ -1262,13 +1262,12 @@ and `just check-feature-configs` gate the recipe because `cargo install`
 builds in release mode and would otherwise find the error after the tag
 exists. The second is the one that compiles the configuration `install.sh`
 builds; `check-release`'s `--all-features` enables the test-only features
-that build leaves off. `just agent-evals-level2` also gates the recipe: it
+that build leaves off. `just agent-evals-level2` does not gate the recipe: it
 runs the three Level-2 fixture cuts through the real review loop against a
 scratch forge built from the tree (`evals/agents/level2-plan.md`), and a red
-blocks the tag before the version bump. The run's report lands under
+there does not block the tag. The run's report lands under
 `evals/agents/scorecards/loop/` with the agent changes it recommends; those
-are proposals filed and landed as their own changes, never riding the
-release that ran the eval.
+are proposals filed and landed as their own changes.
 
 ## Workflows in skills
 
