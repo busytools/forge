@@ -75,8 +75,6 @@ fn test_tool_call(
         content: Vec::new(),
         raw_input: command.map(|command| serde_json::json!({ "command": command })),
         raw_output: None,
-        output_metadata: None,
-        task_metadata: None,
         locations: Vec::new(),
         meta: None,
     }
@@ -472,7 +470,6 @@ impl Workspace {
             wall_clock: Mutex::new(None),
             systemone: parking_lot::RwLock::new(systemone),
             voice: std::sync::OnceLock::new(),
-            voice_preview_error: std::sync::Mutex::new(None),
             catalog: Arc::new(Mutex::new(HashMap::new())),
             app_support,
             app_support_error: None,

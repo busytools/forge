@@ -25,9 +25,8 @@ dispatch its callbacks. Specifically:
   `Client::spawn`.
 
 Wire-shape types (Message, ContentBlock, hook
-inputs/outputs, permission decisions, option enums, subagent
-definitions, …) live in [`forge-primitives`](../forge-primitives) and
-are re-exported here for back-compat. Filesystem reads (settings,
+inputs/outputs, permission decisions, option enums, …) live in
+[`forge-primitives`](../forge-primitives). Filesystem reads (settings,
 trust, sessions catalog, project memory) live in
 [`forge-agent`](../forge-agent).
 
@@ -36,11 +35,8 @@ trust, sessions catalog, project memory) live in
 Core types and functions exposed from the crate root:
 
 - **Entry point** - `Client::spawn(options) -> (Client, ClientEvents)`.
-- **Transport extension** - `pub trait Transport` for injecting
-  custom I/O (e.g. wire-recording in `forge-test-harness`).
-  `Subprocess` is the shipped in-process implementation.
 - **Options + config** - `Options`, `OptionsBuilder`. The pure-data
-  enums (`PermissionMode`, `SystemPromptKind`, `SdkPluginConfig`) live
+  enums (`PermissionMode`, `SystemPromptKind`) live
   in `forge-primitives`.
 - **Hooks** - `Hooks`, `HooksBuilder`, `HookCallback` trait,
   `HookDecision`. Input + output structs live in
@@ -48,11 +44,7 @@ Core types and functions exposed from the crate root:
 - **Permissions** - `CanUseToolCallback` trait. Decision +
   context types live in `forge_primitives::permissions`.
 - **MCP hosting** - `mcp::{McpServer, McpServerBuilder, Tool,
-  ToolInput, ToolOutput}` + `tool!` declarative macro.
-- **Subagents** - `SubagentDefinition` and its nested types, populated
-  by setting struct fields directly and reaching no CLI path today.
-  `SubagentEffort` and `EffortPreset` are separate: they go out as
-  `--effort`.
+  ToolInput, ToolOutput}`.
 - **Path resolution** - `claude_config_dir()`, `projects_dir()`.
 - **Errors** - `Error` enum (variants mirror Python's
   `CLIConnectionError` / `CLINotFoundError` / `ProcessError` /
@@ -80,7 +72,6 @@ See `examples/` for working demos:
 
 - `echo.rs` - minimal client lifecycle.
 - `hooks_logging.rs` - `UserPromptSubmit` hook capturing prompts.
-- `mcp_tool.rs` - in-process MCP server exposing a tool.
 - `permissions.rs` - `can_use_tool` callback gating tool invocations.
 
 ## Development

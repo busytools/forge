@@ -75,23 +75,6 @@ pub enum DecodedLine {
     },
 }
 
-/// Parse one stream-json line into a [`Message`].
-///
-/// `line` must not include a trailing newline. `line_number` is used only
-/// for error reporting and should be 1-based.
-///
-/// # Errors
-///
-/// - [`Error::JsonDecode`] when the line is not valid JSON.
-/// - [`Error::MessageParse`] when the JSON parses but doesn't match any
-///   known message shape.
-pub fn decode_line(line: &str, line_number: u64) -> Result<Message, Error> {
-    let value: Value = serde_json::from_str(line)
-        .map_err(|source| Error::JsonDecode { line: line_number, source })?;
-    serde_json::from_value(value)
-        .map_err(|e| Error::message_parse(format!("line {line_number}: {e}")))
-}
-
 /// Decode one stream-json line, dispatching on the `type` field.
 ///
 /// Returns one of [`DecodedLine`]'s variants and never fails. For

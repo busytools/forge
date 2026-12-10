@@ -213,45 +213,6 @@ pub struct PluginUpdateRun {
     pub rows: Vec<PluginUpdateRunRow>,
 }
 
-impl PluginUpdateRun {
-    pub fn summary(&self) -> String {
-        let mut updated = 0;
-        let mut failed = 0;
-        let mut current = 0;
-        let mut available = 0;
-        for row in &self.rows {
-            match row.status {
-                PluginRunRowStatus::Updated => updated += 1,
-                PluginRunRowStatus::Failed => failed += 1,
-                PluginRunRowStatus::AlreadyCurrent => current += 1,
-                PluginRunRowStatus::UpdateAvailable => available += 1,
-                _ => {}
-            }
-        }
-        if updated > 0 || failed > 0 {
-            format!("{updated} updated, {failed} failed, {current} current")
-        } else if available > 0 {
-            format!("{available} update(s) available")
-        } else {
-            "all current".to_owned()
-        }
-    }
-
-    /// Rows that landed successfully - the "done" side of the
-    /// Extensions page's batch counter.
-    pub fn finished_count(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|row| {
-                matches!(
-                    row.status,
-                    PluginRunRowStatus::Updated | PluginRunRowStatus::AlreadyCurrent
-                )
-            })
-            .count()
-    }
-}
-
 /// The CLI marker printed when an update finds nothing to do.
 const ALREADY_CURRENT_MARKER: &str = "is already at the latest version";
 
@@ -449,31 +410,6 @@ mod tests {
         let silent_failure =
             classify_update_row("hello@probe-market", "user", Some("0.2.0"), Some("0.2.0"), "");
         assert_eq!(silent_failure.status, PluginRunRowStatus::Failed);
-    }
-
-    #[test]
-    fn run_summary_counts_rows_by_status() {
-        let run = PluginUpdateRun {
-            trigger: PluginUpdateTrigger::Manual,
-            finished: true,
-            rows: vec![
-                queued_row_with_status("a@probe-market", PluginRunRowStatus::Updated),
-                queued_row_with_status("b@probe-market", PluginRunRowStatus::Failed),
-                queued_row_with_status("c@probe-market", PluginRunRowStatus::AlreadyCurrent),
-            ],
-        };
-        assert_eq!(run.summary(), "1 updated, 1 failed, 1 current");
-    }
-
-    fn queued_row_with_status(id: &str, status: PluginRunRowStatus) -> PluginUpdateRunRow {
-        let mut row = PluginUpdateRunRow::queued(
-            id.to_owned(),
-            "user".to_owned(),
-            String::new(),
-            Some("1.0.0".to_owned()),
-        );
-        row.status = status;
-        row
     }
 
     #[test]

@@ -7,20 +7,8 @@
 //! state and the classification the walk and the accounts read both
 //! use.
 //!
-//! **Two-tier classification:**
-//!
-//! 1. **Usable** - usage is unknown, OR usage shows under 100% on
-//!    both windows, OR last probe failed transiently (network /
-//!    other HTTP). A session can try this account; the spawned
-//!    `claude` either succeeds or surfaces its own rate-limit error
-//!    we can react to.
-//! 2. **Unusable** - usage shows 100% on at least one window, OR
-//!    `/api/oauth/usage` returned 429, OR credentials are expired /
-//!    unauthorized. Known to be either at the cap or unable to
-//!    authenticate.
-//!
-//! Saturation and probe failures are classification only - they feed
-//! the walk's preference order and the accounts read.
+//! Saturation and probe failures are state only - they feed the
+//! walk's preference order and the accounts read.
 //!
 //! Rate-limited accounts are visible in a view's usage bars so the
 //! user can wait for the window to reset.
@@ -34,8 +22,7 @@ use forge_primitives::account::LoadedAccount;
 pub struct AccountKey(pub String);
 
 /// Classification of the latest usage-poll attempt outcome for an
-/// account. Feeds `unusable_reason`'s probe-blocked branch and the
-/// backoff schedule.
+/// account. Feeds the backoff schedule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageFetchStatus {
@@ -55,25 +42,6 @@ pub enum UsageFetchStatus {
     /// unmapped cause names itself instead of wearing a known bucket.
     /// Like `NetworkFailed` it does not block the account.
     Other,
-}
-
-/// Why an account is held out of the usable tier.
-/// Which reason can apply is keyed on the account's billing kind: only
-/// a window-billed account can saturate, so on a spend row an unusable
-/// account can only be probe-blocked. A snapshot whose source is not
-/// the account backend's is ignored here, so a cache surviving a
-/// `forge.toml` provider edit cannot saturate the row it landed on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Unusable {
-    /// A plan window is at or over its cap and has not reset yet.
-    Saturated,
-    /// The last probe failed before it could read usage: throttled,
-    /// rejected, or expired credentials.
-    ProbeBlocked,
-    /// The boot-time loading task ended in `Bailed` on an auth
-    /// failure.
-    Bailed,
 }
 
 /// Boot-time loading state for an account. The boot wave and the cron
@@ -125,8 +93,7 @@ pub struct AccountState {
     /// selection and cooldowns must keep reading the successful probe.
     pub limit_reading: Option<UsageSnapshot>,
     /// Latest poll-attempt outcome when the fetch failed. Cleared
-    /// (set to `None`) on the next successful fetch. `unusable_reason`
-    /// reads this to classify a probe-blocked account, and the write
+    /// (set to `None`) on the next successful fetch. The write
     /// schedules the next probe's backoff (`next_probe_at`).
     pub last_error: Option<UsageFetchStatus>,
     /// Earliest wall-clock time we're allowed to probe this account
@@ -474,32 +441,11 @@ impl AccountStateMap {
     }
 
     /// True when `key`'s loaded usage snapshot shows it at-or-beyond
-    /// the plan cap - the same saturation signal `unusable_reason`
-    /// classifies on. A Ready-but-saturated account logs in
+    /// the plan cap. A Ready-but-saturated account logs in
     /// fine but trips the rate limit on its next request, so the
     /// selection walk prefers other accounts when one is available.
     pub fn is_saturated(&self, key: &AccountKey) -> bool {
         self.by_key.get(key).and_then(|s| s.usage.as_ref()).is_some_and(is_rate_limited)
-    }
-
-    /// Why `key` is out of the usable tier, `None` when pickable: what
-    /// the walk reads to demote an account. `Bailed`
-    /// outranks the probe classes: it is the loading task's terminal
-    /// verdict, and a bailed account has no cached windows to saturate
-    /// with. A snapshot whose source is not the account backend's is
-    /// treated as absent, the same refusal `budget()` applies - the
-    /// redb cache survives a provider edit and is re-seeded at boot,
-    /// and without this a stale windowed snapshot would classify a
-    /// spend row as saturated.
-    pub fn unusable_reason(&self, key: &AccountKey) -> Option<Unusable> {
-        if self.loading_state(key) == LoadingState::Bailed {
-            return Some(Unusable::Bailed);
-        }
-        let usage = self
-            .provider(key)
-            .and_then(crate::backend)
-            .and_then(|backend| self.usage(key).filter(|s| s.source == backend.source()));
-        unusable_reason(usage, self.usage_error(key))
     }
 
     /// Snapshot the current `LoadingState` for `key`. Returns
@@ -583,35 +529,6 @@ impl AccountStateMap {
             state.last_error = None;
         }
     }
-}
-
-/// The classification behind [`AccountStateMap::unusable_reason`] for a
-/// key already resolved to its inputs. `None` means usable: usage
-/// unknown, or under 100% on every window, or the last probe failed
-/// transiently (network / unknown HTTP - we just don't know yet).
-/// `Some` means at the cap, or unable to authenticate.
-///
-/// Saturation outranks a failed probe: the windows came from a
-/// successful read, and on an at-cap account the failed probe usually
-/// IS the cap throttling the endpoint.
-fn unusable_reason(
-    usage: Option<&UsageSnapshot>,
-    last_error: Option<UsageFetchStatus>,
-) -> Option<Unusable> {
-    if usage.is_some_and(is_rate_limited) {
-        return Some(Unusable::Saturated);
-    }
-    if matches!(
-        last_error,
-        Some(
-            UsageFetchStatus::RateLimited
-                | UsageFetchStatus::Expired
-                | UsageFetchStatus::Unauthorized
-        )
-    ) {
-        return Some(Unusable::ProbeBlocked);
-    }
-    None
 }
 
 /// True when ANY window in the snapshot is currently at-or-beyond
@@ -830,64 +747,6 @@ mod tests {
             "a token-less anthropic account repairs as a token account",
         );
         assert_eq!(map.auth(&AccountKey("Unknown".to_owned())), None, "unknown key -> None");
-    }
-
-    #[test]
-    fn unusable_reason_names_why_the_account_is_out() {
-        let mut map = AccountStateMap::new(&[
-            make_account("saturated"),
-            make_account("probe-blocked"),
-            make_account("bailed"),
-            make_account("both"),
-        ]);
-        map.set_usage(&AccountKey("saturated".to_owned()), snapshot(Some(100.0), None));
-        // RateLimited leaves loading alone, so this isolates the probe
-        // class; an Unauthorized probe would flip loading to Bailed and
-        // read as Bailed here instead.
-        map.set_last_error(
-            &AccountKey("probe-blocked".to_owned()),
-            UsageFetchStatus::RateLimited,
-            None,
-        );
-        map.set_loading(&AccountKey("bailed".to_owned()), LoadingState::Bailed);
-        // Saturation outranks a failed probe: the windows came from a
-        // successful read.
-        map.set_usage(&AccountKey("both".to_owned()), snapshot(Some(100.0), None));
-        map.set_last_error(&AccountKey("both".to_owned()), UsageFetchStatus::RateLimited, None);
-
-        assert_eq!(map.unusable_reason(&key("saturated")), Some(Unusable::Saturated));
-        assert_eq!(map.unusable_reason(&key("probe-blocked")), Some(Unusable::ProbeBlocked));
-        assert_eq!(map.unusable_reason(&key("bailed")), Some(Unusable::Bailed));
-        assert_eq!(map.unusable_reason(&key("both")), Some(Unusable::Saturated));
-    }
-
-    /// The redb cache survives a `forge.toml` provider edit, so a
-    /// spend-billed account can boot holding a windowed snapshot under
-    /// another backend's source. That snapshot must not classify
-    /// Saturated: spend rows have no window to hit, and the tag would
-    /// assert a spent allowance the account does not have.
-    #[test]
-    fn a_source_mismatched_snapshot_cannot_saturate_a_spend_row() {
-        let mut router = make_account("Router");
-        router.provider = forge_primitives::account::Provider::Openrouter;
-        let mut map = AccountStateMap::new(&[router]);
-        // The snapshot helper stamps Oauth; the Openrouter backend's
-        // source is OpenRouterKey, so the cached windows are refused.
-        map.set_usage(&key("Router"), snapshot(Some(100.0), Some(100.0)));
-        assert_eq!(
-            map.unusable_reason(&key("Router")),
-            None,
-            "stale cache alone must not tag the spend row at all",
-        );
-
-        // With the probe also failing, the row wears the probe class -
-        // never the saturated one.
-        map.set_last_error(&key("Router"), UsageFetchStatus::RateLimited, None);
-        assert_eq!(
-            map.unusable_reason(&key("Router")),
-            Some(Unusable::ProbeBlocked),
-            "the stale snapshot falls through to the probe class",
-        );
     }
 
     #[test]

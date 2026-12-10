@@ -29,13 +29,11 @@
 //!   `ToolPermissionContext`, `PermissionUpdate*`, `Permission*`).
 //! - [`options`] - option-config enums shared between the SDK's
 //!   `Options` builder and consumers (`PermissionMode`,
-//!   `SystemPromptKind`, `SdkPluginConfig`).
-//! - [`subagents`] - `SubagentDefinition` + nested types.
+//!   `SystemPromptKind`).
 //! - [`runtime`] - live runtime state: mode/model state, available
 //!   commands/agents/models, retry classification, terminal reasons.
 //! - [`session_update`] - wire-side support types for streaming session events
-//!   (chunks, tool calls, tool-call updates, plan entries, output
-//!   metadata).
+//!   (tool-call envelopes and the diffs they carry).
 //! - [`permission_interaction`] - the shapes one permission interaction
 //!   is made of: the request the CLI raises, the options it offers, and
 //!   the answer a person gives (distinct from the wire-side decisions in
@@ -95,7 +93,6 @@ pub mod session_slot;
 pub mod session_update;
 pub mod settings;
 pub mod slack;
-pub mod subagents;
 pub mod tasks;
 pub mod terminal;
 pub mod threads;
@@ -136,7 +133,7 @@ pub use messages::{
     RateLimitType, StopReason, TaskNotificationStatus, TaskUsage, Usage, UserEnvelope,
     names_a_dispatch,
 };
-pub use options::{SdkPluginConfig, SystemPromptKind};
+pub use options::SystemPromptKind;
 pub use permission::PermissionMode;
 pub use permission_interaction::{
     PermissionDisplay, PermissionOption, PermissionOutcome, PermissionRequest,
@@ -166,15 +163,11 @@ pub use runtime::{
 pub use server::{DEFAULT_SERVER_PORT, ServerConfig};
 pub use session_meta::PromptChunk;
 pub use session_slot::SessionSlot;
-pub use session_update::{
-    BashOutputMetadata, ChunkContent, TaskMetadata, ToolCall, ToolCallContent, ToolCallLocation,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, ToolOutputMetadata,
-};
+pub use session_update::{ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolKind};
 pub use settings::{
     EditKind, EffectClass, SettingKind, SettingsArea, SettingsDocument, SettingsEdit,
     SettingsEditOp, SettingsEditRequest, SettingsKey,
 };
-pub use subagents::{EffortPreset, SubagentDefinition, SubagentMcpServerRef, SubagentMemory};
 pub use tasks::{Task, TaskId, TaskStatus};
 pub use threads::{
     FORGE_THREAD_TAG_PREFIX, ORCHESTRATOR_LABEL, ThreadLiveness, ThreadStatus, thread_tag,

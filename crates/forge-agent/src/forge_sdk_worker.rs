@@ -2318,8 +2318,6 @@ fn synth_question_base_tool_call(ctx: &ToolPermissionContext) -> forge_primitive
         content: Vec::new(),
         raw_input: Some(ctx.tool_input.clone()),
         raw_output: None,
-        output_metadata: None,
-        task_metadata: None,
         locations: Vec::new(),
         meta: None,
     }
@@ -2419,8 +2417,6 @@ fn synth_permission_request(session_id: &str, ctx: &ToolPermissionContext) -> Ag
         content: Vec::new(),
         raw_input: Some(ctx.tool_input.clone()),
         raw_output: None,
-        output_metadata: None,
-        task_metadata: None,
         locations: Vec::new(),
         meta: None,
     };

@@ -13,13 +13,20 @@
 mod tests_rate_limit_frames {
 
     use forge_primitives::{Message, RateLimitInfo, RateLimitStatus, RateLimitType};
-    use forge_sdk::transport::codec::{DecodedLine, decode_dispatch, decode_line};
+    use forge_sdk::transport::codec::{DecodedLine, decode_dispatch};
     use serde_json::json;
+
+    fn decode_message(line: &str) -> Message {
+        match decode_dispatch(line, 1) {
+            DecodedLine::Message(msg) => *msg,
+            other => panic!("expected a Message, got: {other:?}"),
+        }
+    }
 
     #[test]
     fn rate_limit_event_minimal_parses() {
         let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"},"uuid":"evt-1","session_id":"sess"}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::RateLimitEvent { rate_limit_info, uuid, session_id, .. } => {
                 assert_eq!(rate_limit_info.status, RateLimitStatus::Allowed);
@@ -38,7 +45,7 @@ mod tests_rate_limit_frames {
         // (resetsAt, rateLimitType, overageStatus, overageResetsAt,
         // overageDisabledReason) while the outer frame uses snake_case.
         let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1745000000,"rateLimitType":"five_hour","utilization":0.82,"overageStatus":"allowed","overageResetsAt":1745100000,"overageDisabledReason":null},"uuid":"evt-7","session_id":"sess"}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::RateLimitEvent { rate_limit_info, .. } => {
                 assert_eq!(rate_limit_info.status, RateLimitStatus::AllowedWarning);
@@ -93,13 +100,20 @@ mod tests_rate_limit_frames {
 mod tests_task_lifecycle_frames {
 
     use forge_primitives::{Message, TaskNotificationStatus, TaskUsage};
-    use forge_sdk::transport::codec::{DecodedLine, decode_dispatch, decode_line};
+    use forge_sdk::transport::codec::{DecodedLine, decode_dispatch};
     use serde_json::json;
+
+    fn decode_message(line: &str) -> Message {
+        match decode_dispatch(line, 1) {
+            DecodedLine::Message(msg) => *msg,
+            other => panic!("expected a Message, got: {other:?}"),
+        }
+    }
 
     #[test]
     fn task_started_minimal_parses() {
         let line = r#"{"type":"system","subtype":"task_started","task_id":"t-1","description":"do the thing","uuid":"u-1","session_id":"sess"}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::TaskStarted {
                 task_id,
@@ -124,7 +138,7 @@ mod tests_task_lifecycle_frames {
     #[test]
     fn task_started_full_payload_parses() {
         let line = r#"{"type":"system","subtype":"task_started","task_id":"t-1","description":"do it","uuid":"u-1","session_id":"sess","tool_use_id":"toolu_abc","task_type":"general-purpose"}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::TaskStarted { tool_use_id, task_type, .. } => {
                 assert_eq!(tool_use_id.as_deref(), Some("toolu_abc"));
@@ -137,7 +151,7 @@ mod tests_task_lifecycle_frames {
     #[test]
     fn task_progress_with_usage_parses() {
         let line = r#"{"type":"system","subtype":"task_progress","task_id":"t-2","description":"halfway","usage":{"total_tokens":1500,"tool_uses":4,"duration_ms":12000},"uuid":"u-2","session_id":"sess","last_tool_name":"Grep"}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::TaskProgress {
                 task_id,
@@ -166,7 +180,7 @@ mod tests_task_lifecycle_frames {
     #[test]
     fn task_notification_completed_parses() {
         let line = r#"{"type":"system","subtype":"task_notification","task_id":"t-3","status":"completed","output_file":"/tmp/out","summary":"all done","uuid":"u-3","session_id":"sess","usage":{"total_tokens":9000,"tool_uses":12,"duration_ms":45000}}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::TaskNotification {
                 task_id,
@@ -210,7 +224,7 @@ mod tests_task_lifecycle_frames {
     #[test]
     fn task_notification_without_usage_parses() {
         let line = r#"{"type":"system","subtype":"task_notification","task_id":"t-4","status":"failed","output_file":"/tmp/out","summary":"bad","uuid":"u-4","session_id":"sess"}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::TaskNotification { status, usage, .. } => {
                 assert_eq!(status, TaskNotificationStatus::Failed);
@@ -269,7 +283,7 @@ mod tests_task_lifecycle_frames {
         // so existing consumers (e.g. the client init handshake) keep working.
         let line =
             r#"{"type":"system","subtype":"init","session_id":"sess","model":"claude-opus-4-5"}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::System { subtype, session_id, .. } => {
                 assert_eq!(subtype, "init");
@@ -299,13 +313,20 @@ mod tests_task_lifecycle_frames {
 mod tests_stream_event_and_error_frames {
 
     use forge_primitives::Message;
-    use forge_sdk::transport::codec::{DecodedLine, decode_dispatch, decode_line};
+    use forge_sdk::transport::codec::{DecodedLine, decode_dispatch};
     use serde_json::json;
+
+    fn decode_message(line: &str) -> Message {
+        match decode_dispatch(line, 1) {
+            DecodedLine::Message(msg) => *msg,
+            other => panic!("expected a Message, got: {other:?}"),
+        }
+    }
 
     #[test]
     fn stream_event_minimal_parses() {
         let line = r#"{"type":"stream_event","uuid":"evt-1","session_id":"sess-1","event":{"type":"message_start"}}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::StreamEvent { uuid, session_id, event, parent_tool_use_id, .. } => {
                 assert_eq!(uuid, "evt-1");
@@ -322,7 +343,7 @@ mod tests_stream_event_and_error_frames {
         // Sub-agent stream events carry the parent tool_use_id so UI clients
         // can attribute chunks back to the right agent.
         let line = r#"{"type":"stream_event","uuid":"evt-2","session_id":"sess-2","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}},"parent_tool_use_id":"toolu_parent"}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::StreamEvent { parent_tool_use_id, event, .. } => {
                 assert_eq!(parent_tool_use_id.as_deref(), Some("toolu_parent"));
@@ -337,7 +358,7 @@ mod tests_stream_event_and_error_frames {
         // The CLI emits this when its read loop hits a fatal
         // exception. forge-sdk preserves the shape on the wire.
         let line = r#"{"type":"error","error":"connection closed unexpectedly"}"#;
-        let msg = decode_line(line, 1).expect("decode");
+        let msg = decode_message(line);
         match msg {
             Message::Error { error, .. } => {
                 assert_eq!(error, "connection closed unexpectedly");

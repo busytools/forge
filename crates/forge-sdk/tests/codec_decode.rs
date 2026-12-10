@@ -3,28 +3,37 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use forge_primitives::Message;
-use forge_sdk::transport::codec::{decode_line, encode_user_prompt};
+use forge_sdk::transport::codec::{DecodedLine, decode_dispatch, encode_user_prompt};
 
 #[test]
 fn decode_valid_assistant_line() {
     let line = r#"{"type":"assistant","message":{"id":"m","role":"assistant","model":"claude-opus-4-5","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"session_id":"s","parent_tool_use_id":null}"#;
-    let msg = decode_line(line, 1).expect("decode");
-    assert!(matches!(msg, Message::Assistant { .. }));
+    match decode_dispatch(line, 1) {
+        DecodedLine::Message(msg) => assert!(matches!(*msg, Message::Assistant { .. })),
+        other => panic!("expected an assistant message, got: {other:?}"),
+    }
 }
 
 #[test]
-fn decode_invalid_json_returns_json_decode_error() {
+fn decode_invalid_json_returns_malformed_at_its_line() {
     let line = "not json";
-    let err = decode_line(line, 7).expect_err("should fail");
-    let rendered = format!("{err}");
-    assert!(rendered.contains("line 7"), "expected line number in error: {rendered}");
+    match decode_dispatch(line, 7) {
+        DecodedLine::Malformed { line: 7, reason } => {
+            assert!(reason.contains("invalid JSON"), "expected the decode reason: {reason}");
+        }
+        other => panic!("expected Malformed at line 7, got: {other:?}"),
+    }
 }
 
 #[test]
-fn decode_unknown_type_returns_message_parse_error() {
+fn decode_unknown_type_lands_in_unknown() {
     let line = r#"{"type":"quux","data":1}"#;
-    let err = decode_line(line, 1).expect_err("should fail");
-    assert!(matches!(err, forge_sdk::Error::MessageParse { .. }));
+    match decode_dispatch(line, 1) {
+        DecodedLine::Unknown { type_str, .. } => {
+            assert_eq!(type_str, "quux", "the unrecognised type survives for triage");
+        }
+        other => panic!("expected Unknown, got: {other:?}"),
+    }
 }
 
 #[test]

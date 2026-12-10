@@ -10,9 +10,7 @@ use std::collections::HashMap;
 
 use crate::mcp::McpServer;
 use crate::permissions::CanUseToolCallback;
-// Pure-data option enums live in forge-primitives.
-use forge_primitives::subagents::SubagentEffort;
-pub use forge_primitives::{PermissionMode, SdkPluginConfig, SystemPromptKind};
+pub use forge_primitives::{PermissionMode, SystemPromptKind};
 
 /// Per-line callback used by [`Options::tee_inbound`] and
 /// [`Options::tee_outbound`] to capture the wire bytes the SDK
@@ -88,18 +86,11 @@ pub struct Options {
     /// Explicit session id for a new session (distinct from `resume`).
     /// `--session-id <id>`.
     pub session_id: Option<String>,
-    /// Local plugins. Wire shape: `list[SdkPluginConfig]`.
-    pub plugins: Vec<SdkPluginConfig>,
     /// Environment variables added to the subprocess env.
     pub env: HashMap<String, String>,
     /// Arbitrary forward flags - `{"flag": Some("v")}` emits
     /// `--flag v`, `{"flag": None}` emits a bare `--flag`.
     pub extra_args: HashMap<String, Option<String>>,
-    /// Reasoning-effort hint. `--effort <level>` - the CLI's `effort`
-    /// is a literal-or-integer carried via [`SubagentEffort`] (named
-    /// for its origin on the subagent declaration shape, but the
-    /// session-level effort uses the same wire enum).
-    pub effort: Option<SubagentEffort>,
     /// Inbound wire tee. When set, the SDK invokes
     /// `callback(line)` for every stream-json line read from the
     /// subprocess stdout BEFORE decoding. Used by
@@ -155,10 +146,8 @@ impl Default for Options {
             system_prompt: None,
             max_turns: None,
             session_id: None,
-            plugins: Vec::new(),
             env: HashMap::new(),
             extra_args: HashMap::new(),
-            effort: None,
             tee_inbound: None,
             tee_outbound: None,
         }
@@ -187,10 +176,8 @@ impl std::fmt::Debug for Options {
             .field("system_prompt", &self.system_prompt)
             .field("max_turns", &self.max_turns)
             .field("session_id", &self.session_id)
-            .field("plugins", &self.plugins)
             .field("env", &format!("<{} vars>", self.env.len()))
             .field("extra_args", &format!("<{} flags>", self.extra_args.len()))
-            .field("effort", &self.effort)
             .field("tee_inbound", &self.tee_inbound.as_ref().map(|_| "<callback>"))
             .field("tee_outbound", &self.tee_outbound.as_ref().map(|_| "<callback>"))
             .finish()
@@ -319,12 +306,6 @@ impl OptionsBuilder {
         self
     }
 
-    /// Replace the whole plugin list.
-    pub fn plugins(mut self, plugins: Vec<SdkPluginConfig>) -> Self {
-        self.inner.plugins = plugins;
-        self
-    }
-
     /// Add one env var to the subprocess environment.
     pub fn env(mut self, k: impl Into<String>, v: impl Into<String>) -> Self {
         self.inner.env.insert(k.into(), v.into());
@@ -334,12 +315,6 @@ impl OptionsBuilder {
     /// Add one extra argv flag (pass `None` for bare flags).
     pub fn extra_arg(mut self, flag: impl Into<String>, value: Option<String>) -> Self {
         self.inner.extra_args.insert(flag.into(), value);
-        self
-    }
-
-    /// Set the reasoning-effort hint.
-    pub fn effort(mut self, e: SubagentEffort) -> Self {
-        self.inner.effort = Some(e);
         self
     }
 

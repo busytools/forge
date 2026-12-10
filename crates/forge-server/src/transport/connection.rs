@@ -14404,8 +14404,6 @@ mod tests {
                 content: Vec::new(),
                 raw_input: None,
                 raw_output: None,
-                output_metadata: None,
-                task_metadata: None,
                 locations: Vec::new(),
                 meta: None,
             },

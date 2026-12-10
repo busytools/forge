@@ -154,16 +154,6 @@ impl EffortLevel {
         }
     }
 
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Low => "Fastest responses",
-            Self::Medium => "Balanced speed and depth",
-            Self::High => "Deeper reasoning",
-            Self::Xhigh => "Extra-high reasoning",
-            Self::Max => "Maximum reasoning",
-        }
-    }
-
     pub fn from_stored(value: &str) -> Option<Self> {
         match value {
             "low" => Some(Self::Low),

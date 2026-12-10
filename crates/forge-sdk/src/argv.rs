@@ -5,7 +5,7 @@
 
 use crate::Error;
 use crate::mcp::orchestration::McpHosts;
-use crate::options::{Options, PermissionMode, SdkPluginConfig, SystemPromptKind};
+use crate::options::{Options, PermissionMode, SystemPromptKind};
 
 /// Build the subprocess argv from [`Options`], SDK's
 /// `_build_command` byte-for-byte where possible. Exposed `pub` so
@@ -106,26 +106,12 @@ pub fn build_args(options: &Options) -> Result<Vec<String>, Error> {
         args.push(hosts.config_argv());
     }
 
-    for plugin in &options.plugins {
-        match plugin {
-            SdkPluginConfig::Local { path } => {
-                args.push("--plugin-dir".into());
-                args.push(path.to_string_lossy().into_owned());
-            }
-        }
-    }
-
     // extra_args - arbitrary CLI flags. `None` value = bare flag.
     for (flag, maybe_val) in &options.extra_args {
         args.push(format!("--{flag}"));
         if let Some(v) = maybe_val {
             args.push(v.clone());
         }
-    }
-
-    if let Some(effort) = &options.effort {
-        args.push("--effort".into());
-        args.push(effort.as_cli_arg());
     }
 
     // Always use streaming mode with stdin (matching TypeScript SDK).

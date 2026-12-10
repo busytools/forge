@@ -13,9 +13,7 @@ use parking_lot::Mutex;
 use crate::Provider;
 
 use crate::UsageSnapshot;
-use crate::account::{
-    AccountKey, AccountStateMap, LoadingState, Unusable, UsageFetchStatus, account_serves,
-};
+use crate::account::{AccountKey, AccountStateMap, LoadingState, UsageFetchStatus, account_serves};
 
 /// The account state map, behind one handle.
 pub struct AccountPool {
@@ -72,10 +70,6 @@ impl AccountPool {
         self.accounts.lock().is_saturated(key)
     }
 
-    pub fn unusable_reason(&self, key: &AccountKey) -> Option<Unusable> {
-        self.accounts.lock().unusable_reason(key)
-    }
-
     pub fn scheduler_should_probe(&self, key: &AccountKey) -> bool {
         self.accounts.lock().scheduler_should_probe(key)
     }
@@ -107,10 +101,6 @@ impl AccountPool {
 
     pub fn clear_last_error(&self, key: &AccountKey) {
         self.accounts.lock().clear_last_error(key);
-    }
-
-    pub fn disarm_override(&self, key: &AccountKey) {
-        self.accounts.lock().disarm_override(key);
     }
 
     pub fn seed_from_cache(&self, cached: &BTreeMap<String, UsageSnapshot>) {
