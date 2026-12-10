@@ -1,12 +1,13 @@
 /**
  * The platform authenticator, as the page uses it: a purpose's wrapped key
- * stored, released or dropped, and whether this device can answer.
+ * released or dropped, and whether this device can answer.
  *
  * **The gate is one door with a purpose key**, which is what makes a second
  * consumer a new purpose and its own blob shape rather than a new ceremony.
  * On the desktop and the phone the shell's gate answers through `invoke`; in
  * a browser `web.ts` answers behind these same functions, its passkey record
- * taking the place of the OS item.
+ * taking the place of the OS item. The write went with the vault enrol path
+ * (2026-12-09); a future enrol door brings it back with that path.
  */
 
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -39,12 +40,6 @@ export async function availability(): Promise<Availability> {
   }
 }
 
-/** Store `purpose`'s wrapped blob, replacing any blob already there. */
-export async function store(purpose: string, blob: string): Promise<void> {
-  if (!isTauri()) return web.store(purpose, blob);
-  await invoke<void>('biometric_store', { purpose, blob });
-}
-
 /** Release `purpose`'s blob, asking the platform authenticator first. */
 export async function release(purpose: string): Promise<Release> {
   try {
@@ -74,16 +69,4 @@ export function reasonOf(why: unknown): string {
   if (typeof why === 'string' && why !== '') return why;
   if (why instanceof Error && why.message !== '') return why.message;
   return 'the platform authenticator did not answer';
-}
-
-/**
- * Whether a gate refusal is the browser's page-focus sentence.
- *
- * **A focus refusal is a no-op on this device's state.** Nothing was proven
- * unusable and no record was replaced, so the record and the marker stay and
- * the retry is one click. The web gate names its error for this check; the
- * shell gates never raise it.
- */
-export function isFocusRefusal(why: unknown): boolean {
-  return why instanceof Error && why.name === 'FocusRefused';
 }

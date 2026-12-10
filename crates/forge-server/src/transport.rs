@@ -421,10 +421,22 @@ pub mod wire;
 /// they could never receive, and the other removed fields had no client
 /// reader. `baselines/socket/45/` is the record a v45 server emits.
 ///
+/// **v46 removes the settings page's residue.** The app-level
+/// `biometric_enrol`, `biometric_revoke`, `vault_unlock` and
+/// `vault_enrolment_material` commands and the seat-routed `voice_preview`
+/// are gone - no shipped client has sent any of them since the settings
+/// page's removal (2026-12-04) - and the home read drops its `biometric` and
+/// `vault` fields with them. A v45 server refuses a v46 client's copy of
+/// each command as a dispatch refusal that names the restart, and a v45
+/// client reading the v46 home snapshot draws neither field's absence as
+/// anything (it drew nothing from them); the numbers still move, because the
+/// click a stale page would send is a refusal now. `baselines/socket/46/` is
+/// the record a v46 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 45;
+pub const PROTOCOL_VERSION: u32 = 46;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

@@ -247,15 +247,14 @@ const NOT_NEWS: readonly string[] = [
   // audio, and no home row names either.
   'voice_audio',
   'voice_mode_state',
-  // The device enrolments are the home read's list and the client's card
-  // read; no fleet row draws a device. The home still re-reads for it,
-  // because its snapshot carries the list (`HOME_WAKES`).
+  // The device enrolments are the vault consumer's own signal now; no fleet
+  // row and no home field carries the list.
   'biometric_enrolments_changed',
   // The rotated vault token is the vault consumer's own signal; no fleet row
   // and no home field carries it.
   'vault_rotated',
-  // The vault's lock state moves no fleet row; the home re-reads for it,
-  // because its snapshot carries the state on the home read.
+  // The vault's lock state moves no fleet row and no home field carries it;
+  // the vault consumer follows the lock on its own.
   'vault_lock_changed',
 ];
 
@@ -702,16 +701,15 @@ describe('the home variant census', () => {
   it('holds the home tables to the set a person decided', () => {
     expect([...HOME_WAKES.keys()].sort()).toEqual([
       'accounts_changed',
-      'biometric_enrolments_changed',
       'catalog_loaded',
       'cli_version_changed',
       'dictate_availability',
       'dictate_models_changed',
       'service_status',
       'thread_status_changed',
-      'vault_lock_changed',
     ]);
     expect([...HOME_IGNORES.keys()].sort()).toEqual([
+      'biometric_enrolments_changed',
       'connector_subscriptions_changed',
       'cron_schedules_changed',
       'plugins_cli_action_failed',
@@ -720,6 +718,7 @@ describe('the home variant census', () => {
       'plugins_update_run_finished',
       'plugins_update_run_progress',
       'reviews_changed',
+      'vault_lock_changed',
       'vault_rotated',
     ]);
   });

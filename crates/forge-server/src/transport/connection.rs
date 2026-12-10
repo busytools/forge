@@ -3200,6 +3200,23 @@ where
         } else {
             ("client_message", "that is not a message this server knows")
         };
+        // **The refusal is forge's own problem: two halves of one install
+        // disagree.** The client draws the sentence, but the page reports it
+        // only to its console, so the log is what tells an operator which
+        // build sent a frame this one cannot read - and which command.
+        let tag = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|frame| {
+            frame
+                .get("command")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|held| held.keys().next().cloned())
+        });
+        tracing::warn!(
+            target: "forge_server::transport",
+            event_name = "command_unreadable",
+            client = me,
+            command = tag.as_deref().unwrap_or("<unreadable>"),
+            "a client command frame did not decode; the refusal names the restart",
+        );
         return send(
             socket,
             ServerMessage::Error {
@@ -4708,6 +4725,21 @@ fn forward_queued(
         .collect()
 }
 
+/// Whether a home subscriber hears this frame only to have it forwarded.
+///
+/// **Delivery and the dirty mark are different questions.** The vault
+/// consumer reads these two frames on its own, so a home subscriber must
+/// still hear them (`Subject::Home::covers`); but the enrolment list and the
+/// lock state left the home read with the settings page's residue, so no
+/// field of its answer moves with either and forwarding one must not buy a
+/// whole home re-encode.
+fn home_forwards_only(update: &SessionUpdate) -> bool {
+    matches!(
+        update,
+        SessionUpdate::VaultLockChanged { .. } | SessionUpdate::BiometricEnrolmentsChanged { .. }
+    )
+}
+
 /// Which of this connection's watched records the frame can have moved.
 ///
 /// **A seat is dirtied only by what its own frames do not carry**: its
@@ -4741,6 +4773,7 @@ fn mark_patches(
                 let held = watching.streams.get_mut(&subject);
                 seat_slices_moved(surface, seat, held, update)
             }
+            Subject::Home if home_forwards_only(update) => false,
             subject => subject.covers(update),
         };
         if dirty {
@@ -6077,26 +6110,9 @@ fn dispatch_answering(
             let command = Command::BiometricRelease { enrolment, purpose, respond: Some(tx) };
             answered(state, command, to, rx, reply_tx);
         }
-        Command::BiometricEnrol { enrolment, device, purpose, blob, .. } => {
-            let (tx, rx) = oneshot::channel();
-            let command =
-                Command::BiometricEnrol { enrolment, device, purpose, blob, respond: Some(tx) };
-            answered(state, command, to, rx, reply_tx);
-        }
         Command::BiometricRewrite { enrolment, purpose, blob, .. } => {
             let (tx, rx) = oneshot::channel();
             let command = Command::BiometricRewrite { enrolment, purpose, blob, respond: Some(tx) };
-            answered(state, command, to, rx, reply_tx);
-        }
-        Command::VaultEnrolmentMaterial { .. } => {
-            let (tx, rx) = oneshot::channel();
-            let command = Command::VaultEnrolmentMaterial { respond: Some(tx) };
-            answered(state, command, to, rx, reply_tx);
-        }
-        Command::VaultUnlock { password, two_factor, released, .. } => {
-            let (tx, rx) = oneshot::channel();
-            let command =
-                Command::VaultUnlock { password, two_factor, released, respond: Some(tx) };
             answered(state, command, to, rx, reply_tx);
         }
         // Every other command is fire-and-forget: success sends nothing
@@ -6302,10 +6318,7 @@ fn answers_through_a_reply(command: &Command) -> bool {
             | Command::DeleteReviewThread { .. }
             | Command::SubmitReview { .. }
             | Command::BiometricRelease { .. }
-            | Command::BiometricEnrol { .. }
             | Command::BiometricRewrite { .. }
-            | Command::VaultEnrolmentMaterial { .. }
-            | Command::VaultUnlock { .. }
             // The file uploads are the transport's own, answered from the
             // inbox registry before the workspace sees them.
             | Command::FileUploadBegin { .. }
@@ -7045,6 +7058,22 @@ mod tests {
         );
     }
 
+    /// **The release answers through the reply route.** Its blob is the only
+    /// place the unlock card learns what the gate holds, so a release the set
+    /// does not name would be refused before dispatch and the card would
+    /// wait out its bound with nothing saying why.
+    #[test]
+    fn a_biometric_release_answers_through_its_reply() {
+        assert!(
+            answers_through_a_reply(&Command::BiometricRelease {
+                enrolment: uuid::Uuid::new_v4(),
+                purpose: "vault".to_owned(),
+                respond: None,
+            }),
+            "the release reports through its reply",
+        );
+    }
+
     /// **The rewrite answers through the reply route.** Missing from
     /// `dispatch_answering` it fell to the fire-and-forget arm; missing from
     /// `answers_through_a_reply`, the transport refused it before dispatch.
@@ -7055,18 +7084,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
-        let transport = a_transport(fleet.workspace());
+        let workspace = fleet.workspace();
+        let transport = a_transport(Arc::clone(&workspace));
         let enrolment = uuid::Uuid::new_v4();
         let blob = base64::engine::general_purpose::STANDARD.encode(b"sealed");
-        transport
-            .surface
-            .dispatch(Command::BiometricEnrol {
-                enrolment,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: blob.clone(),
-                respond: None,
-            })
+        workspace
+            .enrol_biometric(enrolment, "this device", "vault", &blob)
             .expect("the enrolment lands");
         assert!(
             answers_through_a_reply(&Command::BiometricRewrite {
@@ -7118,55 +7141,6 @@ mod tests {
         };
         assert_eq!(reply_to, 8);
         assert_eq!(body, serde_json::json!(false), "an unknown id cannot be created");
-    }
-
-    /// **The unlock answers through the reply route.** Missing from
-    /// `dispatch_answering` it falls to the fire-and-forget arm with no
-    /// sender; missing from `answers_through_a_reply` the transport refuses
-    /// it before dispatch. Either omission leaves the vault dialog busy
-    /// until its bound with nothing saying why - the same double omission
-    /// the rewrite's test names, and the one the live dialog hit.
-    #[tokio::test]
-    async fn a_vault_unlock_answers_through_its_reply() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
-            .expect("the fleet builds");
-        let transport = a_transport(fleet.workspace());
-
-        assert!(
-            answers_through_a_reply(&Command::VaultUnlock {
-                password: Some("open sesame".to_owned()),
-                two_factor: None,
-                released: None,
-                respond: None,
-            }),
-            "the unlock reports through its reply",
-        );
-
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        dispatch_answering(
-            &transport,
-            Command::VaultUnlock {
-                password: Some("open sesame".to_owned()),
-                two_factor: None,
-                released: None,
-                respond: None,
-            },
-            7,
-            &tx,
-        );
-        let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
-            panic!("the unlock's answer is written inside its dispatch");
-        };
-        let ServerMessage::Reply { reply_to, body } = *message else {
-            panic!("the unlock's answer is not a reply");
-        };
-        assert_eq!(reply_to, 7);
-        assert_eq!(body["outcome"], "refused", "no vault refuses by name");
-        assert!(
-            body["reason"].as_str().is_some_and(|reason| reason.contains("[vault]")),
-            "the refusal names the missing section: {body}",
-        );
     }
 
     /// **A submitted review carries its summary into the same spend**, and
@@ -8085,14 +8059,13 @@ mod tests {
         let workspace = fleet.workspace();
         let id = uuid::Uuid::new_v4();
         workspace
-            .dispatch(Command::BiometricEnrol {
-                enrolment: id,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-                respond: None,
-            })
-            .expect("the enrol routes");
+            .enrol_biometric(
+                id,
+                "this device",
+                "vault",
+                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+            )
+            .expect("the enrol lands");
         let state = Arc::new(TransportState::for_workspace(&workspace));
         let (to_server, fed, driven) = a_driven_connection(&state);
 
@@ -8180,14 +8153,13 @@ mod tests {
         let workspace = fleet.workspace();
         let id = uuid::Uuid::new_v4();
         workspace
-            .dispatch(Command::BiometricEnrol {
-                enrolment: id,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-                respond: None,
-            })
-            .expect("the enrol routes");
+            .enrol_biometric(
+                id,
+                "this device",
+                "vault",
+                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+            )
+            .expect("the enrol lands");
         let state = Arc::new(TransportState::for_workspace(&workspace));
         let (to_server, fed, driven) = a_driven_connection(&state);
 
@@ -8222,9 +8194,7 @@ mod tests {
             "the claimed connection heard the first rotation",
         );
 
-        workspace
-            .dispatch(Command::BiometricRevoke { enrolment: id, purpose: None })
-            .expect("the revoke routes");
+        workspace.revoke_biometric(id, None).expect("the revoke lands");
         fleet.emit(SessionUpdate::VaultRotated { refresh_token: "second".to_owned() });
         // **The ordering fence**: a lock is every view's news and rides the
         // same stream, so once it is written, every update ahead of it -
@@ -8269,14 +8239,13 @@ mod tests {
         let workspace = fleet.workspace();
         let id = uuid::Uuid::new_v4();
         workspace
-            .dispatch(Command::BiometricEnrol {
-                enrolment: id,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-                respond: None,
-            })
-            .expect("the enrol routes");
+            .enrol_biometric(
+                id,
+                "this device",
+                "vault",
+                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+            )
+            .expect("the enrol lands");
         let state = Arc::new(TransportState::for_workspace(&workspace));
         let (to_server, fed, driven) = a_driven_connection(&state);
 
@@ -8327,14 +8296,13 @@ mod tests {
         let workspace = fleet.workspace();
         let id = uuid::Uuid::new_v4();
         workspace
-            .dispatch(Command::BiometricEnrol {
-                enrolment: id,
-                device: "this device".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-                respond: None,
-            })
-            .expect("the enrol routes");
+            .enrol_biometric(
+                id,
+                "this device",
+                "vault",
+                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+            )
+            .expect("the enrol lands");
         // The session as an unlocked vault leaves it, holding a token.
         let config = forge_tools::vault::VaultConfig {
             url: "http://127.0.0.1:1".to_owned(),
@@ -14539,6 +14507,53 @@ mod tests {
         assert!(patches_of(&written, &Subject::Home).is_empty(), "an unchanged home sent a patch");
         drop(to_server);
         let _ = driven.await;
+    }
+
+    /// **A frame the home only forwards must not buy a home re-encode.**
+    /// The two vault frames are still delivered to a home subscriber - the
+    /// vault consumer reads them on its own - but the enrolment list and
+    /// the lock state left the home read, so the mark would re-encode an
+    /// answer that cannot differ.
+    #[test]
+    fn the_vault_frames_the_home_no_longer_carries_dirty_nothing() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let surface = crate::surface::ViewSurface::new(workspace);
+        let mut watching = Watching::default();
+        watching.subjects.push(Subject::Home);
+        // A mark needs a base to diff against; without one `mark_dirty`
+        // drops it and every assertion here would pass vacuously.
+        watching.seed(&Subject::Home, &serde_json::json!({}));
+
+        mark_patches(
+            &surface,
+            &mut watching,
+            &SessionUpdate::BiometricEnrolmentsChanged { enrolments: Vec::new() },
+            Instant::now(),
+        );
+        assert!(
+            !watching.dirty.contains(&Subject::Home),
+            "the enrolments frame moves no home field",
+        );
+
+        mark_patches(
+            &surface,
+            &mut watching,
+            &SessionUpdate::VaultLockChanged { locked: true },
+            Instant::now(),
+        );
+        assert!(!watching.dirty.contains(&Subject::Home), "the lock frame moves no home field");
+
+        // A frame the home read does carry still dirties it.
+        mark_patches(
+            &surface,
+            &mut watching,
+            &SessionUpdate::ServiceStatus {
+                severity: forge_primitives::cloud::service_status::ServiceSeverity::Warning,
+                message: "the core is down".to_owned(),
+            },
+            Instant::now(),
+        );
+        assert!(watching.dirty.contains(&Subject::Home), "a home field's own frame still marks it");
     }
 
     /// **A seat's record is dirtied only by what its frames do not carry.**

@@ -36,12 +36,6 @@ struct PurposeArgs<'a> {
     purpose: &'a str,
 }
 
-#[derive(serde::Serialize)]
-struct StoreArgs<'a> {
-    purpose: &'a str,
-    blob: String,
-}
-
 impl AndroidGate {
     fn bridge(&self) -> Result<&'static PluginHandle<Wry>, String> {
         BRIDGE.get().ok_or_else(|| "the phone's biometric bridge is not registered".to_owned())
@@ -62,17 +56,6 @@ impl Gate for AndroidGate {
                 Availability { available: false, biometric: false, reason: Some(error.to_string()) }
             }
         }
-    }
-
-    async fn store(&self, purpose: &str, blob: &[u8]) -> Result<(), String> {
-        use base64::Engine as _;
-        let blob = base64::engine::general_purpose::STANDARD.encode(blob);
-        let handle = self.bridge()?;
-        handle
-            .run_mobile_plugin_async::<serde_json::Value>("store", StoreArgs { purpose, blob })
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
     }
 
     async fn release(&self, purpose: &str) -> Release {

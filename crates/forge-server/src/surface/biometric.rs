@@ -1,5 +1,7 @@
-//! `biometric_enrolments()`: the device enrolments the home read carries. No
-//! shipped client draws them since the settings page's removal.
+//! `biometric_enrolments()`: the device enrolments a view can read. The home
+//! read carried them until the settings page's residue was removed
+//! (2026-12-09); no view calls this now, and it stays as the read a rebuilt
+//! enrol surface would draw.
 
 use forge_primitives::biometric::BiometricEnrolment;
 
@@ -27,8 +29,10 @@ mod tests {
 
     use super::*;
 
-    /// The two commands a client drives answer with what a view reads: an
-    /// enrol lands in the list, and a release hands back the same bytes.
+    /// The two reads answer the same store a release does: a seeded
+    /// enrolment lands in the list, and a release hands back the same bytes.
+    /// The wire's enrol command went with the settings page's residue, so
+    /// the row is seeded through the store's own write.
     #[test]
     fn an_enrolment_is_what_the_view_reads_and_what_a_release_answers() {
         let (workspace, _dir) = crate::surface::testing::workspace();
@@ -36,14 +40,8 @@ mod tests {
         let blob = BiometricBlob::encode(b"wrapped-secret");
 
         workspace
-            .dispatch(Command::BiometricEnrol {
-                enrolment: id,
-                device: "Alex's MacBook Pro".to_owned(),
-                purpose: "vault".to_owned(),
-                blob: blob.blob.clone(),
-                respond: None,
-            })
-            .expect("the enrol routes");
+            .enrol_biometric(id, "Alex's MacBook Pro", "vault", &blob.blob)
+            .expect("the enrol lands");
 
         let view = ViewSurface::new(Arc::clone(&workspace)).biometric_enrolments().expect("read");
         assert_eq!(view.len(), 1);

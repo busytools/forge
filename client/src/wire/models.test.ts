@@ -111,13 +111,6 @@ describe("the models page's snapshot, narrowed once where it enters", () => {
     expect(wire.speaking.from).toBe('unknown');
   });
 
-  it('carries a preview render failure beside the speaking read', () => {
-    const base = payload({}).speaking;
-    const wire = modelsFrom(payload({ speaking: { ...base, preview_error: 'the render died' } }));
-
-    expect(wire.speaking.preview_error).toBe('the render died');
-  });
-
   /** The speaking bench's state is narrowed at the same boundary: a page
    * that trusted an unknown tag would draw a run that is not there. */
   it('narrows a speaking bench state outside the shipped set to unknown', () => {

@@ -126,7 +126,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 45,
+  "version": 46,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -150,8 +150,9 @@ rail footer carries both halves' build and socket numbers, and a mismatch
 raises the notice beside them. Connection is never refused over a version.
 **Two things are gated on it**: a client sends no `ping` to a server older
 than the protocol that added the pair, and no `vault_enrolment_claim` to one
-older than the claim's, because either server would answer a message it does
-not know and the refusal would be taken for a subscribe refusal (see below).
+older than v40, the claim's, because either server would answer a message it
+does not know and the refusal would be taken for a subscribe refusal (see
+below).
 **Nothing is negotiated in either direction**: the server reads no version
 from a client, because nothing a client sends carries one.
 
@@ -189,15 +190,10 @@ again to every connection after each applied reload:
 {
   "kind": "settings",
   "document": {
-    "version": "1.1.34+abc1234",
-    "source": "/home/me/.claude/forge/forge.toml",
     "fingerprint": "0123456789abcdef",
-    "totals": { "keys": 232, "areas": 13 },
     "areas": [
       {
         "id": "server",
-        "name": "server",
-        "note": "the socket a client reads through, the browser the server hosts, the seat's terminal, and the gate the boot runs first",
         "keys": [
           {
             "path": "server.port",
@@ -228,7 +224,7 @@ because a name can contain dots (a model slug, an env var, a display name)
 and a reader cannot cut one from `path`. `pattern` is the catalogue pattern
 the key fills (`accounts[].token`), which the writer uses to locate the
 TOML item without re-parsing a display path. `kind` is the value's shape:
-`string`, `number`, `bool`, `list`, `table` or `set`. `class` is one of `live` (read on its next use), `next_session`
+`string`, `number`, `bool` or `list`. `class` is one of `live` (read on its next use), `next_session`
 (read when a session or a connection opens) or `restart` (built once at
 boot). The class catalogue in `crates/forge-workspace/src/settings.rs` is
 the one source for the frame and for the reload's own summary.
@@ -304,25 +300,29 @@ over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
 network the config names.
 
-**A device enrols on the same session, with material the core hands out.**
-`vault_enrolment_material` answers through `reply_to` with the session's
-current refresh token and the account's user key, or `null` while it is
-locked; the client wraps them under its platform authenticator and registers
-the blob with `biometric_enrol`. When the session's refresh token rotates -
-the release redemption or the session's own refresh - it pushes the
-slot-less `vault_rotated` with the new token to **claimed connections only**:
-a client that holds an enrolment sends `vault_enrolment_claim` with the
-device id and purpose it sealed, the core checks the row, marks the
-connection even while the vault is locked, and hands it the token the session
-holds now when it has one. A client holding this run's material rewrites its
-blob through the update-only `biometric_rewrite` (a row the person created,
-never a new one); one that restarted without material keeps the token for its
-next release, which seals the blob it opens; one that never releases falls
-back to the password once. The claim is a routing signal inside the socket's
-trust boundary, not proof of possession: the enrolment id rides the home
-snapshot to every view, and the pre-existing `vault_enrolment_material`
-command already answers the token to any socket client while the session is
-unlocked.
+**A device's enrolment is kept current, not created, over the socket.** No
+command creates one: a client that already holds a sealed row keeps it
+current through the commands below, and one that never enrolled falls back
+to the password. The client's biometric gate holds the wrapping key under the
+platform authenticator and the core holds the bytes sealed under it:
+`biometric_release {enrolment, purpose}` answers through `reply_to` with the
+sealed blob, or `null` when that purpose is not enrolled - the state a client
+falls back to the password on. When the session's refresh token rotates - its
+own refresh, or a release that redeems it - the core pushes the slot-less
+`vault_rotated` with the new token to **claimed connections only**: a client
+that holds an enrolment sends `vault_enrolment_claim` with the device id and
+purpose it sealed, the core checks the row, marks the connection even while
+the vault is locked, and hands it the token the session holds now when it has
+one. A client holding this run's material rewrites its blob through the
+update-only `biometric_rewrite` (a row the person created, never a new one);
+one that restarted without material keeps the token for its next release,
+which seals the blob it opens; one that never releases falls back to the
+password once. **A rewrite that answers `false` could not bring the sealed
+blob current**, and the client sends `vault_lock` so the shared session
+locks rather than have a next start discover a stale blob. The claim is a
+routing signal inside the socket's trust boundary, not proof of possession:
+any peer that holds the id can name it, and the core's purpose-row check is
+what bounds what a claim earns.
 
 ## Subjects
 
@@ -355,8 +355,8 @@ variant's own name rather than on `kind`:
 }
 ```
 
-A command's variant is its name around its field bag - `Command` has 79
-variants, 72 of them struct variants; the seven unit variants,
+A command's variant is its name around its field bag - `Command` has 74
+variants, 67 of them struct variants; the seven unit variants,
 `dictate_catalogue_check`, `dictate_bench_stop`, `voice_bench_start`,
 `voice_bench_stop`, `plugin_update_all`, `plugin_check_updates` and
 `vault_lock`, cross as the name alone. An update is the same
@@ -640,12 +640,12 @@ marks this connection for `vault_rotated` - even while the vault is locked -
 and pushes the token the session holds now when it holds one. A refused claim
 is silence, and the client's next start falls back to the password. **The
 greeting decides**: a client sends the claim only once this connection's
-greeting reports the claim's protocol, because an older server would answer a
-message it does not know and the refusal would be booked on a subscription
-still waiting for its answer. The claim dies with the connection, so a client
-re-sends it on every reconnect, and it also re-states it when the session
-unlocks or the material is released - a claim only marks the connection it
-lands on.
+greeting reports v40, the claim's protocol, because an older server would
+answer a message it does not know and the refusal would be booked on a
+subscription still waiting for its answer. The claim dies with the
+connection, so a client re-sends it on every reconnect, and it also
+re-states it when the session unlocks or the material is released - a claim
+only marks the connection it lands on.
 
 **`more {conversation, before, turns}`** - a page of a session's
 conversation, by turns. Each turn carries `key` and `messages`, which is
@@ -991,14 +991,6 @@ the seat pauses without toggling the agent and a return reconnects. The note
 rides a `[Voice]` envelope, so the transcript draws it as a delivery row
 rather than as the reader's turn.
 
-**`voice_preview {key, voice}`** - the speaking preview's audition: one fixed
-line rendered in `voice` on that seat's own voice stream, through the same
-`voice_audio` frames speech uses. It needs a client with voice on for the
-seat, and the core refuses it in its own words when none is on, so the caller
-tells the person to turn the speaker on rather than opening a second playback
-path. No shipped client sends it since the settings page's removal; the
-command stays with the resting voice service.
-
 **`voice_audio {key, seq, sample_rate, pcm}`** - one rendered clip of the
 seat's speech, mono 16-bit samples at `sample_rate`. Clips arrive in `seq`
 order, numbered per seat in render order, and every connection subscribed
@@ -1014,12 +1006,11 @@ arrives through the subscription, which is why a client subscribes before
 it acts.
 
 **`reply_to` is required on exactly ten of them**: a thread spawn, a
-despawn, the three review writes, and the five vault and biometric commands -
-a release, an enrolment, a rotation's update-only rewrite, the vault's
-material request, and the client's vault unlock. Their outcome rides
-the reply and no update carries it, so a client that omitted `reply_to`
-would not be declining a reply - it would be declining to learn whether the
-work happened.
+despawn, the three review writes, the vault's two - a release, and a
+rotation's update-only rewrite - and the three file uploads. Their outcome
+rides the reply and no update carries it, so a client that omitted
+`reply_to` would not be declining a reply - it would be declining to learn
+whether the work happened.
 
 **Both mismatches are refused, with a sentence naming the field**, and
 refused before the command runs: a required field left off, and a
@@ -1029,14 +1020,13 @@ channel nothing will ever come down.
 
 **Each of the ten answers with its own type**: a spawn with a
 thread-spawn reply, a despawn with a despawn result, the review writes with a
-`bool` and a review set, and the five vault and biometric commands with the
-released blob, the enrolment's `true`, the rewrite's `true`/`false`, the
-vault's released material, and the unlock's `VaultUnlockOutcome`. One channel
-cannot carry ten different answers, so the reply type follows the command. A
-refusal arrives in that same reply, as the body of the answer rather than as
-an `error` - which is what the ten are for. A command that is _not_ one of
-the ten refuses as an `error` like anything else the core declines, whether
-or not a reply was asked for.
+`bool` and a review set, the vault's two with the released blob and the
+rewrite's `true`/`false`, and the three uploads with their begin, resume and
+end answers. One channel cannot carry ten different answers, so the reply
+type follows the command. A refusal arrives in that same reply, as the body
+of the answer rather than as an `error` - which is what the ten are for. A
+command that is _not_ one of the ten refuses as an `error` like anything
+else the core declines, whether or not a reply was asked for.
 
 **`read_call_output` answers a call's own output**: the newest lines of
 the file the CLI streamed the task's output to, or a named reason there is
@@ -1264,8 +1254,6 @@ facts a row is drawn from.
 | `unseen`                               | The seats whose last turn finished while nobody was showing them. A mark is drawn from this, and nothing else can reconstruct it.                                                                                                                                                                                                                                                                            |
 | `accounts`                             | Loading state per account, whether all of them settled, the gateway listener's ready state and port, and each account's cached usage snapshot.                                                                                                                                                                                                                                                              |
 | `connectors`                           | The connector liveness: Gotify's connection, Slack's workspaces and whether the stored subscription set failed to load. **What a project is subscribed to is not here** - those sets are per project and ride the `board` subject's project row.                                                                                                                                                            |
-| `biometric`                            | The device enrolments the home read carries: each device, the purposes it enrolled, and each purpose's enrol and last-release stamps. **No wrapped blob is here** - the bytes stay behind `biometric_release`, which answers the client that unwraps them. No shipped client draws the list since the settings page's removal.                                                                                                                                              |
-| `vault`                                | The shared vault session's lock state and idle bound, and `null` when the config declares no `[vault]`.                                                                                                                                                                                                                                                    |
 | `dictate`                              | Whether dictation is on, the per-model fetch and load state, and where the models land.                                                                                                                                                                                                                                                                                                                      |
 | `voice`                                | Whether `[tts] enabled` is set, and where the speaking model's files land.                                                                                                                                                                                                                                                                                                                                    |
 | `cli_version`                          | The installed and latest `claude` versions.                                                                                                                                                                                                                                                                                                                                                                  |
@@ -1348,7 +1336,7 @@ are the whole catalogue and only the models page draws them.
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`             | Whether `[dictate] enabled` is set. Carried rather than inferred from an empty `in_use`, which a failed preflight empties while a switched-off section still carries the speaking row when `[tts]` is on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `models_dir`          | Where the dictation models land, or `null` when the platform has no usable cache directory and none was configured.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `speaking`            | The speaking role's own read: `enabled`, `models_dir`, `speaking_model` (the model's own name), `snapshot` (the role's own model row and its state), `active` (the variant that runs, with its `variant`, `file`, `quant`, `size`, `installed` and `active`), `from` (a bare name: a `[tts]` `speaking_model` pin, an installed pick, or the compiled pin), `variants` (every ONNX variant with whether it is installed and whether it runs), `voices` (the installed voice ids), `voice` (the configured id, or `null` for the engine's default) and `preview_error` (the last preview's render failure, or `null`). |
+| `speaking`            | The speaking role's own read: `enabled`, `models_dir`, `speaking_model` (the model's own name), `snapshot` (the role's own model row and its state), `active` (the variant that runs, with its `variant`, `file`, `quant`, `size`, `installed` and `active`), `from` (a bare name: a `[tts]` `speaking_model` pin, an installed pick, or the compiled pin), `variants` (every ONNX variant with whether it is installed and whether it runs), `voices` (the installed voice ids), `voice` (the configured id, or `null` for the engine's default) and `preview_error` (always `null` in v46: no command starts a preview). |
 | `in_use`              | One row per model the role runs: `role`, `file`, `size`, `sha256` (the declared digest, or `null` for an installed model that publishes none), the preflight `state` for a dictation row (`pending`, `downloading`, `verifying`, `fetched`, `loading`, `ready`, `failed`) or the speaking row's own state (`pending`, `downloading`, `ready`, `failed`) from its install, `facts` - what the pin declares about the checkpoint (quant, parameters, licence, runtime) - `catalogue`, the feed's entry for this file joined by file name, with the pin's byte length as the witness, when the feed carries one, and `from` / `at`, where the choice came from (a `[dictate]` or `[tts]` config key, an installed pick, or the compiled pin) and when a runtime pick chose it. The speaking row follows `[tts] speaking_model`, the installed pick or the compiled pin, and its `catalogue` is `null` because the Hub, not the feed, carries it. |
 | `check`               | The last catalogue check, tagged on `state`: `never`, `checking`, `fresh` (`at`, `release`, `skipped`) or `unreachable` (`error`). The rows stand through an `unreachable`: a failed check costs the freshness line, not the feed.                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `updates`             | One entry per in-service model the feed can read against: `role`, `file`, `current` (the in-use model's own catalogue numbers, `speed_x` and `fleurs_en_wer`) and `candidates`, every comparable row ranked, each with the rule's verdict on it and which one the rule picks.                                                                                                                                                                                                                                                                                                                                                                 |
