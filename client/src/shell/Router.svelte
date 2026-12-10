@@ -239,10 +239,12 @@
 {#if route.name === 'connect'}
   <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />
 {:else if route.name === 'home'}
-  {#if (home.heldPatches ?? []).length > 0}
+  {#if (home.wire !== null || home.failed !== null || home.refused !== null) && (home.heldPatches ?? []).length > 0}
     <!-- Rule 25: a frame this client cannot read is kept and said, never
          dropped in silence - and a failed read is no reason to stop saying
-         it, so this draws outside the wire branch. -->
+         it, so this draws outside the wire branch. **A patch held while the
+         first read is still in flight is not a failure**: the answer on its
+         way carries it, so it is not drawn as one. -->
     <p class="pending">
       {home.heldPatches?.length} server update{(home.heldPatches?.length ?? 0) === 1 ? '' : 's'} for the
       home could not be read and

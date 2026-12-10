@@ -12,11 +12,15 @@
  *
  * - a snapshot is the whole read: it seeds the store and the version the next
  *   patch is placed against, and it ends whatever gap the subject waited on;
- * - a patch applies only as the next number, and anything else - no read yet,
- *   a skipped number, a record patch with no number, a patch this client
- *   cannot read - is a gap: the store keeps its record, the patch is held as
- *   unexpected so a page draws it as itself (rule 25), and one whole read is
- *   asked for;
+ * - a patch that lands before that first answer is held with the store, and
+ *   the answer already in flight seeds it: the read is at least as new as
+ *   the patch, so asking again here bought a second whole encode of a subject
+ *   already being read (the duplicate-board-read row f6ec21b7's 2026-12-10
+ *   06:21:39Z pair, 11:51:39 IST);
+ * - a patch applies only as the next number, and anything else - a skipped
+ *   number, a record patch with no number, a patch this client cannot read -
+ *   is a gap: the store keeps its record, the patch is held as unexpected so
+ *   a page draws it as itself (rule 25), and one whole read is asked for;
  * - a second gap while that read is in flight rides the same ask, so a stream
  *   of frames can never become a poll.
  */
@@ -73,6 +77,22 @@ export class SubjectStreams {
     }
     const arrived = typeof version === 'number' ? version : null;
     const seat = typeof subject !== 'string';
+    // **A patch before the first answer is not a lost read.** A loading
+    // store's read is already on its way (or is owed one, which the read
+    // bound re-asks), and its answer is at least as new as this patch - the
+    // server takes the read after the update that emitted it, and a change
+    // the read could not carry arrives as its own patch against the answered
+    // base. So the patch is held with the store (rule 25) and the answer
+    // seeds it; asking for a whole read here bought a second encode of a
+    // subject already being read (the duplicate-board-read row f6ec21b7's
+    // 2026-12-10 06:21:39Z pair, 11:51:39 IST). A seat is covered too: its
+    // patches carry no version, and its first answer - the server's record
+    // or the shell's catch-up - is at least as new as any patch that landed
+    // before it.
+    if (store.state().kind === 'loading') {
+      store.unplaced(data);
+      return;
+    }
     const held = store.version();
     if (arrived === null && !seat) {
       // A record subject's patch has no place without its number.

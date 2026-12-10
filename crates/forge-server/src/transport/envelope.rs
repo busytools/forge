@@ -577,10 +577,12 @@ pub enum ServerMessage {
     /// record a subscription is sent.
     ///
     /// **`version` is the number the record is at.** A client keeps it with
-    /// the store and applies only the patch numbered `version + 1`; anything
-    /// else is a gap, answered by one more whole read. A reconnect resets the
-    /// store and the number together, so a patch can never apply over a base
-    /// from another connection.
+    /// the store and applies only the patch numbered `version + 1`. A patch
+    /// that lands before this answer is held, and this answer seeds the
+    /// store: the read is at least as new as the patch. Any other number is a
+    /// gap, answered by one more whole read. A reconnect resets the store and
+    /// the number together, so a patch can never apply over a base from
+    /// another connection.
     Snapshot { subject: Subject, version: StreamVersion, data: serde_json::Value },
     /// One subject's change: the typed patch its record's twin defines.
     ///

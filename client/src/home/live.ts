@@ -68,7 +68,9 @@ export interface HomeRead {
    * Patches the socket could not place, held for the page to say so.
    *
    * Rule 25: a frame this client cannot read is drawn as itself rather than
-   * dropped, and the page's own line is where it is drawn.
+   * dropped, and the page's own line is where it is drawn. **A patch held
+   * while the first read is in flight is withheld rather than said**: the
+   * answer on its way carries it, and the page draws the read wait.
    */
   heldPatches?: unknown[];
   /**

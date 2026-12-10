@@ -924,9 +924,11 @@
              says it may be a beat behind while one whole read lands. -->
         <p class="refused">Catching up with the server...</p>
       {/if}
-      {#if (read.heldPatches ?? []).length > 0}
+      {#if read.loading !== true && (read.heldPatches ?? []).length > 0}
         <!-- Rule 25: a frame this client cannot place is kept and said, never
-             dropped in silence. -->
+             dropped in silence. **A patch held while the first answer is
+             still in flight is not a failure**: the answer on its way carries
+             it, so it is not drawn as one. -->
         <p class="refused">
           {read.heldPatches?.length} server update{(read.heldPatches?.length ?? 0) === 1 ? '' : 's'}
           for the seat could not be read and

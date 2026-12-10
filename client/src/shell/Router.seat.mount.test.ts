@@ -111,4 +111,16 @@ it('draws the patches the seat could not place, and says it is catching up', () 
   const body = document.body.textContent ?? '';
   expect(body, 'the catching-up state was not drawn').toContain('Catching up with the server');
   expect(body, 'the held patch was not drawn').toContain('for the seat could not be read and');
+
+  // **A patch held while the replacement's answer is in flight is not a
+  // failure.** A replacement resets the store to loading while the page keeps
+  // drawing the previous occupant's record; the line must not call the hold
+  // an unread update.
+  store?.push({ connected: { key: ORCHESTRATOR, session_id: 'next' } });
+  store?.unplaced({ state: 'unreadable' });
+  flushSync();
+  expect(
+    document.body.textContent ?? '',
+    'a pre-answer hold was drawn as an unread update',
+  ).not.toContain('for the seat could not be read and');
 });

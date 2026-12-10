@@ -74,11 +74,12 @@ export interface StoreValue {
    */
   version: number | null;
   /**
-   * Patches this client could not place: one with no read behind it, one
-   * whose shape it cannot read, or the patch that opened a gap while that gap
-   * was being read. **Held rather than dropped** (rule 25): a page draws them
-   * as themselves, so a client and a server out of step is visible instead of
-   * silent.
+   * Patches this client could not place yet: one with no read behind it, one
+   * whose shape it cannot read, the patch that opened a gap while that gap
+   * was being read, or one that landed while the first answer was in flight
+   * and is spent by that answer. **Held rather than dropped** (rule 25): a
+   * page draws them as themselves where they outlive the read, so a client
+   * and a server out of step is visible instead of silent.
    */
   unexpected: unknown[];
 }
@@ -94,7 +95,10 @@ export interface Store {
   dropped(): number;
   /** The version the snapshot is at, `null` before a whole read answers. */
   version(): number | null;
-  /** Patches this client could not place, for a page to draw as themselves. */
+  /**
+   * Patches this client could not place, for a page to draw as themselves
+   * where they outlive the read that is owed.
+   */
   unexpected(): unknown[];
   /**
    * Replaces the snapshot and drops the updates it supersedes. `version` is
@@ -114,7 +118,11 @@ export interface Store {
    * mark the store as catching up while one whole read is asked for.
    */
   gap(why: string): void;
-  /** One patch this client cannot place, held for the page to draw. */
+  /**
+   * One patch this client cannot place, held for the page to draw where it
+   * outlives the read (a patch held while the first answer is in flight is
+   * spent by that answer instead).
+   */
   unplaced(data: unknown): void;
   /**
    * One update, held for a page to fold.

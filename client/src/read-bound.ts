@@ -2,12 +2,14 @@
  * The bound on a subscription's first read.
  *
  * **A subscribe is answered or refused, and nothing in the protocol bounds
- * how long that takes.** Every re-ask the client makes is driven by
- * something ARRIVING - an update, a reconnect, a page's own refresh - so a
- * first snapshot lost on a live socket leaves the store loading for as long
- * as the connection lives: the page waits at "Reading the fleet..." with
- * nothing to ask again, on the phone over LAN and WireGuard alike, and only
- * a reconnect or a passing update ever heals it.
+ * how long that takes.** Every re-ask the client makes before this bound is
+ * driven by something ARRIVING - a reconnect, a page's own refresh, or a
+ * patch that skipped a version - so a first snapshot lost on a live socket
+ * would leave the store loading for as long as the connection lives: the
+ * page waits at "Reading the fleet..." with nothing to ask again, on the
+ * phone over LAN and WireGuard alike, and only a reconnect or a page's own
+ * refresh heals it. A passing patch does not: while the store is loading it
+ * is held until the answer seeds the store.
  *
  * So a subject still loading when the bound runs out is asked again. The
  * re-ask is the `refresh` shape - an unsubscribe and a subscribe - which is

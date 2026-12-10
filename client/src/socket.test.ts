@@ -1530,8 +1530,9 @@ describe('the connection', () => {
 
   /**
    * **A read that goes unanswered is asked again, once.** Every re-ask the
-   * client makes is driven by something ARRIVING - an update, a reconnect - so
-   * a first snapshot lost on a live socket left the store loading for the life
+   * client makes before this bound is driven by something ARRIVING - a
+   * reconnect, a page's own refresh, a patch that skipped a version - so a
+   * first snapshot lost on a live socket left the store loading for the life
    * of the connection: the page sat at "Reading the fleet..." over LAN and
    * WireGuard alike, and only exit-and-re-enter ever cleared it. The bound is
    * what asks unprompted - and past that one pass a read is a slow answer
@@ -2515,20 +2516,32 @@ describe('the versioned stream', () => {
     expect(conn.store(HOME)?.unexpected(), 'the read did not clear the held patches').toEqual([]);
   });
 
-  /** **A patch before any read is a bug on one side or the other**: it is
-   * held for a page to draw, and one whole read is asked for. */
-  it('holds a patch that arrives before any read, and asks once', async () => {
+  /** **A patch before the first answer is held, not answered with a read**:
+   * the subscribe's snapshot is already on its way and seeds the store; a
+   * second read here was a second whole encode of a subject being read. */
+  it('holds a patch that arrives before its first answer, without a second read', async () => {
     const { server, conn } = await connected();
     conn.subscribe(HOME);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
 
     server.send({ kind: 'patch', subject: HOME, version: 1, data: { unseen: ['a'] } });
-    await until(
-      () => server.received.filter((message) => message.kind === 'subscribe').length === 2,
-      'the whole read the patch asked for',
+    await until(() => conn.store(HOME)?.unexpected().length === 1, 'the held patch');
+    expect(
+      server.received.filter((message) => message.kind === 'subscribe'),
+      'a patch before the answer bought a whole read',
+    ).toHaveLength(1);
+    expect(conn.store(HOME)?.state().kind, 'the read in flight is drawn as waiting').toBe(
+      'loading',
     );
-    expect(conn.store(HOME)?.unexpected(), 'the unplaced patch was dropped').toHaveLength(1);
-    expect(conn.store(HOME)?.state().kind).toBe('resyncing');
+
+    // The subscribe's own answer seeds the store and spends the held patch.
+    server.send({ kind: 'snapshot', subject: HOME, version: 2, data: home() });
+    await until(() => conn.store(HOME)?.state().kind === 'ready', 'the answer');
+    expect(conn.store(HOME)?.unexpected(), 'the answer did not spend the held patch').toEqual([]);
+    expect(
+      server.received.filter((message) => message.kind === 'subscribe'),
+      'the answer bought a whole read',
+    ).toHaveLength(1);
   });
 
   /** **A seat's patch carries no number**, because the seat's stream is
@@ -2560,6 +2573,88 @@ describe('the versioned stream', () => {
       server.received.filter((message) => message.kind === 'subscribe'),
       'a seat patch asked for a read',
     ).toHaveLength(1);
+  });
+
+  /**
+   * **A seat's patch before its first answer is held, not answered with a
+   * read.** A seat's patch carries no version, so the store's loading state
+   * is what says its first answer is on its way; that answer - the server's
+   * record or the shell's catch-up - is at least as new as the patch, and it
+   * spends the held patch. Before the fix the store had no base, so the patch
+   * was a gap and bought a second whole seat read.
+   */
+  it('holds a seat patch that arrives before its first answer, without a second read', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'orchestrator' } };
+    conn.subscribe(seat);
+    await until(() => server.received.length === 1, 'the seat subscribe');
+
+    server.send({
+      kind: 'patch',
+      subject: seat,
+      data: { composer: { machine: 'compacting', bind: 'hold', mode: 'toggle' } },
+    });
+    await until(() => conn.store(seat)?.unexpected().length === 1, 'the held seat patch');
+    expect(
+      server.received.filter((message) => message.kind === 'subscribe'),
+      'a seat patch before the answer bought a read',
+    ).toHaveLength(1);
+    expect(conn.store(seat)?.state().kind, 'the read in flight is drawn as waiting').toBe(
+      'loading',
+    );
+
+    server.send({
+      kind: 'snapshot',
+      subject: seat,
+      data: {
+        slot: seat.session,
+        composer: { machine: 'compacting', bind: 'hold', mode: 'toggle' },
+      },
+    });
+    await until(() => conn.store(seat)?.state().kind === 'ready', 'the seat read');
+    expect(conn.store(seat)?.unexpected(), 'the answer did not spend the held seat patch').toEqual(
+      [],
+    );
+    expect(
+      server.received.filter((message) => message.kind === 'subscribe'),
+      'the answer bought a whole seat read',
+    ).toHaveLength(1);
+  });
+
+  /**
+   * **An answered seat store is not a loading one.** Seat snapshots carry a
+   * version and seat patches never do; a numbered patch that skips the
+   * answered base has no place in the stream and is a gap - one whole read -
+   * exactly as any other number out of sequence. (A numbered patch exactly one
+   * past would apply as a whole-field patch, a shape the server does not
+   * send; the loading-state key must not swallow this gap.) The fixture seeds
+   * version 1 and the patch is numbered 3, two past.
+   */
+  it('treats a numbered patch over an answered seat as a gap', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'orchestrator' } };
+    conn.subscribe(seat);
+    await until(() => server.received.length === 1, 'the seat subscribe');
+    server.send({
+      kind: 'snapshot',
+      subject: seat,
+      version: 1,
+      data: { slot: seat.session, composer: { machine: null, bind: 'hold', mode: 'toggle' } },
+    });
+    await until(() => conn.store(seat)?.state().kind === 'ready', 'the seat read');
+
+    server.send({
+      kind: 'patch',
+      subject: seat,
+      version: 3,
+      data: { composer: { machine: 'compacting', bind: 'hold', mode: 'toggle' } },
+    });
+    await until(
+      () => server.received.filter((message) => message.kind === 'subscribe').length === 2,
+      'the whole read the numbered patch asks for',
+    );
+    expect(conn.store(seat)?.state().kind).toBe('resyncing');
+    expect(conn.store(seat)?.unexpected()).toHaveLength(1);
   });
 
   /** A record patch with no number has no place in the stream: same gap. */
