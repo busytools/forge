@@ -290,6 +290,14 @@ dictate-sweep-live:
 # `eslint.config.js` ignore it, and `vite.config.ts` excludes it from test
 # collection, so a leftover cannot redden `just check`.
 #
+# The sandbox symlinks `node_modules` back to the real install, so Vite's file
+# guard refused the `?url` icon assets the Files tree globs out of
+# `material-icon-theme`: thirteen mount and page suites failed at import in
+# the initial run and Stryker aborted (#3246). `vite.config.ts` allows that
+# package's `icons/` directory in test mode only - the ids read nothing else
+# outside the sandbox, and the dev server and the bundle keep Vite's own
+# allow list.
+#
 # Usage: `just mutate` for the configured set, or `just mutate src/chat/units.ts`
 # for one module from the set.
 mutate target="":
