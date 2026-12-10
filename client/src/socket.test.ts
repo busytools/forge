@@ -1569,7 +1569,7 @@ describe('the connection', () => {
    * first snapshot lost on a live socket left the store loading for the life
    * of the connection: the page sat at "Reading the fleet..." over LAN and
    * WireGuard alike, and only exit-and-re-enter ever cleared it. The bound is
-   * what asks unprompted - and past that one pass a read is a slow answer
+   * what asks unprompted - and past that one re-ask a read is a slow answer
    * rather than a lost one, so the cadence stops (#2561).
    */
   it('asks a read again when the bound runs out, then leaves it to the slow beat', async () => {
@@ -1590,7 +1590,7 @@ describe('the connection', () => {
     expect(server.received[2], 'and it is the same subject').toMatchObject({ what: HOME });
     expect(store.state(), 'the store still waits for its answer').toEqual({ kind: 'loading' });
 
-    // **The cadence ends at that pass.** The slow beat is a minute at the
+    // **The cadence ends after that re-ask.** The slow beat is a minute at the
     // shipping bound, so six cadences of quiet is the claim: a slow answer
     // buys one retry, not a whole record per bound while it travels.
     await quiet(SHORT_READ_BOUND_MS * 6);
@@ -1598,6 +1598,43 @@ describe('the connection', () => {
       server.received.length,
       "the bound kept asking on its cadence past the read's one retry",
     ).toBe(3);
+  });
+
+  /**
+   * **A delivering link does not re-ask a read it has not lost.** A whole
+   * read queued behind other frames on one ordered connection is late, not
+   * lost; the check stacking a second whole record behind it is the storm
+   * measured on the phone (five 364 KB board reads in seven minutes, the
+   * second one bound after the first).
+   */
+  it('leaves a loading read alone while frames keep arriving', async () => {
+    const server = await stubServer();
+    servers.push(server);
+    // **Ten frames per bound window**, so the last frame a check sees is at
+    // most a tenth of a bound old; a loaded runner would have to stall past
+    // nine tenths of one to let an expiry find no frame inside its window.
+    // The rule being tested is the gate, not the number.
+    const bound = SHORT_READ_BOUND_MS * 5;
+    const conn = connect(server.url, bound);
+    opened.push(conn);
+    conn.subscribe(HOME);
+    await until(() => server.received.length === 1, 'the subscribe');
+
+    // The link keeps delivering: any frame on the connection keeps the
+    // read's answer "late, not lost".
+    const beat = setInterval(() => server.send({ kind: 'pong' }), bound / 10);
+    try {
+      await quiet(bound * 6);
+    } finally {
+      clearInterval(beat);
+    }
+    expect(
+      server.received.length,
+      'a delivering link stacked a whole re-read behind the answer in flight',
+    ).toBe(1);
+
+    // Once the link falls quiet, the same read is asked again.
+    await until(() => server.received.length >= 3, "the quiet link's re-ask pair");
   });
 
   /**

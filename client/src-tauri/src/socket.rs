@@ -42,6 +42,13 @@ const MAX_RETRY_MS: u64 = 2000;
 /// How long the link may carry no bytes before this half asks it a question.
 const LIVENESS_EVERY: Duration = Duration::from_secs(15);
 
+/// How often bytes in flight are reported to the page.
+///
+/// **Under the page's five-second read bound** (`client/src/read-bound.ts`),
+/// so a frame crossing stays visible to it while the bytes move; the beat's
+/// fifteen seconds is far too coarse to tell a crossing from a dead link.
+const PROGRESS_EVERY: Duration = Duration::from_secs(2);
+
 /// How long a probe may go unanswered by a BYTE before the link is called
 /// dead.
 ///
@@ -333,6 +340,16 @@ pub enum SocketEvent {
     /// quiet. It says the shell's own loop is reporting, which is the fact
     /// that line is about.
     Alive,
+    /// **Bytes are moving on the link, reported on a cadence of its own.**
+    ///
+    /// `Alive` is the liveness beat's word and arrives once per fifteen
+    /// seconds; the page's read bound is five, so a frame still crossing
+    /// would leave the page no evidence inside its window, and a read
+    /// waiting behind that frame would be presumed lost. This is the same
+    /// byte-counter evidence the beat uses, reported while it moves.
+    /// Withheld while the page is parked, exactly as `Alive` is: a stamp
+    /// delivered on wake would lie about when the bytes crossed.
+    Progress,
 }
 
 #[cfg(test)]
@@ -345,6 +362,7 @@ impl SocketEvent {
             Self::Refused { .. } => "refused",
             Self::Malformed(_) => "malformed",
             Self::Alive => "alive",
+            Self::Progress => "progress",
         }
     }
 }
@@ -1580,6 +1598,11 @@ async fn run(
         let mut bytes_at = seen.load(Ordering::Relaxed);
         let mut heard_at = tokio::time::Instant::now();
         let mut probe: Option<tokio::time::Instant> = None;
+        // **In-flight bytes, reported on their own cadence.** The beat's
+        // `bytes_at` is the liveness accounting; this pair is the page's
+        // evidence, kept apart so neither bookkeeping disturbs the other.
+        let mut progress_seen = seen.load(Ordering::Relaxed);
+        let mut progress_at = tokio::time::Instant::now();
         // Until a greeting says otherwise, the server is assumed to speak the
         // probe (the greeting is the first frame, long before the first beat).
         let mut speaks_liveness = true;
@@ -1597,6 +1620,7 @@ async fn run(
             // The next moment the link owes something: the probe's deadline
             // when one is out, else the quiet that earns a probe.
             let due = probe.map_or(heard_at + LIVENESS_EVERY, |sent| sent + LIVENESS_DEAD);
+            let progress_due = progress_at + PROGRESS_EVERY;
             tokio::select! {
                 // **Reads first, always.** A pong can sit unread while this
                 // half writes, and at the deadline the beat must not win that
@@ -2302,6 +2326,19 @@ async fn run(
                         break;
                     }
                     probe = Some(tokio::time::Instant::now());
+                }
+                // **In-flight bytes, reported while they move.** A frame
+                // still arriving stamps nothing the page can see until the
+                // whole message lands, so a read bound would call a crossing
+                // link quiet; this is the counter's evidence, at a cadence
+                // inside that bound. Nothing is sent while the link is still.
+                () = tokio::time::sleep_until(progress_due) => {
+                    let now_seen = seen.load(Ordering::Relaxed);
+                    if now_seen != progress_seen {
+                        progress_seen = now_seen;
+                        say(&events, SocketEvent::Progress);
+                    }
+                    progress_at = tokio::time::Instant::now();
                 }
             }
         }
@@ -3257,10 +3294,21 @@ pub(crate) mod tests {
         // A frame this size takes seconds to serialize, cross and parse, so it
         // gets its own bound, derived from its size - the shared two seconds
         // fit the small ones.
-        let event = tokio::time::timeout(cross_bound(bytes), rx.recv())
-            .await
-            .expect("the oversized frame within the bound")
-            .expect("the socket still feeding");
+        let deadline = tokio::time::Instant::now() + cross_bound(bytes);
+        let event = loop {
+            let event = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("the oversized frame within the bound")
+                .expect("the socket still feeding");
+            // **The link's own reports are not this frame.** Progress is
+            // the same counter the liveness beat reads, and on a loaded
+            // runner the frame crosses longer than the beat, so an `Alive`
+            // can interleave too; the frame is what this test waits for.
+            if matches!(event, SocketEvent::Progress | SocketEvent::Alive) {
+                continue;
+            }
+            break event;
+        };
         match event {
             SocketEvent::Message { value, .. } => {
                 assert_eq!(value, snapshot, "the whole frame arrives intact");
@@ -4670,6 +4718,44 @@ pub(crate) mod tests {
         }
     }
 
+    /// **Bytes in flight are reported inside the page's read bound.** A frame
+    /// still crossing hands the page no message yet, and the beat's fifteen
+    /// seconds is far outside the five-second bound a read is judged by; the
+    /// byte counter's progress goes on its own cadence, and only while bytes
+    /// move.
+    #[tokio::test(start_paused = true)]
+    async fn bytes_in_flight_are_reported_before_the_beat() {
+        let stub = stub().await;
+        let (_socket, mut rx) = connected_paused(&stub).await;
+        stub.say.send(json!({ "kind": "pong" })).expect("the stub broadcasts bytes");
+        settle(200).await;
+
+        tokio::time::advance(PROGRESS_EVERY).await;
+        settle(200).await;
+        let mut progress = 0;
+        let mut alive = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                SocketEvent::Progress => progress += 1,
+                SocketEvent::Alive => alive = true,
+                _ => {}
+            }
+        }
+        assert!(progress >= 1, "bytes moved without a progress report");
+        assert!(!alive, "the progress report waited for the liveness beat");
+
+        // **A still link reports nothing further**: the counter has not
+        // moved since the last report, so the page's clock ages honestly.
+        tokio::time::advance(PROGRESS_EVERY).await;
+        settle(200).await;
+        while let Ok(event) = rx.try_recv() {
+            assert!(
+                !matches!(event, SocketEvent::Progress),
+                "a link with no bytes reported progress",
+            );
+        }
+    }
+
     /// **A beat that finds nothing says nothing.** Without bytes there is no
     /// `Alive`, which is what lets the page's line go quiet when the shell's
     /// own loop stops reporting.
@@ -5084,5 +5170,92 @@ pub(crate) mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// **A frame still crossing reports progress, not a message.** The stub
+    /// writes one frame in two halves; the byte counter moves with the first,
+    /// so a `Progress` report is due on its own cadence while no message
+    /// exists yet - the evidence the page's read bound needs to tell a
+    /// crossing link from a dead one, and the reason the counter sits under
+    /// the framing rather than after it.
+    #[tokio::test(start_paused = true)]
+    async fn a_crossing_frame_reports_progress_before_it_is_a_message() {
+        let (url, finish) = partial_frame_stub(512 * 1024, 64 * 1024).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _socket =
+            Socket::open_with_frames(url, tx, Arc::new(|_| {}), Arc::new(|_| {}), Arc::new(|_| {}));
+        loop {
+            match next_event_paused(&mut rx, "the socket opened").await {
+                SocketEvent::Status(Status::Open) => break,
+                SocketEvent::Message { .. } => panic!("a message before the frame completed"),
+                _ => {}
+            }
+        }
+        // The first half is on the wire; real time advances the counter as
+        // the runtime reads it.
+        settle(1_000).await;
+        // **Progress is due on its own cadence, with the frame incomplete.**
+        tokio::time::advance(PROGRESS_EVERY).await;
+        settle(200).await;
+        let mut progress = 0;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                SocketEvent::Progress => progress += 1,
+                SocketEvent::Message { .. } => panic!("a half frame was delivered as a message"),
+                _ => {}
+            }
+        }
+        assert!(progress >= 1, "bytes crossed with no progress report");
+
+        // The rest lands, and the frame completes as one message.
+        let _ = finish.send(()).await;
+        loop {
+            match next_event_paused(&mut rx, "the crossing frame completes").await {
+                SocketEvent::Message { value, .. } => {
+                    assert_eq!(value["kind"], "greeting", "the frame completed whole");
+                    break;
+                }
+                SocketEvent::Status(Status::Connecting) => {
+                    panic!("the crossing frame's connection was reaped");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// **The byte-progress cadence sits inside the page's read bound.**
+    /// The bound is the page's own `READ_BOUND_MS`; a cadence at or past it
+    /// would leave a frame crossing with no stamp inside the window that
+    /// judges the read, and the measured phone path would re-ask. The
+    /// figure is read from `client/src/read-bound.ts` so the cross-language
+    /// pair cannot drift in one half only.
+    #[test]
+    fn the_progress_cadence_sits_inside_the_pages_read_bound() {
+        let source = include_str!("../../src/read-bound.ts");
+        let declared = source
+            .lines()
+            .find(|line| line.trim_start().starts_with("export const READ_BOUND_MS"))
+            .expect("read-bound.ts declares READ_BOUND_MS");
+        // **A plain millisecond literal or nothing.** Scraping digits from
+        // an expression would read `5 * 1000` as 51000 and pass; any other
+        // shape fails here loudly instead.
+        let literal = declared
+            .split('=')
+            .nth(1)
+            .expect("the declaration carries its value")
+            .split(';')
+            .next()
+            .expect("the statement ends")
+            .trim();
+        assert!(
+            !literal.is_empty() && literal.chars().all(|c| c.is_ascii_digit() || c == '_'),
+            "READ_BOUND_MS must be a plain millisecond literal",
+        );
+        let bound_ms: u64 =
+            literal.replace('_', "").parse().expect("READ_BOUND_MS is a millisecond count");
+        assert!(
+            PROGRESS_EVERY < Duration::from_millis(bound_ms),
+            "the progress cadence must be shorter than the page's read bound",
+        );
     }
 }

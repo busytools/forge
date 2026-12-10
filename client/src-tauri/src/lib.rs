@@ -83,6 +83,7 @@ mod commands {
                 let _ = match event {
                     ClientEvent::Connection => app.emit("client://connection", ()),
                     ClientEvent::Alive => app.emit("client://alive", ()),
+                    ClientEvent::Progress => app.emit("client://progress", ()),
                     ClientEvent::Inbound(message) => app.emit("client://inbound", message),
                     ClientEvent::Framed { subject, bytes, parse_ms } => app.emit(
                         "client://framed",
