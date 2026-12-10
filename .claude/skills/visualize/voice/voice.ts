@@ -1,0 +1,258 @@
+/**
+ * Voice: one clip manifest for an explanation root.
+ *
+ *   node voice/voice.ts <root>
+ *
+ * Every step and variant's narration goes through the root's lexicon and the
+ * spoken normalizer, Kokoro speaks it, and the clips are written to
+ * <root>/voice.json as a ClipManifest the build embeds. The rendered steps
+ * come from <root>/dist/<sceneId>.rendered.json when a build has written
+ * one, and from the root's explanation.ts otherwise, so the voice can run
+ * before the first build.
+ */
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { GenerateOptions } from "kokoro-js";
+import type { ClipManifest } from "../kit/model/records.ts";
+import { renderExplanation } from "../kit/model/resolve.ts";
+import { spokenText } from "../kit/model/spoken.ts";
+import type { Explanation, Rendered } from "../kit/model/types.ts";
+import { loadLexicon, wrongLexicon, type Lexicon } from "./lexicon.ts";
+
+type Voice = NonNullable<GenerateOptions["voice"]>;
+type Kokoro = import("kokoro-js").KokoroTTS;
+
+export const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
+export const VOICE: Voice = "af_heart";
+export const SPEED = 0.95;
+
+export interface SynthClip {
+  durationMs: number;
+  type: string;
+  audio: string;
+}
+
+export interface SynthSource {
+  synthesize(spoken: string, tag: string): Promise<SynthClip>;
+}
+
+export function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * The source's clip padding: 0.15 s of lead silence, 0.35 s of tail silence,
+ * and a 20 ms fade at each end of the speech so the clip does not click.
+ */
+export function padClip(samples: Float32Array, rate: number): Float32Array {
+  const lead = Math.round(0.15 * rate);
+  const tail = Math.round(0.35 * rate);
+  const fade = Math.min(Math.round(0.02 * rate), Math.floor(samples.length / 2));
+  const padded = new Float32Array(lead + samples.length + tail);
+  padded.set(samples, lead);
+  for (let i = 0; i < fade; i += 1) {
+    const gain = i / fade;
+    padded[lead + i] = (padded[lead + i] ?? 0) * gain;
+    padded[lead + samples.length - 1 - i] = (padded[lead + samples.length - 1 - i] ?? 0) * gain;
+  }
+  return padded;
+}
+
+export function clipDurationMs(samples: Float32Array, rate: number): number {
+  return Math.round((samples.length / rate) * 1000);
+}
+
+/** The source's WAV writer: 16-bit mono PCM with a 44-byte header. */
+export function encodeWav(samples: Float32Array, rate: number): Buffer {
+  const wav = Buffer.alloc(44 + samples.length * 2);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + samples.length * 2, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24);
+  wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(samples.length * 2, 40);
+  for (let i = 0; i < samples.length; i += 1) {
+    const clamped = Math.max(-32768, Math.min(32767, Math.round((samples[i] ?? 0) * 32767)));
+    wav.writeInt16LE(clamped, 44 + i * 2);
+  }
+  return wav;
+}
+
+interface EncodedClip {
+  encoded: Buffer;
+  type: string;
+}
+
+/**
+ * AAC in an m4a container when ffmpeg is on PATH, the WAV bytes otherwise.
+ * A temp file is used because ffmpeg reads and writes paths, not pipes.
+ */
+export function encodeM4a(wav: Buffer, tag: string): EncodedClip {
+  const safeTag = tag.replace(/[^A-Za-z0-9_.-]/g, "_");
+  const base = join(tmpdir(), `visualize-voice-${process.pid}-${Date.now()}-${safeTag}`);
+  const wavPath = `${base}.wav`;
+  const m4aPath = `${base}.m4a`;
+  try {
+    writeFileSync(wavPath, wav);
+    try {
+      execFileSync(
+        "ffmpeg",
+        ["-y", "-loglevel", "error", "-i", wavPath, "-c:a", "aac", "-b:a", "64k", m4aPath],
+        { stdio: "ignore" },
+      );
+      return { encoded: readFileSync(m4aPath), type: "audio/mp4" };
+    } catch {
+      return { encoded: wav, type: "audio/wav" };
+    }
+  } finally {
+    rmSync(wavPath, { force: true });
+    rmSync(m4aPath, { force: true });
+  }
+}
+
+/**
+ * Speak every rendered step for every variant. Clips with identical spoken
+ * text are synthesized once and shared, as the source does. The manifest
+ * records the hash of the exact spoken text so the build can prove the
+ * clips match the lexicon it expects.
+ */
+export async function buildManifest(
+  rendered: Rendered,
+  lexicon: Lexicon,
+  source: SynthSource,
+  voice: string,
+  model: string,
+): Promise<ClipManifest> {
+  const variants: ClipManifest["variants"] = {};
+  for (const name of rendered.variants) variants[name] = [];
+  const cache = new Map<string, SynthClip>();
+
+  for (const step of rendered.steps) {
+    const spoken = spokenText(step.texts.narration, lexicon);
+    if (spoken.length === 0) {
+      throw new Error(`voice: step ${step.step} variant ${step.variant} has empty spoken text`);
+    }
+    let clip = cache.get(spoken);
+    if (clip === undefined) {
+      clip = await source.synthesize(spoken, `${step.variant}-${step.step}`);
+      cache.set(spoken, clip);
+    }
+    const track = variants[step.variant];
+    if (track === undefined) {
+      throw new Error(`voice: rendered step names variant "${step.variant}" not in variants`);
+    }
+    track.push({
+      step: step.step,
+      textSha256: sha256(spoken),
+      durationMs: clip.durationMs,
+      type: clip.type,
+      audio: clip.audio,
+    });
+  }
+
+  for (const track of Object.values(variants)) track.sort((a, b) => a.step - b.step);
+  return { voice, model, variants };
+}
+
+function isExplanation(value: unknown): value is Explanation {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as { simModel?: unknown; story?: unknown };
+  return typeof candidate.simModel === "function" && typeof candidate.story === "object" && candidate.story !== null;
+}
+
+async function loadExplanation(root: string): Promise<Explanation> {
+  const path = join(root, "explanation.ts");
+  if (!existsSync(path)) throw new Error(`voice: ${path} does not exist`);
+  const module = (await import(pathToFileURL(path).href)) as { default?: unknown };
+  if (!isExplanation(module.default)) {
+    throw new Error(`voice: ${path} must default-export an Explanation`);
+  }
+  return module.default;
+}
+
+export async function loadRendered(root: string): Promise<Rendered> {
+  const explanation = await loadExplanation(root);
+  const path = join(root, "dist", `${explanation.story.sceneId}.rendered.json`);
+  if (!existsSync(path)) return renderExplanation(explanation);
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !Array.isArray((parsed as { steps?: unknown }).steps)
+  ) {
+    throw new Error(`voice: ${path} is not a rendered record`);
+  }
+  return parsed as Rendered;
+}
+
+function kokoroSource(tts: Kokoro, voice: Voice, speed: number): SynthSource {
+  return {
+    async synthesize(spoken, tag) {
+      const generated = await tts.generate(spoken, { voice, speed });
+      const rate = generated.sampling_rate;
+      const padded = padClip(generated.audio, rate);
+      const { encoded, type } = encodeM4a(encodeWav(padded, rate), tag);
+      const clip: SynthClip = { durationMs: clipDurationMs(padded, rate), type, audio: encoded.toString("base64") };
+      console.log(`voice: ${tag} -> ${(clip.durationMs / 1000).toFixed(1)}s (${clip.type})`);
+      return clip;
+    },
+  };
+}
+
+function libraryVersion(): string {
+  const require = createRequire(import.meta.url);
+  const entry = require.resolve("kokoro-js");
+  const parsed: unknown = JSON.parse(readFileSync(join(dirname(entry), "..", "package.json"), "utf8"));
+  const version = (parsed as { version?: unknown }).version;
+  return typeof version === "string" ? version : "unknown";
+}
+
+export async function runVoice(root: string): Promise<ClipManifest> {
+  const absRoot = resolve(root);
+  const rendered = await loadRendered(absRoot);
+  const loaded = loadLexicon(absRoot);
+  const lexicon = process.env["VIZ_FAULT"] === "lexicon" ? wrongLexicon(loaded) : loaded;
+
+  const { KokoroTTS } = await import("kokoro-js");
+  const tts = await KokoroTTS.from_pretrained(MODEL_ID, { dtype: "q8", device: "cpu" });
+  const model = `${MODEL_ID} (kokoro-js ${libraryVersion()})`;
+  const manifest = await buildManifest(rendered, lexicon, kokoroSource(tts, VOICE, SPEED), VOICE, model);
+
+  const out = join(absRoot, "voice.json");
+  writeFileSync(out, JSON.stringify(manifest));
+  const clips = Object.values(manifest.variants).reduce((total, track) => total + track.length, 0);
+  const variantCount = Object.keys(manifest.variants).length;
+  console.log(
+    `voice: wrote ${out} (${clips} clip${clips === 1 ? "" : "s"}, ${variantCount} variant${variantCount === 1 ? "" : "s"})`,
+  );
+  return manifest;
+}
+
+async function main(): Promise<void> {
+  const root = process.argv[2];
+  if (root === undefined) {
+    console.error("Usage: node voice/voice.ts <root>");
+    process.exitCode = 1;
+    return;
+  }
+  await runVoice(root);
+}
+
+const isMain = process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((error: unknown) => {
+    console.error(`voice: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+    process.exitCode = 1;
+  });
+}
