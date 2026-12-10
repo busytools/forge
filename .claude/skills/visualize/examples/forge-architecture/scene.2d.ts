@@ -4,7 +4,12 @@ import {
   type StripItemSpec,
   type TrackTileSpec,
 } from "../../kit/engine-c/engine-c.ts";
-import type { Params, SceneModule, Sim } from "../../kit/model/types.ts";
+import type {
+  Params,
+  SceneController,
+  SceneModule,
+  Sim,
+} from "../../kit/model/types.ts";
 
 /**
  * The 2D tactile stage: five stations as stage nodes, the socket and the
@@ -212,7 +217,7 @@ const scene: SceneModule = {
       }
       stage.removeMissing(active);
     }
-    return {
+    const controller: SceneController & { settle(): void } = {
       setFocus(ids, accents) {
         // The story types accents as plain strings; their values are the
         // engine's own AccentKey set, which is the vocabulary a scene speaks.
@@ -221,6 +226,7 @@ const scene: SceneModule = {
       setReveal(ids) { stage.setReveal(ids); },
       setCamera(preset, zoom) { lastPreset = preset; lastZoom = zoom; applyCamera(); },
       resetCamera() { stage.resetCamera(); },
+      settle() { stage.settle(); },
       setTheme(theme) { stage.setTheme(theme); },
       resize() { stage.resize(); applyCamera(); },
       getCalloutPos(id) { return stage.projectAnchor(id); },
@@ -231,6 +237,7 @@ const scene: SceneModule = {
       },
       dispose() { stage.destroy(); },
     };
+    return controller;
   },
 };
 

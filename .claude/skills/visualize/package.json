@@ -17,6 +17,7 @@
     "voice": "node voice/voice.ts",
     "check": "node check/check.ts",
     "gate": "node build/gate.ts",
+    "examples-gate": "node examples/gate.ts",
     "faults": "node fixtures/run.ts && node --test build/build.test.ts check/check.test.ts build/gate.test.ts voice/voice.test.ts"
   },
   "dependencies": {

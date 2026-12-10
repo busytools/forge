@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import type { ExplanationSpec } from "../kit/model/types.ts";
@@ -26,3 +28,18 @@ for (const name of EXAMPLES) {
     );
   });
 }
+
+/**
+ * The examples' evidence and voice clips are gitignored local artifacts, so
+ * the unit suite cannot run their gate against a fresh checkout. What it can
+ * hold is the wiring: the hand-over's `npm run examples-gate` exists and runs
+ * the same gate every example must pass before a merge.
+ */
+test("the examples gate is wired as an npm script", () => {
+  const root = join(import.meta.dirname, "..");
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+    scripts?: Record<string, string>;
+  };
+  assert.equal(pkg.scripts?.["examples-gate"], "node examples/gate.ts");
+  assert.ok(existsSync(join(root, "examples", "gate.ts")));
+});

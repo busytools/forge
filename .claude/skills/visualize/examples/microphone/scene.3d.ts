@@ -6,7 +6,7 @@ import {
 import {
   billboard, labelSprite, registerSpatialPart, rethemeLabels, stack,
 } from "../../kit/spatial/index.ts";
-import type { SceneModule } from "../../kit/model/types.ts";
+import type { SceneController, SceneModule } from "../../kit/model/types.ts";
 
 /**
  * The 3D stage: a cutaway microphone on the X axis, with the sound wave in
@@ -183,7 +183,7 @@ const scene: SceneModule = {
     }
     let elapsed = 0;
 
-    return {
+    const controller: SceneController & { settle(): void } = {
       setFocus(ids, accents) {
         // The story types accents as plain strings; their values are the
         // engine's own AccentKey set, which is the vocabulary a scene speaks.
@@ -192,6 +192,7 @@ const scene: SceneModule = {
       setReveal(ids) { stage.setReveal(ids); },
       setCamera(preset, zoom) { lastPreset = preset; lastZoom = zoom; applyCamera(); },
       resetCamera() { stage.resetCamera(); },
+      settle() { stage.settle(); },
       setTheme(theme) {
         currentTheme = theme;
         stage.setTheme(theme);
@@ -215,6 +216,7 @@ const scene: SceneModule = {
       },
       dispose() { stage.dispose(); },
     };
+    return controller;
   },
 };
 
