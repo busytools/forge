@@ -579,6 +579,20 @@ test("challenge: a reachable set the reader cannot produce is refused", () => {
     !started.some((problem) => problem.includes("no variant starts from")),
     started.join("\n"),
   );
+
+  // NaN bounds make the range comparison false for every value, so the
+  // reachability proof would pass vacuously without the bounds check.
+  const badBounds = makeExplanation("clean");
+  const boundsStep = badBounds.story.steps[1];
+  assert.ok(boundsStep !== undefined && boundsStep.tryOut !== undefined);
+  badBounds.story.controls = [
+    { id: "calls", label: "Calls", min: Number.NaN, max: Number.NaN, step: 1 },
+  ];
+  boundsStep.tryOut.reachable = [{ calls: 6 }];
+  assert.ok(
+    checkChallenge(badBounds).some((problem) => problem.includes("unusable")),
+    checkChallenge(badBounds).join("\n"),
+  );
 });
 
 test("runContentAudit: the clean fixture passes every content check", () => {

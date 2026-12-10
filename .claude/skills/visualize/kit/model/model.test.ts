@@ -376,6 +376,29 @@ test("story: at least one variant is required", () => {
   assert.ok(problems.some((problem) => problem.includes("at least one variant")));
 });
 
+test("story: a control's bounds must be finite and ordered", () => {
+  const nan = validateStory(
+    story({ controls: [{ id: "calls", label: "Calls", min: Number.NaN, max: Number.NaN, step: 1 }] }),
+    { "2d": stubScene("strip") },
+  );
+  assert.ok(
+    nan.some((problem) => problem.includes('control "calls"') && problem.includes("non-finite")),
+    nan.join("\n"),
+  );
+
+  const inverted = validateStory(
+    story({ controls: [{ id: "calls", label: "Calls", min: 8, max: 0, step: 1 }] }),
+    { "2d": stubScene("strip") },
+  );
+  assert.ok(inverted.some((problem) => problem.includes("above max")), inverted.join("\n"));
+
+  const finite = validateStory(
+    story({ controls: [{ id: "calls", label: "Calls", min: 0, max: 8, step: 1 }] }),
+    { "2d": stubScene("strip") },
+  );
+  assert.deepEqual(finite, []);
+});
+
 test("story: a step accent must be one of the palette's five tokens", () => {
   const unknown = validateStory(
     story({

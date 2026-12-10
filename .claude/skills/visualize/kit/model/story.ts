@@ -91,6 +91,15 @@ export function validateStory(
   }
 
   if (story.variants.length === 0) problems.push("story: at least one variant is required");
+  for (const control of story.controls) {
+    if (!Number.isFinite(control.min) || !Number.isFinite(control.max)) {
+      problems.push(
+        `story: control "${control.id}" has non-finite bounds (${control.min} to ${control.max}); the tune slider needs a real range`,
+      );
+    } else if (control.min > control.max) {
+      problems.push(`story: control "${control.id}" has min ${control.min} above max ${control.max}`);
+    }
+  }
   if (story.steps.length < 2) {
     problems.push(`story: at least two steps are required, found ${story.steps.length}`);
   }

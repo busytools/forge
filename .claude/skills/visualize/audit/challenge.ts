@@ -38,6 +38,18 @@ function unreachable(story: Story, step: number, reach: Params): string[] {
   for (const [key, value] of Object.entries(reach)) {
     const control = story.controls.find((entry) => entry.id === key);
     if (control !== undefined) {
+      // NaN bounds make every comparison false, so the range test below
+      // would pass vacuously; the control itself has to be usable first.
+      if (
+        !Number.isFinite(control.min) ||
+        !Number.isFinite(control.max) ||
+        control.min > control.max
+      ) {
+        problems.push(
+          `challenge: step ${step} reaches "${key}" through control "${control.id}", whose bounds ${control.min} to ${control.max} are unusable`,
+        );
+        continue;
+      }
       if (!Number.isFinite(value) || value < control.min || value > control.max) {
         problems.push(
           `challenge: step ${step} reaches "${key}" at ${value}, outside its control's ${control.min} to ${control.max}`,
