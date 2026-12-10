@@ -132,9 +132,9 @@ FORGE_WIRE_CAPTURE=1 cargo nextest run -p forge-test-harness \
 1. Write a live-capture test in `tests/sdk_scenarios_<name>.rs`
    following the pattern in `tests/sdk_wire_conformance.rs`:
    - `#[tokio::test] #[ignore]`, gated on `FORGE_WIRE_CAPTURE`.
-   - Use `RecordingTransport::new(Subprocess::spawn(...)...)` +
-     `Client::spawn_with_transport`.
-   - Drive the scenario. Capture the trace to `target/wire-traces/`.
+   - Tee the wire with `attach_recording(OptionsBuilder...)` and drive
+     the scenario through `run_live_scenario(...)`.
+   - Capture the trace to `target/wire-traces/`.
 2. Run it with `FORGE_WIRE_CAPTURE=1` - this produces the capture.
 3. Copy the capture into `baselines/sdk/<version>/<scenario>.jsonl`.
 4. The always-on `sdk_replay.rs::all_baselines_decode_cleanly` test
@@ -154,7 +154,7 @@ crates/forge-test-harness/
 ├── src/
 │   ├── lib.rs                          # re-exports
 │   ├── engine_parity.rs                # CLI-vs-port differential runner
-│   ├── sdk_wire.rs                     # TraceLog, RecordingTransport,
+│   ├── sdk_wire.rs                     # TraceLog, attach_recording,
 │   │                                   # run_live_scenario, decode_all_inbound,
 │   │                                   # baseline loader, PINNED_CLI_VERSION
 │   └── sdk_wire/
@@ -165,7 +165,7 @@ crates/forge-test-harness/
 ├── baselines/
 │   ├── sdk/<PINNED_CLI_VERSION>/       # pinned CLI version at capture time
 │   │   ├── <scenario>.jsonl            # one per scenario
-│   │   └── legacy-surface/             # same scenarios on an unrecognized model
+│   │   └── legacy-surface/             # the parent scenarios this corpus could capture
 │   └── socket/                         # the server socket record, per protocol version
 └── tests/
     ├── sdk_replay.rs                   # always-on decode test across every baseline

@@ -83,9 +83,9 @@ export function shownSeat(at: Route): SessionSlot | null {
 /**
  * The seat the reader was last on.
  *
- * A global page has no seat of its own, and the speaking preview plays on a
- * seat's own voice stream - so it plays on this one, whose speaker switch is
- * what the core checks. `null` before the reader has opened a session.
+ * A global page has no seat of its own, and the share sheet opens on a seat -
+ * the reader's last one rather than the roster's first. `null` before the
+ * reader has opened a session.
  */
 export const lastSeat = writable<SessionSlot | null>(null);
 

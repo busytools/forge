@@ -45,7 +45,8 @@ Core types and functions exposed from the crate root:
   context types live in `forge_primitives::permissions`.
 - **MCP hosting** - `mcp::{McpServer, McpServerBuilder, Tool,
   ToolInput, ToolOutput}`.
-- **Path resolution** - `claude_config_dir()`, `projects_dir()`.
+- **Path resolution** - `app_support_dir()`, `projects_dir_for()`,
+  `config_dir_hash()` and `config_dir_store_key()`.
 - **Errors** - `Error` enum (variants mirror Python's
   `CLIConnectionError` / `CLINotFoundError` / `ProcessError` /
   `CLIJSONDecodeError` / `MessageParse` families).
