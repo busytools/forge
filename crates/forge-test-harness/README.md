@@ -132,9 +132,13 @@ FORGE_WIRE_CAPTURE=1 cargo nextest run -p forge-test-harness \
 1. Write a live-capture test in `tests/sdk_scenarios_<name>.rs`
    following the pattern in `tests/sdk_wire_conformance.rs`:
    - `#[tokio::test] #[ignore]`, gated on `FORGE_WIRE_CAPTURE`.
-   - Tee the wire with `attach_recording(OptionsBuilder...)` and drive
-     the scenario through `run_live_scenario(...)`.
-   - Capture the trace to `target/wire-traces/`.
+   - Build `Options` with `OptionsBuilder` and pass it to
+     `run_live_scenario(scenario, options, drive)`, which installs the
+     recording tees (see `tests/sdk_scenarios_bash_tool.rs`). A scenario
+     needing its own spawn or drain tees with
+     `attach_recording(OptionsBuilder...)` and drives `Client::spawn`
+     itself (see `tests/sdk_wire_conformance.rs`).
+   - The trace lands in `target/wire-traces/`.
 2. Run it with `FORGE_WIRE_CAPTURE=1` - this produces the capture.
 3. Copy the capture into `baselines/sdk/<version>/<scenario>.jsonl`.
 4. The always-on `sdk_replay.rs::all_baselines_decode_cleanly` test
