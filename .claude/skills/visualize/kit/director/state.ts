@@ -623,6 +623,16 @@ export function sceneDelta(state: DirectorState, dt: number): number {
   return state.reducedMotion ? 0 : dt;
 }
 
+/**
+ * Whether a state change owes the scene a settle pass. Under reduced motion
+ * the scene gets a zero delta every frame, so the eased camera, reveal and
+ * focus targets only arrive when the change itself lands them; above it the
+ * glides are the motion the reader asked for.
+ */
+export function needsSettle(state: DirectorState): boolean {
+  return state.reducedMotion;
+}
+
 export interface ContinueOutcome {
   action: "next" | "dismiss";
   /** The pill focus lands on once the challenge card hides. */

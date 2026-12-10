@@ -14,6 +14,7 @@ import {
   continueOutcome,
   createDirectorState,
   hashStepNumber,
+  needsSettle,
   reduce,
   sceneDelta,
   stepIndexFromHash,
@@ -295,6 +296,22 @@ test("reduced motion advances the transport while the scene is held still", () =
   assert.equal(sceneDelta(moving, 1 / 60), 1 / 60);
   moving = apply(moving, { type: "setReducedMotion", reduced: true });
   assert.equal(sceneDelta(moving, 1 / 60), 0);
+});
+
+test("a reduced-motion state change owes the scene one settle pass", () => {
+  let state = initial({ reducedMotion: true });
+  assert.equal(needsSettle(state), true);
+  assert.equal(sceneDelta(state, 1 / 60), 0);
+
+  // A step change is the case the ease cannot carry under a zero delta: the
+  // shell settles the new step's camera, reveal and focus at the change.
+  const next = apply(state, { type: "seekStep", step: 1 });
+  assert.equal(needsSettle(next), true);
+  assert.equal(sceneDelta(next, 1 / 60), 0);
+
+  const moving = initial();
+  assert.equal(needsSettle(moving), false);
+  assert.equal(sceneDelta(moving, 1 / 60), 1 / 60);
 });
 
 test("the transport advances a step at the clip end and stops on the last", () => {

@@ -3813,6 +3813,8 @@ export interface StudioStage {
   setReveal(ids: string[] | null): void;
   goToCamera(preset: string, zoom?: number): void;
   resetCamera(): void;
+  /** Land the camera, reveal and focus targets in one frame. */
+  settle(): void;
   setCameraPreset(name: string, config: CameraPresetConfig): void;
   getRegisteredIds(): string[];
   getCameraPresets(): string[];
@@ -4480,6 +4482,33 @@ export function createStudioStage(
     renderer.render(scene, camera);
   };
 
+  /**
+   * Land every eased target in one frame: the camera on its transition's
+   * preset, each part's reveal alpha and focus weights on their targets.
+   * The director calls this under reduced motion, where every frame is handed
+   * a zero delta and a state change would otherwise never arrive.
+   */
+  const settle = (): void => {
+    if (cameraTransition !== null) {
+      camera.position.copy(cameraTransition.targetPos);
+      controls.target.copy(cameraTransition.targetLookAt);
+      camera.zoom = cameraTransition.targetZoom;
+      camera.updateProjectionMatrix();
+      cameraTransition = null;
+    }
+    const isFocusMode = focusedIds !== null && focusedIds.size > 0;
+    for (const part of parts.values()) {
+      part.revealAlpha = part.revealTarget;
+      const isFocused =
+        isFocusMode && focusedIds !== null && focusedIds.has(part.id);
+      part.focusWeight = isFocused ? 1 : 0;
+      part.dimWeight = isFocusMode && !isFocused ? 1 : 0;
+    }
+    // A zero delta keeps the values just written; the pass exists to apply
+    // them to the materials, edges and scales the way a rendered frame does.
+    render(0);
+  };
+
   const dispose = (): void => {
     controls.removeEventListener("start", onControlStart);
     controls.dispose();
@@ -4499,6 +4528,7 @@ export function createStudioStage(
     setReveal,
     goToCamera,
     resetCamera,
+    settle,
     setCameraPreset,
     getRegisteredIds,
     getCameraPresets,

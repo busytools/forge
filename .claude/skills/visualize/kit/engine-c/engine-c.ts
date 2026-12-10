@@ -1447,6 +1447,8 @@ export interface EditorialStage {
   setCamera(preset: string | CameraPreset, zoom?: number): void;
   goToCamera(preset: string | CameraPreset, zoom?: number): void;
   resetCamera(): void;
+  /** Land the camera springs and every eased entity in one frame. */
+  settle(): void;
   setTheme(theme: StudioTheme): void;
   resize(): void;
   projectAnchor(id: string): ProjectedPoint;
@@ -1742,6 +1744,9 @@ export function createEditorialStage(
   let camX: SpringState = { value: camTarget.x, velocity: 0 };
   let camY: SpringState = { value: camTarget.y, velocity: 0 };
   let camZoom: SpringState = { value: camTarget.zoom, velocity: 0 };
+  // Set by settle(): the next render collapses every spring onto its target
+  // instead of easing toward it.
+  let settlesNextFrame = false;
 
   let viewport: Size2D = {
     width: canvas.clientWidth || window.innerWidth || logicalSize.width,
@@ -3051,15 +3056,29 @@ export function createEditorialStage(
 
   // ---- Main Render & Spring Step Loop ----
   function render(dt = 0.016): void {
+    const settlePass = settlesNextFrame;
+    settlesNextFrame = false;
     const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0.016;
+    // A settle pass lands every spring on its target in this one frame, so
+    // an eased state change still arrives under a zero delta. Time-driven
+    // animation keeps the ordinary delta and stays still.
+    const spring = (
+      state: SpringState,
+      target: number,
+      dt: number,
+      stiffness: number,
+    ): SpringState =>
+      settlePass
+        ? { value: target, velocity: 0 }
+        : stepSpring(state, target, dt, stiffness);
     const pal = THEME_PALETTES[theme];
 
     // 1. Step camera springs
     if (!isDragging) {
-      camX = stepSpring(camX, camTarget.x, safeDt, 145);
-      camY = stepSpring(camY, camTarget.y, safeDt, 145);
+      camX = spring(camX, camTarget.x, safeDt, 145);
+      camY = spring(camY, camTarget.y, safeDt, 145);
     }
-    camZoom = stepSpring(camZoom, camTarget.zoom, safeDt, 145);
+    camZoom = spring(camZoom, camTarget.zoom, safeDt, 145);
 
     const cam: CameraState = { x: camX.value, y: camY.value, zoom: camZoom.value };
     const baseScale = Math.min(
@@ -3082,10 +3101,10 @@ export function createEditorialStage(
       const targetOp = revealed ? (focused ? 1 : 0.34) : 0;
       const targetScale = revealed ? 1 : 0.94;
 
-      ent.x = stepSpring(ent.x, ent.spec.x, safeDt, 200);
-      ent.y = stepSpring(ent.y, ent.spec.y, safeDt, 200);
-      ent.opacity = stepSpring(ent.opacity, targetOp, safeDt, 190);
-      ent.scale = stepSpring(ent.scale, targetScale, safeDt, 190);
+      ent.x = spring(ent.x, ent.spec.x, safeDt, 200);
+      ent.y = spring(ent.y, ent.spec.y, safeDt, 200);
+      ent.opacity = spring(ent.opacity, targetOp, safeDt, 190);
+      ent.scale = spring(ent.scale, targetScale, safeDt, 190);
 
       const op = Math.max(0, Math.min(1, ent.opacity.value));
       ent.el.style.display = op < 0.01 ? "none" : "";
@@ -3132,10 +3151,10 @@ export function createEditorialStage(
       const targetOp = revealed ? (focused ? 1 : 0.28) : 0;
       const targetScale = revealed ? 1 : 0.92;
 
-      ent.x = stepSpring(ent.x, ent.spec.x, safeDt, 220);
-      ent.y = stepSpring(ent.y, ent.spec.y, safeDt, 220);
-      ent.opacity = stepSpring(ent.opacity, targetOp, safeDt, 200);
-      ent.scale = stepSpring(ent.scale, targetScale, safeDt, 200);
+      ent.x = spring(ent.x, ent.spec.x, safeDt, 220);
+      ent.y = spring(ent.y, ent.spec.y, safeDt, 220);
+      ent.opacity = spring(ent.opacity, targetOp, safeDt, 200);
+      ent.scale = spring(ent.scale, targetScale, safeDt, 200);
 
       const op = Math.max(0, Math.min(1, ent.opacity.value));
       ent.el.style.display = op < 0.01 ? "none" : "";
@@ -3337,10 +3356,10 @@ export function createEditorialStage(
       const targetOp = revealed ? (focused && !dimmedBySpec ? 1 : 0.28) : 0;
       const targetScale = revealed ? 1 : 0.92;
 
-      ent.x = stepSpring(ent.x, ent.spec.x, safeDt, 210);
-      ent.y = stepSpring(ent.y, ent.spec.y, safeDt, 210);
-      ent.opacity = stepSpring(ent.opacity, targetOp, safeDt, 200);
-      ent.scale = stepSpring(ent.scale, targetScale, safeDt, 210);
+      ent.x = spring(ent.x, ent.spec.x, safeDt, 210);
+      ent.y = spring(ent.y, ent.spec.y, safeDt, 210);
+      ent.opacity = spring(ent.opacity, targetOp, safeDt, 200);
+      ent.scale = spring(ent.scale, targetScale, safeDt, 210);
 
       const op = Math.max(0, Math.min(1, ent.opacity.value));
       ent.el.style.display = op < 0.01 ? "none" : "";
@@ -3503,7 +3522,7 @@ export function createEditorialStage(
       const focused = isFocused(ent.id, ent.spec.group);
       const targetOp = revealed ? (focused ? 1 : 0.22) : 0;
 
-      ent.opacity = stepSpring(ent.opacity, targetOp, safeDt, 200);
+      ent.opacity = spring(ent.opacity, targetOp, safeDt, 200);
       const op = Math.max(0, Math.min(1, ent.opacity.value));
       ent.el.style.display = op < 0.01 ? "none" : "";
 
@@ -3589,8 +3608,8 @@ export function createEditorialStage(
       const focused = isFocused(ent.id, ent.spec.group);
       const targetOp = revealed ? (focused ? 1 : 0.25) : 0;
 
-      ent.progress = stepSpring(ent.progress, ent.spec.progress, safeDt, 260);
-      ent.opacity = stepSpring(ent.opacity, targetOp, safeDt, 220);
+      ent.progress = spring(ent.progress, ent.spec.progress, safeDt, 260);
+      ent.opacity = spring(ent.opacity, targetOp, safeDt, 220);
 
       // Age existing motion trail dots
       for (let i = ent.trails.length - 1; i >= 0; i--) {
@@ -3660,10 +3679,10 @@ export function createEditorialStage(
       const targetOp = revealed ? (focused ? 1 : 0.34) : 0;
       const targetScale = revealed ? 1 : 0.96;
 
-      ent.x = stepSpring(ent.x, ent.spec.x, safeDt, 220);
-      ent.y = stepSpring(ent.y, ent.spec.y, safeDt, 220);
-      ent.opacity = stepSpring(ent.opacity, targetOp, safeDt, 200);
-      ent.scale = stepSpring(ent.scale, targetScale, safeDt, 210);
+      ent.x = spring(ent.x, ent.spec.x, safeDt, 220);
+      ent.y = spring(ent.y, ent.spec.y, safeDt, 220);
+      ent.opacity = spring(ent.opacity, targetOp, safeDt, 200);
+      ent.scale = spring(ent.scale, targetScale, safeDt, 210);
 
       const itemW = ent.spec.itemW ?? 72;
       const itemH = ent.spec.itemH ?? 46;
@@ -3731,7 +3750,7 @@ export function createEditorialStage(
 
         const isActive = Boolean(item.active);
         const isOccupied = item.occupied !== undefined ? Boolean(item.occupied) : isActive;
-        dom.press = stepSpring(dom.press, isActive ? 2.5 : 0, safeDt, 320);
+        dom.press = spring(dom.press, isActive ? 2.5 : 0, safeDt, 320);
 
         const localX = i * (itemW + gap);
         const worldX = ent.x.value + localX;
@@ -3884,10 +3903,10 @@ export function createEditorialStage(
       const targetOp = revealed ? (focused ? 1 : 0.34) : 0;
       const targetScale = revealed ? 1 : 0.96;
 
-      ent.x = stepSpring(ent.x, ent.spec.x, safeDt, 210);
-      ent.y = stepSpring(ent.y, ent.spec.y, safeDt, 210);
-      ent.opacity = stepSpring(ent.opacity, targetOp, safeDt, 200);
-      ent.scale = stepSpring(ent.scale, targetScale, safeDt, 210);
+      ent.x = spring(ent.x, ent.spec.x, safeDt, 210);
+      ent.y = spring(ent.y, ent.spec.y, safeDt, 210);
+      ent.opacity = spring(ent.opacity, targetOp, safeDt, 200);
+      ent.scale = spring(ent.scale, targetScale, safeDt, 210);
 
       const slots = Math.max(1, Math.round(ent.spec.slots));
       const slotW = ent.spec.slotW ?? 118;
@@ -4195,11 +4214,11 @@ export function createEditorialStage(
 
         // Slightly softer spring during lift-arc so the user clearly enjoys the arc motion
         const xStiff = dom.arcActive ? 145 : 205;
-        dom.x = stepSpring(dom.x, targetX, safeDt, xStiff);
-        dom.y = stepSpring(dom.y, 0, safeDt, 210);
-        dom.rot = stepSpring(dom.rot, 0, safeDt, 210);
-        dom.opacity = stepSpring(dom.opacity, 1, safeDt, 220);
-        dom.scale = stepSpring(dom.scale, 1, safeDt, 220);
+        dom.x = spring(dom.x, targetX, safeDt, xStiff);
+        dom.y = spring(dom.y, 0, safeDt, 210);
+        dom.rot = spring(dom.rot, 0, safeDt, 210);
+        dom.opacity = spring(dom.opacity, 1, safeDt, 220);
+        dom.scale = spring(dom.scale, 1, safeDt, 220);
 
         let liftY = 0;
         if (dom.arcActive) {
@@ -4239,11 +4258,11 @@ export function createEditorialStage(
         dom.liveLiftY = 0;
         dom.wasEvicted = true;
 
-        dom.x = stepSpring(dom.x, dropX, safeDt, 150);
-        dom.y = stepSpring(dom.y, dropY, safeDt, 150);
-        dom.rot = stepSpring(dom.rot, 7.5, safeDt, 150);
-        dom.opacity = stepSpring(dom.opacity, 0.56, safeDt, 170);
-        dom.scale = stepSpring(dom.scale, 0.96, safeDt, 170);
+        dom.x = spring(dom.x, dropX, safeDt, 150);
+        dom.y = spring(dom.y, dropY, safeDt, 150);
+        dom.rot = spring(dom.rot, 7.5, safeDt, 150);
+        dom.opacity = spring(dom.opacity, 0.56, safeDt, 170);
+        dom.scale = spring(dom.scale, 0.96, safeDt, 170);
 
         dom.g.style.display = "";
         styleTileDom(dom, tile, dom.x.value, dom.y.value, true);
@@ -4252,7 +4271,7 @@ export function createEditorialStage(
       // Fade out & clean up removed tiles
       for (const [tid, dom] of ent.tileDoms) {
         if (presentIds.has(tid)) continue;
-        dom.opacity = stepSpring(dom.opacity, 0, safeDt, 240);
+        dom.opacity = spring(dom.opacity, 0, safeDt, 240);
         if (dom.opacity.value < 0.02) {
           dom.g.remove();
           ent.tileDoms.delete(tid);
@@ -4398,10 +4417,10 @@ export function createEditorialStage(
       const targetOp = revealed ? (focused && !isMuted ? 1 : 0.36) : 0;
       const targetScale = revealed ? 1 : 0.94;
 
-      ent.x = stepSpring(ent.x, ent.spec.x, safeDt, 210);
-      ent.y = stepSpring(ent.y, ent.spec.y, safeDt, 210);
-      ent.opacity = stepSpring(ent.opacity, targetOp, safeDt, 200);
-      ent.scale = stepSpring(ent.scale, targetScale, safeDt, 210);
+      ent.x = spring(ent.x, ent.spec.x, safeDt, 210);
+      ent.y = spring(ent.y, ent.spec.y, safeDt, 210);
+      ent.opacity = spring(ent.opacity, targetOp, safeDt, 200);
+      ent.scale = spring(ent.scale, targetScale, safeDt, 210);
 
       const op = Math.max(0, Math.min(1, ent.opacity.value));
       ent.el.style.display = op < 0.01 ? "none" : "";
@@ -4487,7 +4506,7 @@ export function createEditorialStage(
       const focused = isFocused(ent.id, ent.spec.group);
       const targetOp = revealed ? (focused ? 1 : 0.25) : 0;
 
-      ent.opacity = stepSpring(ent.opacity, targetOp, safeDt, 210);
+      ent.opacity = spring(ent.opacity, targetOp, safeDt, 210);
       const op = Math.max(0, Math.min(1, ent.opacity.value));
 
       const pFrom = resolveArcEndpoint(ent.spec.from, "_bottom");
@@ -4606,7 +4625,7 @@ export function createEditorialStage(
       const focused = isFocused(ent.id, ent.spec.group);
       const targetOp = revealed ? (focused ? 1 : 0.25) : 0;
 
-      ent.opacity = stepSpring(ent.opacity, targetOp, safeDt, 200);
+      ent.opacity = spring(ent.opacity, targetOp, safeDt, 200);
       const op = Math.max(0, Math.min(1, ent.opacity.value));
       const pFrom = resolveArcEndpoint(ent.spec.from, "_bottom");
       const pTo = resolveArcEndpoint(ent.spec.to, "_top");
@@ -4670,6 +4689,19 @@ export function createEditorialStage(
     drawCanvasBackdrop(cam, scale);
   }
 
+  /**
+   * Land the camera and every eased entity in one frame. The director calls
+   * this under reduced motion, where the stage is handed a zero delta every
+   * frame and an eased state change would otherwise never arrive.
+   */
+  function settle(): void {
+    camX = { value: camTarget.x, velocity: 0 };
+    camY = { value: camTarget.y, velocity: 0 };
+    camZoom = { value: camTarget.zoom, velocity: 0 };
+    settlesNextFrame = true;
+    render(0);
+  }
+
   function destroy(): void {
     canvas.removeEventListener("pointerdown", onPointerDown);
     window.removeEventListener("pointermove", onPointerMove);
@@ -4700,6 +4732,7 @@ export function createEditorialStage(
     setCamera,
     goToCamera: setCamera,
     resetCamera,
+    settle,
     setTheme,
     resize,
     projectAnchor,

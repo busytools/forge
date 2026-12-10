@@ -22,6 +22,7 @@ import {
   continueOutcome,
   createDirectorState,
   hashStepNumber,
+  needsSettle,
   reduce,
   sceneDelta,
   stepIndexFromHash,
@@ -53,6 +54,14 @@ const ICONS = {
 export interface DirectorHandle {
   api: StudioApi;
   destroy(): void;
+}
+
+/**
+ * A controller that can land its eased camera, reveal and focus targets in
+ * one frame. A scene need not provide it; the shell settles only when it does.
+ */
+interface SettleCapable {
+  settle(): void;
 }
 
 interface HashState {
@@ -227,7 +236,9 @@ function shellHtml(explanation: Explanation, initial: DirectorState): string {
       <span class="sd-challenge-badge">Verified</span>
     </div>
     <p class="sd-challenge-prompt" id="sd-challenge-prompt"></p>
-    <p class="sd-challenge-status" id="sd-challenge-status"></p>
+    <p class="sd-challenge-status" id="sd-challenge-status">
+      <button type="button" class="sd-challenge-tune" id="sd-challenge-tune" hidden>Open Tune to adjust the inputs</button><span id="sd-challenge-note"></span>
+    </p>
     <div class="sd-challenge-actions">
       <button type="button" class="sd-continue-btn" id="sd-continue-btn">Continue</button>
     </div>
@@ -286,7 +297,8 @@ export function createDirector(
   const calloutSvg = must<SVGSVGElement>(root, "#sd-callout-svg");
   const challengeEl = must<HTMLElement>(root, "#sd-challenge");
   const challengePromptEl = must<HTMLElement>(root, "#sd-challenge-prompt");
-  const challengeStatusEl = must<HTMLElement>(root, "#sd-challenge-status");
+  const challengeNoteEl = must<HTMLElement>(root, "#sd-challenge-note");
+  const challengeTuneBtn = must<HTMLButtonElement>(root, "#sd-challenge-tune");
   const continueBtn = must<HTMLButtonElement>(root, "#sd-continue-btn");
   const subtitleWrap = must<HTMLElement>(root, "#sd-subtitle-wrap");
   const subtitleEl = must<HTMLElement>(root, "#sd-subtitle");
@@ -419,6 +431,29 @@ export function createDirector(
     applyFocus(next);
   }
 
+  /**
+   * Under reduced motion every frame is handed a zero delta, so the engines'
+   * eased camera, reveal and focus targets never arrive by themselves. Sync
+   * the scene to the new state, then have it land those targets in one frame;
+   * the frames after this one stay at zero.
+   */
+  function settleScene(next: DirectorState): void {
+    if (controller === null) return;
+    try {
+      controller.update(0, next.sim, { ...next.params }, stepNumber(next));
+    } catch (error) {
+      recordShellIssue("scene-update", `step:${next.step}`, error);
+      return;
+    }
+    const settle = (controller as Partial<SettleCapable>).settle;
+    if (typeof settle !== "function") return;
+    try {
+      settle.call(controller);
+    } catch (error) {
+      recordShellIssue("scene-settle", `step:${next.step}`, error);
+    }
+  }
+
   function showStageError(mode: Mode, issue: string): void {
     const label = mode === "3d" ? "3D" : "2D";
     stageError.replaceChildren();
@@ -479,7 +514,16 @@ export function createDirector(
       clearStageError();
     } catch (error) {
       recordShellIssue("scene-mount", next.mode, error);
-      controller = null;
+      // A controller mounted before a later call threw still owns a canvas,
+      // a renderer and listeners; drop it before the error state is drawn.
+      if (controller !== null) {
+        try {
+          controller.dispose();
+        } catch (disposeError) {
+          recordShellIssue("scene-dispose", next.mode, disposeError);
+        }
+        controller = null;
+      }
       showStageError(
         next.mode,
         error instanceof Error ? error.message : String(error),
@@ -509,6 +553,8 @@ export function createDirector(
         applyFocus(after);
       }
     }
+
+    if (needsSettle(after)) settleScene(after);
 
     const stepChanged = before === null || before.step !== after.step;
     const variantChanged = before !== null && before.variant !== after.variant;
@@ -606,13 +652,22 @@ export function createDirector(
     subtitleMore.hidden = !overflow || atEnd;
   }
 
+  function focusFirstControl(): void {
+    const first = tunePanel.querySelector<HTMLInputElement>("input[data-control]");
+    if (first !== null) first.focus();
+  }
+
+  function openTune(): void {
+    if (!state.controlsOpen) commit({ type: "toggleControls", open: true });
+    focusFirstControl();
+  }
+
   function toggleTune(): void {
     const open = !state.controlsOpen;
     const focusInside = tunePanel.contains(document.activeElement);
     commit({ type: "toggleControls" });
     if (open) {
-      const first = tunePanel.querySelector<HTMLInputElement>("input[data-control]");
-      if (first !== null) first.focus();
+      focusFirstControl();
     } else if (focusInside && tuneBtn !== null) {
       tuneBtn.focus();
     }
@@ -757,10 +812,13 @@ export function createDirector(
     if (tryOut !== undefined) {
       challengePromptEl.textContent =
         next.resolved.texts.challenge ?? tryOut.prompt;
-      challengeStatusEl.textContent = next.challengeVerified
+      const offersTune =
+        !next.challengeVerified && story.controls.length > 0;
+      challengeTuneBtn.hidden = !offersTune;
+      challengeNoteEl.textContent = next.challengeVerified
         ? successText(next)
-        : story.controls.length > 0
-          ? "Open Tune to adjust the inputs; the check runs live."
+        : offersTune
+          ? "; the check runs live."
           : "The check runs live against the model.";
       continueBtn.textContent =
         next.step < story.steps.length - 1 ? "Continue" : "Finish";
@@ -822,6 +880,7 @@ export function createDirector(
         recordShellIssue("set-camera", `step:${step.step}`, error);
       }
     }
+    if (needsSettle(state)) settleScene(state);
   }
 
   function applyHash(): void {
@@ -838,20 +897,21 @@ export function createDirector(
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target;
     const tag = target instanceof HTMLElement ? target.tagName : "";
-    // A range input claims arrows and Home/End; Space is not one of its own
-    // keys, so the transport keeps it while Tune holds focus.
-    const rangeSpace =
-      event.key === " " &&
-      target instanceof HTMLInputElement &&
-      target.type === "range";
+    // A range input claims arrows and Home/End; the transport and the letter
+    // shortcuts are not its own keys, so they keep working while Tune holds
+    // focus. Other inputs keep the keyboard entirely.
+    const isRange =
+      target instanceof HTMLInputElement && target.type === "range";
     if (tag === "TEXTAREA" || tag === "SELECT") return;
-    if (tag === "INPUT" && !rangeSpace) return;
+    if (tag === "INPUT" && !isRange) return;
     switch (event.key) {
       case "ArrowRight":
+        if (isRange) break;
         event.preventDefault();
         commit({ type: "seekStep", step: state.step + 1 });
         break;
       case "ArrowLeft":
+        if (isRange) break;
         event.preventDefault();
         commit({ type: "seekStep", step: state.step - 1 });
         break;
@@ -904,6 +964,7 @@ export function createDirector(
         recordShellIssue("resize", "window", error);
       }
     }
+    if (needsSettle(state)) settleScene(state);
     layoutSubtitle();
     layoutCallouts();
     syncSubtitleCue();
@@ -968,6 +1029,8 @@ export function createDirector(
     if (!Number.isFinite(value)) return;
     commit({ type: "setSim", patch: { [id]: value } });
   });
+
+  challengeTuneBtn.addEventListener("click", openTune);
 
   continueBtn.addEventListener("click", () => {
     const outcome = continueOutcome(state.step, story.steps.length - 1);

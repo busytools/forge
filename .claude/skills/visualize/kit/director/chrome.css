@@ -199,9 +199,8 @@ body {
   color: var(--ink);
   font: 500 12px/1.25 var(--sans);
   letter-spacing: -0.01em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
   will-change: transform, opacity;
   transition: opacity 0.2s ease;
 }
@@ -530,6 +529,20 @@ body {
   margin: 9px 0 0;
   font: 400 12px/1.45 var(--sans);
   color: var(--ink-2);
+}
+
+/* The status line's live invitation that opens Tune and focuses a slider */
+.sd-challenge-tune {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 .sd-challenge-actions {
@@ -892,8 +905,13 @@ input:focus-visible {
   .sd-btn,
   .sd-variant-btn,
   .sd-mode-btn,
-  .sd-continue-btn {
+  .sd-continue-btn,
+  .sd-challenge-tune:not([hidden]) {
     min-height: 44px;
+  }
+  .sd-challenge-tune:not([hidden]) {
+    display: inline-flex;
+    align-items: center;
   }
   .sd-step,
   .sd-util-btn,
@@ -926,11 +944,8 @@ input:focus-visible {
   }
   /*
    * The transport keeps running: the narration plays and the steps advance,
-   * while the drawing stays still. The progress strip is the one chrome
-   * element that moves continuously with the clock, so it stays still with
-   * the drawing rather than animating under a reader who asked for less.
+   * while the drawing stays still. The progress strip stays visible because
+   * it reports the transport, and the zero transition above keeps it from
+   * gliding.
    */
-  .sd-sub-progress {
-    display: none;
-  }
 }
