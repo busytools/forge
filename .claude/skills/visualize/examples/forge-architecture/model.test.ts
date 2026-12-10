@@ -9,20 +9,29 @@ test("frames, tool frames and round trips follow the turn shape", () => {
     const sim = simModel({ toolCalls: calls }, "quick", 0);
     assert.equal(fact(sim, "toolCalls").value, calls);
     assert.equal(fact(sim, "toolFrames").value, 2 * calls);
-    assert.equal(fact(sim, "frames").value, 3 + 2 * calls);
+    assert.equal(fact(sim, "textFrames").value, 1 + calls);
+    assert.equal(fact(sim, "frames").value, 3 + 3 * calls);
     assert.equal(fact(sim, "roundTrips").value, calls + 1);
-    assert.equal(fact(sim, "initFrames").value, 1);
-    assert.equal(fact(sim, "finalFrames").value, 1);
+    assert.equal(fact(sim, "promptFrames").value, 1);
     assert.equal(fact(sim, "resultFrames").value, 1);
   }
+});
+
+test("the baselines' turns carry the model's frame counts", () => {
+  const oneCall = simModel({ toolCalls: 1 }, "tool-heavy", 0);
+  assert.equal(fact(oneCall, "frames").value, 6);
+  const threeCalls = simModel({ toolCalls: 3 }, "tool-heavy", 0);
+  assert.equal(fact(threeCalls, "frames").value, 12);
 });
 
 test("the variants carry the promised counts", () => {
   const quick = simModel({ toolCalls: 0 }, "quick", 0);
   assert.equal(fact(quick, "frames").value, 3);
+  assert.equal(fact(quick, "toolFrames").value, 0);
   assert.equal(fact(quick, "roundTrips").value, 1);
   const heavy = simModel({ toolCalls: 3 }, "tool-heavy", 0);
-  assert.equal(fact(heavy, "frames").value, 9);
+  assert.equal(fact(heavy, "frames").value, 12);
+  assert.equal(fact(heavy, "toolFrames").value, 6);
   assert.equal(fact(heavy, "roundTrips").value, 4);
 });
 
@@ -30,9 +39,9 @@ test("the printed equation holds at every call count", () => {
   for (const calls of [0, 1, 3, 5]) {
     const sim = simModel({ toolCalls: calls }, "quick", 0);
     const left =
-      fact(sim, "initFrames").value +
-      fact(sim, "framesPerCall").value * fact(sim, "toolCalls").value +
-      fact(sim, "finalFrames").value +
+      fact(sim, "promptFrames").value +
+      fact(sim, "textFrames").value +
+      fact(sim, "toolFrames").value +
       fact(sim, "resultFrames").value;
     assert.equal(left, fact(sim, "frames").value);
   }

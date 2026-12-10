@@ -3,18 +3,19 @@ import type { Fact, Params, Sim } from "../../kit/model/types.ts";
 /**
  * One agent turn through forge, as a small model.
  *
- * The engine sends one system init frame, then for every tool call an
- * assistant frame carrying tool_use and a tool_result frame back, then one
- * final assistant frame and one result frame. The session task makes one
- * engine round trip for the question and one more for every tool call.
+ * A turn is one outbound user prompt, one inbound init, one assistant frame
+ * per model round trip, two tool frames (tool_use and tool_result) per tool
+ * call, and one inbound result. The conversational frames a reader counts are
+ * the prompt, the assistant frames, the tool frames and the result; the init
+ * frame is the session's opening frame and is counted apart. The engine runs
+ * the tool loop itself, so each tool call adds one more model round trip.
  */
 
 const MAX_CALLS = 5;
-const FRAMES_PER_CALL = 2;
-const INIT_FRAMES = 1;
-const FINAL_FRAMES = 1;
+const PROMPT_FRAMES = 1;
 const RESULT_FRAMES = 1;
-const CHALLENGE_TARGET = 11;
+const TOOL_FRAMES_PER_CALL = 2;
+const CHALLENGE_TARGET = 12;
 
 function callsOf(params: Params): number {
   const raw = params["toolCalls"];
@@ -28,16 +29,16 @@ function frame(value: number): Fact {
 
 export function simModel(params: Params, _variant: string, _t?: number): Sim {
   const toolCalls = callsOf(params);
-  const toolFrames = FRAMES_PER_CALL * toolCalls;
-  const frames = INIT_FRAMES + toolFrames + FINAL_FRAMES + RESULT_FRAMES;
   const roundTrips = toolCalls + 1;
+  const textFrames = roundTrips;
+  const toolFrames = TOOL_FRAMES_PER_CALL * toolCalls;
+  const frames = PROMPT_FRAMES + textFrames + toolFrames + RESULT_FRAMES;
   return {
     toolCalls: { value: toolCalls, unit: "calls" },
-    framesPerCall: frame(FRAMES_PER_CALL),
-    initFrames: frame(INIT_FRAMES),
-    finalFrames: frame(FINAL_FRAMES),
-    resultFrames: frame(RESULT_FRAMES),
+    promptFrames: frame(PROMPT_FRAMES),
+    textFrames: frame(textFrames),
     toolFrames: frame(toolFrames),
+    resultFrames: frame(RESULT_FRAMES),
     frames: frame(frames),
     roundTrips: { value: roundTrips, unit: "count" },
     target: frame(CHALLENGE_TARGET),

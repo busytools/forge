@@ -6,14 +6,14 @@ import { simModel } from "./model.ts";
 /**
  * How a turn flows through forge: the question, the composer and the socket,
  * the session task and the engine, the tool call and its result, the final
- * assistant and the result frame, then the board.
+ * assistant and the result frame, then the transcript.
  */
 
 const story: Story = {
   title: "How a turn flows through forge",
   about:
     "One agent turn, from the question to the result frame, across the composer, " +
-    "the socket, the session task, the engine, the tools and the board.",
+    "the socket, the session task, the engine, the tools and the transcript.",
   sceneId: "forge-architecture",
   modes: ["2d", "3d"],
   variants: [
@@ -53,40 +53,41 @@ const story: Story = {
         "Nothing has reached the engine yet.",
       focus: ["composer"],
       camera: { preset: "composer" },
-      callouts: [{ target: "composer", label: "the question", place: "top" }],
+      callouts: [{ target: "composer", label: "the question", place: "bottom" }],
     },
     {
       step: 2,
       tab: "Composer",
       title: "The composer and the socket",
       narration:
-        "The composer hands the question to the socket. The socket speaks stream-json to the server " +
+        "[The composer hands the question to the socket|composer]. The socket speaks stream-json to the server " +
         "and carries every answer back. The frame stream starts here.",
       focus: ["composer", "socket"],
       camera: { preset: "composer" },
-      callouts: [{ target: "socket", label: "the socket", place: "top" }],
+      callouts: [{ target: "socket", label: "the socket", place: "bottom" }],
     },
     {
       step: 3,
       tab: "Session",
       title: "The session task and the engine",
       narration:
-        "The server's session task owns the turn. It spawns the engine and sends it the question. " +
-        "The engine answers in stream-json frames, and every tool call costs another engine round trip.",
+        "The server's session task owns the turn. The session's engine was spawned when the session started; " +
+        "the turn sends it the question through the already-bound handle. The engine answers in stream-json " +
+        "frames, and each tool call is another model round trip inside the engine.",
       focus: ["session", "engine"],
       camera: { preset: "session" },
       callouts: [{ target: "session", label: "the session task", place: "bottom" }],
     },
     {
       step: 4,
-      tab: "Tool use",
-      title: "The first assistant frame and the tool use",
+      tab: "Tool frames",
+      title: "The assistant frame and the tool frames",
       narration:
-        "The engine answers with the first assistant frame and a tool_use block. " +
-        "Each tool call adds two frames and one engine round trip. " +
-        "With {toolCalls:bare} tool calls, that is {toolFrames}.",
+        "The engine answers with an assistant frame. When a tool is called, the next assistant frame carries " +
+        "the tool_use, and each tool call adds two tool frames and one model round trip inside the engine. " +
+        "With {toolCalls:bare} tool calls, that is {toolFrames:bare} tool frames.",
       focus: ["engine", "tools"],
-      camera: { preset: "engine" },
+      camera: { preset: "engine", zoom: 1 },
       callouts: [
         { target: "engine", label: "the engine", place: "top" },
         { target: "tools", label: "the tool call", place: "bottom" },
@@ -97,9 +98,10 @@ const story: Story = {
       tab: "Tool result",
       title: "The tool result",
       narration:
-        "The tool result comes back as its own frame. The session task hands that tool_result frame " +
-        "to the engine and the next round trip begins.",
-      focus: ["tools", "engine"],
+        "When a tool is called, the engine executes it and emits the tool_result as an inbound user frame. " +
+        "The SDK decodes that frame; the session task does not send it. The engine carries on with the next " +
+        "model round trip.",
+      focus: ["engine", "tools"],
       camera: { preset: "tools" },
       callouts: [{ target: "tools", label: "the tool result", place: "bottom" }],
     },
@@ -108,38 +110,38 @@ const story: Story = {
       tab: "Result",
       title: "The final assistant and the result frame",
       narration:
-        "The final assistant frame closes the loop, and the turn ends on the result frame. " +
-        "The frame count is {initFrames:bare} + {framesPerCall:bare} × {toolCalls:bare} + " +
-        "{finalFrames:bare} + {resultFrames:bare} = {frames:bare} frames.",
-      focus: ["frames", "engine"],
+        "The final assistant frame closes the turn, and the turn ends on the result frame. " +
+        "The frame total is the prompt, the assistant frames, the tool frames and the result: " +
+        "{promptFrames:bare} + {textFrames:bare} + {toolFrames:bare} + {resultFrames:bare} = " +
+        "{frames:bare} frames.",
+      focus: ["frames", "frame_end", "engine"],
       camera: { preset: "frames" },
-      callouts: [{ target: "frames", label: "the result frame", place: "top" }],
+      callouts: [{ target: "frame_end", label: "the result frame", place: "bottom" }],
     },
     {
       step: 7,
-      tab: "Board",
-      title: "The board and the summary",
+      tab: "Transcript",
+      title: "The transcript",
       narration:
-        "The board reads the turn's state: the frames, the calls and the result. " +
-        "The page draws the turn and the next question waits.",
-      focus: ["board", "frames", "calls"],
-      camera: { preset: "board" },
-      callouts: [{ target: "board", label: "the board", place: "top" }],
+        "The session task folds the frames into the conversation record, and the transcript draws the turn: " +
+        "the prompt, the assistant frames, the tool calls and the result. The next question waits.",
+      focus: ["transcript", "frames", "calls"],
+      camera: { preset: "transcript" },
+      callouts: [{ target: "transcript", label: "the transcript", place: "top" }],
       tryOut: {
         prompt: "Can you push the turn past {target:bare} frames?",
         check: (sim) => fact(sim, "frames").value > fact(sim, "target").value,
         success: "You reached {frames}.",
-        reachable: [{ toolCalls: 5 }],
+        reachable: [{ toolCalls: 4 }],
       },
     },
   ],
   claims: [
     {
-      text: "each tool call adds two frames and one engine round trip",
+      text: "each tool call adds two tool frames and one model round trip",
       step: 4,
       test: (sim) =>
-        fact(sim, "toolFrames").value ===
-          fact(sim, "framesPerCall").value * fact(sim, "toolCalls").value &&
+        fact(sim, "toolFrames").value === 2 * fact(sim, "toolCalls").value &&
         fact(sim, "roundTrips").value === fact(sim, "toolCalls").value + 1,
     },
     {
@@ -148,14 +150,26 @@ const story: Story = {
       test: (sim) =>
         fact(sim, "resultFrames").value === 1 &&
         fact(sim, "frames").value ===
-          fact(sim, "initFrames").value +
+          fact(sim, "promptFrames").value +
+            fact(sim, "textFrames").value +
             fact(sim, "toolFrames").value +
-            fact(sim, "finalFrames").value +
+            fact(sim, "resultFrames").value,
+    },
+    {
+      text: "the frame total is the prompt, the assistant frames, the tool frames and the result",
+      step: 6,
+      test: (sim) =>
+        fact(sim, "textFrames").value === 1 + fact(sim, "toolCalls").value &&
+        fact(sim, "toolFrames").value === 2 * fact(sim, "toolCalls").value &&
+        fact(sim, "frames").value ===
+          fact(sim, "promptFrames").value +
+            fact(sim, "textFrames").value +
+            fact(sim, "toolFrames").value +
             fact(sim, "resultFrames").value,
     },
   ],
   coverage: {
-    source: "forge's architecture notes and the stream-json codec",
+    source: "the 2.1.280 wire baselines and docs/book/src/architecture.md",
     topics: [
       { topic: "composer", core: true, where: "step:2" },
       { topic: "socket", core: true, where: "step:2" },
@@ -164,26 +178,34 @@ const story: Story = {
       { topic: "tool call", core: true, where: "step:4" },
       { topic: "tool result", core: true, where: "step:5" },
       { topic: "result frame", core: true, where: "step:6" },
-      { topic: "board", core: true, where: "step:7" },
+      { topic: "transcript", core: true, where: "step:7" },
     ],
   },
   sources: [
-    { id: "codec", label: "crates/forge-sdk/src/transport/codec.rs (message types)" },
-    { id: "architecture", label: "docs/book/src/architecture.md (the session and engine path)" },
+    {
+      id: "bash-tool",
+      label:
+        "crates/forge-test-harness/baselines/sdk/2.1.280/bash_tool.jsonl (one tool call: prompt, init, " +
+        "assistant text, tool_use, tool_result, assistant text, result - six conversational frames)",
+      value: { value: 6, unit: "frames" },
+    },
+    {
+      id: "backgrounded-bash",
+      label:
+        "crates/forge-test-harness/baselines/sdk/2.1.280/backgrounded_bash_lifecycle.jsonl (three tool calls: " +
+        "prompt, init, three assistant frames, three tool_uses, three tool_results, final assistant, result - " +
+        "twelve conversational frames)",
+      value: { value: 12, unit: "frames" },
+    },
+    {
+      id: "architecture",
+      label:
+        "docs/book/src/architecture.md (the session task, the engine behind it, and the view contract the " +
+        "transcript reads)",
+    },
   ],
   illustrative: [],
-  allow: [
-    {
-      value: 2,
-      unit: "frames",
-      why: "the two frames each tool call adds, as the claim states",
-    },
-    {
-      value: 1,
-      unit: "count",
-      why: "the one engine round trip each tool call adds, as the claim states",
-    },
-  ],
+  allow: [],
 };
 
 const explanation: ExplanationSpec = { simModel, story };
