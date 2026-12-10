@@ -65,8 +65,8 @@ impl Tool for Index {
 
     fn description(&self) -> &'static str {
         "Read forge's configuration shape: every catalogue key with its type, whether this \
-         config sets it, and when an edit takes effect (`live`, `next session`, `restart`, \
-         `not read yet`). No values cross, so this is the shape of the file without its \
+         config sets it, and when an edit takes effect (`live`, `next session`, `restart`). \
+         No values cross, so this is the shape of the file without its \
          contents. A key with instances lists the ones this config declares; \
          settings__get takes one of those concrete paths (for example \
          `accounts.<display_name>.token`). forge's configuration is read and edited through \

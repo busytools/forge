@@ -2020,8 +2020,7 @@ pub enum SessionUpdate {
     PluginsInventoryRefreshFailed {
         cwd_raw: String,
         message: String,
-        /// Whether the failed refresh served a boot auto-update run -
-        /// app-scoped, so its failure bypasses the cwd gate.
+        /// The trigger the failed refresh served.
         trigger: PluginUpdateTrigger,
     },
     PluginsCliActionSucceeded {

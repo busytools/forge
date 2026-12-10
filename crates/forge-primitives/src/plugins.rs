@@ -158,7 +158,8 @@ pub enum PluginRunRowStatus {
     AlreadyCurrent,
     /// The update call failed.
     Failed,
-    /// Auto-update did not touch this entry.
+    /// The run left this entry alone. Nothing in this tree produces it; the
+    /// variant is part of the run-report vocabulary the socket carries.
     Skipped,
     /// Check-only: the marketplace reports a different version.
     UpdateAvailable,
@@ -361,11 +362,12 @@ pub struct PluginUpdateRecord {
     pub trigger: PluginUpdateTrigger,
 }
 
+/// What started a plugin update run: a manual action by the reader. Every
+/// run a current forge produces is [`Self::Manual`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginUpdateTrigger {
     Manual,
-    Auto,
 }
 
 #[cfg(test)]

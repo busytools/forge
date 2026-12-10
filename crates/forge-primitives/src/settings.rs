@@ -18,8 +18,6 @@ pub enum EffectClass {
     NextSession,
     /// Built once at boot; an edit needs a restart.
     Restart,
-    /// The loader accepts the key and nothing reads it yet.
-    NotReadYet,
 }
 
 impl EffectClass {
@@ -29,7 +27,6 @@ impl EffectClass {
             Self::Live => "live",
             Self::NextSession => "next session",
             Self::Restart => "restart",
-            Self::NotReadYet => "not read yet",
         }
     }
 }

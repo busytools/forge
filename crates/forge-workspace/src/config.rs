@@ -146,10 +146,6 @@ struct ForgeToml {
     /// empty → the connector stays dormant.
     #[serde(default)]
     slack: Vec<SlackConfig>,
-    /// Optional `[plugins]` section - opt-in plugin auto-update.
-    /// Absent section → all defaults, which leaves auto-update off.
-    #[serde(default)]
-    plugins: PluginSettings,
     /// Optional `[gateway]` section - the inference listener's port.
     #[serde(default)]
     gateway: Option<GatewaySettings>,
@@ -208,7 +204,6 @@ impl std::fmt::Debug for ForgeToml {
             .field("systemone", &self.systemone)
             .field("vault", &self.vault)
             .field("slack", &self.slack)
-            .field("plugins", &self.plugins)
             .field("gateway", &self.gateway)
             .field("server", &self.server)
             .field("client", &self.client)
@@ -815,20 +810,6 @@ impl std::fmt::Debug for AccountEntry {
 // Re-exported here so `crate::config::LoadedAccount` keeps resolving.
 pub(crate) use forge_primitives::account::LoadedAccount;
 
-/// The `[plugins]` section. Unknown fields are rejected so a mistyped
-/// key cannot silently leave auto-update doing nothing.
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct PluginSettings {
-    /// Update every installed plugin once at forge boot - the switch
-    /// alone governs, there is no per-marketplace or per-plugin opt-out.
-    /// Off by default: an auto-applied plugin update can break a
-    /// load-bearing session mid-day, so forge only ever moves a plugin
-    /// the user opted in.
-    #[serde(default)]
-    pub auto_update: bool,
-}
-
 /// Cap on a project's concurrently live dynamic threads when its
 /// `max_threads` override is absent.
 pub(crate) const DEFAULT_MAX_THREADS_PER_PROJECT: usize = 2;
@@ -992,9 +973,6 @@ pub(crate) struct LoadedConfig {
     /// `[[slack]]` workspaces. An absent or empty list leaves the
     /// connector dormant, the way an absent `[gotify]` does.
     pub slack: Vec<SlackConfig>,
-    /// `[plugins]` section knobs. Absent section means auto-update is
-    /// off.
-    pub plugins: PluginSettings,
     /// The port the gateway's inference listener binds. Absent
     /// `[gateway]` section keeps the default.
     pub gateway_port: u16,
@@ -1058,7 +1036,6 @@ impl std::fmt::Debug for LoadedConfig {
             .field("systemone", &self.systemone)
             .field("vault", &self.vault)
             .field("slack", &self.slack)
-            .field("plugins", &self.plugins)
             .field("gateway_port", &self.gateway_port)
             .field("gateway_rotation", &self.gateway_rotation)
             .field("server", &self.server)
@@ -1293,7 +1270,6 @@ impl LoadedConfig {
             vault: None,
             systemone: None,
             slack: Vec::new(),
-            plugins: PluginSettings::default(),
             gateway_port: DEFAULT_GATEWAY_PORT,
             gateway_rotation: forge_gateway::rotation::RotationNumbers::default(),
             server: ServerConfig::default(),
@@ -1496,24 +1472,6 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
     forge_tools::slack::validate_configs(&parsed.slack).map_err(|message| {
         WorkspaceError::ConfigInvalid { path: path.clone(), message: format!("slack: {message}") }
     })?;
-
-    if parsed.tts.language.is_some() {
-        tracing::warn!(
-            target: "forge_workspace::config",
-            event_name = "tts_language_key_ignored",
-            "[tts] language is no longer read; the voice id is the language choice and the 54 \
-             voices cover eight languages, so the key and its value can be deleted",
-        );
-    }
-
-    if parsed.dictate.device.is_some() {
-        tracing::warn!(
-            target: "forge_workspace::config",
-            event_name = "dictate_device_key_ignored",
-            "[dictate] device is no longer read; capture moved to the client, which picks \
-             its own machine's input, so the key and its value can be deleted",
-        );
-    }
 
     if parsed.orgs.is_empty() {
         return Err(WorkspaceError::NoOrgsConfigured { path });
@@ -1993,7 +1951,6 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
         systemone,
         vault,
         slack: parsed.slack,
-        plugins: parsed.plugins,
         gateway_port,
         gateway_rotation,
         server,
@@ -5196,48 +5153,28 @@ base_url = "http://localhost:18765"
         assert!(err.to_string().contains("[vault] `email` is required"), "{err}");
     }
 
+    /// The `[plugins]` section and the two keys the loader used to accept
+    /// and ignore are refused like any unknown key: a forge.toml still
+    /// carrying one fails the load by name rather than booting with the key
+    /// ignored.
     #[test]
-    fn the_plugins_section_reaches_the_loaded_config() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), &format!("{}\n[plugins]\nauto_update = true\n", minimal_config()));
-        let config = load_from_dir(dir.path()).expect("happy path");
-        assert!(config.plugins.auto_update);
-    }
-
-    #[test]
-    fn a_stale_plugins_key_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            &format!(
-                "{}\n[plugins]\nauto_update = true\ntrusted_marketplaces = \
-                 [\"claude-plugins-official\"]\n",
-                minimal_config()
-            ),
-        );
-        assert!(
-            load_from_dir(dir.path()).is_err(),
-            "removed keys are rejected, not silently ignored"
-        );
-    }
-
-    #[test]
-    fn absent_plugins_section_auto_update_is_off() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), minimal_config());
-        let config = load_from_dir(dir.path()).expect("happy path");
-        assert!(!config.plugins.auto_update);
-    }
-
-    #[test]
-    fn an_unknown_plugins_key_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            &format!("{}\n[plugins]\ntrust_markets = [\"x\"]\n", minimal_config()),
-        );
-        let error = load_from_dir(dir.path()).expect_err("unknown key must fail loudly");
-        assert!(error.to_string().contains("trust_markets"), "names the key: {error}");
+    fn retired_plugin_and_ghost_keys_fail_the_load() {
+        let cases = [
+            ("[plugins] auto_update", "\n[plugins]\nauto_update = true\n", "plugins"),
+            ("[plugins] empty", "\n[plugins]\n", "plugins"),
+            ("[tts] language", "\n[tts]\nlanguage = \"en\"\n", "language"),
+            ("[dictate] device", "\n[dictate]\ndevice = \"shure-id\"\n", "device"),
+        ];
+        for (label, stanza, named) in cases {
+            let dir = tempdir().expect("tempdir");
+            write_config(dir.path(), &format!("{}{stanza}", minimal_config()));
+            let err = load_from_dir(dir.path()).expect_err("a retired key must not load");
+            let message = err.to_string();
+            assert!(
+                message.contains(&format!("unknown field `{named}`")),
+                "{label} must name `{named}` as the load fails: {err}",
+            );
+        }
     }
 
     #[test]
@@ -5959,12 +5896,6 @@ provider = "anthropic"
     #[test]
     fn every_ignored_key_warns() {
         let cases = [
-            (
-                "[dictate] device",
-                "\n[dictate]\ndevice = \"shure-id\"\n",
-                "dictate_device_key_ignored",
-            ),
-            ("[tts] language", "\n[tts]\nlanguage = \"en\"\n", "tts_language_key_ignored"),
             (
                 "a gateway key in an env layer",
                 "\n[env]\nANTHROPIC_BASE_URL = \"https://proxy.example\"\n",
