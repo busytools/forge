@@ -3308,6 +3308,25 @@ models = ["m"]
         );
     }
 
+    /// A changed file carries a changed document even for a restart-only key:
+    /// the document shows the new value though the reload applies nothing
+    /// live, so a served document cannot lag the file it was built from.
+    #[test]
+    fn a_changed_restart_only_key_changes_the_document() {
+        let previous = load(EVERY_KEY);
+        let next = load(&EVERY_KEY.replace("https://gotify.test", "https://gotify.example"));
+        let reload = diff(&previous, &next);
+        assert!(
+            reload.restart_only.iter().any(|key| key == "gotify.url"),
+            "the stream captured its url at boot: {reload:?}",
+        );
+        assert_ne!(
+            document(&previous, "v", Path::new("/tmp/forge.toml")),
+            document(&next, "v", Path::new("/tmp/forge.toml")),
+            "the document's value moves with the file",
+        );
+    }
+
     /// Keys may hold dots (`glm-5.3-flash`), so the walk separates
     /// segments with a character no key carries.
     const SEP: char = '\u{1f}';
