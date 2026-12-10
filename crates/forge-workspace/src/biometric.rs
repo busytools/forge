@@ -787,6 +787,25 @@ mod tests {
         );
     }
 
+    /// **A store that cannot be read is a refusal, not `None`.** `None` sends
+    /// the client to its password; a refusal tells it the release did not
+    /// happen.
+    #[test]
+    fn a_release_with_no_store_is_refused_rather_than_answered_nothing() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (workspace, _updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+
+        let (respond, mut answered) = tokio::sync::oneshot::channel();
+        let refused = workspace.dispatch(crate::protocol::Command::BiometricRelease {
+            enrolment: Uuid::new_v4(),
+            purpose: "vault".to_owned(),
+            respond: Some(respond),
+        });
+        assert!(refused.is_err(), "a closed store is a dispatch refusal");
+        assert!(answered.try_recv().is_err(), "and nothing is answered on the responder");
+    }
+
     fn enrolment_purposes(enrolment: &BiometricEnrolment) -> Vec<String> {
         enrolment.purposes.iter().map(|held| held.purpose.clone()).collect()
     }
