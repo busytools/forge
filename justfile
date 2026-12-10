@@ -261,14 +261,25 @@ dictate-sweep-live:
 # from the `mutate` array at run time, so a module in that array is scored
 # against its own tests with no second list to keep in step, and a target that
 # is not in the set is refused rather than scored against tests that never
-# import it. `related` is kept because only the tests that import a mutated
-# module run, which is what makes a campaign affordable - not because of the
-# sandbox: the thirteen test files that read outside the client tree (crates/,
-# docs/) resolve the checkout through `src/repo.ts`.
+# import it. A named target also exports `STRYKER_MUTATE`, which replaces that
+# list; without it Stryker would mutate only the target while the command kept
+# running every test related to the whole set, once per mutant. `related` is
+# kept because only the tests that import a mutated module run, which is what
+# makes a campaign affordable - not because of the sandbox: the thirteen test
+# files that read outside the client tree (crates/, docs/) resolve the
+# checkout through `src/repo.ts`.
 #
-# Cost is about 2 seconds a mutant, so `just mutate src/composer/meter.ts` is
-# roughly a minute and the whole 4,227-mutant set is hours. Run it per module,
-# not per handover. A run is bounded at both levels: `concurrency` in
+# A named target reaches Stryker through `client/scripts/mutate.sh`, and that
+# indirection is the fix for #3245: npm appends the `run` arguments to the END
+# of the script line, so the inline `stryker run; ...; exit $rc` this recipe
+# used to call handed `--mutate <target>` to `exit` and Stryker mutated the
+# whole configured set. A script of its own receives them as positional
+# parameters.
+#
+# Cost is about ten seconds a mutant on this machine - each mutant pays for a
+# vitest start - so `just mutate src/chat/report.ts` is ten minutes for its 53
+# mutants and the whole 17,042-mutant set is days. Run it per module, not per
+# handover. A run is bounded at both levels: `concurrency` in
 # `stryker.conf.json` caps Stryker's workers at four, and the command pins each
 # worker's vitest fleet with `--maxWorkers=2`, so a run holds the box to about
 # twelve test processes rather than the ~60 the defaults allow - this machine
@@ -288,7 +299,7 @@ mutate target="":
         npm --prefix client run mutate
     else
         node -e "const { mutate } = require('./client/stryker.conf.json'); if (!mutate.includes(process.argv[1])) { console.error('just mutate: ' + process.argv[1] + ' is not in stryker.conf.json, so its own tests would not run; add it to the mutate set first'); process.exit(1); }" {{quote(target)}}
-        npm --prefix client run mutate -- --mutate {{quote(target)}}
+        STRYKER_MUTATE={{quote(target)}} npm --prefix client run mutate -- --mutate {{quote(target)}}
     fi
 
 # Usage: `just conformance-capture-sdk wire_capture_trivial_prompt`
