@@ -502,7 +502,10 @@ export function verifyManifest(
   if (!manifest.reducedMotion.stepChanged) {
     problems.push("evidence: a reduced-motion step did not move the drawing to its target");
   }
-  if (!manifest.reducedMotion.exposed) {
+  // The exposure problem belongs to the later-step probe: with no later
+  // drawing target the check never compared a step change, and the missing
+  // step above is the failure to name.
+  if (manifest.reducedMotion.step !== null && !manifest.reducedMotion.exposed) {
     problems.push(
       "evidence: the page does not expose its applied reveal and camera; a reduced-motion step change cannot be asserted",
     );

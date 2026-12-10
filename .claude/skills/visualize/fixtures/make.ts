@@ -68,15 +68,32 @@ function stubScene(primitive: string): SceneModule {
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext("2d");
-      if (ctx !== null) {
+      let reveal: string[] | null = null;
+      let camera = "front";
+      // The mark follows the camera the scene was handed, so a step whose
+      // camera target differs paints a different frame; that is the stub's
+      // stand-in for an engine's eased camera move.
+      const paint = (): void => {
+        if (ctx === null) return;
+        ctx.clearRect(0, 0, width, height);
         ctx.fillStyle = "#8a6d3b";
-        ctx.fillRect(width * 0.42, height * 0.42, width * 0.16, height * 0.16);
-      }
+        const offset = camera === "front" ? 0 : width * 0.12;
+        ctx.fillRect(width * 0.42 + offset, height * 0.42, width * 0.16, height * 0.16);
+      };
+      paint();
       return {
         setFocus() {},
-        setReveal() {},
-        setCamera() {},
-        resetCamera() {},
+        setReveal(ids) {
+          reveal = ids;
+        },
+        setCamera(preset) {
+          camera = preset;
+          paint();
+        },
+        resetCamera() {
+          camera = "front";
+          paint();
+        },
         setTheme() {},
         resize() {},
         getCalloutPos() {
@@ -84,6 +101,9 @@ function stubScene(primitive: string): SceneModule {
         },
         update() {},
         dispose() {},
+        appliedTarget() {
+          return { reveal, camera };
+        },
         drawn() {
           return 1;
         },
@@ -145,7 +165,7 @@ export function makeExplanation(name: FixtureName): Explanation {
     title: "The result frame",
     narration: STEP2_NARRATION,
     focus: ["result"],
-    camera: { preset: "front" },
+    camera: { preset: "top" },
     callouts: [{ target: "result", label: "the result frame" }],
     tryOut,
   };

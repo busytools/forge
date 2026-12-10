@@ -739,20 +739,23 @@ test("appliedTargetMatches asserts exposed reveal and camera against the target"
 });
 
 test("a reduced-motion pass is only recorded when the probe ran", () => {
-  assert.equal(reducedMotionPassed(true, true, true, true), true);
-  assert.equal(reducedMotionPassed(false, true, true, true), false);
-  assert.equal(reducedMotionPassed(true, false, true, true), false);
-  // The clean fixture's shape: no later step compared, so nothing was shown
-  // to move, and the page never exposed what it applied.
-  assert.equal(reducedMotionPassed(true, true, false, true), false);
+  assert.equal(reducedMotionPassed(true, true, true, true, true), true);
+  // No later drawing target, so nothing was compared.
+  assert.equal(reducedMotionPassed(false, true, true, true, true), false);
+  assert.equal(reducedMotionPassed(true, false, true, true, true), false);
+  assert.equal(reducedMotionPassed(true, true, false, true, true), false);
+  // The page exposed nothing, so there was no applied target to compare.
+  assert.equal(reducedMotionPassed(true, true, true, false, true), false);
   // The probe exposed a target but the page had not landed it.
-  assert.equal(reducedMotionPassed(true, true, true, false), false);
+  assert.equal(reducedMotionPassed(true, true, true, true, false), false);
 });
 
 /**
  * A root whose two steps name different camera targets and whose scene has
- * no settle(): under reduced motion the step change can never land, and
- * only the chrome moving would otherwise read as a drawn step change.
+ * no settle(): it records the camera it was handed and reports it as its
+ * applied target, but never repaints, so under reduced motion the step
+ * change can never land in the drawing. The probe is present, so the failure
+ * is the still drawing rather than an absent applied target.
  */
 function makeNoSettleRoot(): string {
   const dir = join(skillRoot, "fixtures", ".gen", "no-settle");
@@ -769,11 +772,17 @@ function makeNoSettleRoot(): string {
       "const noSettle = (primitive: string) => ({",
       "  PRIMITIVES: [primitive],",
       "  mount() {",
+      '    let reveal = null;',
+      '    let camera = "front";',
       "    return {",
-      "      setFocus() {}, setReveal() {}, setCamera() {}, resetCamera() {},",
+      "      setFocus() {},",
+      "      setReveal(ids) { reveal = ids; },",
+      "      setCamera(preset) { camera = preset; },",
+      "      resetCamera() {},",
       "      setTheme() {}, resize() {},",
       "      getCalloutPos() { return null; },",
       "      update() {}, dispose() {},",
+      "      appliedTarget() { return { reveal, camera }; },",
       "    };",
       "  },",
       "});",
@@ -914,8 +923,10 @@ test("the check fails a step change its scene never settles", async (t) => {
     );
     const output = `${result.stdout}\n${result.stderr}`;
     assert.equal(result.status, 1, output);
-    assert.match(output, /reduced motion/, output);
-    assert.match(output, /does not expose its applied reveal and camera/, output);
+    assert.match(output, /did not move the drawing to its target/, output);
+    // The scene reports its applied target, so the failure to name is the
+    // still drawing, not an absent probe.
+    assert.doesNotMatch(output, /does not expose its applied reveal and camera/, output);
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(join(skillRoot, "dist", "no-settle.html"), { force: true });

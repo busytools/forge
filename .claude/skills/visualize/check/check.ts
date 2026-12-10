@@ -100,25 +100,69 @@ export function appliedTargetMatches(
 }
 
 /**
- * A reduced-motion pass is only recorded when the probe actually ran: the
- * two stills match, a later step's drawing target moved the drawing, and the
- * page exposed the applied target and matched it. A page with no later
- * drawing target, or one that never reports what it applied, has not been
- * shown to reach its step under reduce.
+ * A reduced-motion pass is only recorded when the probe actually ran: a
+ * later step with a different drawing target was found and compared, the two
+ * stills match, that step moved the drawing, and the page exposed the
+ * applied target and matched it. A page with no later drawing target, or one
+ * that never reports what it applied, has not been shown to reach its step
+ * under reduce.
  */
 export function reducedMotionPassed(
+  probed: boolean,
   still: boolean,
   stepChanged: boolean,
   exposed: boolean,
   exposedPassed: boolean,
 ): boolean {
-  return still && stepChanged && exposed && exposedPassed;
+  return probed && still && stepChanged && exposed && exposedPassed;
 }
+
+/**
+ * The chrome that floats over the canvas: DOM painted above the stage, so a
+ * plain stage shot compares the step label, callout text and narration as if
+ * they were the drawing. Hidden for the step-change shots, the stage is the
+ * canvas and its backdrop, which is what a step's drawing target must move.
+ */
+const STAGE_CHROME = [
+  ".sd-top",
+  ".sd-callouts",
+  ".sd-subtitle-wrap",
+  ".sd-dock",
+  ".sd-challenge",
+  ".sd-tune",
+];
 
 async function stageShot(page: Page): Promise<Buffer> {
   const stage = await page.$(".sd-stage");
   if (stage === null) throw new Error("the page has no .sd-stage");
-  return Buffer.from(await stage.screenshot({ type: "png" }));
+  // Inline visibility is restored in the same pass so the two shots of the
+  // step change compare the drawing alone. The two frames let the new
+  // visibility land in a painted frame: a screenshot taken in the same task
+  // can still carry the frame the chrome was painted in.
+  await page.evaluate(async (selectors: string[]) => {
+    for (const selector of selectors) {
+      for (const node of document.querySelectorAll<HTMLElement>(selector)) {
+        node.dataset["sdCheckVisibility"] = node.style.visibility;
+        node.style.visibility = "hidden";
+      }
+    }
+    await new Promise<void>((settle) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => settle()));
+    });
+  }, STAGE_CHROME);
+  try {
+    // A capture taken straight after the hide can still carry the frame the
+    // chrome was painted in; one discarded capture settles it.
+    await stage.screenshot({ type: "png" });
+    return Buffer.from(await stage.screenshot({ type: "png" }));
+  } finally {
+    await page.evaluate(() => {
+      for (const node of document.querySelectorAll<HTMLElement>("[data-sd-check-visibility]")) {
+        node.style.visibility = node.dataset["sdCheckVisibility"] ?? "";
+        delete node.dataset["sdCheckVisibility"];
+      }
+    });
+  }
 }
 
 function unique(values: string[]): string[] {
@@ -666,17 +710,22 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
       await wait(CELL_SETTLE_MS);
       const stageAfter = await stageShot(page);
       reducedStepChanged = !(await framesEqual(stageBefore, stageAfter));
-      const target = motionDiagnostics.steps[laterIndex];
-      if (target !== undefined) {
-        const applied = appliedTargetMatches(await getState(page), target);
-        reducedExposed = applied.exposed;
-        // Exposure is part of the assertion: without the probe, chrome that
-        // moves is all the pixel comparison sees, and a scene that never
-        // landed the step's camera would still read as a changed drawing.
-        if (!applied.exposed || !applied.passed) reducedExposedPassed = false;
-      }
+    }
+    // The applied-target probe runs even when no later step has a different
+    // drawing target: a page that reports what it applied must not be
+    // described as unable to, and with a single target the page was only
+    // asked to land the one it is on.
+    const probedStep = motionDiagnostics.steps[laterIndex ?? 0];
+    if (probedStep !== undefined) {
+      const applied = appliedTargetMatches(await getState(page), probedStep);
+      reducedExposed = applied.exposed;
+      // Exposure is part of the assertion: the pixel comparison shows the
+      // drawing moved, not that the scene landed the step's own camera and
+      // reveal, which is what the applied target names.
+      if (!applied.exposed || !applied.passed) reducedExposedPassed = false;
     }
     const reducedMotionPass = reducedMotionPassed(
+      laterIndex !== null,
       reducedStill,
       reducedStepChanged,
       reducedExposed,
