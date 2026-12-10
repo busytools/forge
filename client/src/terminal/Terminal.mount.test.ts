@@ -63,11 +63,8 @@ function open(parked = false): void {
     id: 1,
     shell: '/bin/zsh',
     cwd: '/tmp',
-    cols: 80,
-    rows: 24,
     alive: true,
-    state: { running: false, input_expected: null, exit: null, source: 'exact' },
-    title: '',
+    state: { running: false, input_expected: null },
     held: parked,
   };
   const target = document.createElement('div');

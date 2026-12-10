@@ -105,8 +105,6 @@ function boardWithWaiting(): BoardWire {
     // A parked look carries the evidence the gate verified before it
     // parked; the card holds the approve door without one.
     evidence: {
-      commit: 'da08a947e',
-      path: null,
       orchestrator_verified: null,
       excerpt: 'the window draws needs, exceptions, live, next',
       verified_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },

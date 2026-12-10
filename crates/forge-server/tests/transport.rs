@@ -10030,8 +10030,7 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
 
 /// **A read off the loop holds its own seat's frames, and nothing else's.**
 /// The seat's rows wait for its record; a fleet frame still reaches the home
-/// this connection watches, a fatal still goes out at once, and the held row
-/// lands behind the snapshot.
+/// this connection watches, and the held row lands behind the snapshot.
 #[tokio::test]
 async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -10094,18 +10093,26 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
     // the read until this test releases it, so this settle cannot race a fast
     // answer.
     tokio::time::sleep(Duration::from_millis(1000)).await;
-    // A name no earlier frame carries: the start's own spawning row can still
-    // be replayed to the home this connection opened, and its presence would
-    // otherwise read as this frame's.
-    fleet.emit(SessionUpdate::Spawning {
-        key: orchestrator_seat(),
-        project_name: "proj".to_owned(),
-        cwd: repo.to_string_lossy().into_owned(),
-        display_name: "held-read-probe".to_owned(),
+    // A message no earlier frame carries: the fleet emits other service
+    // statuses during a start, and their presence would otherwise read as
+    // this frame's.
+    fleet.emit(SessionUpdate::ServiceStatus {
+        severity: forge_primitives::cloud::service_status::ServiceSeverity::Warning,
+        message: "held-read-probe".to_owned(),
     });
-    fleet.emit(SessionUpdate::FatalError {
-        error: forge_primitives::error::AppError::ConnectionFailed,
-        message: "the bridge broke".to_owned(),
+    // A seal from a seat this fleet never started: the batching path owes it
+    // an immediate flush even while another seat's read is held, and its key
+    // names nothing that started, so a replayed frame cannot stand in for it.
+    fleet.emit(SessionUpdate::Connected {
+        key: SessionSlot::orchestrator("TestOrg", "elsewhere"),
+        session_id: SessionId::new("held-read-seal"),
+        cwd: "/tmp".to_owned(),
+        current_model: forge_primitives::runtime::CurrentModel::new("m", "m", "m"),
+        available_models: Vec::new(),
+        mode: None,
+        history: Vec::new(),
+        dropped: 0,
+        compaction_count: 0,
     });
     // A mid-turn chunk: the home does not cover it, so the only copy this
     // connection could hear is the held one.
@@ -10115,15 +10122,17 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
         source: None,
     });
 
-    let mut saw_spawning = false;
-    let mut saw_fatal = false;
+    let mut saw_fleet_frame = false;
+    let mut saw_seal = false;
     while let Some(message) = next_server_within(&mut conn, 1_500).await {
         match message {
             ServerMessage::Update { update, .. } => match *update {
-                SessionUpdate::Spawning { display_name, .. } => {
-                    saw_spawning = saw_spawning || display_name == "held-read-probe";
+                SessionUpdate::ServiceStatus { message, .. } => {
+                    saw_fleet_frame = saw_fleet_frame || message == "held-read-probe";
                 }
-                SessionUpdate::FatalError { .. } => saw_fatal = true,
+                SessionUpdate::Connected { key, .. } => {
+                    saw_seal = saw_seal || key == SessionSlot::orchestrator("TestOrg", "elsewhere");
+                }
                 SessionUpdate::ChatAppended { .. } => {
                     panic!("the seat's held row overtook the record that has not arrived")
                 }
@@ -10135,8 +10144,8 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
             _ => {}
         }
     }
-    assert!(saw_spawning, "the fleet frame reached the home while the seat's read waited");
-    assert!(saw_fatal, "the fatal went out at once, not on the batch's clock");
+    assert!(saw_fleet_frame, "the fleet frame reached the home while the seat's read waited");
+    assert!(saw_seal, "the seal reached the home while the seat's read waited");
 
     // And the held row lands behind the record once the read answers.
     drop(in_flight);
@@ -10697,7 +10706,6 @@ async fn a_burst_leaves_a_connection_in_one_batch_whole_and_in_order() {
         fleet.emit(SessionUpdate::ConnectionFailed {
             key: orchestrator_seat(),
             message: name.to_owned(),
-            fatal: false,
         });
     }
 
@@ -10760,7 +10768,6 @@ async fn a_batch_waiting_when_a_client_asks_goes_out_ahead_of_the_answer() {
         fleet.emit(SessionUpdate::ConnectionFailed {
             key: orchestrator_seat(),
             message: if step == 0 { held.to_owned() } else { format!("filler {step}") },
-            fatal: false,
         });
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
@@ -10855,7 +10862,6 @@ async fn a_run_of_token_appends_reaches_a_client_as_one_update() {
     fleet.emit(SessionUpdate::ConnectionFailed {
         key: orchestrator_seat(),
         message: sentinel.to_owned(),
-        fatal: false,
     });
 
     let mut heard: Vec<String> = Vec::new();

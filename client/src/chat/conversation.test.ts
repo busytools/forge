@@ -4278,7 +4278,6 @@ describe('the conversation the chat draws', () => {
       connection_failed: {
         key: ORCHESTRATOR,
         message: 'connection to claude subprocess failed',
-        fatal: true,
       },
     });
 
@@ -4289,7 +4288,7 @@ describe('the conversation the chat draws', () => {
     expect(drawn(), 'as the core own line').toContain('forge_notice');
 
     server.update({
-      connection_failed: { key: ORCHESTRATOR, message: 'All accounts are exhausted', fatal: false },
+      connection_failed: { key: ORCHESTRATOR, message: 'All accounts are exhausted' },
     });
     expect(drawn(), 'a rate-limited failure draws the explainer instead').toContain(
       'Waiting for account reset; click another project or wait.',
@@ -4341,7 +4340,6 @@ describe('the conversation the chat draws', () => {
       connection_failed: {
         key: { org: 'OtherOrg', project: 'other', label: 'orchestrator' },
         message: 'another seat failure',
-        fatal: false,
       },
     });
     expect(drawn(), "another seat's failure stays out").not.toContain('another seat failure');
@@ -4380,34 +4378,6 @@ describe('the conversation the chat draws', () => {
     expect(narrowed, 'the fold narrows through the shared reportFrom').toHaveBeenCalled();
     expect(drawn(), 'the report still draws').toContain('The API is down');
     narrowed.mockRestore();
-  });
-
-  /**
-   * The core's fatal arrives keyless before the process goes (#1638): every
-   * open conversation draws the line, in the words of the view this client
-   * replaced.
-   */
-  it("draws the core's fatal once", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
-
-    const drawn = () => JSON.stringify(get(chat.value).turns.at(-1)?.messages);
-
-    const fatal = {
-      error: 'connection_failed',
-      message: 'Failed to establish or maintain the Agent SDK bridge connection.',
-    };
-    server.update({ fatal_error: fatal });
-    expect(drawn(), 'the fatal is drawn').toContain(
-      'forge stopped: Failed to establish or maintain the Agent SDK bridge connection.',
-    );
-    expect(drawn(), 'as a failure').toContain('"severity":"error"');
-
-    const once = drawn();
-    server.update({ fatal_error: fatal });
-    expect(drawn(), 'the same fatal twice is one row').toBe(once);
   });
 
   /**
@@ -9417,7 +9387,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('doomed', 'p1') } });
     server.update({
-      connection_failed: { key: ORCHESTRATOR, message: 'the process exited', fatal: false },
+      connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
     });
 
     // A later lifecycle for the dead occupant's id draws nothing: the wait

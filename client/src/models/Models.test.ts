@@ -864,8 +864,6 @@ describe('the models page as it draws', () => {
             matched: [9, 15],
             stages_ms: {
               model_load_ms: 398,
-              resample_ms: 12,
-              mel_ms: 4,
               encode_ms: 1470,
               decode_ms: 664,
               normalize_ms: 1006,
@@ -907,8 +905,6 @@ describe('the models page as it draws', () => {
             matched: [3, 30],
             stages_ms: {
               model_load_ms: 122,
-              resample_ms: 9,
-              mel_ms: 3,
               encode_ms: 2011,
               decode_ms: 900,
               normalize_ms: 1200,
@@ -999,8 +995,6 @@ describe('the models page as it draws', () => {
         matched: [5, 10] as [number, number],
         stages_ms: {
           model_load_ms: 100,
-          resample_ms: 1,
-          mel_ms: 1,
           encode_ms: 1,
           decode_ms: 1,
           normalize_ms: 1,
@@ -1990,8 +1984,6 @@ describe('the models route as it draws', () => {
         matched: tier === 'consensus' ? [Math.round((1 - figure) * 12), 12] : null,
         stages_ms: {
           model_load_ms: 1200,
-          resample_ms: 10,
-          mel_ms: 20,
           encode_ms: 30,
           decode_ms: 40,
           normalize_ms: 50,

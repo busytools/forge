@@ -218,12 +218,12 @@ mod tests {
         );
 
         let thread_slot = SessionSlot::thread("TestOrg", "forge", "reader");
-        let project = ViewSurface::new(Arc::clone(&workspace))
-            .roster()
-            .project_named("forge")
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
             .expect("seeded project")
-            .key
-            .clone();
+            .key;
         workspace.insert_live_thread(
             &project,
             forge_workspace::ThreadEntry {
@@ -300,12 +300,12 @@ mod tests {
             crate::surface::testing::workspace_with_document_roots(tree.path(), documents.path());
 
         let thread_slot = SessionSlot::thread("TestOrg", "forge", "reader");
-        let project = ViewSurface::new(Arc::clone(&workspace))
-            .roster()
-            .project_named("forge")
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
             .expect("declared project")
-            .key
-            .clone();
+            .key;
         workspace.insert_live_thread(
             &project,
             forge_workspace::ThreadEntry {

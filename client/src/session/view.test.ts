@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
 
 import { FORGE_COMMANDS } from '../composer/forge-commands';
@@ -7,7 +5,6 @@ import { boardWire, homeWire } from '../dev/fixture.data';
 import session from '../dev/fixtures/session.json';
 import { PROTOCOL_VERSION } from '../protocol';
 import { rankOf } from '../home/view';
-import { repoPath } from '../repo';
 import type { BoardWire, ProjectBoardWire } from '../wire/board';
 import type {
   AgentRow,
@@ -1201,8 +1198,6 @@ describe('the tasks the strip draws', () => {
               kind: 'pr',
               label: null,
               target: 'https://example.test/pull/1204',
-              state: null,
-              added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
             },
           ],
           kind: 'finite' as const,
@@ -1476,21 +1471,6 @@ describe("the palette's rows", () => {
     expect(doings).toContain('close this seat');
     const home = sections[4]?.rows.find((row) => row.label === 'go home');
     expect(home?.href, 'the home doing is a href').toBe('/');
-  });
-
-  /**
-   * **The table is commands.rs's, and this reading keeps them equal.** The
-   * client's copy is static so the box opens without a round trip; a static
-   * copy drifts silently, so the pin reads the Rust side.
-   */
-  it('keeps the command table equal to commands.rs', () => {
-    const rust = readFileSync(repoPath('crates/forge-server/src/commands.rs'), 'utf8');
-    const names = [...rust.matchAll(/name:\s*"(\/[a-z]+)"/g)].map((match) => match[1] ?? '');
-    expect(names.length, 'the Rust table parsed to nothing').toBeGreaterThan(0);
-    expect(
-      FORGE_COMMANDS.map((command) => command.name),
-      'the client table drifted from commands.rs',
-    ).toEqual(names);
   });
 
   /** A logged-out seat reads asleep, the same way a sleeping one does. */
@@ -2514,11 +2494,9 @@ describe("the project's schedule rows", () => {
   const NOW = 1_700_000_000_000;
   const cron = (over: Partial<CronEntry> = {}): CronEntry => ({
     id: 'c-1',
-    project_name: 'proj',
     kind: { Recurring: '0 9 * * *' },
     prompt: 'sweep the rules',
     description: 'rules sweep',
-    created_at: { secs_since_epoch: 1_699_000_000, nanos_since_epoch: 0 },
     // 27 days past NOW: the countdown in the assertions below.
     next_fire: { secs_since_epoch: 1_702_332_800, nanos_since_epoch: 0 },
     ...over,

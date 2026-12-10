@@ -221,14 +221,11 @@ const NOT_NEWS: readonly string[] = [
   // and no home row carries a brief or a history.
   'task_detail',
   'service_status',
-  'plugins_inventory_updated',
   'plugins_inventory_refresh_failed',
   'plugins_cli_action_succeeded',
   'plugins_cli_action_failed',
   'plugins_update_run_progress',
   'plugins_update_run_finished',
-  'plugins_rollback_succeeded',
-  'plugins_rollback_failed',
   'peer_envelope_appended',
   'gotify_notification_appended',
   'slack_message_appended',
@@ -246,7 +243,6 @@ const NOT_NEWS: readonly string[] = [
   'dictate_progress',
   'dictate_ended',
   'dictate_models_changed',
-  'fatal_error',
   // The seat's voice frames: its own page draws the control and plays the
   // audio, and no home row names either.
   'voice_audio',
@@ -315,7 +311,7 @@ describe('what one update asks of the fleet', () => {
 
   /** A fresh occupant takes the seat, which is the row set changing. */
   it('calls a new occupant an occupant, on its seat', () => {
-    expect(fleetNews({ spawning: { key: ORCHESTRATOR, display_name: 'forge' } })).toEqual({
+    expect(fleetNews({ spawning: { key: ORCHESTRATOR } })).toEqual({
       kind: 'occupant',
       slot: ORCHESTRATOR,
     });
@@ -376,20 +372,18 @@ describe('what one update asks of the fleet', () => {
    * slot-less update belongs to no seat, so home is the only subscription
    * that could have carried it - but only the ones whose data the snapshot
    * carries are worth a read. Gating a reader on `fleetNews` alone throws
-   * the service status and the fatal error away, and the page keeps what it
-   * read at subscribe for the life of the connection. The account pool is
-   * the exception on the other side: it is a fleet redraw, so the region's
-   * own table already carries it.
+   * the service status away, and the page keeps what it read at subscribe
+   * for the life of the connection. The account pool is the exception on
+   * the other side: it is a fleet redraw, so the region's own table already
+   * carries it.
    */
   it('counts a slot-less update as one the home is sent when the snapshot carries it', () => {
     expect(coversHome({ service_status: { state: 'ok' } })).toBe(true);
-    expect(coversHome({ fatal_error: { message: 'it died' } })).toBe(true);
     expect(coversHome('catalog_loaded')).toBe(true);
     expect(coversHome('accounts_changed')).toBe(true);
-    // **A plugin update is not home news.** The inventory is the extensions
-    // subject's read, and no `HomeWire` field carries it; the keyless arm
-    // used to accept it as a refresh for an answer that could not differ.
-    expect(coversHome({ plugins_inventory_updated: {} })).toBe(false);
+    // **A plugin update is not home news.** The runs are the extensions
+    // subject's read, and no `HomeWire` field carries them; the keyless arm
+    // would otherwise buy a refresh for an answer that could not differ.
     expect(coversHome({ plugins_update_run_progress: {} })).toBe(false);
     // A turn's own words on a watched seat are neither fleet news nor
     // slot-less, so a home subscriber is never sent them.
@@ -555,11 +549,11 @@ describe('the variant census', () => {
     ).toBe(true);
     expect(
       names.length,
-      'this count and the enum disagree, and `SessionUpdate` held 83 variants when it was last ' +
+      'this count and the enum disagree, and `SessionUpdate` held 79 variants when it was last ' +
         'set. Raise or lower it in the same edit that adds or removes one - the census below names ' +
         'the bucket an added variant belongs in - and if you moved no variant, the parse read a ' +
         'different set of names than the enum holds',
-    ).toBe(83);
+    ).toBe(79);
     expect(news.size, 'the `fleet_news` arms were not read out of live.rs at all').toBeGreaterThan(
       5,
     );
@@ -713,7 +707,6 @@ describe('the home variant census', () => {
       'cli_version_changed',
       'dictate_availability',
       'dictate_models_changed',
-      'fatal_error',
       'service_status',
       'thread_status_changed',
       'vault_lock_changed',
@@ -724,9 +717,6 @@ describe('the home variant census', () => {
       'plugins_cli_action_failed',
       'plugins_cli_action_succeeded',
       'plugins_inventory_refresh_failed',
-      'plugins_inventory_updated',
-      'plugins_rollback_failed',
-      'plugins_rollback_succeeded',
       'plugins_update_run_finished',
       'plugins_update_run_progress',
       'reviews_changed',

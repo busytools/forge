@@ -273,7 +273,12 @@ mod tests {
         let workspace = stub_workspace();
         workspace.seed_test_project("forge", "/tmp/forge-session");
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let project = surface.roster().project_named("forge").expect("seeded project").key.clone();
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("seeded project")
+            .key;
         let thread = SessionSlot::thread("TestOrg", "forge", "probe-a");
         workspace.insert_live_thread(&project, git_thread(thread.clone()));
 

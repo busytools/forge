@@ -54,12 +54,11 @@ describe('an agent row from a server that names no failure', () => {
         usage: [],
       },
       connectors: null,
-      dictate: { enabled: false, snapshot: { models: [], failure: null }, models_dir: null },
+      dictate: { enabled: false, snapshot: { models: [], failure: null } },
       cli_version: null,
       forge_version: '1.0.0',
       forge_version_short: '1.0.0',
       service_status: null,
-      fatal_error: null,
     };
     expect(
       homeFrom(raw as unknown as HomeWire).agents[0]?.failed_turn,
@@ -114,12 +113,11 @@ describe('a decision wait from the wire', () => {
         usage: [],
       },
       connectors: null,
-      dictate: { enabled: false, snapshot: { models: [], failure: null }, models_dir: null },
+      dictate: { enabled: false, snapshot: { models: [], failure: null } },
       cli_version: null,
       forge_version: '1.0.0',
       forge_version_short: '1.0.0',
       service_status: null,
-      fatal_error: null,
     };
     const parsed = homeFrom(raw as unknown as HomeWire);
     expect(parsed.fleet[0]?.attention, 'the readable item survives').toEqual([wait]);
@@ -257,8 +255,6 @@ function project(org: string, name: string, over: Partial<ProjectWire> = {}): Pr
       key: `${org}-${name}`,
       name,
       org,
-      path: `/p/${name}`,
-      display_path: `/p/${name}`,
       accounts: ['Acct'],
       fallback_accounts: [],
       has_model: true,
@@ -1271,8 +1267,6 @@ describe('the dictation card', () => {
         failure: null,
       },
       enabled: true,
-      models_dir: null,
-      device: null,
     };
     expect(card(ready)?.tone).toBe('ready');
     expect(card(ready)?.detail).toBe('loaded, loaded');
@@ -1283,8 +1277,6 @@ describe('the dictation card', () => {
         failure: { cancelled: { kept: 1, total: 2 } },
       },
       enabled: true,
-      models_dir: null,
-      device: null,
     };
     expect(card(stopped)?.tone).toBe('bad');
     expect(card(stopped)?.detail).toBe('stopped');
@@ -1377,7 +1369,6 @@ describe('the band', () => {
           dictate: {
             snapshot: { models: [], failure: null },
             enabled: false,
-            models_dir: null,
           },
         },
         'dictation',
@@ -1823,16 +1814,6 @@ describe('how long ago a row last wrote', () => {
   it('reads a live session with no transcript as now rather than an absence', () => {
     const row: Row = { ...LEAD_ROW, lastActivity: null };
     expect(whenOf(row)).toBe('now');
-  });
-});
-
-describe('the fatal on the wire', () => {
-  it('keeps the words, and reads anything else as no fatal', () => {
-    expect(homeFrom({ ...homeWire, fatal_error: 'stopped hard' }).fatal_error).toBe('stopped hard');
-    expect(
-      homeFrom({ ...homeWire, fatal_error: 7 as unknown as string }).fatal_error,
-      'a value that is not words reads as no fatal',
-    ).toBeNull();
   });
 });
 

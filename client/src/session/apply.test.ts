@@ -1739,7 +1739,6 @@ describe('applyUpdate', () => {
         connection_failed: {
           key: { org: 'Busytools', project: 'forge', label: 'w1' },
           message: 'the process exited',
-          fatal: false,
         },
       });
 
@@ -1753,7 +1752,7 @@ describe('applyUpdate', () => {
 
       const bare = empty();
       const nothing = applyUpdate(bare, {
-        connection_failed: { key: SLOT, message: 'the process exited', fatal: false },
+        connection_failed: { key: SLOT, message: 'the process exited' },
       });
       expect(nothing, 'a seat with no rows is left as it was').toBe(bare);
     });
@@ -1761,7 +1760,7 @@ describe('applyUpdate', () => {
 });
 
 /**
- * Every variant `SessionUpdate` carries - 83 of them - read off the enum in
+ * Every variant `SessionUpdate` carries - 79 of them - read off the enum in
  * `crates/forge-workspace/src/protocol.rs` and held here as a set rather than
  * in any order: the assertions below filter over it, and the test beside the
  * enum reads it back to check the two carry the same names.
@@ -1815,14 +1814,11 @@ const EVERY_VARIANT = [
   'catalog_loaded',
   'cli_version_changed',
   'accounts_changed',
-  'plugins_inventory_updated',
   'plugins_inventory_refresh_failed',
   'plugins_cli_action_succeeded',
   'plugins_cli_action_failed',
   'plugins_update_run_progress',
   'plugins_update_run_finished',
-  'plugins_rollback_succeeded',
-  'plugins_rollback_failed',
   'thread_status_changed',
   'peer_envelope_appended',
   'gotify_notification_appended',
@@ -1842,7 +1838,6 @@ const EVERY_VARIANT = [
   'dictate_transcribing',
   'dictate_progress',
   'dictate_ended',
-  'fatal_error',
   'dictate_models_changed',
   'document_hand_off_pending',
   'document_hand_off_resolved',
@@ -1918,9 +1913,9 @@ describe('the variant list', () => {
     // raise it in the same edit that adds a variant, as the plan says.
     expect(
       EVERY_VARIANT.length,
-      'the census no longer carries every variant the enum declares (83 of them): a truncated ' +
+      'the census no longer carries every variant the enum declares (79 of them): a truncated ' +
         'census leaves the assertions below checking only the names it still has',
-    ).toBe(83);
+    ).toBe(79);
   });
 
   it('classifies every variant the core can send', () => {

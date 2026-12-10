@@ -81,10 +81,6 @@ export type DefaultIfIgnored = 'escalate' | 'expire' | 'reask';
 export interface DeadlineWire {
   at: WireTime;
   default: DefaultIfIgnored;
-  ran_at?: WireTime | null;
-  /** The period it was set for, where it came from a duration; absent on
-   * a record stored before the field existed. */
-  period_secs?: number | null;
 }
 
 /** How long the person's own deferral lasts. */
@@ -124,32 +120,16 @@ export interface WaitingWire {
   acknowledged_at?: WireTime | null;
   /** The person's own deferral, until a time or the row's next move. */
   snoozed?: SnoozeWire | null;
-  /** When the deadline default expired the ask. */
-  expired_at?: WireTime | null;
 }
 
 /** What a link points at. Generic to any VCS. */
 export type LinkKind = 'spec' | 'plan' | 'issue' | 'pr' | 'branch' | 'path' | 'other';
-
-/** One connector's cached look at a link: state, head and CI verdict. */
-export interface LinkCheckWire {
-  at: WireTime;
-  state: string | null;
-  head: string | null;
-  /** `passing`, `failing` or `pending`; absent is unknown, never passing. */
-  ci: string | null;
-  problem: string | null;
-}
 
 /** One reference a row carries. */
 export interface TaskLinkWire {
   kind: LinkKind;
   label: string | null;
   target: string;
-  state: string | null;
-  /** A project connector's last check of the target; absent means none. */
-  last_check?: LinkCheckWire | null;
-  added_at: WireTime;
 }
 
 /** What an ask on the person needs back. */
@@ -158,38 +138,21 @@ export type AskKind = 'decision' | 'clarification' | 'exception' | 'teaching';
 /** An exception's disposal, enumerated so the door is the same everywhere. */
 export type Disposition = 'retry' | 'rescope' | 'drop' | 'diagnose';
 
-/** The value an ask returned: which one is the kind's business. */
-export interface AnswerValueWire {
-  choice?: string;
-  text?: string;
-  disposition?: Disposition;
-}
-
-export interface AnswerWire {
-  value: AnswerValueWire;
-  note: string | null;
-  at: WireTime;
-}
-
-/** The ask on the person: its kind, question, options or class, and the
- *  answer once given. A look carries none (it is the verification wait). */
+/** The ask on the person: its kind, question and options or class. A look
+ *  carries none (it is the verification wait). */
 export interface RequestWire {
   /** Absent reads as a decision, the kind every pre-revision ask was. */
   kind?: AskKind;
   question: string;
   options: string[];
   class?: string | null;
-  answer: AnswerWire | null;
 }
 
 /**
- * What a completion rests on: the artifact the gate checks, the excerpt a
- * reader sees, and the gate's own verdict. `verified_at` absent is
- * `unknown` - never success.
+ * What a completion rests on: the excerpt a reader sees and the gate's own
+ * verdict. `verified_at` absent is `unknown` - never success.
  */
 export interface EvidenceWire {
-  commit: string | null;
-  path: string | null;
   /** The project orchestrator's own verification, in words, for an artifact
    *  the gate cannot check mechanically; drawn as the evidence line, with
    *  the excerpt kept behind the same `more`. */
@@ -217,7 +180,7 @@ export interface Task {
   owner: SessionSlot | null;
   parent: string | null;
   waiting_on: WaitingWire | null;
-  /** The ask on the person, and the answer given. A look carries none. */
+  /** The ask on the person. A look carries none. */
   request?: RequestWire | null;
   estimate: { words: string; secs: number } | null;
   /** A standing row's check interval. */
@@ -367,8 +330,6 @@ export type ByWire = { seat: SessionSlot } | 'user' | 'system' | 'unknown';
 
 /** One status transition of a row, as the board's detail drawer reads it. */
 export interface BoardTransition {
-  task_id: string;
-  project_name: string;
   from: TaskStatus | null;
   to: TaskStatus;
   at: WireTime;
@@ -473,7 +434,6 @@ export function attentionFrom(value: unknown): AttentionRow {
 /** One of a project's schedules. */
 export interface CronEntry {
   id: string;
-  project_name: string;
   kind: unknown;
   prompt: string;
   description?: string;
@@ -484,7 +444,6 @@ export interface CronEntry {
    * ownership rule the connector subscriptions carry.
    */
   team_role?: string | null;
-  created_at: WireTime;
   /** When it is next due, which is the fact the session's schedules section states. */
   next_fire: WireTime;
 }
@@ -565,8 +524,6 @@ export interface ProjectView {
   key: string;
   name: string;
   org: string;
-  path: string;
-  display_path: string;
   accounts: string[];
   fallback_accounts: string[];
   has_model: boolean;
@@ -728,13 +685,11 @@ export interface DictateModel {
 export interface DictateWire {
   enabled: boolean;
   snapshot: { models: DictateModel[]; failure: DictateFailure | null };
-  models_dir: string | null;
 }
 
-/** The speaking role's switch and where its model lands. */
+/** The speaking role's switch. */
 export interface VoiceWire {
   enabled: boolean;
-  models_dir: string | null;
 }
 
 /**
@@ -812,8 +767,6 @@ export interface HomeWire {
    * outage that was already up.
    */
   service_status: ServiceReport | null;
-  /** The words of the core's last fatal, which the view this client replaced printed on exit. */
-  fatal_error: string | null;
   /**
    * The device enrolments the home read carries. No shipped client draws
    * them since the settings page's removal; the list stays because the home
@@ -1035,26 +988,15 @@ function linksFrom(task: Record<string, unknown>): TaskLinkWire[] {
       return {
         ...spelled,
         kind: narrow(spelled.kind, LINK_KINDS, 'other'),
-        last_check: linkCheckFrom(link['last_check']),
       };
     });
-}
-
-/** A connector's cached check, where a link carries one. */
-function linkCheckFrom(raw: unknown): LinkCheckWire | null {
-  if (raw === null || raw === undefined || typeof raw !== 'object') return null;
-  const held = raw as Record<string, unknown>;
-  const at = held['at'] as WireTime | undefined;
-  if (at === undefined || typeof at.secs_since_epoch !== 'number') return null;
-  const text = (key: string): string | null => (typeof held[key] === 'string' ? held[key] : null);
-  return { at, state: text('state'), head: text('head'), ci: text('ci'), problem: text('problem') };
 }
 
 /**
  * An ask record, where the row carries one. An option list with a member
  * this client cannot read drops that member rather than the record: the
- * question and the answer are what it draws, and a lost option is a choice
- * it does not offer.
+ * question is what it draws, and a lost option is a choice it does not
+ * offer.
  */
 function requestFrom(raw: unknown): RequestWire | null {
   if (raw === null || raw === undefined || typeof raw !== 'object') return null;
@@ -1072,41 +1014,6 @@ function requestFrom(raw: unknown): RequestWire | null {
     question: held['question'],
     options,
     class: typeof held['class'] === 'string' ? held['class'] : null,
-    answer: answerFrom(held['answer']),
-  };
-}
-
-/** One answer's value, as the ask's kind returned it. */
-function answerFrom(raw: unknown): AnswerWire | null {
-  if (raw === null || raw === undefined || typeof raw !== 'object') return null;
-  const held = raw as Record<string, unknown>;
-  // A pre-revision record kept the choice at the top; it reads as the
-  // value it always was.
-  if (typeof held['value'] !== 'object' || held['value'] === null) {
-    if (typeof held['choice'] !== 'string') return null;
-    return {
-      value: { choice: held['choice'] },
-      note: typeof held['note'] === 'string' ? held['note'] : null,
-      at: held['at'] as WireTime,
-    };
-  }
-  const value = held['value'];
-  const parts = value as Record<string, unknown>;
-  const kindValue: AnswerValueWire = {};
-  if (typeof parts['choice'] === 'string') kindValue.choice = parts['choice'];
-  if (typeof parts['text'] === 'string') kindValue.text = parts['text'];
-  if (
-    parts['disposition'] === 'retry' ||
-    parts['disposition'] === 'rescope' ||
-    parts['disposition'] === 'drop' ||
-    parts['disposition'] === 'diagnose'
-  ) {
-    kindValue.disposition = parts['disposition'];
-  }
-  return {
-    value: kindValue,
-    note: typeof held['note'] === 'string' ? held['note'] : null,
-    at: held['at'] as WireTime,
   };
 }
 
@@ -1116,8 +1023,6 @@ function evidenceFrom(raw: unknown): EvidenceWire | null {
   const held = raw as Record<string, unknown>;
   const text = (key: string): string | null => (typeof held[key] === 'string' ? held[key] : null);
   return {
-    commit: text('commit'),
-    path: text('path'),
     orchestrator_verified: text('orchestrator_verified'),
     excerpt: text('excerpt'),
     verified_at: (held['verified_at'] as WireTime | null | undefined) ?? null,
@@ -1140,8 +1045,6 @@ function historyFrom(raw: unknown): BoardTransition[] {
     .map((step) => {
       const from = step['from'];
       return {
-        task_id: typeof step['task_id'] === 'string' ? step['task_id'] : '',
-        project_name: typeof step['project_name'] === 'string' ? step['project_name'] : '',
         from:
           from === null || from === undefined
             ? null
@@ -1246,13 +1149,12 @@ const NO_UNSEEN: SessionSlot[] = [];
 const NO_WAITS: AttentionRow[] = [];
 /** A server that predates the voice section sends none, which reads as off:
  *  nothing this client can do turns on a role the core does not offer. */
-const NO_VOICE: VoiceWire = { enabled: false, models_dir: null };
+const NO_VOICE: VoiceWire = { enabled: false };
 /** A server that predates dictation states none, which draws the empty
  *  snapshot its models section already draws. */
 const NO_DICTATE: DictateWire = {
   enabled: false,
   snapshot: { models: [], failure: null },
-  models_dir: null,
 };
 /** A server older than the enrolment list states none, which reads as no
  *  device enrolled. */
@@ -1347,7 +1249,6 @@ function voiceOf(voice: VoiceWire | null | undefined): VoiceWire {
   if (voice === null || voice === undefined) return NO_VOICE;
   return stable(voice, () => ({
     enabled: voice.enabled === true,
-    models_dir: voice.models_dir ?? null,
   }));
 }
 
@@ -1434,10 +1335,6 @@ export function homeFrom(data: HomeWire): HomeWire {
     // must not draw a line it cannot word, and a severity outside the two is
     // the warning every producer defaults to.
     service_status: stable(data.service_status, () => reportFrom(data.service_status)),
-    // Absent, or carrying nothing wordable, reads as no fatal: a page must not
-    // draw a stopped line it cannot word.
-    fatal_error:
-      typeof data.fatal_error === 'string' && data.fatal_error !== '' ? data.fatal_error : null,
     agents: Array.isArray(data.agents)
       ? stable(data.agents, () => data.agents.map(agentRow))
       : NO_AGENTS,
@@ -1535,14 +1432,6 @@ function biometricEntry(value: unknown): BiometricEnrolment | null {
  * read, and the caller keeps its read on `null`.
  */
 
-/** The core's fatal, when the frame is one. */
-export function fatalErrorFrame(update: SessionUpdate): string | null {
-  if (typeof update === 'string') return null;
-  const payload = (update as { fatal_error?: { message?: unknown } }).fatal_error;
-  if (payload === undefined) return null;
-  return typeof payload.message === 'string' ? payload.message : null;
-}
-
 /** The shared vault session's lock, when the frame is one. */
 export function vaultLockFrame(update: SessionUpdate): boolean | null {
   if (typeof update === 'string') return null;
@@ -1608,12 +1497,6 @@ export function backgroundWorkFrame(
 export function applyServiceStatus(wire: HomeWire | null, report: ServiceReport): HomeWire | null {
   if (wire === null) return null;
   return { ...wire, service_status: report };
-}
-
-/** Apply the core's fatal to the drawn home, without a read. */
-export function applyFatalError(wire: HomeWire | null, message: string): HomeWire | null {
-  if (wire === null) return null;
-  return { ...wire, fatal_error: message };
 }
 
 /** Apply the vault's lock to the drawn home, without a read. */

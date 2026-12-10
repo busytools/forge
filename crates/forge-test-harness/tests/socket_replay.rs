@@ -317,11 +317,10 @@ census!(SessionUpdate,
         SlashCommandsChanged struct, SubagentsChanged struct,
         SubagentCardsChanged struct, FileIndexChanged struct,
         ServiceStatus struct, CatalogLoaded struct,
-        CliVersionChanged struct, AccountsChanged struct, PluginsInventoryUpdated struct,
+        CliVersionChanged struct, AccountsChanged struct,
         PluginsInventoryRefreshFailed struct, PluginsCliActionSucceeded struct,
         PluginsCliActionFailed struct, PluginsUpdateRunProgress struct,
-        PluginsUpdateRunFinished struct, PluginsRollbackSucceeded struct,
-        PluginsRollbackFailed struct, ThreadStatusChanged struct,
+        PluginsUpdateRunFinished struct, ThreadStatusChanged struct,
         PeerEnvelopeAppended struct,
         GotifyNotificationAppended struct,
         SlackMessageAppended struct, SlackPostPending struct, SlackDraftResolved struct,
@@ -331,7 +330,7 @@ census!(SessionUpdate,
         PromptCancelResolved struct,
         ReviewActivityNotice struct, ReviewsChanged struct, DictateAvailability struct,
         DictateStarted struct, DictateLevel struct, DictateTranscribing struct,
-        DictateProgress struct, DictateEnded struct, FatalError struct,
+        DictateProgress struct, DictateEnded struct,
         DictateModelsChanged struct,
         DocumentHandOffPending struct, DocumentHandOffResolved struct,
         SettingsWritePending struct, SettingsWriteResolved struct,
@@ -680,6 +679,38 @@ fn record_dir() -> PathBuf {
 
 fn record_path(name: &str) -> PathBuf {
     record_dir().join(name)
+}
+
+/// **The protocol history's archive is real.** Every `baselines/socket/<N>/`
+/// path the version paragraphs in `transport.rs` name must exist: a bump
+/// files its record beside the older ones and leaves them where they are,
+/// and a rename that replaces one leaves a reader of an older wire with
+/// nothing to consult.
+#[test]
+fn every_socket_record_the_protocol_history_names_exists() {
+    let history = include_str!("../../../crates/forge-server/src/transport.rs");
+    let root =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("baselines").join("socket");
+    let mut named = Vec::new();
+    let mut rest = history;
+    while let Some(at) = rest.find("baselines/socket/") {
+        rest = &rest[at + "baselines/socket/".len()..];
+        let version: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if !version.is_empty() {
+            named.push(version);
+        }
+    }
+    assert!(named.iter().any(|version| version == "44"), "the history names no v44 record");
+    assert!(named.iter().any(|version| version == "45"), "the history names no v45 record");
+    for version in named {
+        for record in ["chat.json", "frames.json"] {
+            let path = root.join(&version).join(record);
+            assert!(
+                path.is_file(),
+                "baselines/socket/{version}/{record} is named by the protocol history but missing",
+            );
+        }
+    }
 }
 
 /// Every wire path in `value`, with the key set at each object.

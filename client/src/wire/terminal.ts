@@ -17,27 +17,15 @@ export const TERMINAL_INPUT_TAG = 5;
 /** What kind of input the terminal is waiting for. */
 export type TerminalInputKind = 'password' | 'confirm' | 'prompt';
 
-/** One input the terminal is waiting for, with the evidence behind it. */
+/** One input the terminal is waiting for. */
 export interface TerminalInputExpected {
   kind: TerminalInputKind;
-  evidence: string;
 }
-
-/** A command's exit. */
-export interface TerminalExit {
-  code: number | null;
-  signal: number | null;
-}
-
-/** Where a state answer came from. */
-export type TerminalSource = 'exact' | 'heuristic';
 
 /** What the terminal is doing, as the agent reads it. */
 export interface TerminalState {
   running: boolean;
   input_expected: TerminalInputExpected | null;
-  exit: TerminalExit | null;
-  source: TerminalSource;
 }
 
 /** One terminal as the strip draws it. */
@@ -45,11 +33,8 @@ export interface TerminalSummary {
   id: number;
   shell: string;
   cwd: string;
-  cols: number;
-  rows: number;
   alive: boolean;
   state: TerminalState;
-  title: string;
   held: boolean;
 }
 
@@ -72,10 +57,6 @@ function count(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) ? value : 0;
 }
 
-function finiteOrNull(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
 /** One terminal summary, or `null` when the seat has no terminal. */
 export function terminalSummaryFrom(value: unknown): TerminalSummary | null {
   if (value === null || value === undefined) return null;
@@ -84,11 +65,8 @@ export function terminalSummaryFrom(value: unknown): TerminalSummary | null {
     id: count(raw['id']),
     shell: text(raw['shell']),
     cwd: text(raw['cwd']),
-    cols: count(raw['cols']),
-    rows: count(raw['rows']),
     alive: raw['alive'] === true,
     state: terminalStateFrom(raw['state']),
-    title: text(raw['title']),
     held: raw['held'] === true,
   };
 }
@@ -97,7 +75,6 @@ export function terminalSummaryFrom(value: unknown): TerminalSummary | null {
 export function terminalStateFrom(value: unknown): TerminalState {
   const raw = held(value);
   const expected = raw['input_expected'];
-  const exit = raw['exit'];
   const kind = held(expected)['kind'];
   return {
     running: raw['running'] === true,
@@ -106,16 +83,7 @@ export function terminalStateFrom(value: unknown): TerminalState {
         ? null
         : {
             kind: kind === 'password' || kind === 'confirm' || kind === 'prompt' ? kind : 'prompt',
-            evidence: text(held(expected)['evidence']),
           },
-    exit:
-      exit === null || exit === undefined
-        ? null
-        : {
-            code: finiteOrNull(held(exit)['code']),
-            signal: finiteOrNull(held(exit)['signal']),
-          },
-    source: raw['source'] === 'exact' ? 'exact' : 'heuristic',
   };
 }
 

@@ -854,8 +854,6 @@ describe('the sweep', () => {
         matched: null,
         stages_ms: {
           model_load_ms: 1200,
-          resample_ms: 10,
-          mel_ms: 20,
           encode_ms: 30,
           decode_ms: 40,
           normalize_ms: 50,

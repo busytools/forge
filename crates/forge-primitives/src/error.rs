@@ -1,8 +1,7 @@
-//! App-level error enum used across forge crates.
-//! `forge_workspace::SessionUpdate::FatalError` carries this type.
+//! App-level error enum: the `forge` binary maps a boot failure carrying one
+//! to an exit code and the words it prints before exiting.
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AppError {
     #[error("Agent bridge connection failed")]
     ConnectionFailed,

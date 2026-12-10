@@ -305,7 +305,7 @@ describe('the microphone hold at the router', () => {
     const wire = offered();
     const noDictation = {
       ...wire,
-      voice: { enabled: true, models_dir: null },
+      voice: { enabled: true },
       dictate: {
         ...wire.dictate,
         snapshot: {

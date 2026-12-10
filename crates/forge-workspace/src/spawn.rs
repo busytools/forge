@@ -14,9 +14,7 @@ use forge_tools::slack::SlackDelivery;
 
 use crate::mcp::gotify::types::GotifyNotification;
 use crate::mcp::peers::types::WrappedPrompt;
-use crate::protocol::{
-    Command, PromptSource, SessionUpdate, ThreadSpawnReply, ThreadStatusAction, WorktreeDisposition,
-};
+use crate::protocol::{Command, PromptSource, SessionUpdate, ThreadSpawnReply, ThreadStatusAction};
 use crate::target::ProjectKey;
 use crate::workspace::DespawnCleanupPending;
 use crate::workspace::LiveThreadRefusal;
@@ -231,12 +229,6 @@ pub(crate) fn stamp_permission_mode(
 /// in the log distinguishes "no view took it" from "the emit never
 /// happened" during diagnosis.
 fn try_emit(workspace: &Workspace, label: &'static str, update: SessionUpdate) {
-    // Held before it goes out: a fatal error is an App-level event with no
-    // state behind it, so without this a view that was not subscribed when
-    // it fired can never learn of it at all.
-    if let SessionUpdate::FatalError { error, .. } = &update {
-        workspace.record_fatal_error(error.clone());
-    }
     if !workspace.update_tx().send(update) {
         tracing::debug!(
             target: "forge_workspace::spawn",
@@ -334,7 +326,6 @@ fn spawn_project_inner(
                 SessionUpdate::ConnectionFailed {
                     key: SessionSlot::orchestrator(&project.org, &project.name),
                     message: message.clone(),
-                    fatal: false,
                 },
             );
             return Err(message);
@@ -343,12 +334,7 @@ fn spawn_project_inner(
     try_emit(
         workspace,
         "spawn_project::Spawning",
-        SessionUpdate::Spawning {
-            key: session_key.clone(),
-            project_name: project_name.to_owned(),
-            cwd: project.path.to_string_lossy().to_string(),
-            display_name: project.display_path.clone(),
-        },
+        SessionUpdate::Spawning { key: session_key.clone() },
     );
 
     match workspace.get_agent_handle_at_key(
@@ -413,11 +399,7 @@ fn spawn_project_inner(
             try_emit(
                 workspace,
                 "spawn_project::ConnectionFailed",
-                SessionUpdate::ConnectionFailed {
-                    key: session_key,
-                    message: message.clone(),
-                    fatal: false,
-                },
+                SessionUpdate::ConnectionFailed { key: session_key, message: message.clone() },
             );
             Err(message)
         }
@@ -2024,7 +2006,6 @@ pub(crate) fn handle_spawn_thread(
             project_key: project_key.clone(),
             action: ThreadStatusAction::Added,
             status: entry.to_status(),
-            worktree: WorktreeDisposition::untouched(entry.is_git_repo_at_spawn),
         },
     );
 
@@ -2198,10 +2179,6 @@ pub(crate) fn handle_spawn_thread(
                         project_key,
                         action: ThreadStatusAction::Removed,
                         status: rolled.to_status(),
-                        // The rollback beat the subprocess, so
-                        // `--worktree <label>` never reached one and
-                        // there is no worktree to point the user at.
-                        worktree: WorktreeDisposition::Absent,
                     },
                 );
             }
@@ -2222,8 +2199,7 @@ pub(crate) fn handle_spawn_thread(
 /// live state.
 ///
 /// The `Removed` event is the caller's to emit via
-/// [`emit_thread_removed`]: the despawn path only learns what became
-/// of the worktree after this returns.
+/// [`emit_thread_removed`].
 fn teardown_thread(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
@@ -2259,19 +2235,16 @@ fn teardown_thread(
     Some(entry)
 }
 
-/// Announce a torn-down thread to the views, carrying what became of its
-/// worktree.
+/// Announce a torn-down thread to the views.
 fn emit_thread_removed(
     workspace: &Arc<Workspace>,
     project_key: &ProjectKey,
     entry: &crate::mcp::threads::types::ThreadEntry,
-    worktree: WorktreeDisposition,
 ) {
     let _ = workspace.update_tx().send(SessionUpdate::ThreadStatusChanged {
         project_key: project_key.clone(),
         action: ThreadStatusAction::Removed,
         status: entry.to_status(),
-        worktree,
     });
 }
 
@@ -2324,8 +2297,7 @@ pub(crate) fn handle_close_thread(
         );
         return;
     };
-    let worktree = WorktreeDisposition::untouched(entry.is_git_repo_at_spawn);
-    emit_thread_removed(workspace, project_key, &entry, worktree);
+    emit_thread_removed(workspace, project_key, &entry);
     sweep_browser_seats(workspace);
 }
 
@@ -2367,8 +2339,7 @@ fn dismiss_failed_thread(
         crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
     );
     if let Some(entry) = entry {
-        let worktree = WorktreeDisposition::untouched(entry.is_git_repo_at_spawn);
-        emit_thread_removed(workspace, project_key, entry, worktree);
+        emit_thread_removed(workspace, project_key, entry);
     }
     sweep_browser_seats(workspace);
     true
@@ -2742,7 +2713,6 @@ pub(crate) fn handle_despawn_thread_within(
         worktree_root,
         project_view,
         live,
-        is_git_repo,
         respond,
     };
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -2862,7 +2832,6 @@ struct DespawnCleanup {
     worktree_root: Option<std::path::PathBuf>,
     project_view: Option<crate::views::ProjectView>,
     live: Option<crate::mcp::threads::types::ThreadEntry>,
-    is_git_repo: bool,
     respond: tokio::sync::oneshot::Sender<crate::protocol::DespawnResult>,
 }
 
@@ -2887,7 +2856,6 @@ impl DespawnCleanup {
             worktree_root,
             project_view,
             live,
-            is_git_repo,
             respond,
         } = self;
         let label = label.as_str();
@@ -3094,14 +3062,6 @@ impl DespawnCleanup {
             None => None,
         };
 
-        // Ground-truthed against the directory rather than git's exit code:
-        // git errors for a path it no longer tracks whether or not the
-        // directory survives, and the toast's only claim is what is on disk.
-        let worktree = match (worktree_path.as_ref(), worktree_cleanup_warning.as_ref()) {
-            (None, _) => WorktreeDisposition::untouched(is_git_repo),
-            (Some(path), Some(_)) if path.exists() => WorktreeDisposition::RemovalFailed,
-            (Some(_), _) => WorktreeDisposition::Removed,
-        };
         // Only a torn-down live thread has a pane row to remove; a stranded
         // row's label reaches the launchpad by reading the store per frame, so
         // it needs no event.
@@ -3112,7 +3072,7 @@ impl DespawnCleanup {
         // spawn from putting a new occupant under the seat this event is
         // about to clear, and it is held until the guard below drops.
         if let Some(entry) = live.as_ref() {
-            emit_thread_removed(&workspace, &project_key, entry, worktree);
+            emit_thread_removed(&workspace, &project_key, entry);
         }
 
         // The label is free from here, before the reply: the worktree this
@@ -3466,34 +3426,6 @@ mod tests {
         crate::config::ensure_forge_data_dir(config_dir).expect("forge/ dir").join("forge.toml")
     }
 
-    /// A fatal error is an App-level event with no state behind it, so a
-    /// view that was not subscribed when it fired could never learn of it -
-    /// and a client attaching to a running forge would draw a healthy
-    /// startup that had already failed. The emit holds it; the read answers
-    /// from what was held.
-    #[test]
-    fn a_fatal_error_is_held_where_it_is_emitted() {
-        let (ws, _rx) = Workspace::testing_stub();
-        let failed = forge_primitives::error::AppError::ConnectionFailed;
-
-        assert!(ws.last_fatal_error().is_none(), "nothing has failed fatally yet");
-
-        try_emit(
-            &ws,
-            "test",
-            SessionUpdate::FatalError {
-                message: failed.user_message().to_owned(),
-                error: failed.clone(),
-            },
-        );
-
-        assert_eq!(
-            ws.last_fatal_error(),
-            Some(failed),
-            "the error the emit carried is the error the read answers with",
-        );
-    }
-
     /// The project path the shared fixture points at. The maintainer's own
     /// checkout, which is a git repo, so the gitness probe answers true for
     /// it; a fixture that needs a different answer writes its own.
@@ -3617,13 +3549,12 @@ provider = "anthropic"
 
         let update = rx.try_recv().expect("Spawning emit");
         match std::sync::Arc::unwrap_or_clone(update.update) {
-            SessionUpdate::Spawning { key, project_name, .. } => {
+            SessionUpdate::Spawning { key } => {
                 assert_eq!(
                     key,
                     SessionSlot::orchestrator("Default", "forge"),
                     "the announced key is the project's orchestrator slot",
                 );
-                assert_eq!(project_name, "forge");
             }
             other => panic!("expected Spawning update; got {other:?}"),
         }
@@ -3855,16 +3786,15 @@ provider = "anthropic"
         }
     }
 
-    /// I3 - `handle_deliver_peer_prompt` for an unknown target must
-    /// not panic and must not emit a fatal envelope, and its answer must be
-    /// an error naming the target: the tool's ack is this handler's own, so
-    /// a delivery that went nowhere cannot read as sent (#2342).
+    /// I3 - `handle_deliver_peer_prompt` for an unknown target must not
+    /// panic, and its answer must be an error naming the target: the tool's
+    /// ack is this handler's own, so a delivery that went nowhere cannot
+    /// read as sent (#2342).
     #[tokio::test]
     async fn handle_deliver_peer_prompt_unknown_target_is_an_error() {
         let dir = tempdir().expect("tempdir");
         write_forge_toml(dir.path(), FIXTURE_PROJECT_PATH);
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
-        let mut rx = workspace.subscribe_answerer();
 
         let caller = SessionSlot::from_str_for_test("caller-1");
         let outcome = handle_deliver_peer_prompt(
@@ -3879,12 +3809,6 @@ provider = "anthropic"
             refusal.contains("no-such-project"),
             "the refusal names the target that went nowhere: {refusal}",
         );
-        while let Ok(frame) = rx.try_recv() {
-            assert!(
-                !matches!(&*frame.update, SessionUpdate::FatalError { .. }),
-                "unknown target must not emit FatalError"
-            );
-        }
     }
 
     /// A wake whose spawn fails inline is not an accepted delivery: the
@@ -9077,7 +9001,7 @@ provider = "anthropic"
     /// teardown runs, nothing touches a worktree).
     #[tokio::test]
     async fn despawn_non_git_thread_tears_down_without_worktree_step() {
-        let (workspace, mut rx) = Workspace::testing_stub();
+        let (workspace, _rx) = Workspace::testing_stub();
         let project = ProjectKey::new("forge");
         workspace.insert_live_thread(&project, fake_thread_entry("r1", "thread-1"));
 
@@ -9096,11 +9020,6 @@ provider = "anthropic"
             "non-git thread despawns cleanly: {result:?}"
         );
         assert!(workspace.list_live_threads(&project).is_empty(), "thread removed");
-        assert_eq!(
-            drain_removed_dispositions(&mut rx),
-            vec![WorktreeDisposition::Absent],
-            "a thread that never had a worktree must not claim one",
-        );
     }
 
     /// A stub over a configured `proj-x` with a real store, plus the key
@@ -9507,7 +9426,6 @@ provider = "anthropic"
             "fixture precondition: git refuses this worktree unforced"
         );
         assert!(wt.exists(), "and the refusal leaves it on disk");
-        let mut rx = workspace.subscribe_answerer();
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
@@ -9524,11 +9442,6 @@ provider = "anthropic"
             "a clean worktree git refuses by shape despawns without the caller forcing: {result:?}"
         );
         assert!(!wt.exists(), "the worktree is removed, not orphaned");
-        assert_eq!(
-            drain_removed_dispositions(&mut rx),
-            vec![WorktreeDisposition::Removed],
-            "and the toast is told the disk agrees, not that the removal failed",
-        );
         assert!(
             !branch_exists(repo.path(), "worktree-reviewer"),
             "the branch behind it is reaped as usual"
@@ -9573,7 +9486,6 @@ provider = "anthropic"
             "fixture precondition: git refuses the deregistered leftover outright"
         );
         assert!(wt.exists(), "and the refusal leaves it on disk");
-        let mut rx = workspace.subscribe_answerer();
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project_key, "leftover", true, tx);
@@ -9590,11 +9502,6 @@ provider = "anthropic"
             "the leftover directory is removed, so the despawn carries no warning: {result:?}"
         );
         assert!(!wt.exists(), "the leftover directory is gone, not orphaned");
-        assert_eq!(
-            drain_removed_dispositions(&mut rx),
-            vec![WorktreeDisposition::Removed],
-            "and the toast is told the disk agrees, not that the removal failed",
-        );
         assert!(
             !branch_exists(repo.path(), "worktree-leftover"),
             "the branch behind it is reaped as usual"
@@ -10111,58 +10018,24 @@ provider = "anthropic"
         );
     }
 
-    /// Every `Removed` event's worktree disposition, in order, so a
-    /// caller can pin the count as well as the value.
-    fn drain_removed_dispositions(
-        rx: &mut tokio::sync::mpsc::UnboundedReceiver<SeatUpdate>,
-    ) -> Vec<WorktreeDisposition> {
-        let mut seen = Vec::new();
-        while let Ok(frame) = rx.try_recv() {
-            if let SessionUpdate::ThreadStatusChanged { action, worktree, .. } =
-                std::sync::Arc::unwrap_or_clone(frame.update)
-                && action == ThreadStatusAction::Removed
-            {
-                seen.push(worktree);
-            }
-        }
-        seen
-    }
-
-    /// The `x` button leaves the worktree on disk, so its event still
-    /// reports it intact.
+    /// The `x` button tears the seat down and leaves the worktree on disk:
+    /// removing the tree is the despawn's job, not the close's.
     #[tokio::test]
-    async fn close_thread_reports_the_worktree_intact() {
+    async fn close_thread_leaves_the_worktree_on_disk() {
         let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("reviewer");
-        let mut rx = workspace.subscribe_answerer();
 
         handle_close_thread(&workspace, &project_key, "reviewer");
 
-        assert_eq!(drain_removed_dispositions(&mut rx), vec![WorktreeDisposition::Intact]);
         assert!(wt.exists(), "the x button does not touch the worktree");
     }
 
-    /// A despawn that removed the worktree says so on the event the
-    /// close toast is built from.
-    #[tokio::test]
-    async fn despawn_reports_the_worktree_removed() {
-        let (workspace, project_key, wt, _repo, _config) = git_despawn_fixture("reviewer");
-        let mut rx = workspace.subscribe_answerer();
-
-        let (tx, resp_rx) = tokio::sync::oneshot::channel();
-        handle_despawn_thread(&workspace, &project_key, "reviewer", false, tx);
-        let _ = resp_rx.await.expect("result");
-
-        assert_eq!(drain_removed_dispositions(&mut rx), vec![WorktreeDisposition::Removed]);
-        assert!(!wt.exists(), "the worktree really is gone");
-    }
-
     /// A despawn whose removal FAILED leaves something on disk, and the
-    /// event separates that from a successful removal. The leftovers the
-    /// fallback may delete are removed (see the deregistered-leftover test
-    /// above), so the shape that still fails is one the fallback must
-    /// refuse: a symlink at the worktree path. Deleting through it would
-    /// hit whatever directory it points at, so the fallback refuses, git's
-    /// own refusal stands, and the toast says the removal failed.
+    /// result carries the warning that says so. The leftovers the fallback
+    /// may delete are removed (see the deregistered-leftover test above),
+    /// so the shape that still fails is one the fallback must refuse: a
+    /// symlink at the worktree path. Deleting through it would hit whatever
+    /// directory it points at, so the fallback refuses, git's own refusal
+    /// stands, and the toast says the removal failed.
     #[tokio::test]
     async fn despawn_reports_a_failed_removal_apart_from_a_successful_one() {
         let (workspace, project_key, wt, repo, _config) = git_despawn_fixture("reviewer");
@@ -10176,7 +10049,6 @@ provider = "anthropic"
             .expect("deregister the worktree");
         std::fs::remove_dir_all(&wt).expect("clear the worktree dir");
         std::os::unix::fs::symlink(&elsewhere, &wt).expect("symlink at the worktree path");
-        let mut rx = workspace.subscribe_answerer();
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project_key, "reviewer", true, tx);
@@ -10193,17 +10065,16 @@ provider = "anthropic"
             elsewhere.join("keep.txt").exists(),
             "the fallback refused the symlink instead of deleting through it"
         );
-        assert_eq!(drain_removed_dispositions(&mut rx), vec![WorktreeDisposition::RemovalFailed]);
     }
 
-    /// A worktree already gone from disk is Removed, whatever git's exit
-    /// code says - the toast's only claim is about the directory.
+    /// A worktree already gone from disk still reports git's own failure to
+    /// the caller: the probe answers what is on disk, and nothing pretends
+    /// the removal succeeded.
     #[tokio::test]
-    async fn despawn_reports_removed_when_the_worktree_is_already_off_disk() {
+    async fn despawn_reports_a_warning_when_the_worktree_is_already_off_disk() {
         let (workspace, project_key, wt, repo, _config) = git_despawn_fixture("reviewer");
         run_git(repo.path(), &["worktree", "remove", wt.to_str().expect("utf8 path")]);
         assert!(!wt.exists(), "nothing on disk before the despawn");
-        let mut rx = workspace.subscribe_answerer();
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project_key, "reviewer", true, tx);
@@ -10216,17 +10087,15 @@ provider = "anthropic"
             ),
             "git still reports its own failure to the caller: {result:?}"
         );
-        assert_eq!(drain_removed_dispositions(&mut rx), vec![WorktreeDisposition::Removed]);
     }
 
-    /// The sync spawn rollback runs before claude was ever launched, so
-    /// `--worktree <label>` never reached a process and there is no
-    /// worktree for the toast to point at. The `ghost` project is
-    /// advertised by the `list_projects` overlay but absent from
-    /// `config.projects`, which is what fails the agent-handle lookup
-    /// without spawning a subprocess.
+    /// The sync spawn rollback rolls the live entry back and releases
+    /// whatever was parked for its slot. The `ghost` project is advertised
+    /// by the `list_projects` overlay but absent from `config.projects`,
+    /// which is what fails the agent-handle lookup without spawning a
+    /// subprocess.
     #[tokio::test]
-    async fn spawn_rollback_reports_no_worktree_to_preserve() {
+    async fn spawn_rollback_releases_a_parked_block() {
         let config = tempdir().expect("config tempdir");
         write_forge_toml(config.path(), FIXTURE_PROJECT_PATH);
         let workspace =
@@ -10241,7 +10110,6 @@ provider = "anthropic"
             .find(|v| v.name == "ghost")
             .expect("seeded project present")
             .key;
-        let mut rx = workspace.subscribe_answerer();
 
         // A block parked while the thread spawned has no drainer once the
         // spawn rolls back: the rollback's expiry must release its claim for
@@ -10278,11 +10146,6 @@ provider = "anthropic"
         );
 
         assert!(workspace.list_live_threads(&project).is_empty(), "the entry rolled back");
-        assert_eq!(
-            drain_removed_dispositions(&mut rx),
-            vec![WorktreeDisposition::Absent],
-            "nothing was created, so the toast must not name a worktree",
-        );
         let (pending, held) = workspace.slack.slack_delivery_claim(
             "ghost",
             Some("reviewer"),

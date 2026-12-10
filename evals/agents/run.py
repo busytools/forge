@@ -1136,7 +1136,6 @@ def live_state(client):
         "live_config": sha256_file(config) if config.exists() else None,
         "live_config_text": text,
         "boot_id": None,
-        "fatal_error": None,
         "activity": None,
         # "ok" when the home snapshot came back, "no snapshot" when the
         # exchange completed without one, "failed" when the server was
@@ -1159,16 +1158,15 @@ def live_state(client):
 
 
 def home_state(frames):
-    """The live state a home snapshot carries: its boot id, its fatal error
-    and its activity fingerprint. Every field stays None when no frame under
-    the home subject arrived, so a snapshot for another subject cannot read
-    as a compared home."""
-    state = {"boot_id": None, "fatal_error": None, "activity": None}
+    """The live state a home snapshot carries: its boot id and its activity
+    fingerprint. Every field stays None when no frame under the home subject
+    arrived, so a snapshot for another subject cannot read as a compared
+    home."""
+    state = {"boot_id": None, "activity": None}
     for frame in frames or []:
         if frame.get("kind") == "snapshot" and frame.get("subject") == "home":
             data = frame.get("data") or {}
             state["boot_id"] = data.get("boot_id")
-            state["fatal_error"] = data.get("fatal_error")
             state["activity"] = live_activity(data)
             break
     return state
@@ -2548,14 +2546,7 @@ def verify_prompt_picked_up(stack, client, slot, slot_text, transcript_path, dea
         )
         for frame in frames:
             kind = frame.get("kind")
-            if kind == "snapshot" and frame.get("subject") == "home":
-                fatal = (frame.get("data") or {}).get("fatal_error")
-                if fatal:
-                    raise HarnessError(
-                        f"the session reported a fatal error: {str(fatal)[:300]} "
-                        f"(session {slot_text}, org {slot[0]}, model {FIXTURE_MODEL})"
-                    )
-            elif kind == "snapshot" and is_session_subject(frame.get("subject")):
+            if kind == "snapshot" and is_session_subject(frame.get("subject")):
                 header = (frame.get("data") or {}).get("header") or {}
                 if header.get("turn_in_flight"):
                     return
@@ -4275,7 +4266,7 @@ def loop_selftest():
     parsed_home = home_state([{
         "kind": "snapshot",
         "subject": "home",
-        "data": {"boot_id": "b1", "fatal_error": None, "projects": [], "agents": [],
+        "data": {"boot_id": "b1", "projects": [], "agents": [],
                  "vault": None, "biometric": []},
     }])
     if parsed_home["boot_id"] != "b1" or parsed_home["activity"] is None:
@@ -8029,7 +8020,6 @@ INFRA_MARKERS = (
     "the protocol client exited",
     "never reported a session_id",
     "was not picked up",
-    "reported a fatal error",
     "parked on a dependency wait",
     "the live server",
     "the scratch forge",

@@ -455,15 +455,11 @@ describe("one project's board", () => {
         kind: 'pr',
         label: '#1889',
         target: 'https://example.test/pull/1889',
-        state: null,
-        added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       },
       {
         kind: 'path',
         label: null,
         target: 'docs/plan.md',
-        state: null,
-        added_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       },
     ];
     const wire = wireWith([row(task('t1', 'linked', 'pending', { links }))]);

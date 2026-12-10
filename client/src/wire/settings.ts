@@ -21,30 +21,15 @@ export type SettingsValue =
 
 export interface SettingsKey {
   path: string;
-  /** The key's own name; a name may contain dots. */
-  leaf: string;
-  /** The instance names the key belongs to; empty when ungrouped. */
-  group: string[];
-  /** The catalogue pattern the path fills. */
-  pattern: string;
-  /** The effect class the server sent, as its own word. */
-  class: string;
   value: SettingsValue;
 }
 
 export interface SettingsArea {
   id: string;
-  name: string;
-  note: string;
   keys: SettingsKey[];
 }
 
 export interface SettingsDocument {
-  version: string;
-  source: string;
-  /** The fingerprint of the raw file text a load was taken from. */
-  fingerprint: string;
-  totals: { keys: number; areas: number };
   areas: SettingsArea[];
 }
 
@@ -63,42 +48,23 @@ export function settingsDocumentFrom(value: unknown): SettingsDocument | null {
   if (!Array.isArray(root.areas) || !root.areas.every((area) => narrow(area) !== null)) {
     return null;
   }
-  const areas = root.areas.map((area, index) => areaFrom(area, index));
-  const keys = areas.reduce((total, area) => total + area.keys.length, 0);
   return {
-    version: str(root.version) ?? '',
-    source: str(root.source) ?? '',
-    fingerprint: str(root.fingerprint) ?? '',
-    totals: {
-      keys: num(root.totals, 'keys') ?? keys,
-      areas: num(root.totals, 'areas') ?? areas.length,
-    },
-    areas,
+    areas: root.areas.map((area, index) => areaFrom(area, index)),
   };
 }
 
 function areaFrom(value: unknown, index: number): SettingsArea {
   const area = narrow(value) ?? {};
-  const id = str(area.id) ?? `area-${index}`;
   return {
-    id,
-    name: str(area.name) ?? id,
-    note: str(area.note) ?? '',
+    id: str(area.id) ?? `area-${index}`,
     keys: arrayOf(area.keys).map((key) => keyFrom(key)),
   };
 }
 
 function keyFrom(value: unknown): SettingsKey {
   const key = narrow(value) ?? {};
-  const path = str(key.path) ?? '(unnamed key)';
   return {
-    path,
-    // A frame without the split fields draws the whole path rather than a
-    // guess cut at its last dot.
-    leaf: str(key.leaf) ?? path,
-    group: strings(key.group) ?? [],
-    pattern: str(key.pattern) ?? '',
-    class: str(key.class) ?? '',
+    path: str(key.path) ?? '(unnamed key)',
     value: valueFrom(str(key.kind) ?? '', key.value),
   };
 }
@@ -161,12 +127,6 @@ function narrow(value: unknown): Record<string, unknown> | null {
 
 function str(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
-}
-
-function num(value: unknown, key: string): number | null {
-  const held = narrow(value);
-  const found = held?.[key];
-  return typeof found === 'number' && Number.isFinite(found) ? found : null;
 }
 
 function arrayOf(value: unknown): unknown[] {

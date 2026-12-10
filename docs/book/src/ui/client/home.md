@@ -20,7 +20,6 @@ nothing to draw, and the client never falls back to bundled data.
 
 | Region | Shows | Read from |
 |---|---|---|
-| Stopped | the core's last fatal, above everything else: `forge stopped:` and the core's own words | `fatal_error` |
 | Upstream | the core's held service status, above the band and only when there is one: `claude status` and the status line's own words, in the warn tone or the bad one an error report takes | `service_status` |
 | Header | the brand mark, `forge`, and the three builds as labelled pairs - `server` (the forge serving the socket), `client` (this app) and `claude` (the CLI both drive) - with `socket` and its protocol beside them; each update notice sits on the build it belongs to (in a browser, the latest published), and the fleet totals close the line | `ClientSettings.mark` from the greeting; `forge_version_short`; `CLIENT_VERSION`; `PROTOCOL_VERSION`; `cli_version`; the shell's update check, or the served `latest.json`; `agents`, `fleet` and `projects` counted |
 | Band | five cards: the gateway listener, the client's own address, dictation, the account pool, and the extensions | `accounts.gateway`, the connection the client made, `dictate.snapshot`, `accounts.loading`, the `extensions` subject |
@@ -135,17 +134,13 @@ happening to it, and nothing about it is the reader's to act on.
 ## The states the page can be in
 
 - **A fleet**, which is the ordinary case.
-- **A stopped forge**: the core's last fatal draws above everything, in the
-  core's own words. It reaches this page from the snapshot's recorded
-  fatal, so the attach that sees it is one landing inside the wind-down
-  window before the process goes; the live announcement is the fatal's own
-  frame, drawn in the chat.
 - **An upstream issue**: the core's held service status draws above the
   band, in the status line's own words. It reaches the page from the
-  snapshot the same way - the probe fires once, before a client attaches,
-  so a page that only took the report off the update stream would draw
-  nothing for an outage that was already up. The live announcement is
-  likewise a chat row, one per report. With nothing held, no banner draws.
+  snapshot - the core's statuspage probe fires once, before a client
+  attaches, so a page that only took the report off the update stream
+  would draw nothing for an outage that was already up. The live
+  announcement is a chat row, one per report. With nothing held, no banner
+  draws.
 - **A fleet mid-change**: a row can move between any of the states above, and
   the page redraws from the stream without the reader losing their place.
 - **Nothing configured**: no projects at all draws the empty state, naming

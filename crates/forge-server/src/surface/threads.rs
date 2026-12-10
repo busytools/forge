@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use forge_primitives::SessionSlot;
-use forge_workspace::{ProjectKey, ThreadEntry, Workspace};
+use forge_workspace::{ProjectKey, Workspace};
 
 /// The live threads a view draws under their projects.
 pub struct Threads {
@@ -28,12 +28,6 @@ impl Threads {
         Self { workspace }
     }
 
-    /// The live threads registered under `project`, empty when it has
-    /// none.
-    pub fn for_project(&self, project: &ProjectKey) -> Vec<ThreadEntry> {
-        self.workspace.list_live_threads(project)
-    }
-
     /// `slot`'s thread registration, or `None` when the slot is not a
     /// live thread - a project orchestrator, or a closed thread.
     pub fn lookup(&self, slot: &SessionSlot) -> Option<ThreadRef> {
@@ -45,11 +39,6 @@ impl Threads {
                 needs_tag,
             },
         )
-    }
-
-    /// Every live thread's slot, across every project.
-    pub fn all_keys(&self) -> Vec<SessionSlot> {
-        self.workspace.all_live_thread_session_keys()
     }
 }
 
@@ -84,36 +73,22 @@ mod tests {
         }
     }
 
-    /// Catches thread rows that come from anywhere but the registry:
-    /// a per-project list that leaks across projects, a lookup that
-    /// answers for an orchestrator, or a key set missing a live thread.
+    /// Catches a lookup that answers for an orchestrator, or one that
+    /// returns another thread's registration.
     #[test]
     fn thread_reads_agree_with_the_workspace() {
         let workspace = stub_workspace();
         workspace.seed_test_project("forge", "/tmp/forge-threads");
-        workspace.seed_test_project("other", "/tmp/forge-threads-other");
         let surface = ViewSurface::new(Arc::clone(&workspace));
-        let roster = surface.roster();
-        let project = roster.project_named("forge").expect("seeded project").key.clone();
-        let elsewhere = roster.project_named("other").expect("seeded project").key.clone();
+        let project = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "forge")
+            .expect("seeded project")
+            .key;
         workspace.insert_live_thread(&project, thread_row("forge", "probe-a"));
 
         let threads = surface.threads();
-
-        assert_eq!(
-            threads.for_project(&project).len(),
-            workspace.list_live_threads(&project).len(),
-            "for_project must return the project's own live threads"
-        );
-        assert_eq!(
-            threads.for_project(&project).first().map(|w| w.label.clone()),
-            Some("probe-a".to_owned()),
-            "the seeded thread must be the row for_project returns"
-        );
-        assert!(
-            threads.for_project(&elsewhere).is_empty(),
-            "a project with no threads must list none"
-        );
 
         let seeded = workspace.list_live_threads(&project).first().cloned().expect("seeded row");
         let lookup = threads.lookup(&seeded.slot).expect("a live thread is found by its slot");
@@ -122,15 +97,6 @@ mod tests {
         assert!(
             threads.lookup(&SessionSlot::orchestrator("TestOrg", "forge")).is_none(),
             "an orchestrator slot must not resolve as a thread"
-        );
-        assert_eq!(
-            threads.all_keys(),
-            workspace.all_live_thread_session_keys(),
-            "all_keys must be the registry's own key set"
-        );
-        assert!(
-            threads.all_keys().contains(&seeded.slot),
-            "all_keys must carry the seeded thread's slot"
         );
     }
 }

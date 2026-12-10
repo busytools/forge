@@ -63,8 +63,8 @@ pub enum Subject {
     ///
     /// A subject of its own for `DictateModels`' reason - only the
     /// Extensions page draws any of it - and it hears the whole `Plugins*`
-    /// family: an action's outcome, a run's progress, and the refreshed
-    /// inventory are all news about what this subscription is showing.
+    /// family: an action's outcome, a failed refresh, and a run's progress
+    /// and finish are all news about what this subscription is showing.
     Extensions,
     /// One client's dictation: the take frames of the connection that
     /// subscribed, and nothing else.
@@ -98,12 +98,12 @@ impl Subject {
     /// conversation - so a second table of variants here would both drift and
     /// hand a home subscriber every token of every seat in the fleet.
     ///
-    /// **The fleet region is not the whole home.** Two home fields carry no
-    /// slot and are not fleet news: the service status and the fatal error.
-    /// They come with the slot-less arm below, and without it a client would
-    /// draw what it read once at subscribe for the life of the connection.
-    /// The account pool is a home field too, but its announcement is also a
-    /// fleet redraw, so it arrives through the first arm.
+    /// **The fleet region is not the whole home.** The service status
+    /// carries no slot and is not fleet news: it comes with the slot-less
+    /// arm below, and without it a client would draw what it read once at
+    /// subscribe for the life of the connection. The account pool is a home
+    /// field too, but its announcement is also a fleet redraw, so it
+    /// arrives through the first arm.
     ///
     /// **That arm is wider than the client's read rule, by the plugin
     /// family.** The plugin records cross to a home subscriber only because
@@ -170,19 +170,15 @@ impl Subject {
             ),
             // The whole `Plugins*` family: every one is news about what
             // this subscription draws - an action's outcome, a run's rows
-            // moving, the refreshed inventory, a failed refresh, a
-            // rollback's result. The family belongs to no seat, so nothing
-            // else routes here.
+            // moving, a failed refresh. The family belongs to no seat, so
+            // nothing else routes here.
             Self::Extensions => matches!(
                 update,
-                SessionUpdate::PluginsInventoryUpdated { .. }
-                    | SessionUpdate::PluginsInventoryRefreshFailed { .. }
+                SessionUpdate::PluginsInventoryRefreshFailed { .. }
                     | SessionUpdate::PluginsCliActionSucceeded { .. }
                     | SessionUpdate::PluginsCliActionFailed { .. }
                     | SessionUpdate::PluginsUpdateRunProgress { .. }
                     | SessionUpdate::PluginsUpdateRunFinished { .. }
-                    | SessionUpdate::PluginsRollbackSucceeded { .. }
-                    | SessionUpdate::PluginsRollbackFailed { .. }
             ),
         }
     }
@@ -1499,11 +1495,6 @@ mod tests {
     #[test]
     fn extensions_covers_the_plugins_family_and_no_seat_news() {
         for update in [
-            SessionUpdate::PluginsInventoryUpdated {
-                cwd_raw: "/tmp/proj".to_owned(),
-                snapshot: forge_primitives::plugins::PluginsInventorySnapshot::default(),
-                claude_path: std::path::PathBuf::from("claude"),
-            },
             SessionUpdate::PluginsInventoryRefreshFailed {
                 cwd_raw: "/tmp/proj".to_owned(),
                 message: "no".to_owned(),
@@ -1540,20 +1531,6 @@ mod tests {
                 },
                 snapshot: None,
                 claude_path: None,
-            },
-            SessionUpdate::PluginsRollbackSucceeded {
-                cwd_raw: "/tmp/proj".to_owned(),
-                plugin_id: "a@probe".to_owned(),
-                scope: "user".to_owned(),
-                message: "done".to_owned(),
-                snapshot: forge_primitives::plugins::PluginsInventorySnapshot::default(),
-                claude_path: std::path::PathBuf::from("claude"),
-            },
-            SessionUpdate::PluginsRollbackFailed {
-                cwd_raw: "/tmp/proj".to_owned(),
-                plugin_id: "a@probe".to_owned(),
-                message: "no".to_owned(),
-                snapshot: None,
             },
         ] {
             assert!(
@@ -1717,12 +1694,7 @@ mod tests {
             is_authoritative: true,
         };
         for update in [
-            SessionUpdate::Spawning {
-                key: seat.clone(),
-                project_name: "proj".to_owned(),
-                cwd: "/tmp".to_owned(),
-                display_name: "orchestrator".to_owned(),
-            },
+            SessionUpdate::Spawning { key: seat.clone() },
             SessionUpdate::Connected {
                 key: seat.clone(),
                 session_id: forge_primitives::SessionId::new("s"),
@@ -1746,11 +1718,7 @@ mod tests {
                 compaction_count: 0,
             },
             SessionUpdate::Releasing { key: seat.clone() },
-            SessionUpdate::ConnectionFailed {
-                key: seat.clone(),
-                message: "gone".to_owned(),
-                fatal: false,
-            },
+            SessionUpdate::ConnectionFailed { key: seat.clone(), message: "gone".to_owned() },
             SessionUpdate::ThreadStatusChanged {
                 project_key: forge_workspace::ProjectKey::new("TestOrg-proj"),
                 action: forge_workspace::protocol::ThreadStatusAction::Removed,
@@ -1767,7 +1735,6 @@ mod tests {
                     heal_next_at: None,
                     activity: None,
                 },
-                worktree: forge_workspace::protocol::WorktreeDisposition::Absent,
             },
         ] {
             assert!(
@@ -1924,12 +1891,7 @@ mod tests {
             is_authoritative: true,
         };
         let seals = [
-            SessionUpdate::Spawning {
-                key: seat.clone(),
-                project_name: "proj".to_owned(),
-                cwd: "/tmp".to_owned(),
-                display_name: "orchestrator".to_owned(),
-            },
+            SessionUpdate::Spawning { key: seat.clone() },
             SessionUpdate::Connected {
                 key: seat.clone(),
                 session_id: forge_primitives::SessionId::from(
