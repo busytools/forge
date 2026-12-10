@@ -744,6 +744,49 @@ mod tests {
         assert!(!workspace.lock_vault());
     }
 
+    /// **The release is live and answers through the command bus.** The view
+    /// read that used to sit beside it went with the settings page, but the
+    /// unlock card waits on this responder: the enrolled purpose must answer
+    /// the same blob the enrol wrote, and any other purpose `None`, which is
+    /// the answer that sends a client to its password.
+    #[test]
+    fn a_release_answers_its_command_reply() {
+        let (workspace, _dir) = workspace();
+        let id = Uuid::new_v4();
+        let stored = BiometricBlob::encode(b"wrapped-secret");
+        workspace
+            .enrol_biometric(id, "this device", "vault", &stored.blob)
+            .expect("the enrol lands");
+
+        let (respond, mut answered) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRelease {
+                enrolment: id,
+                purpose: "vault".to_owned(),
+                respond: Some(respond),
+            })
+            .expect("the release routes");
+        assert_eq!(
+            answered.try_recv().expect("answered").expect("the purpose is enrolled"),
+            stored,
+            "the release answers the bytes the enrolment stored",
+        );
+
+        let (respond, mut answered) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRelease {
+                enrolment: id,
+                purpose: "sso".to_owned(),
+                respond: Some(respond),
+            })
+            .expect("the release routes");
+        assert_eq!(
+            answered.try_recv().expect("answered"),
+            None,
+            "an unenrolled purpose answers nothing, so the client falls back to its password",
+        );
+    }
+
     fn enrolment_purposes(enrolment: &BiometricEnrolment) -> Vec<String> {
         enrolment.purposes.iter().map(|held| held.purpose.clone()).collect()
     }
