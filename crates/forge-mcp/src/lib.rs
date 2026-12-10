@@ -153,6 +153,16 @@ impl Providers {
 mod tests {
     use super::*;
 
+    /// The envelope is a contract every adopting family shares: the status
+    /// word a reader matches and the key the record sits under. Pinned
+    /// once here so the families cannot drift apart on it.
+    #[test]
+    fn the_envelope_names_the_status_and_the_removed_record() {
+        let envelope = removed_record(&serde_json::json!({ "id": "x" }));
+        assert_eq!(envelope["status"], "deleted");
+        assert_eq!(envelope["removed"]["id"], "x");
+    }
+
     /// An image reaches the CLI as the MCP image content shape, which carries
     /// the bytes base64 under `data` and the mime beside them - the same shape
     /// a screenshot from any MCP server arrives in.

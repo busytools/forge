@@ -65,7 +65,6 @@ use crate::mcp::threads::facade::ThreadFacade;
 pub mod agents;
 pub mod browser;
 pub(crate) mod caller_context;
-pub(crate) mod deleted;
 pub mod documents;
 pub mod gotify;
 pub mod peers;
