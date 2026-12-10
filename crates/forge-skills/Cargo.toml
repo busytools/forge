@@ -1,0 +1,18 @@
+[package]
+name = "forge-skills"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "The shipped assets: every skill, agent definition, wizard template and the orchestrator charter, plus the tables that name them."
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# The wizard tests drive the shipped bash library in a scratch directory.
+# Test-only: the crate itself has no dependencies.
+tempfile = { workspace = true }

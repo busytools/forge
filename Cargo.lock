@@ -1940,6 +1940,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-skills"
+version = "1.2.29"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "forge-supervise"
 version = "1.2.29"
 dependencies = [
@@ -2065,6 +2072,7 @@ dependencies = [
  "forge-mcp",
  "forge-primitives",
  "forge-sdk",
+ "forge-skills",
  "forge-supervise",
  "forge-system-one",
  "forge-terminal",

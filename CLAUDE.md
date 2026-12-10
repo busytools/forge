@@ -1,12 +1,13 @@
 # forge - project guide
 
 A Rust workspace around Anthropic's `claude` CLI: a server that runs
-multi-session orchestration, and the clients that draw it. Sixteen crates,
+multi-session orchestration, and the clients that draw it. Seventeen crates,
 layered acyclically:
 
 ```
 forge-primitives ───── leaf (data shapes + the ask seam)
 forge-capture    ───── leaf (microphone capture; depends on no forge-* crate)
+forge-skills     ───── leaf (the shipped assets; depends on no forge-* crate)
 forge-dictate    ───→ capture + primitives (dictation)
 forge-tts        ───── leaf (speech synthesis; depends on no forge-* crate)
 forge-system-one ───── leaf (decision-model client; depends on no forge-* crate)
@@ -17,7 +18,7 @@ forge-gateway    ───→ primitives
 forge-tools      ───→ primitives + mcp
 forge-sdk        ───→ primitives + mcp
 forge-agent      ───→ primitives + sdk + gateway
-forge-workspace  ───→ primitives + agent + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp
+forge-workspace  ───→ primitives + agent + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills
 forge-browser    ───→ primitives + sdk
 forge-server     ───→ primitives + workspace + sdk + browser
 forge-test-harness ─→ primitives + sdk + workspace + server
@@ -67,6 +68,13 @@ forge-test-harness ─→ primitives + sdk + workspace + server
   bounded backoff, refuses to resurrect a deliberate stop, and answers a
   snapshot of what is running. A leaf: no forge-* dependency, and a
   member's own loop stays in the crate that owns it.
+- **`forge-skills`** - the shipped assets and nothing else: the 92 skills,
+  the 30 agent definitions, the handoff skill, the wizard's skill and
+  template, the review-loop skill and the orchestrator charter, with the
+  `ShippedSkill`/`ShippedAgent` tables that name them. Data only - no
+  installation, no path policy and no runtime state, so a crate that only
+  needs to name an asset can depend on it without dragging the workspace
+  in. `forge-workspace` carries the installer and re-exports the tables.
 - **`forge-gateway`** - the account pool: one backend per `forge.toml`
   provider token (credential resolution, the usage probe's HTTP +
   payload mapping, billing shape), plus account selection by declared
@@ -285,6 +293,11 @@ Work top-down; first match wins.
     its stop, the snapshot of what is running) -> `forge-supervise`. A
     leaf: it may not depend on any forge-* crate, and a member's own loop
     stays in the crate that owns it.
+16. **A shipped asset, or the table that names one?** (a skill, an agent
+    definition, the wizard's template, the review loop, the orchestrator
+    charter) -> `forge-skills`. Data only: it may not depend on any
+    forge-* crate, and the installer, the install paths and the byte
+    comparison stay in `forge-workspace`.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
@@ -685,7 +698,7 @@ inspected.
     duplicate. Always-on
     blocks (`crates/forge-agent/src/forge_sdk_worker.rs`) carry what
     every session needs; the charter
-    (`crates/forge-workspace/src/spawn/orchestrator_charter.md`) and
+    (`crates/forge-skills/src/spawn/orchestrator_charter.md`) and
     `ORCHESTRATOR_DELEGATION_PREAMBLE` in
     `crates/forge-workspace/src/workspace.rs` both append to an orchestrator's
     prompt; a tool description carries what a caller needs at the
@@ -709,7 +722,7 @@ inspected.
     user-scope skill, command or plugin, since a fresh install has none;
     the charter is guarded token by token by
     `bundled_orchestrator_charter_assumes_no_local_environment`
-    (`crates/forge-workspace/src/spawn.rs`) and other surfaces are
+    (`crates/forge-skills/tests/charter_pins.rs`) and other surfaces are
     guarded unevenly, so grep for an assertion rather than assuming
     either way.
 18. **The published documentation is a separate obligation from the
@@ -1061,7 +1074,7 @@ inspected.
 
 28. **A skill forge ships is part of the binary: change the ASSET, and leave the
     installed copy byte-identical.** The handoff skill is
-    `crates/forge-workspace/src/handoff/SKILL.md`, embedded with `include_str!` and
+    `crates/forge-skills/src/handoff/SKILL.md`, embedded with `include_str!` and
     written to `<config_dir>/skills/forge-handoff/SKILL.md`; `install_skill` compares the
     two byte for byte and REWRITES the installed copy whenever they differ. So
     editing the installed file alone is not a fix - the next server start, or any
@@ -1070,7 +1083,7 @@ inspected.
     source of truth and moves in the same change, the installed copy is brought
     to the same bytes in that pass, and any test that pins the shipped text
     moves with it. **The shipped agent definitions follow the same rule**:
-    `crates/forge-workspace/src/agents/*.md` is the source of truth,
+    `crates/forge-skills/src/agents/*.md` is the source of truth,
     `install_agents` compares `<config_dir>/agents/forge-*.md` byte for byte
     and rewrites what differs at boot, and the install test fails when an
     installed copy is not the asset's exact bytes. **The installed copy matching is not the fix taking
