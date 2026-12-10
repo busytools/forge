@@ -43,6 +43,15 @@ test("numbers: digits, thousands, decimals, words, tenths, hedges and units are 
   assert.equal(decimals.step, 0.01);
 });
 
+test("numbers: a dotted run is a name, not a quantity", () => {
+  assert.deepEqual(numbersIn("Claude 2.1.280 ships"), []);
+  assert.deepEqual(numbersIn("1.2.3.4"), []);
+  const decimal = numbersIn("1.5 ms");
+  assert.equal(decimal.length, 1);
+  assert.equal(decimal[0]?.value, 1.5);
+  assert.equal(decimal[0]?.unit, "ms");
+});
+
 test("numbers: a ratio keeps its 1, a range is two numbers, a sign is read", () => {
   const ratio = numbersIn("an 8:1 ratio");
   assert.equal(ratio.length, 1);
