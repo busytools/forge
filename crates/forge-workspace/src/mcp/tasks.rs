@@ -2497,6 +2497,7 @@ mod tests {
         let patch = &facade.updated.lock()[0].2;
         assert_eq!(patch.links_add.len(), 1, "the link reaches the facade");
         assert_eq!(patch.links_add[0].target, "https://example.invalid/pull/1");
+        assert_eq!(patch.links_add[0].kind, Some(LinkKind::Pr), "the link keeps its kind");
     }
 
     /// **Every task tool refuses an invented field by name.** The input
