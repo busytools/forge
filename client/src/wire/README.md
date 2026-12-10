@@ -60,7 +60,8 @@ these changed before it landed. Each is now drawn:
   client is a different program.
 - Also: `agents[]` briefly gained `peer` and `peer_failure_at` for the peer
   inflight counters, and both are gone again with them - the badge they fed
-  is not drawn any more - while `dictate` gained `enabled` and `snapshot`.
+  is not drawn any more - while `dictate` gained `enabled` and `device`,
+  the latter since gone.
 - **A seat's own working tree crosses on its row.** `agents[]` gained
   `work`, the read of that seat's OWN directory - the worktree for a git
   thread, the project's path for the orchestrator - so a thread's row draws

@@ -130,7 +130,7 @@ FORGE_WIRE_CAPTURE=1 cargo nextest run -p forge-test-harness \
 ## Adding a new scenario
 
 1. Write a live-capture test in `tests/sdk_scenarios_<name>.rs`
-   following the pattern in `tests/sdk_wire_conformance.rs`:
+   following the pattern in `tests/sdk_scenarios_bash_tool.rs`:
    - `#[tokio::test] #[ignore]`, gated on `FORGE_WIRE_CAPTURE`.
    - Build `Options` with `OptionsBuilder` and pass it to
      `run_live_scenario(scenario, options, drive)`, which installs the
