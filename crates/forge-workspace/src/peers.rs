@@ -4,9 +4,9 @@
 //! the spawn-routing handlers) builds them. Other crates read them through
 //! this crate's re-exports: `forge-server`'s delivery path matches on
 //! `WrappedKind`, and `WrappedPrompt` rides
-//! `SessionUpdate::PeerEnvelopeAppended`. They stay out of
-//! `forge-primitives` as producer-owned types, not because nothing else
-//! names them.
+//! `SessionUpdate::PeerEnvelopeAppended`. They stay in this crate rather
+//! than in `forge-primitives`; other crates reach them through the
+//! re-exports above.
 //!
 //! ## Identity model
 //!
