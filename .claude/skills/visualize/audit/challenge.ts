@@ -29,16 +29,12 @@ function backed(
 
 /**
  * Why a declared reachable set is one the reader cannot produce, or none.
- * Every key must be a control id set within its slider's range, or a variant
- * default (the state a variant starts from); a set outside that proves
- * nothing about what the reader can do.
+ * Every key must be a control id set within its slider's range, or a value a
+ * variant's defaults actually start from; a set outside that proves nothing
+ * about what the reader can do.
  */
 function unreachable(story: Story, step: number, reach: Params): string[] {
   const problems: string[] = [];
-  const defaults = new Set<string>();
-  for (const variant of story.variants) {
-    for (const key of Object.keys(variant.defaults)) defaults.add(key);
-  }
   for (const [key, value] of Object.entries(reach)) {
     const control = story.controls.find((entry) => entry.id === key);
     if (control !== undefined) {
@@ -49,9 +45,17 @@ function unreachable(story: Story, step: number, reach: Params): string[] {
       }
       continue;
     }
-    if (!defaults.has(key)) {
+    const isDefault = story.variants.some((variant) => key in variant.defaults);
+    if (!isDefault) {
       problems.push(
         `challenge: step ${step} reaches "${key}", which is neither a control nor a variant default; a reader cannot produce that set`,
+      );
+      continue;
+    }
+    const start = story.variants.some((variant) => variant.defaults[key] === value);
+    if (!start) {
+      problems.push(
+        `challenge: step ${step} reaches "${key}" at ${value}, which no variant starts from and no control can move it to`,
       );
     }
   }

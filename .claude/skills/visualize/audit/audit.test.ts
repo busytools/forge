@@ -556,12 +556,29 @@ test("challenge: a reachable set the reader cannot produce is refused", () => {
     unknown.join("\n"),
   );
 
+  // A default key is only reachable at a value a variant actually starts
+  // from: with no control, nothing can move `calls` to another value.
   const defaultOnly = makeExplanation("clean");
   defaultOnly.story.controls = [];
   const defaultStep = defaultOnly.story.steps[1];
   assert.ok(defaultStep !== undefined && defaultStep.tryOut !== undefined);
   defaultStep.tryOut.reachable = [{ calls: 6 }];
-  assert.deepEqual(checkChallenge(defaultOnly), [], "a variant default key is a state the reader starts from");
+  const differing = checkChallenge(defaultOnly);
+  assert.ok(
+    differing.some((problem) => problem.includes('reaches "calls" at 6') && problem.includes("no variant starts from")),
+    differing.join("\n"),
+  );
+
+  const startValue = makeExplanation("clean");
+  startValue.story.controls = [];
+  const startStep = startValue.story.steps[1];
+  assert.ok(startStep !== undefined && startStep.tryOut !== undefined);
+  startStep.tryOut.reachable = [{ calls: 5 }];
+  const started = checkChallenge(startValue);
+  assert.ok(
+    !started.some((problem) => problem.includes("no variant starts from")),
+    started.join("\n"),
+  );
 });
 
 test("runContentAudit: the clean fixture passes every content check", () => {
