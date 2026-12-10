@@ -43,7 +43,7 @@ vi.mock('../perf', async (importOriginal) => {
   return { ...real, noteSnapshot: vi.fn(), noteSubscribeWritten: vi.fn() };
 });
 
-import { noteSnapshot, noteSubscribeWritten } from '../perf';
+import { noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf';
 import { subjectKey, type Command, type ServerMessage, type Subject } from '../protocol';
 import { onRefusal, type Refusal } from '../refusals';
 import { SILENCE_MS, silenceOf } from '../silence';
@@ -1456,6 +1456,10 @@ describe('frames from the bridge', () => {
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET }),
     );
+    expect(
+      peekAsk(subjectKey(subject)),
+      'the retry names itself rather than inheriting the open ask',
+    ).toBe('refresh');
     expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
 
     // And an answer clears it: a read that landed owes no re-ask.

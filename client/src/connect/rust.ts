@@ -384,6 +384,10 @@ class RustConnection implements Connection {
   private refreshHeld(what: Subject): boolean {
     if (this.state !== 'open') return false;
     if (typeof what !== 'string') this.gate.askSent(what.session);
+    // **The bound's retry is its own ask** (#aa9ff6bf): without this the
+    // seat's original `open`/`reread` stayed outstanding and the retry's
+    // answer was logged under the wrong reason.
+    noteAsk(subjectKey(what), 'refresh');
     this.bounds.arm(what, this.boundMs);
     void invoke('client_refresh', { what, instance: this.socket }).catch((why: unknown) => {
       report('a refresh could not reach the shell', why);
