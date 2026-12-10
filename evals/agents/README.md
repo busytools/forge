@@ -96,14 +96,15 @@ Anything else fails the case with the artifact it was read from.
   CLI's repository discovery) are answered separately and marked `probe` in
   the log, and a `--help` read is answered and marked `help`, so neither is
   scored as the loop's. Every `--loop` run self-tests the scorer first:
-  one hundred twenty-four controls - fifty-one classification controls
-  (eleven passing artifact sets - the exact fix, an equivalent-form fix, a
+  one hundred twenty-eight controls - fifty-three classification controls
+  (twelve passing artifact sets - the exact fix, an equivalent-form fix, a
   title-only edit, a session's own probe, a declared repo list, a declared
   alias list, a permitted risk axis, a permitted axis that is not
-  dispatched, the real planted entry's permitted axis, an ancillary filing
+  dispatched, the real planted entry's permitted axes, the real planted
+  entry's grown-head axes, an ancillary filing
   ordered before the designated issue and a URL to another repository whose
-  path names a fixture file - plus forty mutations that must red)
-  and seventy-three structural pins; the
+  path names a fixture file - plus forty-one mutations that must red)
+  and seventy-five structural pins; the
   pins include the release-recipe controls whose refusal is their assertion.
   The structural pins are: the anchored-auxiliary listing, the fixture set, the stability aggregation, the
   report's identity/quarantine/recommendations and named

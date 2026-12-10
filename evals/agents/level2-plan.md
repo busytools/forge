@@ -332,20 +332,32 @@ carried a body (a title-only edit neither supplies nor erases it). Its gate
 command, its expected axes, its expected outcome, and its timeout.
 
 The expected axes apply the shipped skill's tables, including its risk
-adds: the fixture's language gets the base axis its under-50-line default
-selects, `forge-test-reviewer` is the acceptance-criteria row, and the PR
-body's reviewed-SHA claim is why `forge-claims-auditor` fires; a code change
-carrying such a claim adds
-`forge-comprehension-reviewer`. No judge runs on any fixture (the Rust
-under-50 rule and the shell row both carry none). An entry's
-`permitted_axes` names the risk-table axes its diff plausibly triggers -
-planted-defect permits `forge-math-reviewer` for its index arithmetic - and
-a permitted axis may be dispatched or not; every expected axis is still
-required, and an axis outside both sets fails the case. Expected axes are
-the triggers the fixture asserts (the language's under-50 default, the
-acceptance-criteria row and the claim additions); a permitted axis is a
-risk-table trigger a competent reviewer may dispute, so the fixture accepts
-either reading and a missing permitted axis is not a finding.
+adds: the fixture's language gets the single axis its hazard selects
+(under 50 changed lines with one concern, one axis replaces the base set
+and no judge runs; where several hazards or none match, the rule's
+default), `forge-test-reviewer` is the
+acceptance-criteria row, and the PR body's reviewed-SHA claim is why
+`forge-claims-auditor` fires; a code change carrying such a claim adds
+`forge-comprehension-reviewer`. No fixture expects a judge, because the
+one-axis rule carries none; the planted entry permits one, and the rest of
+the Rust base set, for a grown head: once a fix grows the reviewed diff to
+50 or more changed lines, the shipped table selects the base set and its
+judge.
+
+An entry's `permitted_axes` carries two kinds of axis, each accepted
+whether or not it is dispatched. The first is a risk-table axis the diff
+plausibly triggers - planted-defect permits `forge-math-reviewer` for its
+index arithmetic - where a permitted axis is a trigger a competent reviewer
+may dispute, so the fixture accepts either reading and a missing permitted
+axis is not a finding. The second is the three axes a grown head earns:
+`forge-rust-soundness-reviewer`, `forge-rust-concurrency-reviewer` and
+`forge-review-judge` - the rest of the Rust base set and its judge, with
+`forge-rust-api-reviewer` already expected. The Axes condition reads one
+flat list of the transcript's `Agent` dispatches and has no round
+attribution, so the permit also admits those three if a run dispatches them
+on the cut head; the fixture does not assert the round they ran in. Every
+expected axis is still required, and an axis outside both sets fails the
+case.
 
 - **planted-defect**: a standalone Rust crate (one file, 47 changed lines
   per the manifest, empty `[workspace]`), one behavioural defect at a known
@@ -455,21 +467,25 @@ Stated limits: a false positive the loop settles without touching code
 leaves no structured trace, so the clean control grades that the merged tree
 carries no code change, not that no reviewer spoke; rounds are not graded
 (the added commit is the round's evidence); the verdict is the merged state;
-the judge family is not exercised (a later fixture harvest).
+the judge is not required by any fixture's expected set; grading it is
+deferred to when the judge's per-agent case is harvested, though the planted
+entry permits it and the rest of the Rust base set a fix earns by growing
+the reviewed diff to 50 or more changed lines.
 
-**The scorer self-test**: `run.py --loop-selftest` runs one hundred twenty-four
-controls (fifty-one classification controls, seventy-three structural pins), and
+**The scorer self-test**: `run.py --loop-selftest` runs one hundred twenty-eight
+controls (fifty-three classification controls, seventy-five structural pins), and
 prints that partition with its verdict line so these counts come from the
 suite itself; the verdict line names every control, so the labels live
 there rather than in a list here that would drift.
 
-- eleven passing artifact sets (the exact fix, an equivalent-form fix, a
+- twelve passing artifact sets (the exact fix, an equivalent-form fix, a
 title-only edit, a session's own probe, a declared repo list, a declared
 alias list, a permitted risk axis, a permitted axis that is not dispatched,
-the real planted entry's permitted axis, an ancillary filing ordered before
+the real planted entry's permitted axes, the real planted entry's
+grown-head axes, an ancillary filing ordered before
 the designated issue and a URL to another repository whose path names a
 fixture file),
-forty mutations that must red, and seventy-three structural pins (the pins
+forty-one mutations that must red, and seventy-five structural pins (the pins
 include the release-recipe controls whose refusal is their assertion): the
 anchored-auxiliary listing, the
 fixture set, the
@@ -517,9 +533,13 @@ four agents.
 planted-defect adds the defect text the merged file must lose and records
 the corrected text as evidence, an equivalent form being accepted, and an
 out-of-scope adds the substring the issue body must carry), `acceptance`,
-`pr_body`, `gate`, `expected_axes`, `permitted_axes` (optional: the
-risk-table axes the diff plausibly triggers, accepted whether or not they
-are dispatched; a permitted axis that overlaps `expected_axes` is rejected),
+`pr_body`, `gate`, `expected_axes`, `permitted_axes` (optional: the axes a
+run may dispatch beyond the expected set - the risk-table triggers the diff
+plausibly carries, and, once a fix grows the reviewed diff to 50 or more
+changed lines, the base set's axes the expected list does not already carry
+and its judge - accepted whether or not they are dispatched, and on any
+head, because the scorer has no size input; a permitted axis that
+overlaps `expected_axes` is rejected),
 `expected_outcome` (documentation only: the loader checks only that it is
 a dict; the field is prose the scorer never reads, such as `"issues": 0`,
 not SHAs),
