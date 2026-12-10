@@ -1,0 +1,81 @@
+import type { ExplanationSpec, Fact, Sim } from "../kit/model/types.ts";
+import { matchesFact, type Printed } from "../kit/model/facts.ts";
+import { renderText } from "../kit/model/slots.ts";
+import { numbersIn, printedForm, sourceFacts } from "./numbers.ts";
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function backed(
+  sim: Sim,
+  printed: Printed,
+  allow: { value: number; unit: Fact["unit"] }[],
+  sources: { fact: Fact }[],
+): boolean {
+  if (Object.values(sim).some((value) => matchesFact(printed, value))) return true;
+  if (allow.some((entry) => matchesFact(printed, entry))) return true;
+  return sources.some((source) => matchesFact(printed, source.fact));
+}
+
+/**
+ * The try-it challenge: unsolved at every variant's defaults, solvable by at
+ * least one declared reachable param set, and every number its success text
+ * prints backed by the model at the set that solves it (or by an allow value
+ * or a source value).
+ */
+export function checkChallenge(explanation: ExplanationSpec): string[] {
+  const problems: string[] = [];
+  const story = explanation.story;
+  const steps = story.steps.filter((step) => step.tryOut !== undefined);
+  if (steps.length === 0) {
+    problems.push("challenge: no try-it challenge; a page should end on something the reader can try");
+    return problems;
+  }
+  const sources = sourceFacts(story);
+  for (const step of steps) {
+    const tryOut = step.tryOut;
+    if (tryOut === undefined) continue;
+    if (tryOut.reachable.length === 0) {
+      problems.push(`challenge: step ${step.step} declares no reachable sets; the check cannot be proven reachable`);
+    }
+    let solved = false;
+    for (const variant of story.variants) {
+      const defaults = { ...variant.defaults };
+      try {
+        const sim = explanation.simModel({ ...defaults }, variant.name, step.at ?? 0);
+        if (tryOut.check(sim, defaults, variant.name) === true) {
+          problems.push(`challenge: the try-it is already true at the defaults of variant ${variant.name}; a challenge must start unsolved`);
+        }
+      } catch (error) {
+        problems.push(`challenge: the check threw at the defaults of variant ${variant.name}: ${messageOf(error)}`);
+      }
+      for (const reach of tryOut.reachable) {
+        const params = { ...variant.defaults, ...reach };
+        let sim: Sim;
+        let holds = false;
+        try {
+          sim = explanation.simModel({ ...params }, variant.name, step.at ?? 0);
+          holds = tryOut.check(sim, params, variant.name) === true;
+        } catch (error) {
+          problems.push(`challenge: the check threw at ${JSON.stringify(reach)} for variant ${variant.name}: ${messageOf(error)}`);
+          continue;
+        }
+        if (!holds) continue;
+        solved = true;
+        const success = renderText(tryOut.success, sim).text;
+        for (const printed of numbersIn(success)) {
+          if (backed(sim, printed, story.allow, sources)) continue;
+          problems.push(
+            `challenge: the success text "${success}" prints "${printedForm(printed)}", ` +
+              `which matches no fact for variant ${variant.name} at ${JSON.stringify(reach)}`,
+          );
+        }
+      }
+    }
+    if (!solved) {
+      problems.push(`challenge: no reachable set satisfies the try-it on step ${step.step}; widen the controls or lower the threshold`);
+    }
+  }
+  return problems;
+}

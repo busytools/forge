@@ -1,0 +1,250 @@
+import type { ExplanationSpec, Rendered, ResolvedStep, Story, Unit } from "../kit/model/types.ts";
+import { describeFacts, matchesFact, type Hedge, type Printed } from "../kit/model/facts.ts";
+import { formatFact } from "../kit/model/units.ts";
+
+export interface PrintedNumber extends Printed {
+  /** The digits or word phrase as written. */
+  raw: string;
+  /** Character offset in the scanned text. */
+  at: number;
+}
+
+const ONES: Record<string, number> = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
+  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13,
+  fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18,
+  nineteen: 19,
+};
+const TENS: Record<string, number> = {
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70,
+  eighty: 80, ninety: 90,
+};
+const SCALE: Record<string, number> = { hundred: 100, thousand: 1000, million: 1e6, billion: 1e9 };
+const NUMWORD = [...Object.keys(ONES), ...Object.keys(TENS), ...Object.keys(SCALE)]
+  .sort((a, b) => b.length - a.length)
+  .join("|");
+const WORD = new RegExp(`\\b(?:${NUMWORD})\\b(?:(?:[-\\s]+(?:and[-\\s]+)?)(?:${NUMWORD})\\b)*`, "gi");
+
+const APPROX = /\b(about|around|roughly|nearly|almost|approximately|some|~)\s*$/i;
+const ATLEAST = /\b(more than|over|above|at least|upwards of)\s*$/i;
+const ATMOST = /\b(less than|under|below|at most|up to|within)\s*$/i;
+
+const UNIT_AFTER =
+  /^(?:\s*(milliseconds?|millimeters?|millimetres?|kilohertz|seconds?|meters?|metres?|percent|frames|calls|tokens|bytes|bits?|samples|count|times|kHz|Hz|ms|mm|m|s|:1|x|%)(?![\p{L}\d]))/u;
+
+const UNIT_NAME: Record<string, Unit> = {
+  "%": "%",
+  percent: "%",
+  ":1": ":1",
+  x: "x",
+  times: "x",
+  mm: "mm",
+  millimeter: "mm",
+  millimeters: "mm",
+  millimetre: "mm",
+  millimetres: "mm",
+  m: "m",
+  meter: "m",
+  meters: "m",
+  metre: "m",
+  metres: "m",
+  s: "s",
+  second: "s",
+  seconds: "s",
+  ms: "ms",
+  millisecond: "ms",
+  milliseconds: "ms",
+  Hz: "Hz",
+  hertz: "Hz",
+  kHz: "kHz",
+  kilohertz: "kHz",
+  frames: "frames",
+  calls: "calls",
+  tokens: "tokens",
+  bytes: "bytes",
+  bit: "bits",
+  bits: "bits",
+  samples: "samples",
+  count: "count",
+};
+
+function wordsValue(phrase: string): number | null {
+  let total = 0;
+  let current = 0;
+  let any = false;
+  for (const word of phrase.toLowerCase().split(/[-\s]+/).filter((part) => part && part !== "and")) {
+    if (word in ONES) {
+      current += ONES[word] ?? 0;
+      any = true;
+    } else if (word in TENS) {
+      current += TENS[word] ?? 0;
+      any = true;
+    } else if (word === "hundred") {
+      current = (current || 1) * 100;
+      any = true;
+    } else if (word in SCALE) {
+      total += (current || 1) * (SCALE[word] ?? 1);
+      current = 0;
+      any = true;
+    }
+  }
+  return any ? total + current : null;
+}
+
+function unitAfter(text: string, index: number): { unit: Unit | null; end: number } {
+  const match = UNIT_AFTER.exec(text.slice(index));
+  if (match === null) return { unit: null, end: index };
+  const written = (match[1] ?? "").trim();
+  const unit = UNIT_NAME[written] ?? UNIT_NAME[written.toLowerCase()];
+  if (unit === undefined) return { unit: null, end: index };
+  return { unit, end: index + match[0].length };
+}
+
+function hedgeBefore(plain: string, index: number): Hedge {
+  const before = plain.slice(Math.max(0, index - 24), index);
+  if (APPROX.test(before)) return "approx";
+  if (ATLEAST.test(before)) return "atleast";
+  if (ATMOST.test(before)) return "atmost";
+  return null;
+}
+
+/**
+ * Every number a reader sees in `text`: digits with thousands separators and
+ * decimals, number words of three or more, each with the unit written after
+ * it and the hedge written before it. A digit glued to letters is a name,
+ * not a quantity, and the `1` of a `3:1` ratio belongs to the ratio.
+ */
+export function numbersIn(text: string): PrintedNumber[] {
+  const plain = String(text).replace(/<[^>]+>/g, " ");
+  const out: PrintedNumber[] = [];
+
+  const digits = /(?<![\p{L}_\d.,])-?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?![\p{L}_]*\d)/gu;
+  let match: RegExpExecArray | null = digits.exec(plain);
+  while (match !== null) {
+    const raw = match[0];
+    const value = Number(raw.replace(/,/g, ""));
+    const at = match.index;
+    if (Number.isFinite(value)) {
+      const decimals = match[2]?.length ?? 0;
+      const parsed = unitAfter(plain, at + raw.length);
+      out.push({
+        raw,
+        value,
+        step: 10 ** -decimals,
+        unit: parsed.unit,
+        hedge: hedgeBefore(plain, at),
+        at,
+      });
+      if (parsed.end > digits.lastIndex) digits.lastIndex = parsed.end;
+    }
+    match = digits.exec(plain);
+  }
+
+  for (const wordMatch of plain.matchAll(WORD)) {
+    const phrase = wordMatch[0].trim().replace(/[-\s]+(?:and)?$/i, "");
+    const base = wordsValue(phrase);
+    if (base === null || base < 3) continue;
+    const at = wordMatch.index;
+    const afterIndex = at + wordMatch[0].length;
+    const after = plain.slice(afterIndex, afterIndex + 14);
+    let value = base;
+    let step = base >= 1000 ? 10 ** (Math.floor(Math.log10(base)) - 1) : 1;
+    if (/^\s*tenths?\b/i.test(after)) {
+      value /= 10;
+      step = 0.1;
+    } else if (/^\s*hundredths?\b/i.test(after)) {
+      value /= 100;
+      step = 0.01;
+    }
+    const parsed = unitAfter(plain, afterIndex);
+    out.push({
+      raw: phrase,
+      value,
+      step,
+      unit: parsed.unit,
+      hedge: hedgeBefore(plain, at),
+      at,
+    });
+  }
+
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** A printed number as a failure message writes it: the digits and their unit. */
+export function printedForm(printed: PrintedNumber): string {
+  if (printed.unit === null) return printed.raw;
+  if (printed.unit === "%" || printed.unit === ":1" || printed.unit === "x") {
+    return `${printed.raw}${printed.unit}`;
+  }
+  return `${printed.raw} ${printed.unit}`;
+}
+
+/** Every text of a resolved step that a reader sees, in a stable order. */
+export function textsOfStep(step: ResolvedStep): { where: string; text: string }[] {
+  const prefix = `step:${step.step}:${step.variant}`;
+  const out = [
+    { where: `${prefix}:title`, text: step.texts.title },
+    { where: `${prefix}:narration`, text: step.texts.narration },
+  ];
+  for (const callout of step.texts.callouts) {
+    out.push({ where: `${prefix}:callout:${callout.target}`, text: callout.label });
+  }
+  for (const telemetry of step.texts.telemetry) {
+    out.push({ where: `${prefix}:telemetry:${telemetry.id}`, text: `${telemetry.label} ${telemetry.text}` });
+  }
+  if (step.texts.challenge !== null) {
+    out.push({ where: `${prefix}:challenge`, text: step.texts.challenge });
+  }
+  return out;
+}
+
+export function sourceFacts(story: Story): { id: string; label: string; fact: { value: number; unit: Unit } }[] {
+  const out: { id: string; label: string; fact: { value: number; unit: Unit } }[] = [];
+  for (const source of story.sources) {
+    if (source.value === undefined) continue;
+    out.push({ id: source.id, label: source.label, fact: source.value });
+  }
+  return out;
+}
+
+function describeAllow(allow: Story["allow"]): string {
+  if (allow.length === 0) return "none";
+  return allow.map((entry) => `${formatFact(entry)} (${entry.why})`).join(", ");
+}
+
+function describeSources(sources: { label: string; fact: { value: number; unit: Unit } }[]): string {
+  if (sources.length === 0) return "none";
+  return sources.map((source) => `${formatFact(source.fact)} (${source.label})`).join(", ");
+}
+
+/**
+ * Every number in every text a reader sees must be a fact of that step and
+ * variant at the printed precision, an allow value, or a source value.
+ * A failure names the number, the facts considered, the allow list and the
+ * source values, so the author can see which of the three is missing.
+ */
+export function checkNumbers(explanation: ExplanationSpec, rendered: Rendered): string[] {
+  const problems: string[] = [];
+  const allow = explanation.story.allow;
+  const sources = sourceFacts(explanation.story);
+  const seen = new Set<string>();
+  for (const step of rendered.steps) {
+    const facts = Object.values(step.sim);
+    for (const { where, text } of textsOfStep(step)) {
+      for (const printed of numbersIn(text)) {
+        if (facts.some((value) => matchesFact(printed, value))) continue;
+        if (allow.some((entry) => matchesFact(printed, entry))) continue;
+        if (sources.some((source) => matchesFact(printed, source.fact))) continue;
+        const key = `${where}:${printed.raw}:${printed.at}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const around = text.slice(Math.max(0, printed.at - 30), printed.at + 30).replace(/\s+/g, " ");
+        problems.push(
+          `numbers: "${printedForm(printed)}" in step ${step.step} variant ${step.variant} ("...${around}...") matches no fact; ` +
+            `facts: ${describeFacts(step.sim)}; allow: ${describeAllow(allow)}; sources: ${describeSources(sources)}`,
+        );
+      }
+    }
+  }
+  return problems;
+}

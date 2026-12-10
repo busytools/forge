@@ -1,0 +1,115 @@
+import type { Mode, SceneModule, Story } from "./types.ts";
+
+/**
+ * Every drawing primitive a scene may name. The names come from the kits:
+ * engine-a's CAD parts, engine-c's tactile and editorial stage methods, and
+ * the six general spatial parts. A scene's PRIMITIVES list is its claim on
+ * the kit, so a name outside this set is a typo or a missing part.
+ */
+export const KNOWN_PRIMITIVES: ReadonlySet<string> = new Set([
+  // engine-a
+  "cutawayCylinder", "bladeRing", "shaft", "pipe", "spring", "gear",
+  "combustorRing", "baseMount", "flowRibbon", "glassVessel", "liquidVolume",
+  "pistonPlunger", "mistCone", "airVolume", "jetPlume", "boxPlate", "gasVolume",
+  // engine-c tactile
+  "strip", "track", "arcLink", "stageNode", "flowPipe",
+  // engine-c editorial
+  "upsertZone", "upsertNode", "upsertArrayRow", "upsertConnector", "upsertPacket",
+  // spatial
+  "nodeBlock", "link", "region", "lane", "stack", "billboard",
+]);
+
+function mentions(text: string, phrase: string): boolean {
+  return text.toLowerCase().includes(phrase.toLowerCase());
+}
+
+/**
+ * Structural problems with a story: the declared modes have scene modules
+ * built from known primitives, the steps run contiguously, a step does not
+ * override a variant's own params, claims and coverage places point at real
+ * steps, a deferred core topic carries a why and an about mention, and there
+ * is at least one variant and two steps. An empty array means the story is
+ * structurally sound.
+ */
+export function validateStory(
+  story: Story,
+  scenes?: Partial<Record<Mode, SceneModule>>,
+): string[] {
+  const problems: string[] = [];
+
+  if (story.modes.length === 0) problems.push("story: declare at least one mode");
+  if (scenes !== undefined) {
+    for (const mode of story.modes) {
+      const scene = scenes[mode];
+      if (scene === undefined) {
+        problems.push(`story: mode "${mode}" is declared but no scene module is provided`);
+        continue;
+      }
+      const primitives = scene.PRIMITIVES;
+      if (!Array.isArray(primitives) || primitives.length === 0) {
+        problems.push(`story: the "${mode}" scene declares no PRIMITIVES`);
+        continue;
+      }
+      for (const name of primitives) {
+        if (!KNOWN_PRIMITIVES.has(name)) {
+          problems.push(`story: the "${mode}" scene names the unknown primitive "${name}"`);
+        }
+      }
+    }
+  }
+
+  if (story.variants.length === 0) problems.push("story: at least one variant is required");
+  if (story.steps.length < 2) {
+    problems.push(`story: at least two steps are required, found ${story.steps.length}`);
+  }
+  story.steps.forEach((step, position) => {
+    if (step.step !== position + 1) {
+      problems.push(`story: steps must run contiguously from 1; position ${position + 1} is numbered ${step.step}`);
+    }
+  });
+
+  const variantKeys = new Set<string>();
+  for (const variant of story.variants) {
+    for (const key of Object.keys(variant.defaults)) variantKeys.add(key);
+  }
+  for (const step of story.steps) {
+    for (const key of Object.keys(step.params ?? {})) {
+      if (variantKeys.has(key)) {
+        problems.push(`story: step ${step.step} params names the variant key "${key}"; a variant key lives only in variants[].defaults`);
+      }
+    }
+  }
+
+  const stepNumbers = new Set(story.steps.map((step) => step.step));
+  for (const claim of story.claims) {
+    if (!stepNumbers.has(claim.step)) {
+      problems.push(`story: claim "${claim.text}" names step ${claim.step}, which does not exist`);
+    }
+  }
+
+  const topics = story.coverage.topics;
+  if (topics.length === 0) problems.push("story: coverage has no topics");
+  for (const topic of topics) {
+    if (topic.where === "deferred") {
+      if (topic.why === undefined || topic.why.trim().length === 0) {
+        problems.push(`story: the deferred topic "${topic.topic}" has no why`);
+      }
+      if (topic.core !== false && !mentions(story.about, topic.topic)) {
+        problems.push(`story: the deferred core topic "${topic.topic}" is not mentioned in the about text`);
+      }
+      continue;
+    }
+    if (topic.where === "challenge") continue;
+    const match = /^step:(\d+)$/.exec(topic.where);
+    if (match === null) {
+      problems.push(`story: topic "${topic.topic}" is placed at "${topic.where}", which is not step:N, the challenge or deferred`);
+      continue;
+    }
+    const number = Number(match[1]);
+    if (!stepNumbers.has(number)) {
+      problems.push(`story: topic "${topic.topic}" is placed at "${topic.where}", but there is no step ${number}`);
+    }
+  }
+
+  return problems;
+}
