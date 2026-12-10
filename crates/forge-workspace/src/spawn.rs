@@ -13162,6 +13162,40 @@ mod orchestrator_charter_tests {
         );
     }
 
+    /// A thread's work stays with it and it asks its own questions in its own
+    /// chat; the orchestrator's lane is intake, dispatch, answers to its threads
+    /// and the merge or finalization gate, and one that re-asks or relays a
+    /// thread's question splits one answer across two conversations (measured
+    /// 2026-12-10). The lanes and the pre-ask check are pinned so a reword
+    /// cannot unship either.
+    #[test]
+    fn orchestrator_charter_keeps_a_threads_own_question_in_its_own_chat() {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "your lane is intake, dispatch, answering your threads, and the merge or \
+                 finalization gate; a thread's work - its cut's design asks, its reviews, its \
+                 approval asks, its outward writes - stays with the thread, and it asks its own \
+                 questions in its own chat, so never re-ask or relay one in yours"
+            ),
+            "the lanes and the thread's own chat are pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
+        );
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "Your chat is where a project-level decision that changes what the whole team \
+                 does next is put to the user, and a thread's own question reaches it only \
+                 when that thread has no channel at all"
+            ),
+            "the orchestrator's own scope is pinned beside it: {DEFAULT_ORCHESTRATOR_CHARTER}",
+        );
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(
+                "Before you put a question to the user, check whether a live thread already has \
+                 it: if so, leave it there"
+            ),
+            "the pre-ask check is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
+        );
+    }
+
     /// The charter is the only shipped text telling an orchestrator how to maintain
     /// the task list, and the only task surface forge ships is `tasks__*`
     /// over forge's own store. Guidance written against the CLI's tools
