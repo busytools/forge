@@ -2063,6 +2063,23 @@ describe('the ask behind a whole read', () => {
     expect(snapshot?.ask, 'no page ask was outstanding').toBe('unsolicited');
   });
 
+  /**
+   * **One answer per outstanding read.** An escalated seat is two server
+   * subscriptions on the shell's own count, so one slot would label the
+   * second answer `unsolicited` even though the page asked for it.
+   */
+  it('keeps one ask per outstanding read on a subject', () => {
+    const slot = { org: 'Busytools', project: 'forge', label: 'visualize-native' };
+    const seat: Subject = { session: slot };
+    const key = subjectKey(seat);
+    noteAsk(key, 'open');
+    noteAsk(key, 'reread');
+    expect(peekAsk(key), 'the oldest read is answered first').toBe('open');
+    expect(takeAsk(key)).toBe('open');
+    expect(takeAsk(key)).toBe('reread');
+    expect(takeAsk(key), 'and only then is nothing outstanding').toBe('unsolicited');
+  });
+
   it('marks the shell hand-off by its zero parse', () => {
     const h = harness();
     noteAsk(home, 'reread');

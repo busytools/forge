@@ -1547,6 +1547,7 @@ let running: PerfProbe | null = null;
  */
 export function startPerfProbe(options: ProbeOptions = {}): PerfProbe | null {
   if (running !== null) return running;
+  clearAsks();
   const probe = perfProbe({ ...options, sink: options.sink ?? perfSink() });
   // **A stopped probe is not a running one.** Leaving it in the module global
   // hands the next caller a dead sink, which is silent: every record after it
@@ -1632,18 +1633,28 @@ export function noteSeatClick(slot: SessionSlot): void {
 }
 
 /**
- * The reason each subject's outstanding subscribe went out, by its address.
+ * The reasons each subject's outstanding reads went out, by its address.
  *
  * **Set where a transport sends a Subscribe and taken where its answer
  * lands**: the subscribe record names why the page asked, and the snapshot
  * record names the same ask. An answer that finds nothing here is one this
  * page did not ask for - the `unsolicited` case (#75b4fedf, row aa9ff6bf).
  *
+ * **A queue rather than one slot**: an escalated seat is two server
+ * subscriptions by the shell's own count, and each answer is a whole read
+ * the page asked for - one slot would label the second `unsolicited`. The
+ * bound is the log's tolerance, not the protocol's: reads cannot arrive
+ * faster than they were asked for, so a queue that long is entries no answer
+ * is coming for.
+ *
  * Addresses are [`subjectKey`]'s, so a seat and a named subject never share
  * one, and the desktop shell's own subject key is the same string
  * (`records::slot_key`), so a frame it forwards pairs with the page's ask.
  */
-const asks = new Map<string, Ask>();
+const asks = new Map<string, Ask[]>();
+
+/** The most outstanding reads one subject's ask queue keeps. */
+const ASKS_PER_SUBJECT = 8;
 
 /**
  * The address a typed subject or a wire subject value is keyed by.
@@ -1660,22 +1671,51 @@ export function perfSubjectKey(value: unknown): string {
 
 /** Record why a whole read for the subject at `key` is going out. */
 export function noteAsk(key: string, ask: Ask): void {
-  asks.set(key, ask);
-}
-
-/** The ask an outstanding read for `key` carries, without spending it. */
-export function peekAsk(key: string): Ask | undefined {
-  return asks.get(key);
+  const queue = asks.get(key) ?? [];
+  queue.push(ask);
+  if (queue.length > ASKS_PER_SUBJECT) queue.shift();
+  asks.set(key, queue);
 }
 
 /**
- * Spend the outstanding ask for `key`, answering `unsolicited` when the page
- * had none: a whole record this page did not ask for.
+ * Record a read that REPLACES the subject's outstanding one.
+ *
+ * **A refresh and a relist unsubscribe before they ask**, so the old
+ * subscription's answer is no longer this page's read to name - the queue
+ * starts over rather than keeping a slot no answer will spend. A plain
+ * subscribe is the opposite: an escalated seat is a second subscription,
+ * and both answers are the page's, so it queues.
+ */
+export function replaceAsk(key: string, ask: Ask): void {
+  asks.set(key, [ask]);
+}
+
+/** The ask the next answer for `key` carries, without spending it. */
+export function peekAsk(key: string): Ask | undefined {
+  return asks.get(key)?.[0];
+}
+
+/**
+ * Spend the next outstanding ask for `key`, answering `unsolicited` when the
+ * page had none: a whole record this page did not ask for.
  */
 export function takeAsk(key: string): Ask | 'unsolicited' {
-  const ask = asks.get(key);
-  asks.delete(key);
+  const queue = asks.get(key);
+  const ask = queue?.shift();
+  if (queue !== undefined && queue.length === 0) asks.delete(key);
   return ask ?? 'unsolicited';
+}
+
+/**
+ * Forget every outstanding ask.
+ *
+ * **A run starts with nothing outstanding**, and a subject's ask that no
+ * answer ever spends must not label a later frame that a page did not ask
+ * for. The browser's store writer also clears on its own lifecycle, so this
+ * is the run's reset rather than a policy the transports call per frame.
+ */
+export function clearAsks(): void {
+  asks.clear();
 }
 
 /**

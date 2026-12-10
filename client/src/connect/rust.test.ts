@@ -43,7 +43,7 @@ vi.mock('../perf', async (importOriginal) => {
   return { ...real, noteSnapshot: vi.fn(), noteSubscribeWritten: vi.fn() };
 });
 
-import { noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf';
+import { clearAsks, noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf';
 import { subjectKey, type Command, type ServerMessage, type Subject } from '../protocol';
 import { onRefusal, type Refusal } from '../refusals';
 import { SILENCE_MS, silenceOf } from '../silence';
@@ -124,6 +124,9 @@ afterEach(() => {
   invoke.mockReset();
   handlers.clear();
   listen.mockClear();
+  // The ask registry is one page's run; a case must not inherit another's
+  // outstanding read (#aa9ff6bf).
+  clearAsks();
   vi.useRealTimers();
   // A test that fakes the shell or the page's visibility leaves neither set.
   delete (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'];

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { get } from 'svelte/store';
 
-import { noteSnapshot, noteSubscribe, peekAsk } from './perf';
+import { clearAsks, noteSnapshot, noteSubscribe, peekAsk } from './perf';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
   connect,
@@ -273,6 +273,9 @@ const servers: Awaited<ReturnType<typeof stubServer>>[] = [];
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  // The ask registry is one page's run; a case must not inherit another's
+  // outstanding read (#aa9ff6bf).
+  clearAsks();
   for (const conn of opened.splice(0)) conn.close();
   for (const server of servers.splice(0)) await server.close();
 });

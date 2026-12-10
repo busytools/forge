@@ -28,7 +28,14 @@ import {
   type Skew,
   type Subject,
 } from './protocol';
-import { noteAsk, noteSnapshot, noteSubscribe, type Ask, type PerfRecord } from './perf';
+import {
+  noteAsk,
+  noteSnapshot,
+  noteSubscribe,
+  replaceAsk,
+  type Ask,
+  type PerfRecord,
+} from './perf';
 import { Stores, type Store } from './stores';
 import { coversHome } from './wire/fleet';
 import { SubjectStreams } from './wire/apply';
@@ -1062,10 +1069,19 @@ export function connect(
   const subscribed = new Map<string, number>();
 
   /** One subscribe on the wire, remembered as outstanding until it is answered. */
-  function askFor(what: Subject, answering: boolean, review = false, ask: Ask = 'refresh'): void {
+  function askFor(
+    what: Subject,
+    answering: boolean,
+    review = false,
+    ask: Ask = 'refresh',
+    replaces = false,
+  ): void {
     // **The ask goes on the record before the frame does** (row aa9ff6bf), so
-    // the snapshot that answers it can name why the page asked.
-    noteAsk(subjectKey(what), ask);
+    // the snapshot that answers it can name why the page asked. A replacing
+    // ask (a refresh or relist, which unsubscribe first) supersedes the
+    // outstanding one instead of queueing behind it.
+    if (replaces) replaceAsk(subjectKey(what), ask);
+    else noteAsk(subjectKey(what), ask);
     sendNow({ kind: 'subscribe', what, answering, review });
     if (typeof what !== 'string') gate?.askSent(what.session);
     const key = subjectKey(what);
@@ -1707,7 +1723,7 @@ export function connect(
     const answering = existing?.answering === true || options?.answering === true;
     const review = options?.review === true;
     held.set(key, { subject: what, answering, review, ask: 'resubscribe' });
-    if (isOpen()) askFor(what, answering, review, 'resubscribe');
+    if (isOpen()) askFor(what, answering, review, 'resubscribe', true);
   }
 
   /** The held declaration only: nothing on the wire, no store, no reader. */
@@ -1744,7 +1760,7 @@ export function connect(
       declaration.review = review;
       declaration.ask = ask;
     }
-    askFor(what, declaration?.answering ?? false, review, ask);
+    askFor(what, declaration?.answering ?? false, review, ask, true);
     return true;
   }
 

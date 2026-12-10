@@ -45,7 +45,14 @@ import {
 import { playPacket } from '../browser/audio';
 import { observeForeground } from '../foreground';
 import { cannotPaint } from '../paint';
-import { noteAsk, noteSnapshot, noteSubscribeWritten, seatLabel, type Ask } from '../perf';
+import {
+  noteAsk,
+  noteSnapshot,
+  noteSubscribeWritten,
+  replaceAsk,
+  seatLabel,
+  type Ask,
+} from '../perf';
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from '../read-bound';
 import { refused } from '../refusals';
 import { StreamGate } from '../session/stream';
@@ -386,8 +393,9 @@ class RustConnection implements Connection {
     if (typeof what !== 'string') this.gate.askSent(what.session);
     // **The bound's retry is its own ask** (#aa9ff6bf): without this the
     // seat's original `open`/`reread` stayed outstanding and the retry's
-    // answer was logged under the wrong reason.
-    noteAsk(subjectKey(what), 'refresh');
+    // answer was logged under the wrong reason. The shell refreshes by
+    // unsubscribing first, so it replaces that read.
+    replaceAsk(subjectKey(what), 'refresh');
     this.bounds.arm(what, this.boundMs);
     void invoke('client_refresh', { what, instance: this.socket }).catch((why: unknown) => {
       report('a refresh could not reach the shell', why);
@@ -791,6 +799,7 @@ class RustConnection implements Connection {
       options?.answering ?? false,
       options?.review === true,
       options?.ask ?? 'open',
+      false,
     );
     // The read this ask owes is bounded from here: nothing else would ask
     // again for a snapshot that simply never came.
@@ -851,6 +860,7 @@ class RustConnection implements Connection {
     answering: boolean,
     review: boolean,
     ask: Ask,
+    replaces: boolean,
   ): void {
     const key = subjectKey(what);
     this.held.set(key, { seat: typeof what !== 'string', answering, review });
@@ -864,8 +874,10 @@ class RustConnection implements Connection {
       if (instance === null) return;
       // **The ask is on the record before the command crosses** (row
       // aa9ff6bf), so the answer the shell forwards can name why the page
-      // asked - including an ask held until the dial answered.
-      noteAsk(key, ask);
+      // asked - including an ask held until the dial answered. A relist
+      // replaces the held subscription's read; a subscribe may add one.
+      if (replaces) replaceAsk(key, ask);
+      else noteAsk(key, ask);
       void invoke(command, { what, answering, review, instance }).catch((why: unknown) => {
         report(
           `a ${command === 'client_subscribe' ? 'subscribe' : 'relist'} could not reach the shell`,
@@ -1065,6 +1077,7 @@ class RustConnection implements Connection {
       (held?.answering ?? false) || options?.answering === true,
       options?.review === true,
       'resubscribe',
+      true,
     );
     // **A relist owes its answer a deadline like a subscribe does.** The
     // snapshot can be lost the same way, and the page's lost-ask retry
@@ -1137,7 +1150,9 @@ class RustConnection implements Connection {
     // everything held, and that answer is fresher than this ask would be.
     if (this.state !== 'open') return false;
     if (typeof what !== 'string') this.gate.askSent(what.session);
-    noteAsk(subjectKey(what), options?.ask ?? 'refresh');
+    // **A refresh unsubscribes and re-subscribes**, so it replaces the
+    // outstanding read rather than queueing behind it.
+    replaceAsk(subjectKey(what), options?.ask ?? 'refresh');
     // **A re-ask that states no scope keeps the shell's held one.** The
     // bound arms either way: a sessionless review read's wait is bounded
     // server-side, and the bound's slow-retry trade covers a check that
