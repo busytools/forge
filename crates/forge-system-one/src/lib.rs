@@ -7,6 +7,6 @@ pub mod error;
 pub mod wire;
 
 pub use client::SystemOneClient;
-pub use config::{DEFAULT_TIMEOUT_MS, SystemOneConfig, SystemOneSection, systemone_url};
+pub use config::{SystemOneConfig, SystemOneSection};
 pub use error::SystemOneError;
-pub use wire::{Answer, AskOutcome, NoulCriteria, Question, Usage, validate_answer};
+pub use wire::{Answer, AskOutcome, NoulCriteria, Question, Usage};

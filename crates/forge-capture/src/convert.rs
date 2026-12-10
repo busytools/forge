@@ -15,12 +15,6 @@ fn channel_mean(frame: &[f32]) -> f32 {
     frame.iter().sum::<f32>() / scale
 }
 
-/// The loudest absolute sample of a raw block, before any downmix: a meter
-/// should show a channel clipping even where the mono mix halves it.
-pub(crate) fn raw_peak(block: &[f32]) -> f32 {
-    block.iter().fold(0.0f32, |loudest, sample| loudest.max(sample.abs()))
-}
-
 /// Resampler input per call, in device frames. 10 ms at 48 kHz; any
 /// block size the device delivers is staged up to it.
 const RESAMPLE_CHUNK: usize = 480;
@@ -130,20 +124,19 @@ impl InputConverter {
     }
 
     /// Fold one callback's worth of device audio in, handing the mono
-    /// model-rate samples and the raw block's own peak to `out`.
-    pub(crate) fn push(&mut self, block: &[f32], out: &mut impl FnMut(&[f32], f32)) {
-        let peak = raw_peak(block);
+    /// model-rate samples to `out`.
+    pub(crate) fn push(&mut self, block: &[f32], out: &mut impl FnMut(&[f32])) {
         match &mut self.resampling {
             None => {
                 if self.channels <= 1 {
-                    out(block, peak);
+                    out(block);
                 } else {
                     let mono: Vec<f32> =
                         block.chunks_exact(self.channels).map(channel_mean).collect();
-                    out(&mono, peak);
+                    out(&mono);
                 }
             }
-            Some(resampling) => resampling.push(block, self.channels, peak, out),
+            Some(resampling) => resampling.push(block, self.channels, out),
         }
     }
 }
@@ -153,11 +146,6 @@ struct Resampling {
     staging: Vec<f32>,
     input: Vec<Vec<f32>>,
     output: Vec<Vec<f32>>,
-    /// The loudest raw peak of the blocks staged into the next chunk.
-    /// Blocks are gathered here before they are resampled, so the peak
-    /// is folded the same way: a meter must not see only the block that
-    /// happened to complete a chunk.
-    pending_peak: f32,
 }
 
 impl Resampling {
@@ -178,17 +166,10 @@ impl Resampling {
         // the recorder makes.
         let staging = Vec::with_capacity(RESAMPLE_CHUNK * 4);
         let input = vec![vec![0.0; RESAMPLE_CHUNK]];
-        Ok(Self { resampler, staging, input, output, pending_peak: 0.0 })
+        Ok(Self { resampler, staging, input, output })
     }
 
-    fn push(
-        &mut self,
-        block: &[f32],
-        channels: usize,
-        peak: f32,
-        out: &mut impl FnMut(&[f32], f32),
-    ) {
-        self.pending_peak = self.pending_peak.max(peak);
+    fn push(&mut self, block: &[f32], channels: usize, out: &mut impl FnMut(&[f32])) {
         if channels <= 1 {
             self.staging.extend_from_slice(block);
         } else {
@@ -225,7 +206,7 @@ impl Resampling {
                 }
             };
             self.staging.drain(..RESAMPLE_CHUNK);
-            out(&self.output[0][..produced], std::mem::take(&mut self.pending_peak));
+            out(&self.output[0][..produced]);
         }
     }
 }
@@ -247,7 +228,7 @@ mod tests {
         let mut mono = Vec::new();
         for (l, r) in left.chunks(512).zip(right.chunks(512)) {
             let block: Vec<f32> = l.iter().zip(r.iter()).flat_map(|(l, r)| [*l, *r]).collect();
-            converter.push(&block, &mut |samples, _| mono.extend_from_slice(samples));
+            converter.push(&block, &mut |samples| mono.extend_from_slice(samples));
         }
         mono
     }
@@ -333,7 +314,7 @@ mod tests {
         let mut converter =
             InputConverter::new(2, None).expect("pass-through has nothing to build");
         let mut out = Vec::new();
-        converter.push(&[1.0, 0.0, 0.5, -0.5], &mut |samples, _| out.extend_from_slice(samples));
+        converter.push(&[1.0, 0.0, 0.5, -0.5], &mut |samples| out.extend_from_slice(samples));
         assert_eq!(
             out,
             vec![0.5, 0.0],
@@ -347,7 +328,7 @@ mod tests {
         // 960 frames is exactly two chunks: the one push must run the
         // resampler for both, not stop after the first.
         let mut produced = 0;
-        converter.push(&vec![0.0; 2 * 480 * 2], &mut |samples, _| produced += samples.len());
+        converter.push(&vec![0.0; 2 * 480 * 2], &mut |samples| produced += samples.len());
         assert!(
             (200..=320).contains(&produced),
             "both chunks of a 960-frame callback must be resampled (116 then 160 frames), got {produced}"
@@ -381,23 +362,5 @@ mod tests {
         let pcm = vec![0.1, -0.2, 0.3];
         assert_eq!(resample_mono(&pcm, 16_000, 16_000).unwrap(), pcm);
         assert!(resample_mono(&[], 24_000, 16_000).unwrap().is_empty());
-    }
-
-    #[test]
-    fn the_raw_peak_reaches_the_caller_from_a_clipping_channel() {
-        let mut converter = InputConverter::new(2, Some(48_000)).expect("the resampler must build");
-        // One channel at full scale, the other silent, across a whole
-        // chunk: the downmixed mean is -6 dBFS, and a meter must still
-        // report the channel that is actually clipping.
-        let mut block = vec![0.0f32; 2 * RESAMPLE_CHUNK];
-        for frame in block.as_chunks_mut::<2>().0 {
-            frame[0] = 1.0;
-        }
-        let mut peak = 0.0f32;
-        converter.push(&block, &mut |_, block_peak| peak = block_peak);
-        assert!(
-            (peak - 1.0).abs() < f32::EPSILON,
-            "the peak must be the raw channel's, not the mix's, got {peak}"
-        );
     }
 }

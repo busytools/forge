@@ -1280,7 +1280,6 @@ mod tests {
         let opened = forge_capture::Device {
             id: "coreaudio:builtin".to_owned(),
             name: "MacBook Pro Microphone".to_owned(),
-            is_default: true,
         };
         assert_eq!(
             device_json(&opened),
@@ -1384,7 +1383,6 @@ mod tests {
                             device: forge_capture::Device {
                                 id: name,
                                 name: "stand-in".to_owned(),
-                                is_default: device.is_none(),
                             },
                             carry,
                             log: Arc::clone(&opened),
@@ -1868,7 +1866,6 @@ mod tests {
                         device: forge_capture::Device {
                             id: name,
                             name: "stand-in".to_owned(),
-                            is_default: device.is_none(),
                         },
                         carry,
                         log: Arc::clone(&opened),
@@ -2237,7 +2234,6 @@ mod tests {
                         device: forge_capture::Device {
                             id: name,
                             name: "stand-in".to_owned(),
-                            is_default: false,
                         },
                         carry,
                         log: Arc::clone(&log),
@@ -2620,7 +2616,6 @@ mod tests {
                         device: forge_capture::Device {
                             id: name,
                             name: "stand-in".to_owned(),
-                            is_default: false,
                         },
                         carry,
                         log: Arc::clone(&opened),
@@ -2669,7 +2664,6 @@ mod tests {
                         device: forge_capture::Device {
                             id: name,
                             name: "stand-in".to_owned(),
-                            is_default: false,
                         },
                         carry,
                         log: Arc::clone(&opened),
@@ -2907,7 +2901,6 @@ mod tests {
                             device: forge_capture::Device {
                                 id: name,
                                 name: "stand-in".to_owned(),
-                                is_default: device.is_none(),
                             },
                             carry,
                             log: Arc::clone(&opened),
@@ -2984,7 +2977,6 @@ mod tests {
                             device: forge_capture::Device {
                                 id: name,
                                 name: "stand-in".to_owned(),
-                                is_default: device.is_none(),
                             },
                             carry,
                             entered: Arc::clone(&entered),
@@ -3031,7 +3023,6 @@ mod tests {
                             device: forge_capture::Device {
                                 id: name,
                                 name: "stand-in".to_owned(),
-                                is_default: device.is_none(),
                             },
                             carry,
                             log: Arc::clone(&opened),

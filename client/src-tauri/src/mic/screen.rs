@@ -188,7 +188,6 @@ mod tests {
                     device: Device {
                         id: device.unwrap_or("default").to_owned(),
                         name: "stand-in".to_owned(),
-                        is_default: device.is_none(),
                     },
                     carry,
                 }))

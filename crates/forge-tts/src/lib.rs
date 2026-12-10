@@ -11,7 +11,7 @@ mod error;
 mod model;
 mod split;
 
-pub use engine::{DEFAULT_VOICE, KokoroTts, SAMPLE_RATE, select_voice};
+pub use engine::{DEFAULT_VOICE, KokoroTts, select_voice};
 pub use error::Error;
 pub use model::ModelFiles;
 pub use split::{sentences, within_bound};
