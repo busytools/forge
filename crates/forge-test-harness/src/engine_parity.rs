@@ -143,7 +143,7 @@ fn on_path(binary: &str) -> bool {
 /// the SDK's own tee callbacks, so a frame is recorded whether or not a typed
 /// decoder models it.
 #[derive(Clone, Default)]
-pub struct Wire {
+struct Wire {
     inbound: Arc<Mutex<Vec<String>>>,
     outbound: Arc<Mutex<Vec<String>>>,
 }
@@ -288,7 +288,7 @@ impl Wire {
 
 /// One difference between the reference and the port.
 #[derive(Debug)]
-pub struct Difference {
+struct Difference {
     /// Dotted path to the differing field, e.g. `usage.cache_read_input_tokens`.
     pub field: String,
     pub reference: Value,

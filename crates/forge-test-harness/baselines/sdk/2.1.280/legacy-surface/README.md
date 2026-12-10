@@ -3,7 +3,7 @@
 The parent directory's capture scenarios as they stood at this corpus's
 capture, recorded with the CLI's ambient routing on a model id it does not
 recognize. The CLI tailors its tool surface per model, so this corpus
-records the surface a proxy-backed forge account actually gets. Three
+records the surface a proxy-backed forge account actually gets. Ten
 baselines stayed parent-only and are named at the end.
 
 At 2.1.280 that surface is 20 built-in tools on
@@ -36,8 +36,10 @@ redaction-checks it like the parent corpus.
 Captured with the same `PINNED_CLI_VERSION` binary as the parent corpus.
 See `.claude/skills/claude-cli-upgrade/` for the dual-corpus ritual.
 
-Four baselines are parent-only. The `real_session_*` fixtures come from
-the redaction pipeline rather than a capture, and `set_model` drives
+Ten baselines are parent-only. The `real_session_*` fixtures come from
+the redaction pipeline rather than a capture (`real_session_sample`,
+`real_session_image`, `real_session_pdf`, `real_session_redacted_thinking`),
+and `set_model` drives
 `claude-sonnet-4-6`, which the capture machine's gateway org does not
 serve, so the scenario 503s here; the same control flow is covered by the
 parent corpus. `queued_prompt_lifecycle` postdates this corpus - it landed
@@ -45,4 +47,5 @@ parent corpus. `queued_prompt_lifecycle` postdates this corpus - it landed
 2026-09-23 - and has not been recaptured: what it records is the prompt
 queue's own lifecycle rather than a tool-surface shape, so the
 model-tailored surface this directory exists to hold is not what it
-measures.
+measures. `code_change_published`, `monitor_stream`,
+`user_message_image_only` and `vcs_state_changed` are parent-only as well.

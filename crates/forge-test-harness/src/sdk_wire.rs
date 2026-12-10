@@ -282,7 +282,7 @@ pub struct DecodeReport {
     pub unknown_control_subtypes: Vec<String>,
     /// `system` subtypes that fell through to the generic
     /// `Message::System` bucket and are not in
-    /// [`EXPECTED_GENERIC_SYSTEM_SUBTYPES`].
+    /// `EXPECTED_GENERIC_SYSTEM_SUBTYPES`.
     pub unmodelled_system_subtypes: Vec<String>,
     /// Content-block `type` values that decoded to
     /// `ContentBlock::Unknown`.
@@ -322,7 +322,7 @@ impl DecodeReport {
 /// or `status` a typed variant and its entry here turns load-bearing: it
 /// starts suppressing payload drift on a shape the decoder claims to
 /// model. Remove the entry in the same change that adds the variant.
-pub const EXPECTED_GENERIC_SYSTEM_SUBTYPES: &[&str] = &["init", "status"];
+const EXPECTED_GENERIC_SYSTEM_SUBTYPES: &[&str] = &["init", "status"];
 
 /// Serialised forms of the catch-all variants that stand in for a wire
 /// value the decoder does not model (`#[serde(other)]`).

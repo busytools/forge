@@ -1,11 +1,15 @@
 # forge-test-harness
 
-Wire-conformance harness for forge:
+Wire-conformance harness for forge, one subject per wire:
 
-- **`sdk_wire`** - forge-sdk ↔ `claude` CLI stream-json
+- **`sdk_wire`** - forge-sdk ↔ `claude` CLI stream-json.
+- **`socket_replay`** - the server's socket contract, recorded from its own
+  fixtures and replayed against the types that emit them.
+- **`engine_parity`** - the `claude` CLI and the `claude-headless` port,
+  driven through the same argv and compared.
 
-Ships scenarios + committed baselines + a replay test that runs on
-every `cargo nextest run`. Live capture is opt-in via
+Ships scenarios + committed baselines + replay tests that run on every
+`cargo nextest run`. Live capture is opt-in via
 `FORGE_WIRE_CAPTURE=1`.
 
 **Not a library consumers use.** Dev tooling only.
@@ -139,8 +143,9 @@ FORGE_WIRE_CAPTURE=1 cargo nextest run -p forge-test-harness \
 
 ## Directory layout
 
-Every file carries an `sdk_` prefix, marking the one wire scope the
-harness currently covers.
+The files name the subject they serve: `sdk_` for the CLI wire, `socket_`
+for the server socket record, and `engine_parity` for the port
+differential.
 
 ```
 crates/forge-test-harness/
@@ -148,6 +153,7 @@ crates/forge-test-harness/
 ├── README.md                           # this file
 ├── src/
 │   ├── lib.rs                          # re-exports
+│   ├── engine_parity.rs                # CLI-vs-port differential runner
 │   ├── sdk_wire.rs                     # TraceLog, RecordingTransport,
 │   │                                   # run_live_scenario, decode_all_inbound,
 │   │                                   # baseline loader, PINNED_CLI_VERSION
@@ -157,15 +163,17 @@ crates/forge-test-harness/
 │   ├── sdk_redact_session.rs           # session .jsonl -> committed baseline
 │   └── sdk_reredact_capture.rs         # re-redact a committed capture in place
 ├── baselines/
-│   └── sdk/<PINNED_CLI_VERSION>/       # pinned CLI version at capture time
-│       ├── <scenario>.jsonl            # one per scenario
-│       └── legacy-surface/             # same scenarios on an unrecognized model
+│   ├── sdk/<PINNED_CLI_VERSION>/       # pinned CLI version at capture time
+│   │   ├── <scenario>.jsonl            # one per scenario
+│   │   └── legacy-surface/             # same scenarios on an unrecognized model
+│   └── socket/                         # the server socket record, per protocol version
 └── tests/
     ├── sdk_replay.rs                   # always-on decode test across every baseline
     ├── sdk_capture_hygiene.rs          # committed captures are a redactor fixed point
     ├── sdk_wire_conformance.rs         # trivial smoke
     ├── sdk_real_session_probe.rs       # opt-in decode probe over on-disk sessions
-    ├── sdk_debug_smoke.rs              # raw-wire diagnostic (FORGE_WIRE_DEBUG=1)
+    ├── socket_replay.rs                # server socket contract record + replay
+    ├── engine_parity.rs                # opt-in port differential scenarios
     └── sdk_scenarios_*.rs              # one file per live-capture scenario
 ```
 
