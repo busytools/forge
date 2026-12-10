@@ -37,6 +37,9 @@ async fn serve_in(root: &Path) -> String {
         surface: fleet.surface(),
         work: Arc::new(WorkCache::new()),
         conversations: Arc::new(forge_server::transport::conversation::Conversations::new()),
+        uploads: Arc::new(forge_server::transport::upload::Uploads::new(Ok(
+            root.join("app-support")
+        ))),
         live: Mutex::new(Live::new()),
         settings: forge_server::transport::settings_channel(),
         browser_host: None,

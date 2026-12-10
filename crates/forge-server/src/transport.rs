@@ -27,6 +27,7 @@ pub mod envelope;
 pub mod frame;
 mod origin;
 mod probe;
+pub mod upload;
 pub mod wire;
 
 /// The protocol this server speaks.
@@ -555,8 +556,9 @@ where
 
 /// What a connection answers from: the surface it reads and dispatches
 /// through, the working-tree cache behind the git read, the conversations
-/// the stream has seeded, the live state a late subscriber cannot
-/// reconstruct for itself, and the `[client]` settings the greeting carries.
+/// the stream has seeded, the shared-file inbox the upload commands answer
+/// from, the live state a late subscriber cannot reconstruct for itself,
+/// and the `[client]` settings the greeting carries.
 ///
 /// The conversations are here rather than on the surface because they are
 /// the TRANSPORT's: they exist so this socket stops reading a whole
@@ -566,6 +568,12 @@ pub struct TransportState {
     pub surface: Arc<ViewSurface>,
     pub work: Arc<WorkCache>,
     pub conversations: Arc<conversation::Conversations>,
+    /// The shared-file inbox: an upload's registry and its partial files.
+    /// **Every operation on it is blocking I/O**, so a caller runs each on a
+    /// blocking thread rather than on the connection's loop. Process-wide
+    /// because an upload outlives the connection that began it: a reconnected
+    /// client resumes the same entry.
+    pub uploads: Arc<upload::Uploads>,
     pub live: Mutex<Live>,
     /// The settings frame, encoded once per document and shared by every
     /// connection. `None` until the first document is published; a
@@ -607,6 +615,7 @@ impl TransportState {
                 budget_bytes,
                 evictor,
             )),
+            uploads: Arc::new(upload::Uploads::new(workspace.app_support_dir())),
             // The process is another viewer of the same seats, so the
             // attachment count has to see it: a turn finishing on a seat this
             // process shows is one the reader watched.
@@ -620,7 +629,7 @@ impl TransportState {
         // the registry sweeps on a clock rather than on the next client's
         // arrival. The weak handle lets the task go with the state.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(sweep_uploads(Arc::downgrade(state.surface.uploads())));
+            runtime.spawn(sweep_uploads(Arc::downgrade(&state.uploads)));
         }
         state
     }
@@ -687,7 +696,7 @@ const UPLOAD_SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(1
 ///
 /// The registry's own lock is held across file removal, so the sweep runs on a
 /// blocking thread; the task ends with the surface it sweeps.
-async fn sweep_uploads(uploads: std::sync::Weak<crate::surface::upload::Uploads>) {
+async fn sweep_uploads(uploads: std::sync::Weak<upload::Uploads>) {
     let mut tick = tokio::time::interval(UPLOAD_SWEEP_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // The first tick is immediate; the grace window has not turned on a
@@ -937,6 +946,15 @@ fn request_context_usage(
 mod tests {
     use super::*;
 
+    impl TransportState {
+        /// A transport built by a test that never exercises the file
+        /// commands: an inbox with no app-support dir, where every upload
+        /// refuses.
+        pub(crate) fn no_uploads() -> Arc<upload::Uploads> {
+            Arc::new(upload::Uploads::new(Err("this test has no upload inbox".to_owned())))
+        }
+    }
+
     /// **The shipping keepalive is the pair the book states.** Those numbers
     /// are what a client author reads, and the dead one is how fast a call on
     /// a paused host fails, so a drift here must fail a test rather than
@@ -1000,7 +1018,7 @@ mod tests {
         let stale = project.join(".forge-upload-7-0.partial");
         std::fs::write(&stale, b"x").expect("this test's own partial");
         let old = std::time::SystemTime::now()
-            .checked_sub(crate::surface::upload::GRACE + std::time::Duration::from_secs(1))
+            .checked_sub(upload::GRACE + std::time::Duration::from_secs(1))
             .expect("this test's own clock");
         std::fs::OpenOptions::new()
             .write(true)
@@ -1008,7 +1026,7 @@ mod tests {
             .expect("the stale partial")
             .set_modified(old)
             .expect("this test's own partial");
-        let uploads = Arc::new(crate::surface::upload::Uploads::new(Ok(dir.path().to_path_buf())));
+        let uploads = Arc::new(upload::Uploads::new(Ok(dir.path().to_path_buf())));
         let task = tokio::spawn(sweep_uploads(Arc::downgrade(&uploads)));
 
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);

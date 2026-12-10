@@ -5094,7 +5094,7 @@ async fn write_file_chunk(
     offset: u32,
     bytes: Vec<u8>,
 ) {
-    let uploads = Arc::clone(state.surface.uploads());
+    let uploads = Arc::clone(&state.uploads);
     // **The seat is read after the panic, not before**: the writer that died
     // may have held the registry, and the record still has to name whose
     // upload it was for a reader to act on it.
@@ -6435,7 +6435,7 @@ async fn upload_answer(
     command: &Command,
     me: u64,
 ) -> Option<serde_json::Value> {
-    let uploads = Arc::clone(state.surface.uploads());
+    let uploads = Arc::clone(&state.uploads);
     let answer = match command {
         Command::FileUploadBegin { key, files } => {
             let key = key.clone();
@@ -7026,6 +7026,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -7423,6 +7424,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::clone(&conversations),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -11198,6 +11200,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -11296,6 +11299,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -11332,6 +11336,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -11376,6 +11381,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12067,6 +12073,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12166,6 +12173,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12246,6 +12254,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12319,6 +12328,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12410,6 +12420,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12563,6 +12574,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(conversations),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12730,6 +12742,7 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),

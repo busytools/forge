@@ -70,6 +70,9 @@ async fn serve_over(fleet: &Fleet) -> String {
         surface: fleet.surface(),
         work: Arc::new(WorkCache::new()),
         conversations: Arc::new(forge_server::transport::conversation::Conversations::new()),
+        uploads: Arc::new(forge_server::transport::upload::Uploads::new(Err(
+            "no uploads in this test".to_owned(),
+        ))),
         live: Mutex::new(Live::new()),
         settings: forge_server::transport::settings_channel(),
         browser_host: None,
