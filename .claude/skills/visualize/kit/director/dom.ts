@@ -213,7 +213,7 @@ function shellHtml(explanation: Explanation, initial: DirectorState): string {
   </aside>
 
   <div class="sd-subtitle-wrap" id="sd-subtitle-wrap">
-    <div class="sd-subtitle" id="sd-subtitle" data-captions="on" role="status" aria-live="polite">
+    <div class="sd-subtitle" id="sd-subtitle" data-captions="on" role="status" aria-live="polite" tabindex="0">
       <span class="sd-subtitle-text" id="sd-subtitle-text"></span>
       <span class="sd-sub-progress" aria-hidden="true"><i id="sd-sub-progress-fill"></i></span>
     </div>
@@ -539,6 +539,24 @@ export function createDirector(
     }
   }
 
+  /**
+   * Keep the bottom chrome stacked without overlap: the tune panel sits
+   * above the dock when open, and the subtitle sits above whatever is
+   * highest. The dock wraps at narrow widths, so its height is measured,
+   * not assumed.
+   */
+  function layoutSubtitle(): void {
+    const dockTop = dockEl.getBoundingClientRect().top;
+    const gap = 8;
+    let top = dockTop;
+    if (!tunePanel.hidden) {
+      tunePanel.style.bottom = `${Math.round(window.innerHeight - dockTop + gap)}px`;
+      const tuneTop = tunePanel.getBoundingClientRect().top;
+      if (tuneTop < top) top = tuneTop;
+    }
+    subtitleWrap.style.bottom = `${Math.max(16, Math.round(window.innerHeight - top + gap))}px`;
+  }
+
   function render(next: DirectorState): void {
     document.documentElement.dataset.theme = next.theme;
     document.body.dataset.theme = next.theme;
@@ -651,6 +669,7 @@ export function createDirector(
       calloutLayer.rebuild(items);
     }
 
+    layoutSubtitle();
     layoutCallouts();
   }
 
@@ -771,6 +790,7 @@ export function createDirector(
         recordShellIssue("resize", "window", error);
       }
     }
+    layoutSubtitle();
     layoutCallouts();
   }
 

@@ -217,10 +217,8 @@ body {
   margin: 3px 0 0;
   font: 400 12.5px/1.35 var(--sans);
   color: var(--ink-2);
-  max-width: 44ch;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: 52ch;
+  white-space: normal;
 }
 
 /* Top-center step indicator pills */
@@ -819,7 +817,26 @@ input:focus-visible {
     padding: 0 10px;
   }
   .sd-dock {
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 4px;
+    height: auto;
+    min-height: 46px;
+    padding: 6px 10px;
+    border-radius: 22px;
+    overflow: visible;
+  }
+  .sd-variant-btn {
+    white-space: normal;
+  }
+}
+
+@media (pointer: coarse) and (max-width: 600px) {
+  .sd-subtitle {
+    max-height: 128px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    align-items: flex-start;
   }
 }
 
