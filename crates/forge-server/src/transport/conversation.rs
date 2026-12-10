@@ -1885,7 +1885,8 @@ impl ConversationReadCache {
     /// **The window is validity, not retention**: an expired entry stands in
     /// the map until the next insert sweeps it, and the cache's own bound is
     /// what keeps the memory. Two asks that miss together share one read
-    /// through the seat's flight.
+    /// through the seat's flight when the read is kept; an empty or
+    /// over-bound read is taken again by the follower.
     pub(crate) fn shared(
         &self,
         slot: &SessionSlot,
