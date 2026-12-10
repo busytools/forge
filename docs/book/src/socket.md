@@ -958,9 +958,11 @@ above, so nothing is opened on the server; the take registers as the message
 is dispatched, so the frame that follows on the same ordered connection
 always finds it. `options` is the axes that client's panel was showing, and
 `surface` names the page whose own capture began the take (`composer`,
-`review`, `files`, `doc`, `share`), so the record can hand the landed words
-back to that page and no other. A server-side take records from forge's
-machine, and its axes are the session's stored overrides.
+`review`, `files`, `doc`, `share`, `board`), so the record can say which
+page's box the landed words belong to: every reader of the seat sees the
+record's notice, and another page places nothing. A server-side take
+records from forge's machine, and its axes are the session's stored
+overrides.
 
 **A take belongs to the connection that started it.** Every `dictate_*`
 update about it - the start, the levels, the phases, the end - goes back to
@@ -978,8 +980,37 @@ once. What does land sits in the box that began
 the take while the page that holds it is there. On the review, files,
 document and share pages a re-hand for a box the page no longer holds is
 dropped rather than placed in another box; the composer is the exception,
-and re-places its own carried landing after a remount.
-Pressing enter sends the words as an ordinary prompt every view then sees.
+and re-places its own carried landing after a remount. **The landing proof
+is spent by a send.** The composer keeps the seat's landed take number -
+the take's `generation`, which every `dictate_*` frame for that take and
+the record's notice carry, and which an older server omits - in its own
+storage (the webview's, on the app): one entry per seat for the landing
+it has taken, and a separate one for a take still in flight, so a later
+take cannot displace an earlier landing's unsent proof. Both are tagged
+with the server run they were written for - the `boot_id` the home read
+names - because a restart starts the generations at 1 again. The number
+is the proof: the record re-hands the seat's words to every reader, and
+the number is what tells this client's own re-hand from another client's
+on the same surface. The client's proof
+is spent when the box that took the words - the composer's draft, the
+dock's words row (the takeover's line while a takeover is up) or the
+send-back field - carries them out: by a prompt whose frame leaves (a
+command the core answers itself draws no prompt row, so the client keeps
+the proof), or by an answer once the core drops the answered prompt from
+the record, so a refused answer keeps it. The seat's record follows its own rule: a person's prompt
+clears the landed notice once the server has applied it to the record,
+while an answer clears it only when the answer's words are exactly the
+take's - which is why the client's proof, not the record, is the guard
+for a longer answer. A page rebuilt mid-transcription places the
+in-flight take's words, and a page rebuilt after a landing but before any
+send re-places through the landed one. A
+proof written by a build that did not spend it re-places on each page
+load until a send spends it; a tagged proof also stops matching when the
+server run changes, while a bare value from before the tag is adopted
+for one release. A wire that carries no take number has no proof, and its
+re-hand places as it always did.
+Pressing enter in the composer's draft or on a takeover's line sends the
+words as an ordinary prompt every view then sees.
 
 **`voice_mode {key, on, explicit}`** - a client turns voice on or off for the
 seat it is showing. It is that connection's own switch, not the seat's: two

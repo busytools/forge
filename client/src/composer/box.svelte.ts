@@ -59,6 +59,17 @@ export class Box {
    * dock stand down on the question AFTER the one the reader answered.
    */
   answeredKey = $state<string | null>(null);
+  /**
+   * The take whose words this box's answer carries, snapshotted at the press.
+   *
+   * **The identity, at the press, not the box's mark at the leave.** The words
+   * are spent when the answered prompt leaves the record, and a landing that
+   * arrives in between overwrites `dockTaken`/`feedbackTaken` - so the take
+   * that must be spent is the one in the box when the reader answered. A
+   * refusal keeps the prompt and the words standing, and an answer by a row
+   * carried none.
+   */
+  answeredTake = $state<string | null>(null);
   refusal = $state<string | null>(null);
   /**
    * Why the last send from this box never left: the socket was not open, or
@@ -190,6 +201,17 @@ export class Box {
    * 2026-10-15).
    */
   landed = $state<string | null>(null);
+  /**
+   * The take whose words the dock's box holds, by identity - the proof its
+   * answer spends when the prompt resolves (row d182ae95).
+   *
+   * **The identity, not the words**: `sent` clears the seat's stored proof
+   * only when it names this take, so a newer landing that arrived while the
+   * dock waited keeps its own proof.
+   */
+  dockTaken = $state<string | null>(null);
+  /** The take whose words the send-back box holds, by identity, on the same rule. */
+  feedbackTaken = $state<string | null>(null);
   /**
    * This box's landing memory: the arm its own take's press set, the notice it
    * was set under, and the words this DRAFT took.

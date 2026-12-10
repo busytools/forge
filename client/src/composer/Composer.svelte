@@ -925,12 +925,30 @@
     if (!owns) return;
     const key = ownKeyOf(ask);
     if (key === box.askKey) return;
+    // **An answer this box gave carries its words out when its prompt leaves
+    // the record** (row d182ae95). The core can resolve an answer whose words
+    // are a longer landing's tail without spending that landing, so the
+    // client's proof is what refuses the record's carried re-hand - but only
+    // an answer that actually carried those words spends it: a refusal keeps
+    // the prompt (and the words) standing, and a row answer carries none.
+    //
+    // **`answeredKey`, not just the take**: a batch's questions share one
+    // tool id, and this effect runs before the one that clears the answer
+    // mark, so the key is still the prompt that just left.
+    const left = box.askKey;
+    if (left !== null && box.answeredKey === left && box.answeredTake !== null) {
+      box.landing.sent(boxKey(slot), box.answeredTake);
+    }
+    box.answeredTake = null;
     // **Held words are not dropped with the ask that held them.** The record
     // can drop the ask before the listener that lowers the surface runs (an
     // answer from another view), and the line's words have to reach the
     // seat's draft before the line's own state is cleared - the person still
-    // has to be able to read what they said.
+    // has to be able to read what they said. The carry moves the bar take's
+    // mark itself, so it runs before the marks below are reset.
     carryBarWords();
+    box.dockTaken = null;
+    box.feedbackTaken = null;
     box.askKey = key;
     box.dockDraft = '';
     box.dockLanded = null;
@@ -1086,6 +1104,7 @@
         words,
       );
       box.feedbackLanded = words;
+      box.feedbackTaken = noticeIdentity(held);
       box.landing.placed(held);
     } else if (barHolds) {
       box.dockDraft = joined(
@@ -1093,6 +1112,7 @@
         words,
       );
       box.dockLanded = words;
+      box.dockTaken = noticeIdentity(held);
       box.barLanded = onBar ? words : null;
       // **The memory is marked where the words went** (#1360): the dock's
       // row holds them now, so a carried re-hand on a later read must not
@@ -1145,6 +1165,13 @@
         held,
       );
     }
+    // **The take moves with its words** (row d182ae95): the draft is the box
+    // holding them now, so its send is what spends the proof. Left on the
+    // dock, a reopened hand-off would answer with the reader's own words and
+    // spend a take that never left the draft. A line the reader emptied
+    // carries no words, so it moves no mark.
+    if (speaks && box.dockTaken !== null) box.landed = box.dockTaken;
+    box.dockTaken = null;
     box.carried = speaks ? held : null;
     box.dockDraft = '';
     box.dockLanded = null;
@@ -1212,6 +1239,7 @@
     if (current !== null && askToolId(current) === box.answered) return;
     box.answered = null;
     box.answeredKey = null;
+    box.answeredTake = null;
     box.refusal = null;
   });
 
@@ -1242,6 +1270,9 @@
       // where it stood. A generic `dispatch` refusal cannot say which command
       // it was about, and would be read as the dock's own.
       if (message.what === 'respond_slack_post') {
+        // The answer was not taken, so nothing it carried left: a prompt that
+        // leaves later is not this answer's send.
+        box.answeredTake = null;
         box.ended = { tone: 'warn', text: message.why };
         return;
       }
@@ -1249,14 +1280,23 @@
       // same terms: the dock is gone by then, and the reason belongs where it
       // stood.
       if (message.what === 'respond_browser_hand_off') {
+        // The answer was not taken, so nothing it carried left: a prompt that
+        // leaves later is not this answer's send.
+        box.answeredTake = null;
         box.ended = { tone: 'warn', text: message.why };
         return;
       }
       if (message.what === 'respond_terminal_hand_off') {
+        // The answer was not taken, so nothing it carried left: a prompt that
+        // leaves later is not this answer's send.
+        box.answeredTake = null;
         box.ended = { tone: 'warn', text: message.why };
         return;
       }
       if (message.what === 'respond_settings_write') {
+        // The answer was not taken, so nothing it carried left: a prompt that
+        // leaves later is not this answer's send.
+        box.answeredTake = null;
         box.ended = { tone: 'warn', text: message.why };
         return;
       }
@@ -1281,6 +1321,9 @@
           box.refusal = message.why;
           return;
         }
+        // The answer was not taken, so nothing it carried left: a prompt that
+        // leaves later is not this answer's send.
+        box.answeredTake = null;
         box.ended = { tone: 'warn', text: message.why };
         return;
       }
@@ -1329,6 +1372,10 @@
         return;
       }
       if (box.answered !== null) {
+        // **A refused answer sent nothing** (row d182ae95): the prompt stays
+        // parked and the words stay in the box, so a later leave of the
+        // prompt must not spend the take it was carrying.
+        box.answeredTake = null;
         box.refusal = message.why;
         return;
       }
@@ -1436,11 +1483,19 @@
     // **A core-answered command draws no row** (#2816): a forge command or a
     // slash name this seat cannot run never reaches a model, so nothing would
     // settle a card for it. The core's own answer is the feedback.
+    // The take whose words the press emptied into a PROMPT, by identity:
+    // those words are the queue's from here, and the proof that a later page
+    // could take them back is spent once the frame crosses (row d182ae95). A
+    // core-answered command sends nothing to a model, so the take stands.
+    const tookLanding = !answered ? at.landed : null;
     if (!answered) {
       echoes.post(atKey, uuid, text, runningAt(connection, atSlot, wasRunning), dispatch);
       // The box empties on the press: the words are the queue's now, so a send
       // that fails is still there to retry rather than lost with the box.
-      if (at.draft.trim() === text) at.draft = '';
+      if (at.draft.trim() === text) {
+        at.draft = '';
+        if (tookLanding !== null) at.landed = null;
+      }
     }
     let crossing: Promise<unknown>;
     try {
@@ -1471,6 +1526,13 @@
     }
     void crossing.then(
       () => {
+        // **The take's words crossed with the prompt** (row d182ae95). The
+        // stored proof is for words a page lost while they were unsent, and a
+        // send ends that: a page that comes later must not take the record's
+        // carried re-hand of them back into its box. Spent before the newest
+        // press's guard below: an older crossing whose frame left sent its
+        // words whatever the box holds now.
+        if (tookLanding !== null) at.landing.sent(atKey, tookLanding);
         // The newest press owns the box: a crossing an older one still held
         // would be a send the reader has already asked again.
         if (at.crossing !== dispatch) return;
@@ -1853,7 +1915,7 @@
    * window; the stale mark would paint the NEXT card as answered until the
    * prompt-change effect cleared it.
    */
-  function remember(toolId: string | null): void {
+  function remember(toolId: string | null, carried: 'dock' | 'feedback' | null = null): void {
     if (toolId !== null && askToolId(ask) !== toolId) return;
     // **A vault answer crossing a link that already left `open` is not
     // marked.** The shell can answer its dispatch after the status move, and
@@ -1861,6 +1923,12 @@
     if (ownKeyOf(ask)?.startsWith('vault:') === true && connection.status() !== 'open') return;
     box.answered = toolId;
     box.answeredKey = ownKeyOf(ask);
+    // **The take whose words the answer carries, at the press** (row
+    // d182ae95): the proof is spent when the prompt leaves the record, and a
+    // landing that arrives before then owns the box's mark - so the take is
+    // read here, not at the leave.
+    box.answeredTake =
+      carried === 'dock' ? box.dockTaken : carried === 'feedback' ? box.feedbackTaken : null;
     box.refusal = null;
   }
 
@@ -2008,6 +2076,15 @@
     // hand-off answered from another view while the frame crosses is not
     // this send's to answer.
     const answered = takeoverAsk.request.id;
+    // **The seat whose bar sent these words**, captured before any wait: the
+    // composer swaps `box` on a seat change, and a send names the seat it was
+    // made on (the same rule the draft's own send follows).
+    const at = box;
+    const atKey = boxKey(slot);
+    // **The take in the line at the press**, captured before the wait: a
+    // landing that arrives while the prompt crosses owns the bar's mark, but
+    // the prompt carries the words the line held when the reader sent it.
+    const atTake = at.dockTaken;
     const trimmed = text.trim();
     // **Feedback is the words**: an empty one would name a message nobody sent.
     if (ending === 'feedback' && trimmed === '') return;
@@ -2016,7 +2093,7 @@
       const uuid = mintPromptId();
       // The takeover answer is a send this client made, so it carries the
       // column to the foot like the composer's own press.
-      echoes.remember(boxKey(slot), uuid);
+      echoes.remember(atKey, uuid);
       barRefused = null;
       try {
         // **The crossing, not the send.** The dispatch answers once the frame
@@ -2038,13 +2115,22 @@
         report('the answer was not sent', error);
         return;
       }
+      // **The words crossed with the prompt**, so the take they came from is
+      // spent here exactly as the draft's own send spends it (row d182ae95):
+      // the core can miss a landing the connection wrote early, and the record
+      // would otherwise re-hand words the reader already sent. Spending here
+      // also covers an ending the core refuses or another view resolves.
+      if (atTake !== null) at.landing.sent(atKey, atTake);
+      // **A line still holding exactly what the prompt carried empties
+      // whole**; anything said or landed while the frame crossed keeps its
+      // own words and marks for the next send.
+      if (at.dockDraft.trim() === trimmed) {
+        at.dockTaken = null;
+        at.dockDraft = '';
+        at.barLanded = null;
+        at.carried = null;
+      }
       if (takeoverAsk === null || takeoverAsk.request.id !== answered) return;
-      // **The words left, so the line owes the chat nothing.** A dictated line
-      // is a landed take, and the ask resolving runs the carry: left standing,
-      // it wrote the words the agent just read into the composer's draft.
-      box.dockDraft = '';
-      box.barLanded = null;
-      box.carried = null;
     }
     const sent = await takeoverAnswer(ending);
     if (!sent) answeredFor = null;

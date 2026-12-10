@@ -414,6 +414,154 @@ describe('a landing', () => {
   });
 
   /**
+   * **A take the box sent is not owed back to a later page** (row d182ae95).
+   * The stored proof exists for words a page lost while they were unsent
+   * (#1360); the send ends that, so a page rebuilt afterwards must refuse the
+   * record's carried re-hand - however long the record holds it. The reported
+   * defect: an answer that carried the take's words with more around them was
+   * never spent by the core, and the proof left standing put old words in the
+   * composer on the first visit after the client restarted.
+   */
+  it("does not place a sent take's words on the page that comes back", () => {
+    const page = new Landing('composer');
+    page.arm(SEAT, null);
+    page.noteTake(SEAT, 5);
+    const five: Notice = {
+      kind: 'landed',
+      text: 'the words i sent',
+      truncated: false,
+      generation: 5,
+    };
+    expect(page.place(SEAT, five), 'precondition: the take landed').toBe('the words i sent');
+    page.placed(five);
+    // The box sent them: a prompt, or a dock's answer that carried them.
+    page.sent(SEAT, 'take:5');
+
+    const rebuilt = new Landing('composer');
+    expect(
+      rebuilt.place(SEAT, { ...five, carried: true }),
+      'the words were sent, so the page that came back took them again',
+    ).toBeNull();
+  });
+
+  /**
+   * **A send spends only the landed proof.** Sending an earlier landing's
+   * words says nothing about the take being transcribed now: a phone that
+   * resumes mid-take must still place that take's carried re-hand (#3345).
+   */
+  it("keeps a take in flight when another take's words are sent", () => {
+    const page = new Landing('composer');
+    page.arm(SEAT, null);
+    page.noteTake(SEAT, 5);
+    const five: Notice = { kind: 'landed', text: 'five', truncated: false, generation: 5 };
+    expect(page.place(SEAT, five), 'precondition: take 5 landed').toBe('five');
+    page.placed(five);
+    // The reader begins take 6 over those words; it has not landed yet.
+    page.arm(SEAT, five);
+    page.noteTake(SEAT, 6);
+    page.sent(SEAT, 'take:5');
+    const six: Notice = { ...again, generation: 6, carried: true };
+    expect(
+      new Landing('composer').place(SEAT, six),
+      'the send spent a take still owed to the box',
+    ).toBe(six.text);
+  });
+
+  /// **A send leaves a take still in flight armed**: the arm is its own
+  /// take's, and another landing's send says nothing about it.
+  it('keeps the arm of a take still in flight when another landing is sent', () => {
+    const landing = new Landing('composer');
+    landing.arm(SEAT, null);
+    landing.noteTake(SEAT, 6);
+    landing.sent(SEAT, 'take:5');
+    expect(landing.armed, 'a send disarmed a take still recording').toBe(true);
+  });
+
+  /// **The proof is the seat's**: a send on one seat leaves another's standing.
+  it('spends only the seat the box sent from', () => {
+    const page = new Landing('composer');
+    page.arm(ELSEWHERE, null);
+    page.noteTake(ELSEWHERE, 4);
+    const four: Notice = { ...words, generation: 4 };
+    expect(page.place(ELSEWHERE, four)).toBe('this read is the whole input');
+    page.placed(four);
+    page.sent(SEAT, 'take:4');
+
+    expect(
+      new Landing('composer').place(ELSEWHERE, { ...four, carried: true }),
+      "another seat's send spent this seat's proof",
+    ).toBe('this read is the whole input');
+  });
+
+  /**
+   * **A send spends only the take whose words left** (row d182ae95). The seat
+   * keeps one landing at a time, so a newer take's words can overwrite the
+   * proof while an older take's box still holds its own - and sending the
+   * older words must leave the newer, still-unsent proof standing.
+   */
+  it('spends only the take whose words left', () => {
+    const first = new Landing('composer');
+    first.arm(SEAT, null);
+    first.noteTake(SEAT, 5);
+    const five: Notice = { kind: 'landed', text: 'five', truncated: false, generation: 5 };
+    expect(first.place(SEAT, five), 'precondition: take 5 landed').toBe('five');
+    first.placed(five);
+
+    // Take 6 lands while take 5's words are still held in an older box.
+    const second = new Landing('composer');
+    second.arm(SEAT, null);
+    second.noteTake(SEAT, 6);
+    const six: Notice = { kind: 'landed', text: 'six', truncated: false, generation: 6 };
+    expect(second.place(SEAT, six), 'precondition: take 6 landed').toBe('six');
+
+    // The reader sends take 5's words out of the box that held them.
+    first.sent(SEAT, 'take:5');
+    const rebuilt = new Landing('composer');
+    expect(
+      rebuilt.place(SEAT, { ...six, carried: true }),
+      "an older send spent the newer take's still-unsent proof",
+    ).toBe('six');
+  });
+
+  /// **A proof written under another server run is not this take's**: the
+  /// run tag is read before anything is removed.
+  it('does not spend a proof written under another run', () => {
+    rememberBoot('run-a');
+    const page = new Landing('composer');
+    page.arm(SEAT, null);
+    page.noteTake(SEAT, 5);
+    const five: Notice = { kind: 'landed', text: 'five', truncated: false, generation: 5 };
+    expect(page.place(SEAT, five), 'precondition: take 5 landed').toBe('five');
+    page.placed(five);
+    const key = `forge.dictate.take.${SEAT}`;
+    expect(globalThis.localStorage?.getItem(key)).toBe('run-a:5');
+
+    rememberBoot('run-b');
+    page.sent(SEAT, 'take:5');
+    expect(
+      globalThis.localStorage?.getItem(key),
+      "another run's proof was spent by a reused generation",
+    ).toBe('run-a:5');
+  });
+
+  /// **A generation-less identity names no take**: an older server's notice
+  /// text can end in a number, and it must not clear a stored proof.
+  it('ignores a generation-less identity that ends in a number', () => {
+    const page = new Landing('composer');
+    page.arm(SEAT, null);
+    page.noteTake(SEAT, 5);
+    const five: Notice = { kind: 'landed', text: 'five', truncated: false, generation: 5 };
+    expect(page.place(SEAT, five), 'precondition: take 5 landed').toBe('five');
+    page.placed(five);
+
+    page.sent(SEAT, 'landed:see line:5');
+    expect(
+      globalThis.localStorage?.getItem(`forge.dictate.take.${SEAT}`),
+      "an older server's notice text was read as a take",
+    ).toBe(':5');
+  });
+
+  /**
    * **An earlier landing survives a later take that never lands.** Take 5's
    * words are placed and not sent; the reader dictates take 6 over them and
    * it never lands - Escape, or the phone sleeping before its release - and
