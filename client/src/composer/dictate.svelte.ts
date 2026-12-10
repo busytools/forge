@@ -451,8 +451,13 @@ interface DictationWiring {
    */
   onStarted?: ((seat: SessionSlot, generation: number) => void) | undefined;
   /**
-   * The socket left while this take was live: the server dropped the take and
-   * nothing lands for it. A surface that keeps a landing arm drops it here.
+   * The socket left while this take was still capturing, or before the stop
+   * its release drained for went: the server dropped it and nothing lands.
+   * Once the stop reaches the connection the take releases itself, and its
+   * transcript is the seat's to re-hand. A stop the socket takes with it is
+   * the one shape this cannot report: the take is released here and dropped
+   * there, and nothing drops the arm. A surface that keeps a landing arm
+   * drops it here.
    */
   onDropped?: (() => void) | undefined;
 }

@@ -1269,7 +1269,13 @@ mod tests {
         let (stop, _stop_rx) = tokio::sync::mpsc::channel(1);
         ws.dictate.runtime.lock().recordings.insert(
             crate::SessionSlot::new("Busytools", "forge", "thread"),
-            crate::dictate::LiveRecording { stop, sink: None, initiator: None },
+            crate::dictate::LiveRecording {
+                stop,
+                sink: None,
+                initiator: None,
+                generation: 0,
+                submitting: false,
+            },
         );
 
         let err = ws
@@ -1584,7 +1590,13 @@ mod tests {
         let (stop, _stop_rx) = tokio::sync::mpsc::channel(1);
         ws.dictate.runtime.lock().recordings.insert(
             crate::SessionSlot::new("Busytools", "forge", "thread"),
-            crate::dictate::LiveRecording { stop, sink: None, initiator: None },
+            crate::dictate::LiveRecording {
+                stop,
+                sink: None,
+                initiator: None,
+                generation: 0,
+                submitting: false,
+            },
         );
         ws.dispatch(crate::Command::DictateReadAloudStop { keep: false, initiator: Some(1) })
             .unwrap();

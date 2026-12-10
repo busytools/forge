@@ -12,6 +12,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# A host's test build holds a submitted take's answer, so a test can order a
+# socket drop against the transcript. Never enabled in production.
+testing = []
+
 [dependencies]
 # `blocking` on top of the workspace feature set: this crate's API is
 # synchronous by design, so it must not require a caller's runtime. The

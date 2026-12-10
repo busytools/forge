@@ -3328,16 +3328,24 @@ describe('a landing the seat carries', () => {
    * appends nothing.
    */
   it('takes its own carried landing after the page comes back, once', () => {
-    const carried = { ...LANDED, carried: true, surface: 'composer' };
-    const harness = open({ record: withNotice(carried), dictation: true });
-    expect(field().value, "a re-handed composer take is still the composer's to place").toBe(
-      LANDED.text,
-    );
-    harness.page.record = withNotice(carried);
-    flushSync();
-    expect(field().value, 'the second hand-over of the same notice appends nothing').toBe(
-      LANDED.text,
-    );
+    // The page placed this take before the reload, which is what wrote the
+    // stored proof; the carried re-hand then needs no arm.
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    localStorage.setItem(key, ':9');
+    try {
+      const carried = { ...LANDED, generation: 9, carried: true, surface: 'composer' };
+      const harness = open({ record: withNotice(carried), dictation: true });
+      expect(field().value, "a re-handed composer take is still the composer's to place").toBe(
+        LANDED.text,
+      );
+      harness.page.record = withNotice(carried);
+      flushSync();
+      expect(field().value, 'the second hand-over of the same notice appends nothing').toBe(
+        LANDED.text,
+      );
+    } finally {
+      localStorage.removeItem(key);
+    }
   });
 
   /**
@@ -3373,7 +3381,7 @@ describe('a landing the seat carries', () => {
     // The record draws the take with no notice: the generation is learned
     // from this draw.
     showTake(harness, { generation: 1 });
-    // A composer patch drops the take; no notice arrives.
+    // A record answer arrives with no take; no notice arrives.
     harness.page.record = withNotice(null);
     flushSync();
     // The core's end finds no take in the record and is dropped.

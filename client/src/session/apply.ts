@@ -542,10 +542,10 @@ export function applyUpdate(held: SessionRecord, update: SessionUpdate): Session
  * rather than the seat's.
  *
  * **A take belongs to the connection, not to the seat it records for.** Its
- * frames carry no seat number and are written ahead of the seat's bulk, and
- * the seat's reducer keeps no arm for them: on a v34 pairing they never
- * arrive on a seat subscription, and a frame from an older peer that still
- * rode the seat is not drawn.
+ * frames are unnumbered on the seat's counter and are written ahead of the
+ * seat's bulk, and the seat's reducer keeps no arm for them: on a v34
+ * pairing they never arrive on a seat subscription, and a frame from an
+ * older peer that still rode the seat is not drawn.
  */
 export const TAKE_HANDLERS: Record<string, Apply> = {
   dictate_started: (held, payload) => {

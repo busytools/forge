@@ -246,6 +246,9 @@
       dictateLine = null;
       landing.arm(boxKey(slot), composer.notice);
     },
+    // A capture the socket drops takes its arm with it: no notice will spend
+    // it, and the stored proof is the reload path.
+    onDropped: () => landing.drop(),
     onLine: (line) => {
       lineIn = takeIn;
       dictateLine = line;

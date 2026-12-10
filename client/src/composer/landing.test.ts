@@ -4,7 +4,7 @@
  * notice handed over again differs from a take that spoke the same words.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Landing, rememberBoot } from './landing';
 import type { Notice } from './wire';
@@ -127,15 +127,54 @@ describe('a landing', () => {
   });
 
   /**
+   * **A bare value from the last build belongs to the run it was written
+   * under.** That build wiped bare takes whenever the run changed, so a bare
+   * value still present when this page loads is the run the boot key named
+   * then. A server restart while the page was closed leaves a stale value,
+   * and adopting it under the new run would let that run's reused generation
+   * place another client's words here for a release.
+   */
+  it('refuses a bare previous-build value when the run changed while the page was closed', async () => {
+    const older: Notice = {
+      kind: 'landed',
+      text: 'older words',
+      truncated: false,
+      generation: 5,
+      carried: true,
+    };
+    localStorage.setItem('forge.dictate.boot', 'run-a');
+    localStorage.setItem(`forge.dictate.take.${SEAT}`, '5');
+    vi.resetModules();
+    const fresh = await import('./landing');
+    // The home answer of this page names a new server run.
+    localStorage.setItem('forge.dictate.boot', 'run-b');
+    const landing = new fresh.Landing('composer');
+    expect(
+      landing.place(SEAT, older),
+      'a bare value written under another run was adopted',
+    ).toBeNull();
+
+    // The unchanged run: the same bare value is this run's own and places.
+    localStorage.setItem('forge.dictate.boot', 'run-a');
+    vi.resetModules();
+    const again = await import('./landing');
+    localStorage.setItem('forge.dictate.boot', 'run-a');
+    const own = new again.Landing('composer');
+    expect(own.place(SEAT, older), "a bare value of this run's own places").toBe('older words');
+  });
+
+  /**
    * **The seat's carried words are any page's to place** (#1360). A landing
    * nobody has sent is re-handed by the record with `carried`, so a page that
    * reloaded between the landing and the send places the same words it would
    * have placed live - once, by identity, like any other landing.
    */
   it("places the seat's carried words without an arm of its own", () => {
-    // A reloaded page still holds the generation it dictated: the seed stands
-    // in for the write a prior page's live take left behind.
-    globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '1');
+    // A reloaded page still holds the landed proof its landing wrote: the
+    // seed stands in for the write a prior page's placed take left behind.
+    // The empty run tag is the one this fresh store reads until a boot id
+    // arrives.
+    globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, ':1');
     const carried: Notice = {
       kind: 'landed',
       text: 'this read is the whole input',
@@ -165,7 +204,7 @@ describe('a landing', () => {
    */
   it('places nothing for a carried notice another client dictated', () => {
     // This client's last take was generation 1; the re-handed notice is 2.
-    globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '1');
+    globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, ':1');
     const foreign: Notice = {
       kind: 'landed',
       text: 'spoken on the web',
@@ -222,10 +261,10 @@ describe('a landing', () => {
 
   /**
    * **The carried record of this page's own take is its landing** (#3193).
-   * The seat patch that carries the landed words replaces the whole composer,
-   * which drops the take the landing would match its generation against - so
-   * the arm is what still says the words are this box's, and the surface is
-   * what says the take was this page's.
+   * The take's own end frame clears the record's take, so the landing would
+   * have nothing to match its generation against - the arm is what still says
+   * the words are this box's, and the surface is what says the take was this
+   * page's.
    */
   it("places the carried record of this page's own take, once", () => {
     const own: Notice = {
@@ -266,6 +305,147 @@ describe('a landing', () => {
     landing.arm(SEAT, null);
     landing.noteTake(SEAT, 9);
     expect(landing.place(SEAT, own, null)).toBe('from the frame');
+  });
+
+  /**
+   * **A take this page began outlives the page itself.** The WebView's
+   * rebuild - the phone reclaiming the app while it was away - throws the arm
+   * away with the rest of the page's memory, and storage is then the only
+   * proof the seat's carried words are this client's own. The start frame the
+   * take's own connection received names the generation, so that is when it
+   * must be kept: without it a phone that reloaded mid-transcription refuses
+   * the record's re-hand of the words the reader actually spoke.
+   */
+  it('places its own carried landing after a reload threw the arm away', () => {
+    const before = new Landing('composer');
+    before.arm(SEAT, null);
+    before.noteTake(SEAT, 4);
+
+    // The page is rebuilt while transcription runs; storage is all that
+    // survives into the new one.
+    const after = new Landing('composer');
+    const carried: Notice = {
+      kind: 'landed',
+      text: 'the words i spoke before the phone slept',
+      truncated: false,
+      generation: 4,
+      carried: true,
+    };
+    expect(after.place(SEAT, carried), "the take was this client's own").toBe(
+      'the words i spoke before the phone slept',
+    );
+  });
+
+  /**
+   * **A take released before its start frame arrived still leaves its
+   * proof.** The socket is down at the press, so the queued stop goes out
+   * with the start and the page is already released when the start frame
+   * lands - `noteTake` never runs. The record still draws the take, and that
+   * draw is this connection's own (take frames route to the initiator), so a
+   * page rebuilt before the landing can prove the carried words.
+   */
+  it('keeps the proof from a record draw whose start frame never arrived', () => {
+    const page = new Landing('composer');
+    page.arm(SEAT, null);
+    page.place(SEAT, null, 7);
+
+    const rebuilt = new Landing('composer');
+    const carried: Notice = {
+      kind: 'landed',
+      text: 'the words spoken while the socket was down',
+      truncated: false,
+      generation: 7,
+      carried: true,
+    };
+    expect(rebuilt.place(SEAT, carried), 'the record draw left no stored proof').toBe(
+      'the words spoken while the socket was down',
+    );
+  });
+
+  /**
+   * **A later take's proof survives an earlier landing being placed.** A
+   * rebuilt page that places take 5's carried words runs the seed for take 5;
+   * that write must not clear take 6's in-flight proof, or take 6's own
+   * carried re-hand is refused.
+   */
+  it("keeps a later take's proof when an earlier landing places", () => {
+    const page = new Landing('composer');
+    page.arm(SEAT, null);
+    page.noteTake(SEAT, 5);
+    const five: Notice = { kind: 'landed', text: 'five', truncated: false, generation: 5 };
+    expect(page.place(SEAT, five)).toBe('five');
+    page.placed(five);
+
+    // The reader dictates take 6 over those words; it has not landed.
+    page.arm(SEAT, five);
+    page.noteTake(SEAT, 6);
+
+    const rebuilt = new Landing('composer');
+    expect(rebuilt.place(SEAT, { ...five, carried: true })).toBe('five');
+    const six: Notice = {
+      kind: 'landed',
+      text: 'six',
+      truncated: false,
+      generation: 6,
+      carried: true,
+    };
+    expect(rebuilt.place(SEAT, six), "the earlier placement cleared the later take's proof").toBe(
+      'six',
+    );
+  });
+
+  /// **An arm kept across a restart cannot prove another run's take**: the
+  /// arm's generation is its run's own, as every stored proof is.
+  it('does not prove an armed take from another run', () => {
+    rememberBoot('run-a');
+    const page = new Landing('composer');
+    page.arm(SEAT, null);
+    page.noteTake(SEAT, 7);
+    rememberBoot('run-b');
+    const carried: Notice = {
+      kind: 'landed',
+      text: 'another run',
+      truncated: false,
+      generation: 7,
+      carried: true,
+      surface: 'composer',
+    };
+    expect(page.place(SEAT, carried), 'the arm proved a take from the last run').toBeNull();
+  });
+
+  /**
+   * **An earlier landing survives a later take that never lands.** Take 5's
+   * words are placed and not sent; the reader dictates take 6 over them and
+   * it never lands - Escape, or the phone sleeping before its release - and
+   * the page is rebuilt. The record still re-hands take 5's words, so the
+   * start-frame proof for take 6 must not displace take 5's: otherwise the
+   * box comes back empty and the seat's unsent words are lost when the next
+   * prompt discards them.
+   */
+  it('places an earlier landing after a later take never lands', () => {
+    const page = new Landing('composer');
+    page.arm(SEAT, null);
+    page.noteTake(SEAT, 5);
+    const five: Notice = {
+      kind: 'landed',
+      text: 'the words of take five',
+      truncated: false,
+      generation: 5,
+    };
+    expect(page.place(SEAT, five), 'precondition: take 5 landed').toBe('the words of take five');
+    page.placed(five);
+
+    // The reader dictates again, over those words, and that take never lands.
+    page.arm(SEAT, five);
+    page.noteTake(SEAT, 6);
+
+    // The WebView is rebuilt while the seat still holds take 5's words.
+    const rebuilt = new Landing('composer');
+    const carried: Notice = { ...five, carried: true };
+    expect(
+      rebuilt.place(SEAT, carried),
+      'the later take that never landed displaced the earlier landing',
+    ).toBe('the words of take five');
   });
 
   /// **Another surface's carried record is not this arm's**: the arm stands
@@ -492,7 +672,7 @@ describe('a landing', () => {
     expect(
       globalThis.localStorage?.getItem(`forge.dictate.take.${SEAT}`),
       'the live take leaves the generation a reload reads',
-    ).toBe('1');
+    ).toBe(':1');
     const carried = new Landing('review');
     expect(
       carried.place(SEAT, { ...words, surface: 'review', carried: true }),
@@ -516,7 +696,7 @@ describe('a landing', () => {
     expect(
       globalThis.localStorage?.getItem(`forge.dictate.take.${SEAT}`),
       'the landing seeds the generation a reload reads',
-    ).toBe('1');
+    ).toBe(':1');
     landing.placed(words);
     const reloaded = new Landing('composer');
     expect(
@@ -526,23 +706,73 @@ describe('a landing', () => {
   });
 
   /**
-   * **A new server run drops the takes the last one left.** Generations start
-   * at 1 again on a restart, so a generation kept from the last run would
-   * match a fresh take's number and let another client's carried words land
-   * here. The boot id is what tells the runs apart.
+   * **A value the previous build wrote is adopted once a run is known.** That
+   * build kept a bare generation and wiped a seat's takes on every run
+   * change, so a bare value that remains belongs to the run the boot key
+   * names; refusing it would lose the words of a landing nobody sent across
+   * the client update.
    */
-  it('drops the stored takes when the server run changes', () => {
+  it('adopts a bare generation the previous build stored', () => {
     rememberBoot('run-a');
     globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '3');
-    rememberBoot('run-a');
+    const carried: Notice = {
+      kind: 'landed',
+      text: 'the words from before the update',
+      truncated: false,
+      generation: 3,
+      carried: true,
+    };
     expect(
-      globalThis.localStorage?.getItem(`forge.dictate.take.${SEAT}`),
-      'the same run keeps the take',
-    ).toBe('3');
+      new Landing('composer').place(SEAT, carried),
+      'a pre-tag value was refused after the update',
+    ).toBe('the words from before the update');
+  });
+
+  /// **A bare value with no run heard is refused**: nothing attributes it to
+  /// a run, and a restart's reused number could otherwise match it.
+  it('refuses a bare generation before any run has been heard', () => {
+    globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '3');
+    const carried: Notice = {
+      kind: 'landed',
+      text: 'the words',
+      truncated: false,
+      generation: 3,
+      carried: true,
+    };
+    expect(new Landing('composer').place(SEAT, carried)).toBeNull();
+  });
+
+  /**
+   * **A take from another server run never places.** Generations start at 1
+   * again on a restart, so a generation kept from the last run would match a
+   * fresh take's number and let another client's carried words land here.
+   * Every stored take carries the run it was written under, so a value from
+   * another run is refused at the read - whatever order the run's boot id and
+   * the writes happen to land in.
+   */
+  it('refuses a take stored under another server run', () => {
+    rememberBoot('run-a');
+    const page = new Landing('composer');
+    page.arm(SEAT, null);
+    page.noteTake(SEAT, 3);
+    const carried: Notice = {
+      kind: 'landed',
+      text: 'the words of take three',
+      truncated: false,
+      generation: 3,
+      carried: true,
+    };
+    expect(
+      new Landing('composer').place(SEAT, carried),
+      'the take this run began, on a rebuilt page',
+    ).toBe('the words of take three');
+
+    // A restart reuses generation 3 for a fresh take; this page must not
+    // place it as its own.
     rememberBoot('run-b');
     expect(
-      globalThis.localStorage?.getItem(`forge.dictate.take.${SEAT}`),
-      'a new run drops the take',
+      new Landing('composer').place(SEAT, { ...carried, text: 'another run, another take' }),
+      "the last run's generation must not match this run's",
     ).toBeNull();
   });
 

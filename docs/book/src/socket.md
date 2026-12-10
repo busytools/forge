@@ -968,13 +968,17 @@ that connection alone: no other subscriber to the seat draws its meter, its
 phases or its words, and the seat's record carries no take at all. A second
 `dictate_stream` for a seat whose take is live is refused with a sentence
 naming the reason, and only the refused connection hears it. A connection
-that goes away drops its take rather than submitting it - its reader is
-gone, so nothing more is transcribed and nothing lands anywhere. What does
-land sits in the box that began the take while the page that holds it is
-there. On the review, files, document and share pages a re-hand for a box
-the page no longer holds is dropped rather than placed in another box; the
-composer is the exception, and re-places its own carried landing after a
-remount.
+that goes away drops a take still CAPTURING - its audio feed went with the
+connection, so nothing more is transcribed. A take already SUBMITTED is left
+to land: the seat keeps its words until they are sent, and the record
+re-hands them (`carried: true`) to the page that comes back - a reload, a
+phone that resumed, a reconnect. A submitted take does not hold the seat
+once it is finishing, so a reconnected connection starts the next take at
+once. What does land sits in the box that began
+the take while the page that holds it is there. On the review, files,
+document and share pages a re-hand for a box the page no longer holds is
+dropped rather than placed in another box; the composer is the exception,
+and re-places its own carried landing after a remount.
 Pressing enter sends the words as an ordinary prompt every view then sees.
 
 **`voice_mode {key, on, explicit}`** - a client turns voice on or off for the
@@ -1066,8 +1070,10 @@ of prose on either side.
   carries no `version` and only the fields its frames do not**: the resolved
   composer (`machine_turn`'s abort says only "not a handoff"), the review
   rows, `/resume`'s list and the branch diff. The server watches the four
-  slices' movers and answers with this patch - a machine turn's change for
-  the composer; a review turn's tally and a review write for the review rows;
+  slices' movers and answers with this patch - a machine turn's change, and a
+  landed take's words (the landing frame reaches only the connection that
+  dictated, so the patch is how every other reader hears them), for the
+  composer; a review turn's tally and a review write for the review rows;
   the branch layer and the working tree moving for the diff and for the tree
   placements those review rows carry; another NON-THREAD session's connect
   and first turn in the same tree, and the boot catalog landing, for an ORCHESTRATOR

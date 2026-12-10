@@ -24,55 +24,131 @@
 
 import type { Notice, Surface } from './wire';
 
-/** The prefix every stored take shares, so a new server run can drop them all. */
+/** The namespace a seat's landed take proof lives under. */
 const LAST_TAKE_PREFIX = 'forge.dictate.take.';
 
 /** The server run the stored takes belong to. */
 const BOOT_KEY = 'forge.dictate.boot';
 
 /**
- * The generation of the last take this client dictated on a seat, kept in the
- * browser's own storage so a reload finds it. It is what tells a carried
- * notice this client's own from another client's on the same seat: the record
- * re-hands landed words to every reader of the seat, and without this a web
- * dictation lands in the desktop's composer as well.
+ * The generation of the last take this client dictated on a seat whose words
+ * it has taken, kept in the browser's own storage so a reload finds it. It is
+ * what tells a carried notice this client's own from another client's on the
+ * same seat: the record re-hands landed words to every reader of the seat, and
+ * without this a web dictation lands in the desktop's composer as well.
  */
 function lastTakeKey(seat: string): string {
   return `${LAST_TAKE_PREFIX}${seat}`;
 }
 
 /**
- * Remember which server run the stored takes belong to, dropping the ones a
- * previous run left.
+ * The generation of a take this client has BEGUN on a seat and not yet seen
+ * land: the proof a page rebuilt mid-take needs, before any placement has had
+ * a chance to write the landed key.
+ *
+ * **Its own key, not the landed one.** A take begun over an earlier landing's
+ * unsent words must not displace their proof: the later take may never land
+ * (a cancel, or a capture the phone dropped), and the seat then re-hands the
+ * earlier words to a rebuilt page - which must still be able to prove them.
+ */
+function pendingTakeKey(seat: string): string {
+  // **Its own prefix, not a suffix on the landed key**: a seat's label is
+  // arbitrary, so `fix` and `fix.pending` would otherwise share one key.
+  return `forge.dictate.pending.${seat}`;
+}
+
+/**
+ * Remember which server run this page is talking to.
  *
  * **A restart starts the take generations at 1 again**, while this browser's
  * storage survives - so a generation kept from the last run can match a fresh
- * take's number and let another client's carried words land here. A different
- * boot id is what tells the two runs apart; its takes cannot be compared with
- * the last one's, so they go before any comparison can happen.
+ * take's number and let another client's carried words land here. The boot id
+ * is what tells the runs apart, and every stored take carries the id it was
+ * written under: a value from another run never matches whoever reads it,
+ * whatever order this write and a take's own write happen to land in.
  */
 export function rememberBoot(bootId: string): void {
   try {
-    const storage = globalThis.localStorage;
-    if (storage === null || storage === undefined) return;
-    if (storage.getItem(BOOT_KEY) === bootId) return;
-    const stale: string[] = [];
-    for (let index = 0; index < storage.length; index += 1) {
-      const key = storage.key(index);
-      if (key !== null && key.startsWith(LAST_TAKE_PREFIX)) stale.push(key);
-    }
-    for (const key of stale) storage.removeItem(key);
-    storage.setItem(BOOT_KEY, bootId);
+    globalThis.localStorage?.setItem(BOOT_KEY, bootId);
   } catch {
     // Storage refused; the guard fails closed on its own.
   }
 }
 
-function lastTake(seat: string): number | null {
+/**
+ * Forget the run this page is on.
+ *
+ * **The socket left `open`, and the run a reconnect names is not known until
+ * its home answer lands.** A reconnect's seat answer can arrive first, and a
+ * stored proof compared against the run no longer connected could match a
+ * restarted server's reused generation; refused until the run is named, the
+ * words wait on the seat's record for the next read instead.
+ */
+export function forgetRun(): void {
   try {
-    const raw = globalThis.localStorage?.getItem(lastTakeKey(seat));
+    globalThis.localStorage?.removeItem(BOOT_KEY);
+  } catch {
+    // Storage refused; the tag comparison keeps whatever it held.
+  }
+}
+
+/** The server run this page last heard, or an empty tag when it has heard none. */
+function currentBoot(): string {
+  try {
+    return globalThis.localStorage?.getItem(BOOT_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The run the boot key named when this module loaded.
+ *
+ * **The bare-value migration below is safe only for the run the value was
+ * written under.** The build that wrote bare generations wiped them on every
+ * run change, so a bare value still present at load belongs to the run the
+ * boot key named then; a boot key naming another run by the time this page
+ * hears one means the server restarted while the page was closed, and the
+ * value is that other run's.
+ */
+const RUN_AT_LOAD: string | null = bootAtLoad();
+
+function bootAtLoad(): string | null {
+  try {
+    return globalThis.localStorage?.getItem(BOOT_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The generation under `key`, or null when nothing this run wrote is stored.
+ *
+ * A take is stored as `<boot id>:<generation>`; a value written under another
+ * run - or in the window before this page heard the run it is on - is not
+ * this run's, and refusing it is what keeps a restarted server's reused
+ * numbers from placing another client's words here.
+ */
+function storedTake(key: string): number | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(key);
     if (raw === null || raw === undefined) return null;
-    const value = Number(raw);
+    const at = raw.lastIndexOf(':');
+    if (at < 0) {
+      // **A value the previous build wrote**, adopted for one release. That
+      // build stored a bare generation and wiped the seat's takes whenever
+      // the run changed, so a bare value still present when this page loaded
+      // belongs to the run the boot key named then - and a boot key naming
+      // another run by the time one is heard means the server restarted
+      // while the page was closed, so the value is that other run's. Until
+      // a boot id is known there is no run to attribute it to at all.
+      if (currentBoot() === '') return null;
+      if (RUN_AT_LOAD !== null && RUN_AT_LOAD !== currentBoot()) return null;
+      const previous = Number(raw);
+      return Number.isFinite(previous) ? previous : null;
+    }
+    if (raw.slice(0, at) !== currentBoot()) return null;
+    const value = Number(raw.slice(at + 1));
     return Number.isFinite(value) ? value : null;
   } catch {
     // A refused read looks the same as "this client never dictated", so a
@@ -83,13 +159,40 @@ function lastTake(seat: string): number | null {
   }
 }
 
+function lastTake(seat: string): number | null {
+  return storedTake(lastTakeKey(seat));
+}
+
+function pendingTake(seat: string): number | null {
+  return storedTake(pendingTakeKey(seat));
+}
+
 function keepTake(seat: string, generation: number): void {
   try {
-    globalThis.localStorage?.setItem(lastTakeKey(seat), String(generation));
+    const storage = globalThis.localStorage;
+    storage?.setItem(lastTakeKey(seat), `${currentBoot()}:${generation}`);
+    // The take has landed, so its start-frame proof is spent - and only the
+    // take that landed may clear it: a later take in flight keeps its own.
+    if (pendingTake(seat) === generation) storage?.removeItem(pendingTakeKey(seat));
   } catch {
     // The arm guards this session, but a reload loses it: a refused write
     // means the words will not be placed back. Say so rather than dropping
     // them silently.
+    console.warn('dictation: storage refused the take, so a reload cannot place its words');
+  }
+}
+
+/** A take this client has begun and not seen land: the pre-placement proof. */
+function keepPending(seat: string, generation: number): void {
+  try {
+    // **Written once per take, not once per repaint.** The record draw feeds
+    // this on every write, and a live take's level frames repaint at the
+    // server's own cadence; an unchanged generation is already the proof.
+    if (pendingTake(seat) === generation) return;
+    globalThis.localStorage?.setItem(pendingTakeKey(seat), `${currentBoot()}:${generation}`);
+  } catch {
+    // The arm still guards this session; only a reload mid-take is left with
+    // no proof, which is the take-start write failing closed.
     console.warn('dictation: storage refused the take, so a reload cannot place its words');
   }
 }
@@ -118,13 +221,19 @@ export class Landing {
    * under, and the take's own generation once the record shows it.
    *
    * **The generation is what ties a carried record re-hand to THIS take**: the
-   * seat patch that carries the landed words replaces the whole composer, so
-   * the take whose generation would prove the pairing is gone by the time the
-   * notice arrives. Read off the record while the take is drawn, it is kept
-   * here - and a re-hand whose generation differs is another take's words,
-   * however much the surface matches.
+   * take's own end frame clears it from the record before the seat patch
+   * carrying the landed words arrives, so the take whose generation would
+   * prove the pairing is gone by the time the notice is. Read off the record
+   * while the take is drawn, it is kept here - and a re-hand whose generation
+   * differs is another take's words, however much the surface matches.
    */
-  #armed: { seat: string; under: string | null; generation: number | null } | null = null;
+  #armed: {
+    seat: string;
+    under: string | null;
+    generation: number | null;
+    /** The run the generation was learned under: a take is its run's own. */
+    boot: string;
+  } | null = null;
   /** The notice whose words this box took, by identity. */
   #placed: string | null = null;
 
@@ -148,7 +257,12 @@ export class Landing {
    * there left the new take's own words nowhere to go.
    */
   arm(seat: string, under: Notice | null): void {
-    this.#armed = { seat, under: under === null ? null : noticeIdentity(under), generation: null };
+    this.#armed = {
+      seat,
+      under: under === null ? null : noticeIdentity(under),
+      generation: null,
+      boot: currentBoot(),
+    };
   }
 
   /**
@@ -157,6 +271,17 @@ export class Landing {
    * never drew the take - a busy seat whose first whole read has not landed
    * drops the take frames, and a fresh install has no stored generation to
    * fall back on (#3193 review).
+   *
+   * **The frame is proof because it reaches only the connection that began
+   * the take**: the server routes every `Dictate*` update to its take's
+   * initiator (`ours_to_hear` in the transport), so another client's start
+   * frame never arrives here.
+   *
+   * **What the stored copy buys depends on the surface.** A box that can
+   * place a carried re-hand after a rebuild (the composer's draft) lands the
+   * words with it; a surface whose box cannot be named after a reload - it
+   * drops an unarmed carried notice by its own rule - still uses the
+   * generation while its arm stands, for a take the record never drew.
    *
    * **The record's own draws feed the same field** (`place`), so a surface
    * calls this only when the take's frame is the earliest source it has.
@@ -167,6 +292,17 @@ export class Landing {
     // be showing the previous take when the arm is set, and the frame that
     // answers this page's own start is the current number.
     this.#armed.generation = generation;
+    this.#armed.boot = currentBoot();
+    // **The proof outlives the page.** A phone reclaiming the app, or any
+    // reload, throws the arm away while the take is still transcribing; the
+    // record then re-hands the words as `carried`, and storage is the only
+    // generation left to prove them this client's own. The start frame is
+    // received only on the connection that began the take, so it is that
+    // proof, and keeping it here is what lets a rebuilt page place the words
+    // instead of refusing them for want of a take it can no longer see. It
+    // is kept under the in-flight key, so a take that never lands leaves an
+    // earlier landing's landed proof standing.
+    keepPending(seat, generation);
   }
 
   /**
@@ -257,13 +393,19 @@ export class Landing {
     // that proves a carried re-hand this take's own is kept wherever the take
     // is drawn - rather than each surface having to call a second method
     // (#3193 review). Only the arming seat and the first number count.
-    if (
-      this.#armed !== null &&
-      this.#armed.seat === seat &&
-      this.#armed.generation === null &&
-      inFlight !== null
-    ) {
-      this.#armed.generation = inFlight;
+    //
+    // **And it is the other source of the stored proof.** A take released
+    // before its own start frame reached the page - the socket was down at
+    // the press, and the queued stop went out with the start - never reaches
+    // `noteTake`; the record still draws it, and that draw is this
+    // connection's own take, because take frames route to the initiator
+    // alone. Keeping it here is what lets a rebuilt page prove the words.
+    if (inFlight !== null) {
+      if (this.#armed !== null && this.#armed.seat === seat && this.#armed.generation === null) {
+        this.#armed.generation = inFlight;
+        this.#armed.boot = currentBoot();
+      }
+      keepPending(seat, inFlight);
     }
     if (notice === null) {
       // **The placed memory survives the take's start** (#1360). The words it
@@ -298,18 +440,21 @@ export class Landing {
     // matching notice, so the exception is gated on the arm's seat - any
     // standing arm refuses another seat's carried notice (#3221 review).
     //
-    // **And the seat's composer patch takes the take away with it** (#3193):
-    // at a landing the whole composer is replaced, which drops the take this
-    // page's own capture began, so its re-handed notice arrives with nothing
-    // left to match its generation against. The arm still says this page
-    // began a take on this seat, the surface says the words were that take's,
-    // and the generation the arm kept while the take was drawn is what proves
-    // the pairing - accept it as this box's landing rather than refusing it
-    // for want of the take the patch removed. A record with no generation
-    // (an older server) falls back to the arm, seat and surface alone.
+    // **And the take's own end frame takes it away** (#3193): at a landing
+    // the seat's record drops the take it drew, so the re-handed notice can
+    // arrive with nothing left to match its generation against. The arm still
+    // says this page began a take on this seat, the surface says the words
+    // were that take's, and the generation the arm kept while the take was
+    // drawn is what proves the pairing - accept it as this box's landing
+    // rather than refusing it for want of the take the end frame cleared. A
+    // record with no generation (an older server) falls back to the arm, seat
+    // and surface alone.
     const ownLanding =
       this.#armed !== null &&
       this.#armed.seat === seat &&
+      // **The arm is this run's own**: a restart reuses generation numbers,
+      // and an arm kept across it must not prove another client's take.
+      this.#armed.boot === currentBoot() &&
       notice.kind === 'landed' &&
       notice.carried === true &&
       notice.surface === this.#surface &&
@@ -351,13 +496,21 @@ export class Landing {
     // re-hand places as it always did. **This page's own landing needs no
     // stored generation either**: the arm is fresher proof than storage, and
     // the first take on a fresh install has none to compare against (#3193).
+    //
+    // **Two proofs are this client's**: the generation of a landing it has
+    // taken (the landed key), and the generation of a take it has begun and
+    // not yet seen land (the in-flight key). The second is what a page
+    // rebuilt mid-transcription has, and it must not be narrowed to the
+    // newest take - an earlier landing's words may still be the seat's,
+    // waiting for a page that can place them.
     if (
       notice.carried === true &&
       inFlight === null &&
       !ownLanding &&
       notice.generation !== undefined
     ) {
-      if (notice.generation !== lastTake(seat)) return null;
+      const mine = notice.generation === lastTake(seat) || notice.generation === pendingTake(seat);
+      if (!mine) return null;
     }
     // **Every landing this page places seeds the generation a reload reads**,
     // whether a take was in flight or the start and end folded into one write.

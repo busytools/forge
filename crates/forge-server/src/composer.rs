@@ -24,6 +24,21 @@ pub struct Composer {
     /// them away: the wire lands them once, to the connection that dictated,
     /// and a page that reloads before the send reads them back from here.
     landed: HashMap<SessionSlot, Landed>,
+    /// The newest landing generation written per seat.
+    ///
+    /// **A landing is written once**, though two writers reach this record:
+    /// the transport's fold, in stream order, and the connection's write where
+    /// the seat's dirty mark is taken, which can run ahead of the fold. Without
+    /// the high-water a late re-apply after a send would put already-sent
+    /// words back, and an out-of-order older landing would replace newer words.
+    applied: HashMap<SessionSlot, u64>,
+    /// The newest landing generation the FOLD has applied per seat.
+    ///
+    /// **A send spends only what the fold has applied.** The eager write can
+    /// run ahead of the fold, so a landing newer than this watermark belongs
+    /// to a take the send in front of it never saw; removing it would lose
+    /// the reader's unsent words with no frame left to restore them.
+    folded: HashMap<SessionSlot, u64>,
 }
 
 /// A landed take's words, as the record re-hands them: what would have gone
@@ -43,6 +58,46 @@ pub struct Landed {
 }
 
 impl Composer {
+    /// **The connection's write, where the seat's dirty mark is taken.** The
+    /// same words the fold will apply, written early so the seat patch that
+    /// mark buys carries them. It advances the WRITTEN high-water only: the
+    /// fold's own watermark stays where the fold is, so a send in front of
+    /// this landing cannot spend it.
+    pub fn early_landing(
+        &mut self,
+        key: &SessionSlot,
+        text: &str,
+        truncated: bool,
+        generation: u64,
+        surface: Option<&str>,
+    ) {
+        self.write_if_newer(key, text, truncated, generation, surface);
+    }
+
+    /// Write a landing unless one at or above its generation already stands.
+    fn write_if_newer(
+        &mut self,
+        key: &SessionSlot,
+        text: &str,
+        truncated: bool,
+        generation: u64,
+        surface: Option<&str>,
+    ) {
+        if self.applied.get(key).is_some_and(|seen| *seen >= generation) {
+            return;
+        }
+        self.applied.insert(key.clone(), generation);
+        self.landed.insert(
+            key.clone(),
+            Landed {
+                text: text.to_owned(),
+                truncated,
+                generation,
+                surface: surface.map(str::to_owned),
+            },
+        );
+    }
+
     /// Fold one update in: the compaction the CLI announced and the landed
     /// take's words.
     pub fn apply(&mut self, update: &SessionUpdate) {
@@ -59,15 +114,14 @@ impl Composer {
                 surface,
                 ..
             } => {
-                self.landed.insert(
-                    key.clone(),
-                    Landed {
-                        text: text.clone(),
-                        truncated: *truncated,
-                        generation: *generation,
-                        surface: surface.clone(),
-                    },
-                );
+                // **The fold's own watermark advances even when an earlier
+                // eager write already holds these words**, because a send
+                // that follows the landing in stream order may spend them.
+                let folded = self.folded.entry(key.clone()).or_insert(0);
+                if *generation > *folded {
+                    *folded = *generation;
+                }
+                self.write_if_newer(key, text, *truncated, *generation, surface.as_deref());
             }
             // **The dock's answer is a send too** (#1360): a reader who dictated
             // into an ask's own box sends the words through `Respond*`, which
@@ -76,8 +130,10 @@ impl Composer {
             // reader has still not sent those words.
             SessionUpdate::PendingInteractionResolved {
                 key, answered_with: Some(words), ..
-            } if self.landed.get(key).is_some_and(|landed| landed.text == *words) => {
-                self.landed.remove(key);
+            } => {
+                // The answer spends a landing carrying exactly its words,
+                // wherever the fold stands: the words are the proof.
+                self.spend(key, Some(words));
             }
             // **A person's send takes the words away, and nothing else** (#1360).
             // A user row is a prompt OR a tool-result envelope - the CLI
@@ -87,19 +143,32 @@ impl Composer {
             // who dispatched it, and only `You` is a person's send (#2198's
             // rule): a tool result carries none, and forge's own machinery
             // (auto-continue, a thread kick) carries `Forge`.
+            //
+            // **A send spends only the words the fold has applied.** A
+            // landing newer than the fold's own progress belongs to a take
+            // the send in front of it never saw; removing it would lose the
+            // reader's unsent words with nothing left to restore them.
             SessionUpdate::ChatAppended {
                 key,
                 source: Some(forge_workspace::PromptSource::You),
                 ..
             } => {
-                self.landed.remove(key);
+                self.spend(key, None);
             }
             // **A compaction dies with the session running it.** A seat that
             // died mid-compaction and one replaced under it would otherwise
             // read "compacting this session" until forge restarts.
-            SessionUpdate::ConnectionFailed { key, .. }
-            | SessionUpdate::SessionReplaced { key, .. } => {
+            SessionUpdate::ConnectionFailed { key, .. } => {
                 self.compacting.remove(key);
+            }
+            SessionUpdate::SessionReplaced { key, .. } => {
+                self.compacting.remove(key);
+                // The occupant changed, so the generations it applied cannot
+                // be compared with the new one's: the words it left standing
+                // keep their own entry, and the watermarks start over rather
+                // than growing for every seat that ever dictated.
+                self.applied.remove(key);
+                self.folded.remove(key);
             }
             // The CLI announces a compaction on the status frame and
             // clears it with a null, which is the only place either is
@@ -137,6 +206,33 @@ impl Composer {
     /// them (#2283).
     pub fn sent(&mut self, slot: &SessionSlot, words: &str) {
         if self.landed.get(slot).is_some_and(|landed| landed.text == words) {
+            self.landed.remove(slot);
+        }
+    }
+
+    /// A send's spend, decided by what the FOLD has applied.
+    ///
+    /// **Only the fold writes it.** A connection writing the spend at its
+    /// dirty mark would decide with the fold's CURRENT watermark rather than
+    /// the frame's own position, so a connection lagging behind the fold
+    /// could process an older send after the fold had applied a newer
+    /// landing and remove words nobody sent. One ordered writer keeps a
+    /// landing newer than the send standing, and a watcher's cleared notice
+    /// still reaches its patch, because the coalesced re-read runs after
+    /// this apply.
+    ///
+    /// `words` is what the send carried: `None` for a person's prompt, which
+    /// spends whatever the fold has applied, and the answer's own words for
+    /// a dock answer, which spends only a landing carrying exactly them.
+    fn spend(&mut self, slot: &SessionSlot, words: Option<&str>) {
+        if let Some(words) = words {
+            self.sent(slot, words);
+            return;
+        }
+        let spendable = self.landed.get(slot).is_some_and(|landed| {
+            self.folded.get(slot).is_some_and(|seen| *seen >= landed.generation)
+        });
+        if spendable {
             self.landed.remove(slot);
         }
     }
@@ -334,5 +430,74 @@ mod tests {
             Some("second"),
             "the newest landing is what the record re-hands",
         );
+    }
+
+    /// **A landing is applied once.** Two writers reach this fold (the
+    /// transport's and the connection's, where the seat mark is taken), and
+    /// the second can lag; a re-apply after a send must not put sent words
+    /// back into the seat.
+    #[test]
+    fn a_lagging_re_apply_does_not_restore_sent_words() {
+        let mut composer = Composer::default();
+        composer.apply(&landed("mine", 3));
+        composer.apply(&a_prompt());
+        assert!(composer.landed(&seat()).is_none(), "precondition: the send spent them");
+
+        composer.apply(&landed("mine", 3));
+        assert!(composer.landed(&seat()).is_none(), "the same landing applied again is not news");
+    }
+
+    /// **An older landing cannot replace a newer one**, whatever order the
+    /// two writers reach the fold in.
+    #[test]
+    fn an_older_landing_does_not_replace_a_newer_one() {
+        let mut composer = Composer::default();
+        composer.apply(&landed("second", 2));
+        composer.apply(&landed("first", 1));
+        assert_eq!(
+            composer.landed(&seat()).map(|words| words.text.as_str()),
+            Some("second"),
+            "the newest applied generation is what stands",
+        );
+    }
+
+    /// **A send does not spend a landing newer than it.** The early write can
+    /// run ahead of the fold, and a prompt sent before that landing was
+    /// folded is not the landing's send: removing it would lose the reader's
+    /// unsent words with nothing left to restore them.
+    #[test]
+    fn a_send_does_not_spend_a_landing_the_fold_has_not_applied() {
+        let mut composer = Composer::default();
+        composer.early_landing(&seat(), "second", false, 2, None);
+        composer.apply(&a_prompt());
+        assert!(
+            composer.landed(&seat()).is_some(),
+            "a send in front of the landing spent words it never saw",
+        );
+
+        // The fold catches up in stream order, and the next send spends them.
+        composer.apply(&landed("second", 2));
+        assert_eq!(
+            composer.landed(&seat()).map(|words| words.text.as_str()),
+            Some("second"),
+            "the fold's own apply kept the words the early write carried",
+        );
+        composer.apply(&a_prompt());
+        assert!(composer.landed(&seat()).is_none(), "the send after the landing spends it");
+    }
+
+    /// **A dock answer carrying the exact words spends them even ahead of the
+    /// fold**: the reader answered with those words, which is the send itself.
+    #[test]
+    fn a_dock_answer_spends_the_exact_words_it_carries() {
+        let mut composer = Composer::default();
+        composer.early_landing(&seat(), "mine", false, 2, None);
+        composer.apply(&SessionUpdate::PendingInteractionResolved {
+            key: seat(),
+            tool_id: "tu-ask".to_owned(),
+            question_index: None,
+            answered_with: Some("mine".to_owned()),
+        });
+        assert!(composer.landed(&seat()).is_none(), "the answer sent those exact words");
     }
 }

@@ -4593,45 +4593,59 @@ impl Workspace {
         self.config_arc().dictate.models_dir()
     }
 
-    /// The connection that was streaming a take for `key` has gone: the
-    /// take is DROPPED, not submitted - its reader is gone, so nothing it
-    /// produced would land anywhere, and stopping it now spends nothing
-    /// further on it.
+    /// The connection that was streaming a take for `key` has gone: a take
+    /// still CAPTURING is DROPPED, not submitted - its audio feed went with
+    /// the connection and no stop can ever finalise it, so stopping it now
+    /// spends nothing further on it.
+    ///
+    /// **A take the reader already submitted is left to land**, whether its
+    /// runner reached the transcribing phase or the decision is still
+    /// waiting in its channel (`LiveRecording::submitting`, stated where the
+    /// stop is dispatched and where the runner finalises a capture cap or a
+    /// truncation). Its words are the seat's until they are sent,
+    /// and the transport folds the landing into the seat's composer whether
+    /// or not a connection hears the frame - so the record re-hands them
+    /// (`carried`) to the page that comes back: a reload, a phone that
+    /// resumed, a reconnect (#1360). Cancelling one here threw away words
+    /// the reader spoke because the connection that carried the stop
+    /// happened to close while the transcript was still running.
     ///
     /// Only a take by THIS connection is closed: an entry with no sink
     /// is not a connection's to close, and a take that ended with
     /// another one started since is not this connection's to close. The
-    /// seat is free the moment this returns, so a client that reconnects
-    /// and starts again is not refused by the take it left behind.
-    /// Answers whether there was one to close.
+    /// seat is free the moment this returns, and a submitted take moved to
+    /// the finishing list does not hold the next one back - a new recording
+    /// only waits on the live map - so a client that reconnects and starts
+    /// again is not refused by the take it left behind. An Escape stop still
+    /// routes to a finishing take (`DictateRuntime::stop_channel_for`).
+    ///
+    /// Answers whether an ABANDON was delivered to a capture: a channel that
+    /// already holds an ending took nothing here, so the caller's line must
+    /// not call the take dropped.
     pub fn dictate_close(&self, key: &SessionSlot, initiator: u64) -> bool {
         let mut runtime = self.dictate.runtime.lock();
-        let live = runtime
+        let ours = runtime
             .recordings
             .get(key)
             .is_some_and(|live| live.sink.is_some() && live.initiator == Some(initiator));
-        if live {
-            let Some(take) = runtime.recordings.remove(key) else {
-                return false;
-            };
-            // `false` is the abandon the runner already honours for Esc:
-            // the capture is released and its audio is transcribed no
-            // further. A channel nobody is reading yet still takes the
-            // value.
-            let _ = take.stop.try_send(false);
-            return true;
+        if !ours {
+            return false;
         }
-        // A take already submitted is still this connection's to cancel:
-        // its transcript would have no reader left either.
-        if let Some(take) = runtime
-            .finishing
-            .iter()
-            .find(|take| &take.key == key && take.initiator == Some(initiator))
-        {
-            let _ = take.stop.try_send(false);
-            return true;
+        if runtime.recordings.get(key).is_some_and(|live| live.submitting) {
+            // **The reader submitted: the take is finalising.** It moves to
+            // the finishing list here, so the seat is free for the next take
+            // at once and an Escape still routes to it; its runner's own move
+            // is then a no-op.
+            runtime.finish_submitting(key, initiator);
+            return false;
         }
-        false
+        let Some(take) = runtime.recordings.remove(key) else {
+            return false;
+        };
+        // `false` is the abandon the runner already honours for Esc: the
+        // capture is released and its audio is transcribed no further. A
+        // channel nobody is reading yet still takes the value.
+        take.stop.try_send(false).is_ok()
     }
 
     /// The dictate axes in force: `forge.toml` over the crate's own
@@ -8165,6 +8179,12 @@ impl Workspace {
                     }
                 }
                 Command::DictateStop { key, submit, initiator } => {
+                    // **The reader's decision is recorded HERE, in the ordered
+                    // dispatch**, before the routing runs on its own task: a
+                    // close that lands after this frame must find the submit
+                    // already stated, or it would abandon words the reader
+                    // chose to keep.
+                    self.dictate.runtime.lock().note_submit(&key, initiator, submit);
                     let ws = Arc::clone(self);
                     tokio::spawn(async move {
                         crate::dictate::handle_dictate_stop(&ws.dictate, &key, submit, initiator)

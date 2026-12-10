@@ -150,6 +150,32 @@ impl Live {
         self.composer.sent(slot, words);
     }
 
+    /// A landed take's words, written where the seat's dirty mark is TAKEN.
+    ///
+    /// **The composer is folded by `fold_the_stream` on its own task**, and a
+    /// take is never numbered on its seat's frame counter, so no watermark
+    /// orders that write against this mark (`SessionUpdate::is_take`). The
+    /// seat patch a mark buys could therefore encode a composer without the
+    /// words and spend the mark on an empty diff. The landing is applied
+    /// once (the composer keeps the newest generation), so writing it here
+    /// first is what makes that patch carry them.
+    ///
+    /// **Belted to a landing**: the composer's other arms are destructive - a
+    /// person's send spends the seat's words - so an update that is not a
+    /// landing must not reach the fold through this door.
+    pub(crate) fn landed(&mut self, update: &SessionUpdate) {
+        if let SessionUpdate::DictateEnded {
+            key,
+            outcome: crate::surface::DictateOutcome::Landed { text, truncated },
+            generation,
+            surface,
+            ..
+        } = update
+        {
+            self.composer.early_landing(key, text, *truncated, *generation, surface.as_deref());
+        }
+    }
+
     /// Fold one update in: the marks it moves, and the composer's own record.
     ///
     /// The classification is what keeps a busy turn from mattering here for

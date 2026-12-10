@@ -1247,7 +1247,17 @@ export function connect(
       // Before the status moves: a listener that draws on `open` reads this.
       markHeard(Date.now());
       subscribed.clear();
-      move('open');
+      // **The run is named before any seat is drawn.** A reconnect's seat
+      // answer can beat the home answer that names the server run a stored
+      // take is proved against; applied against an unknown run, the page's
+      // own carried landing is refused and nothing retries it. The status is
+      // taken here and ANNOUNCED after the home's ask, because the listeners
+      // a move feeds include the shown seat's re-attach: answers keep ask
+      // order, so the home must be on the wire first.
+      status = 'open';
+      const home = held.get('home');
+      if (home !== undefined) askFor(home.subject, home.answering, home.review);
+      for (const fn of statuses) fn('open');
       retryDelay = RETRY_MS;
       // A fresh link starts its quiet here: no probe is out and nothing has
       // been heard, so the first one is 15 s away.

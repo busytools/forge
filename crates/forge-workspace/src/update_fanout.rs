@@ -973,7 +973,11 @@ mod tests {
             }),
             "a subscribed fan-out delivers",
         );
-        assert_eq!(next_seq(&mut rx, "take"), None, "a take's frame carries no seat number");
+        assert_eq!(
+            next_seq(&mut rx, "take"),
+            None,
+            "a take's frame is unnumbered on its seat's counter"
+        );
         assert_eq!(
             fanout.shared.lock().oldest_kept(&seat),
             None,

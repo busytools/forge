@@ -376,10 +376,11 @@
   });
 
   /**
-   * **A server run's take generations start again at 1.** The stored takes a
-   * dictation leaves behind belong to one run; a new run's boot id drops them
-   * before any of its takes can be compared, so a restart cannot make another
-   * client's carried words match a generation this browser kept.
+   * **A server run's take generations start again at 1.** Every take a
+   * dictation stores carries the run id it was written under, so recording
+   * the id this shell is on is what makes a restart's fresh generation 1
+   * refuse to match a generation this browser kept: the value is compared at
+   * the read, never wiped by a sweep.
    */
   $effect(() => {
     const wire = home.wire;

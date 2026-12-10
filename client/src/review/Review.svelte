@@ -498,6 +498,9 @@
       // which the memory skips rather than spending the arm on.
       armLanding();
     },
+    // **A capture the socket drops takes its arm and the seal with it**: no
+    // landing is coming to release either.
+    onDropped: dropLanding,
     onLine: (line) => {
       // The take's own line belongs to the box it began in, and no landing is
       // coming for it: the arm goes with the failure.
@@ -649,8 +652,8 @@
     // **Whether this page's own take produced the words**, read before
     // placing: the placement spends the arm, and the guard below is about a
     // record re-hand this page has no claim on. A page's own carried landing
-    // arrives with no take in the record (the composer patch dropped it), so
-    // the guard must not read the take alone (#3193 review).
+    // arrives with no take in the record (the take's own end frame cleared
+    // it), so the guard must not read the take alone (#3193 review).
     const armedHere = landing.armed;
     const words = landing.place(boxKey(slot), composer.notice, composer.take?.generation ?? null);
     // The arm the notice spent (or left standing) is what the seal reads.

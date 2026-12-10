@@ -207,7 +207,10 @@ describe('the share sheet box', () => {
    * even when the stored generation says this client dictated them.
    */
   it('drops a carried notice rather than reusing the last share box', () => {
-    localStorage.setItem(TAKE_KEY, '7');
+    // A take this sheet took under the run the page has heard (the empty tag
+    // is that run until a boot id arrives): a valid proof, so the sheet's own
+    // guard is what drops the words.
+    localStorage.setItem(TAKE_KEY, ':7');
     mountSheet(fakeConnection().connection);
     push(record({ kind: 'landed', text: 'hello', generation: 7, carried: true }));
     flushSync();
@@ -267,11 +270,10 @@ describe('the share take', () => {
 
   /**
    * **The seat's record re-hand inside the sheet's own take is its landing**
-   * (#3193). At a landing the whole composer is replaced by the seat patch,
-   * which drops the take the sheet began, so the re-handed notice arrives
-   * carried with nothing to match its generation against - the arm is what
-   * still says the words are this box's. They place once, and the next
-   * re-hand appends nothing.
+   * (#3193). At a landing the take's own end frame clears the record's take,
+   * so the re-handed notice arrives carried with nothing to match its
+   * generation against - the arm is what still says the words are this box's.
+   * They place once, and the next re-hand appends nothing.
    */
   it('places a carried landing its own take produced, once', async () => {
     mountSheet(fakeConnection().connection, true);
@@ -374,8 +376,8 @@ describe('the share take', () => {
     push(record(null, { phase: 'recording', generation: 7 }));
     flushSync();
 
-    // A composer patch drops the take mid-flight. The local take and the arm
-    // must both stand: this is not an end.
+    // A record answer arrives with no take (a patch carries none). The local
+    // take and the arm must both stand: this is not an end.
     push(record(null));
     flushSync();
     expect(document.querySelector('.tc'), 'the local take is still live').not.toBeNull();
@@ -553,7 +555,7 @@ describe('the share take', () => {
     pick('busymail');
     localStorage.setItem(
       `forge.dictate.take.${[other.org, other.project, other.label].join('\u0000')}`,
-      '7',
+      ':7',
     );
     push(
       record({
@@ -649,9 +651,9 @@ describe('the share take', () => {
   /**
    * **A take the socket kills lands nothing, so its arm goes with the
    * socket** (#3193 review, S1). The server drops a take whose reader went
-   * away without a frame; after a restart another client's first take can
-   * even carry the same generation, so a standing arm would place their
-   * words.
+   * away without a frame while it was still capturing; a submitted take is
+   * left to land. After a restart another client's first take can even
+   * carry the same generation, so a standing arm would place their words.
    */
   it('drops the arm when the socket leaves during a take', async () => {
     const fake = fakeConnection();
