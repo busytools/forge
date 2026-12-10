@@ -4,6 +4,7 @@ import type {
   Params,
   Rendered,
   ResolvedStep,
+  SceneManifest,
   Sim,
   Step,
   Story,
@@ -74,8 +75,9 @@ export function resolveStep(
  */
 export function renderExplanation(
   explanation: ExplanationSpec & { scenes?: Explanation["scenes"] },
+  manifest?: SceneManifest,
 ): Rendered {
-  const problems = validateStory(explanation.story, explanation.scenes);
+  const problems = validateStory(explanation.story, explanation.scenes, manifest);
   if (problems.length > 0) throw new Error(problems.join("\n"));
   const steps: ResolvedStep[] = [];
   for (const step of explanation.story.steps) {
@@ -144,6 +146,10 @@ export function purity(explanation: ExplanationSpec): string[] {
   const realNow = Date.now;
   const realRandom = Math.random;
   const realPerformanceNow = performance.now;
+  const realDate = globalThis.Date;
+  const processRecord = process as unknown as Record<string, unknown>;
+  const realHrtime = processRecord["hrtime"];
+  const envDescriptor = Object.getOwnPropertyDescriptor(process, "env");
   const saved: { target: Record<string, unknown>; name: string; value: unknown }[] = [];
   let touched: string | null = null;
 
@@ -172,7 +178,41 @@ export function purity(explanation: ExplanationSpec): string[] {
     touched = touched ?? "performance.now";
     return 1;
   };
-  moduleBuiltin.syncBuiltinESMExports();
+  globalThis.Date = new Proxy(realDate, {
+    construct(target, args, newTarget) {
+      if (args.length === 0) {
+        touched = touched ?? "new Date";
+        throw new ImpureError("new Date");
+      }
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  const hrtimeTrap = ((): never => {
+    touched = touched ?? "process.hrtime";
+    throw new ImpureError("process.hrtime");
+  }) as unknown as typeof process.hrtime;
+  hrtimeTrap.bigint = (): never => {
+    touched = touched ?? "process.hrtime";
+    throw new ImpureError("process.hrtime");
+  };
+  processRecord["hrtime"] = hrtimeTrap;
+  // The sync walks the CJS builtins and can read process.env; it must run
+  // before the env getter is installed, or its own read would throw and
+  // leave every trap in place for the rest of the process.
+  try {
+    moduleBuiltin.syncBuiltinESMExports();
+  } catch {
+    // Sync is best-effort; the traps are already installed on the objects.
+  }
+  if (envDescriptor !== undefined) {
+    Object.defineProperty(process, "env", {
+      configurable: true,
+      get() {
+        touched = touched ?? "process.env";
+        throw new ImpureError("process.env");
+      },
+    });
+  }
 
   const evaluate = (params: Params, variant: string, t: number): Sim =>
     explanation.simModel({ ...params }, variant, t);
@@ -226,11 +266,18 @@ export function purity(explanation: ExplanationSpec): string[] {
       }
     }
   } finally {
+    globalThis.Date = realDate;
     Date.now = realNow;
     Math.random = realRandom;
     performance.now = realPerformanceNow;
+    processRecord["hrtime"] = realHrtime;
+    if (envDescriptor !== undefined) Object.defineProperty(process, "env", envDescriptor);
     for (const entry of saved) entry.target[entry.name] = entry.value;
-    moduleBuiltin.syncBuiltinESMExports();
+    try {
+      moduleBuiltin.syncBuiltinESMExports();
+    } catch {
+      // Restoration must not throw.
+    }
   }
 
   return problems;

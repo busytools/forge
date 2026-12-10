@@ -223,7 +223,13 @@ const story: Story = {
     },
   ],
   illustrative: [],
-  allow: [],
+  allow: [
+    {
+      value: 50,
+      unit: "frames",
+      why: "the frames in one second at 20 milliseconds a frame, a rate the sentence spells out",
+    },
+  ],
 };
 
 const explanation: ExplanationSpec = { simModel, story };

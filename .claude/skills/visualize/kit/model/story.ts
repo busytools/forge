@@ -1,4 +1,4 @@
-import type { Mode, SceneModule, Story } from "./types.ts";
+import type { Mode, SceneManifest, SceneModule, Story } from "./types.ts";
 
 /**
  * Every drawing primitive a scene may name. The names come from the kits:
@@ -23,38 +23,61 @@ function mentions(text: string, phrase: string): boolean {
   return text.toLowerCase().includes(phrase.toLowerCase());
 }
 
+/** The primitive list one mode claims, checked against the kit's known parts. */
+function validatePrimitives(mode: Mode, primitives: string[]): string[] {
+  const problems: string[] = [];
+  if (primitives.length === 0) {
+    problems.push(`story: the "${mode}" scene declares no PRIMITIVES`);
+    return problems;
+  }
+  for (const name of primitives) {
+    if (!KNOWN_PRIMITIVES.has(name)) {
+      problems.push(`story: the "${mode}" scene names the unknown primitive "${name}"`);
+    }
+  }
+  return problems;
+}
+
 /**
- * Structural problems with a story: the declared modes have scene modules
- * built from known primitives, the steps run contiguously, a step does not
- * override a variant's own params, claims and coverage places point at real
- * steps, a deferred core topic carries a why and an about mention, and there
- * is at least one variant and two steps. An empty array means the story is
+ * Structural problems with a story: the declared modes have scenes built from
+ * known primitives (from the loaded modules or the Node-safe manifest), the
+ * steps run contiguously with at most two callouts, a step does not override a
+ * variant's own params, claims and coverage places point at real steps, a
+ * deferred core topic carries a why and an about mention, and there is at
+ * least one variant and two steps. An empty array means the story is
  * structurally sound.
  */
 export function validateStory(
   story: Story,
   scenes?: Partial<Record<Mode, SceneModule>>,
+  manifest?: SceneManifest,
 ): string[] {
   const problems: string[] = [];
 
   if (story.modes.length === 0) problems.push("story: declare at least one mode");
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(story.sceneId)) {
+    problems.push(
+      `story: sceneId "${story.sceneId}" must be lowercase letters, digits and hyphens, starting with a letter or digit`,
+    );
+  }
   if (scenes !== undefined) {
     for (const mode of story.modes) {
       const scene = scenes[mode];
       if (scene === undefined) {
-        problems.push(`story: mode "${mode}" is declared but no scene module is provided`);
+        problems.push(`story: mode "${mode}" is declared but no scene is provided`);
         continue;
       }
-      const primitives = scene.PRIMITIVES;
-      if (!Array.isArray(primitives) || primitives.length === 0) {
-        problems.push(`story: the "${mode}" scene declares no PRIMITIVES`);
+      problems.push(...validatePrimitives(mode, scene.PRIMITIVES));
+    }
+  }
+  if (manifest !== undefined) {
+    for (const mode of story.modes) {
+      const scene = manifest.modes[mode];
+      if (scene === undefined) {
+        problems.push(`story: mode "${mode}" is declared but no scene is provided`);
         continue;
       }
-      for (const name of primitives) {
-        if (!KNOWN_PRIMITIVES.has(name)) {
-          problems.push(`story: the "${mode}" scene names the unknown primitive "${name}"`);
-        }
-      }
+      problems.push(...validatePrimitives(mode, scene.primitives));
     }
   }
 
@@ -65,6 +88,11 @@ export function validateStory(
   story.steps.forEach((step, position) => {
     if (step.step !== position + 1) {
       problems.push(`story: steps must run contiguously from 1; position ${position + 1} is numbered ${step.step}`);
+    }
+    if (step.callouts.length > 2) {
+      problems.push(
+        `story: step ${step.step} has ${step.callouts.length} callouts; at most two fit on a step`,
+      );
     }
   });
 
@@ -111,5 +139,5 @@ export function validateStory(
     }
   }
 
-  return problems;
+  return [...new Set(problems)];
 }

@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Explanation, Rendered } from "../kit/model/types.ts";
-import { renderExplanation } from "../kit/model/resolve.ts";
+import { purity, renderExplanation } from "../kit/model/resolve.ts";
 import { runContentAudit } from "./index.ts";
 
 function messageOf(error: unknown): string {
@@ -29,7 +29,7 @@ try {
   process.exit(1);
 }
 
-const problems = runContentAudit(explanation, rendered);
+const problems = [...purity(explanation), ...runContentAudit(explanation, rendered)];
 if (problems.length > 0) {
   for (const problem of problems) console.log(problem);
   console.log(`content audit: ${problems.length} problem${problems.length === 1 ? "" : "s"}`);

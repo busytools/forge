@@ -142,6 +142,55 @@ test("units: conversion stays inside a family and a unit swap fails", () => {
   assert.equal(matchesFact(printed(0.5, "s", 0.05), { value: 500, unit: "ms" }), true);
 });
 
+test("units: the half-step converts with the value, so a coarse unit cannot pass a fine fact", () => {
+  const printed = (value: number, unit: Unit | null, step: number) => ({
+    value,
+    unit,
+    step,
+    hedge: null,
+  });
+  assert.equal(
+    matchesFact(printed(600, "ms", 1), { value: 0.5, unit: "s" }),
+    false,
+    "600 ms is 0.1 s from 0.5 s; half of one millisecond in seconds must not cover it",
+  );
+  assert.equal(
+    matchesFact(printed(500, "mm", 1), { value: 1, unit: "m" }),
+    false,
+    "500 mm is half a metre from 1 m; half of one millimetre in metres must not cover it",
+  );
+  assert.equal(matchesFact(printed(500, "ms", 1), { value: 0.5, unit: "s" }), true);
+  assert.equal(matchesFact(printed(0.5, "s", 0.1), { value: 500, unit: "ms" }), true);
+  assert.equal(matchesFact(printed(2, "kHz", 1), { value: 2000, unit: "Hz" }), true);
+  assert.equal(matchesFact(printed(2000, "Hz", 1), { value: 2, unit: "kHz" }), true);
+});
+
+test("units: a half-up tie lands on one neighbour only", () => {
+  const printed = (value: number) => ({ value, unit: "count" as Unit, step: 1, hedge: null });
+  assert.equal(matchesFact(printed(3), { value: 2.5, unit: "count" }), true, "2.5 prints as 3");
+  assert.equal(matchesFact(printed(3), { value: 3.5, unit: "count" }), false, "3.5 prints as 4");
+  assert.equal(matchesFact(printed(-3), { value: -2.5, unit: "count" }), true, "-2.5 prints as -3");
+  assert.equal(matchesFact(printed(-3), { value: -3.5, unit: "count" }), false, "-3.5 prints as -4");
+});
+
+test("units: the epsilon is scale-tiny, so a whole unit away never passes", () => {
+  assert.equal(
+    matchesFact({ value: 999_999_999, unit: "count", step: 1, hedge: null }, { value: 1e9, unit: "count" }),
+    false,
+  );
+});
+
+test("units: a rate is not a count of its numerator", () => {
+  assert.equal(
+    matchesFact({ value: 50, unit: "frames", step: 1, hedge: null }, { value: 50, unit: "frames/s" }),
+    false,
+  );
+  assert.equal(
+    matchesFact({ value: 50, unit: "frames/s", step: 1, hedge: null }, { value: 50, unit: "frames/s" }),
+    true,
+  );
+});
+
 test("units: hedges widen a match in their own direction", () => {
   const slack = { value: 73.2, unit: "mm" as const };
   const printed = (value: number, hedge: "approx" | "atleast" | "atmost" | null) => ({
@@ -316,6 +365,43 @@ test("story: at least one variant is required", () => {
   assert.ok(problems.some((problem) => problem.includes("at least one variant")));
 });
 
+test("story: at most two callouts per step, a kebab-case scene id, and a manifest scene per mode", () => {
+  const crowded = validateStory(
+    story({
+      steps: [
+        step({
+          step: 1,
+          callouts: [
+            { target: "a", label: "a" },
+            { target: "b", label: "b" },
+            { target: "c", label: "c" },
+          ],
+        }),
+        step({ step: 2 }),
+      ],
+    }),
+    { "2d": stubScene("strip") },
+  );
+  assert.ok(
+    crowded.some((problem) => problem.includes("step 1") && problem.includes("callouts")),
+    crowded.join("\n"),
+  );
+
+  const badId = validateStory(story({ sceneId: "Bad Id" }), { "2d": stubScene("strip") });
+  assert.ok(badId.some((problem) => problem.includes('sceneId "Bad Id"')), badId.join("\n"));
+  assert.deepEqual(validateStory(story({ sceneId: "a-2d-page" }), { "2d": stubScene("strip") }), []);
+
+  const manifest = { modes: { "2d": { primitives: ["strip"] } } };
+  const missing = validateStory(story({ modes: ["2d", "3d"] }), undefined, manifest);
+  assert.ok(missing.some((problem) => problem.includes('mode "3d"')), missing.join("\n"));
+
+  const unknown = validateStory(story(), undefined, { modes: { "2d": { primitives: ["mysteryPart"] } } });
+  assert.ok(unknown.some((problem) => problem.includes("mysteryPart")), unknown.join("\n"));
+
+  const empty = validateStory(story(), undefined, { modes: { "2d": { primitives: [] } } });
+  assert.ok(empty.some((problem) => problem.includes("declares no PRIMITIVES")), empty.join("\n"));
+});
+
 test("purity: a clean model passes and the clock and random source are trapped", () => {
   assert.deepEqual(purity(explanation()), []);
 
@@ -336,6 +422,36 @@ test("purity: a clean model passes and the clock and random source are trapped",
   assert.ok(purity(random).some((problem) => problem.includes("Math.random")));
 
   assert.ok(Date.now() > 2000, "the real clock is restored after a check");
+});
+
+test("purity: new Date, process.env and process.hrtime are impure", () => {
+  const dated = explanation({
+    simModel: (params) => ({
+      calls: { value: params["calls"] ?? 0, unit: "calls" },
+      year: { value: new Date().getFullYear(), unit: "count" },
+    }),
+  });
+  assert.ok(purity(dated).some((problem) => problem.includes("new Date")), purity(dated).join("\n"));
+
+  const ambient = explanation({
+    simModel: (params) => ({
+      calls: { value: params["calls"] ?? 0, unit: "calls" },
+      home: { value: (process.env["HOME"] ?? "").length, unit: "count" },
+    }),
+  });
+  assert.ok(purity(ambient).some((problem) => problem.includes("process.env")), purity(ambient).join("\n"));
+
+  const timed = explanation({
+    simModel: (params) => ({
+      calls: { value: params["calls"] ?? 0, unit: "calls" },
+      ticks: { value: process.hrtime()[0], unit: "count" },
+    }),
+  });
+  assert.ok(purity(timed).some((problem) => problem.includes("process.hrtime")), purity(timed).join("\n"));
+
+  assert.ok(new Date().getFullYear() >= 2026, "the real Date is restored");
+  assert.equal(typeof process.env, "object", "the real env is restored");
+  assert.ok(Array.isArray(process.hrtime()), "the real hrtime is restored");
 });
 
 test("purity: a model reading a file is impure", () => {

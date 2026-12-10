@@ -25,12 +25,14 @@ const NUMWORD = [...Object.keys(ONES), ...Object.keys(TENS), ...Object.keys(SCAL
   .join("|");
 const WORD = new RegExp(`\\b(?:${NUMWORD})\\b(?:(?:[-\\s]+(?:and[-\\s]+)?)(?:${NUMWORD})\\b)*`, "gi");
 
-const APPROX = /\b(about|around|roughly|nearly|almost|approximately|some|~)\s*$/i;
+const APPROX = /(?:\b(?:about|around|roughly|nearly|almost|approximately|some)\s*$|~\s*$)/i;
+const NO_MORE_THAN = /\b(?:no|not)\s+more\s+than\s*$/i;
+const NO_LESS_THAN = /\b(?:no|not)\s+less\s+than\s*$/i;
 const ATLEAST = /\b(more than|over|above|at least|upwards of)\s*$/i;
 const ATMOST = /\b(less than|under|below|at most|up to|within)\s*$/i;
 
 const UNIT_AFTER =
-  /^(?:\s*(milliseconds?|millimeters?|millimetres?|kilohertz|seconds?|meters?|metres?|percent|frames|calls|tokens|bytes|bits?|samples|count|times|kHz|Hz|ms|mm|m|s|:1|x|%)(?![\p{L}\d]))/u;
+  /^(?:\s*(milliseconds?|millimeters?|millimetres?|kilohertz|seconds?|meters?|metres?|percent|frames\/s|frames|calls|tokens|bytes|bits?|samples|count|times|m\/s|°C|kHz|Hz|ms|mm|m|s|:1|x|%)(?![\p{L}\d]))/u;
 
 const UNIT_NAME: Record<string, Unit> = {
   "%": "%",
@@ -58,7 +60,10 @@ const UNIT_NAME: Record<string, Unit> = {
   hertz: "Hz",
   kHz: "kHz",
   kilohertz: "kHz",
+  "frames/s": "frames/s",
   frames: "frames",
+  "m/s": "m/s",
+  "°C": "°C",
   calls: "calls",
   tokens: "tokens",
   bytes: "bytes",
@@ -102,6 +107,9 @@ function unitAfter(text: string, index: number): { unit: Unit | null; end: numbe
 
 function hedgeBefore(plain: string, index: number): Hedge {
   const before = plain.slice(Math.max(0, index - 24), index);
+  // a negated comparison reads as the opposite direction, so it is tested first
+  if (NO_MORE_THAN.test(before)) return "atmost";
+  if (NO_LESS_THAN.test(before)) return "atleast";
   if (APPROX.test(before)) return "approx";
   if (ATLEAST.test(before)) return "atleast";
   if (ATMOST.test(before)) return "atmost";
@@ -118,15 +126,17 @@ export function numbersIn(text: string): PrintedNumber[] {
   const plain = String(text).replace(/<[^>]+>/g, " ");
   const out: PrintedNumber[] = [];
 
-  const digits = /(?<![\p{L}_\d.,])-?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?![\p{L}_]*\d)/gu;
+  const digits = /(?<![\p{L}_\d.,])[-−]?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?![\p{L}_]*\d)/gu;
   let match: RegExpExecArray | null = digits.exec(plain);
   while (match !== null) {
     const raw = match[0];
-    const value = Number(raw.replace(/,/g, ""));
+    const value = Number(raw.replace(/,/g, "").replace("−", "-"));
     const at = match.index;
-    if (Number.isFinite(value)) {
+    const parsed = unitAfter(plain, at + raw.length);
+    // a digit glued to letters that name no unit is a label ("3D"), not a quantity
+    const gluedToLabel = parsed.unit === null && /\p{L}/u.test(plain.charAt(at + raw.length));
+    if (Number.isFinite(value) && !gluedToLabel) {
       const decimals = match[2]?.length ?? 0;
-      const parsed = unitAfter(plain, at + raw.length);
       out.push({
         raw,
         value,
@@ -141,33 +151,57 @@ export function numbersIn(text: string): PrintedNumber[] {
   }
 
   for (const wordMatch of plain.matchAll(WORD)) {
-    const phrase = wordMatch[0].trim().replace(/[-\s]+(?:and)?$/i, "");
-    const base = wordsValue(phrase);
-    if (base === null || base < 3) continue;
-    const at = wordMatch.index;
-    const afterIndex = at + wordMatch[0].length;
-    const after = plain.slice(afterIndex, afterIndex + 14);
-    let value = base;
-    let step = base >= 1000 ? 10 ** (Math.floor(Math.log10(base)) - 1) : 1;
-    if (/^\s*tenths?\b/i.test(after)) {
-      value /= 10;
-      step = 0.1;
-    } else if (/^\s*hundredths?\b/i.test(after)) {
-      value /= 100;
-      step = 0.01;
+    const whole = wordMatch[0];
+    // "and" joins a spelled number only when a scale word is present ("one hundred
+    // and five"); "three and four" is two quantities
+    const spelled =
+      /\s+and\s+/i.test(whole) && !/\b(?:hundred|thousand|million|billion)\b/i.test(whole)
+        ? whole.split(/\s+and\s+/i)
+        : [whole];
+    let searched = 0;
+    for (const part of spelled) {
+      const partAt = whole.indexOf(part, searched);
+      if (partAt < 0) continue;
+      searched = partAt + part.length;
+      const phrase = part.trim().replace(/[-\s]+(?:and)?$/i, "");
+      const base = wordsValue(phrase);
+      if (base === null || base < 3) continue;
+      const at = wordMatch.index + partAt;
+      const afterIndex = at + part.trim().length;
+      const after = plain.slice(afterIndex, afterIndex + 14);
+      let value = base;
+      // a spelled number is exact as written; only a scale word can make it approximate
+      let step = 1;
+      if (/^\s*tenths?\b/i.test(after)) {
+        value /= 10;
+        step = 0.1;
+      } else if (/^\s*hundredths?\b/i.test(after)) {
+        value /= 100;
+        step = 0.01;
+      }
+      const parsed = unitAfter(plain, afterIndex);
+      out.push({
+        raw: phrase,
+        value,
+        step,
+        unit: parsed.unit,
+        hedge: hedgeBefore(plain, at),
+        at,
+      });
     }
-    const parsed = unitAfter(plain, afterIndex);
-    out.push({
-      raw: phrase,
-      value,
-      step,
-      unit: parsed.unit,
-      hedge: hedgeBefore(plain, at),
-      at,
-    });
   }
 
   return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Whether a printed number is covered by a declared illustrative phrase in
+ * the text that carries it: the phrase names the digits and appears verbatim.
+ */
+export function isIllustrative(printed: PrintedNumber, illustrative: string[], text: string): boolean {
+  return illustrative.some(
+    (phrase) => phrase.includes(printed.raw) && text.toLowerCase().includes(phrase.toLowerCase()),
+  );
 }
 
 /** A printed number as a failure message writes it: the digits and their unit. */
@@ -235,6 +269,7 @@ export function checkNumbers(explanation: ExplanationSpec, rendered: Rendered): 
         if (facts.some((value) => matchesFact(printed, value))) continue;
         if (allow.some((entry) => matchesFact(printed, entry))) continue;
         if (sources.some((source) => matchesFact(printed, source.fact))) continue;
+        if (isIllustrative(printed, explanation.story.illustrative, text)) continue;
         const key = `${where}:${printed.raw}:${printed.at}`;
         if (seen.has(key)) continue;
         seen.add(key);

@@ -38,7 +38,7 @@ export function simModel(params: Params, _variant: string, _t?: number): Sim {
     samples: factOf(samples, "samples"),
     bytes: factOf(bytes, "bytes"),
     frameMs: factOf(FRAME_MS, "ms"),
-    framesPerSecond: factOf(FRAMES_PER_SECOND, "frames"),
+    framesPerSecond: factOf(FRAMES_PER_SECOND, "frames/s"),
     frames: factOf(frames, "frames"),
     nyquist: factOf(SAMPLE_RATE_HZ / 2, "Hz"),
     target: factOf(TARGET_FRAMES, "frames"),

@@ -6,11 +6,14 @@ export type Unit =
   | "x"
   | "mm"
   | "m"
+  | "m/s"
+  | "°C"
   | "s"
   | "ms"
   | "Hz"
   | "kHz"
   | "frames"
+  | "frames/s"
   | "calls"
   | "tokens"
   | "bytes"
@@ -119,6 +122,15 @@ export interface Explanation {
  * in Node without loading the drawing engines.
  */
 export type ExplanationSpec = Omit<Explanation, "scenes">;
+
+/**
+ * The Node-safe claim a root makes about its scenes: which modes it draws and
+ * which kit primitives each mode names, as plain data a build can read without
+ * loading the drawing engines.
+ */
+export interface SceneManifest {
+  modes: Partial<Record<Mode, { primitives: string[] }>>;
+}
 
 export interface SceneContext {
   mode: Mode;

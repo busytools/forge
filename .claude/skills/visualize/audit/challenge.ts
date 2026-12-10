@@ -1,7 +1,13 @@
 import type { ExplanationSpec, Fact, Sim } from "../kit/model/types.ts";
-import { matchesFact, type Printed } from "../kit/model/facts.ts";
+import { matchesFact } from "../kit/model/facts.ts";
 import { renderText } from "../kit/model/slots.ts";
-import { numbersIn, printedForm, sourceFacts } from "./numbers.ts";
+import {
+  isIllustrative,
+  numbersIn,
+  printedForm,
+  sourceFacts,
+  type PrintedNumber,
+} from "./numbers.ts";
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -9,13 +15,16 @@ function messageOf(error: unknown): string {
 
 function backed(
   sim: Sim,
-  printed: Printed,
+  printed: PrintedNumber,
   allow: { value: number; unit: Fact["unit"] }[],
   sources: { fact: Fact }[],
+  illustrative: string[],
+  text: string,
 ): boolean {
   if (Object.values(sim).some((value) => matchesFact(printed, value))) return true;
   if (allow.some((entry) => matchesFact(printed, entry))) return true;
-  return sources.some((source) => matchesFact(printed, source.fact));
+  if (sources.some((source) => matchesFact(printed, source.fact))) return true;
+  return isIllustrative(printed, illustrative, text);
 }
 
 /**
@@ -65,7 +74,7 @@ export function checkChallenge(explanation: ExplanationSpec): string[] {
         solved = true;
         const success = renderText(tryOut.success, sim).text;
         for (const printed of numbersIn(success)) {
-          if (backed(sim, printed, story.allow, sources)) continue;
+          if (backed(sim, printed, story.allow, sources, story.illustrative, success)) continue;
           problems.push(
             `challenge: the success text "${success}" prints "${printedForm(printed)}", ` +
               `which matches no fact for variant ${variant.name} at ${JSON.stringify(reach)}`,

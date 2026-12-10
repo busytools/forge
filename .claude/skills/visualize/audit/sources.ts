@@ -1,6 +1,6 @@
 import type { ExplanationSpec, Rendered } from "../kit/model/types.ts";
 import { matchesFact } from "../kit/model/facts.ts";
-import { numbersIn, printedForm, sourceFacts, textsOfStep } from "./numbers.ts";
+import { isIllustrative, numbersIn, printedForm, sourceFacts, textsOfStep } from "./numbers.ts";
 
 /**
  * Every number a reader sees is either model-backed (a fact of that step and
@@ -39,10 +39,7 @@ export function checkSources(explanation: ExplanationSpec, rendered: Rendered): 
         if (facts.some((value) => matchesFact(printed, value))) continue;
         if (allow.some((entry) => matchesFact(printed, entry))) continue;
         if (sources.some((source) => matchesFact(printed, source.fact))) continue;
-        const illustrative = story.illustrative.some(
-          (phrase) => phrase.includes(printed.raw) && text.toLowerCase().includes(phrase.toLowerCase()),
-        );
-        if (illustrative) continue;
+        if (isIllustrative(printed, story.illustrative, text)) continue;
         const key = `${where}:${printed.raw}:${printed.at}`;
         if (seen.has(key)) continue;
         seen.add(key);

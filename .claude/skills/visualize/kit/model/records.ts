@@ -13,27 +13,49 @@ export interface EvidenceCell {
 
 export interface EvidenceManifest {
   sceneId: string;
+  /** The exact URL the page was opened at; every request must be this or an inline data/blob URL. */
+  pageUrl: string;
   artifactSha256: string;
   expectedCells: number;
   cells: EvidenceCell[];
   requests: string[];
+  /** Requests Chrome could not complete, including a refused off-host navigation. */
+  loadFailures: string[];
   consoleErrors: string[];
   cspViolations: string[];
+  /** The page's own diagnostics; any entry is a defect the manifest fails on. */
+  diagnostics: { compileErrors: string[]; runtimeIssues: string[] };
   axe: { violations: number };
   keyboard: { passed: boolean };
   reducedMotion: { passed: boolean };
-  modeSwitch: { passed: boolean };
-  voiceLed: { passed: boolean };
-  domMatches: { passed: boolean };
+  modeSwitch: {
+    passed: boolean;
+    before: Mode | null;
+    after: Mode | null;
+    requested: Mode[];
+    reached: Mode[];
+  };
+  voiceLed: { passed: boolean; steps: number; windows: number };
+  domMatches: { passed: boolean; cells: number };
   telemetry: { passed: boolean };
-  challenge: { passed: boolean };
+  challenge: { passed: boolean; steps: number; reachable: number };
   touch: { matched: number; passed: boolean };
   callouts: { passed: boolean; problems: string[] };
+}
+
+export interface ModelFile {
+  /** Path relative to the model cache root. */
+  path: string;
+  sha256: string;
 }
 
 export interface ClipManifest {
   voice: string;
   model: string;
+  /** The Hugging Face revision the TTS model was loaded at. */
+  revision?: string;
+  /** sha256 of each model file as it sits in the local model cache. */
+  modelFiles?: ModelFile[];
   variants: Record<
     string,
     {

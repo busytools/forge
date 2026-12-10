@@ -33,6 +33,7 @@ test("the capture constants hold for every variant", () => {
     assert.equal(fact(sim, "bytesPerSample").value, 2);
     assert.equal(fact(sim, "frameMs").value, 20);
     assert.equal(fact(sim, "framesPerSecond").value, 50);
+    assert.equal(fact(sim, "framesPerSecond").unit, "frames/s", "a rate is not a count of frames");
     assert.equal(fact(sim, "nyquist").value, fact(sim, "sampleRate").value / 2);
   }
 });

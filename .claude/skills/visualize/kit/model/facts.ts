@@ -60,32 +60,55 @@ export interface Printed {
   hedge: Hedge;
 }
 
+/** Float-noise tolerance at a value's own scale, far below any printed unit. */
+function epsilonFor(...values: number[]): number {
+  const scale = Math.max(1, ...values.map((value) => Math.abs(value)));
+  return 32 * Number.EPSILON * scale;
+}
+
+/**
+ * Whether a fact value is one the printed number's own rounding maps to it.
+ * The rounding is half away from zero, so a tie lands on exactly one
+ * neighbour: 2.5 prints as 3, and 3.5 prints as 4.
+ */
+function withinTick(value: number, candidate: number, half: number, epsilon: number): boolean {
+  const lo = candidate - half;
+  const hi = candidate + half;
+  if (candidate > 0) return value >= lo - epsilon && value < hi - epsilon;
+  if (candidate < 0) return value > lo + epsilon && value <= hi + epsilon;
+  return value > lo + epsilon && value < hi - epsilon;
+}
+
 /**
  * Whether a printed number is the fact at the precision it is written to.
- * Units of one family convert (mm/m, ms/s, Hz/kHz); a unitless number is
- * compared as written. A hedge widens the match in its own direction.
+ * Units of one family convert (mm/m, ms/s, Hz/kHz), and the printed half-step
+ * converts with the value, so a coarse unit cannot pass a fine fact; a
+ * unitless number is compared as written. A hedge widens the match in its own
+ * direction.
  */
 export function matchesFact(printed: Printed, value: Fact): boolean {
   const printedUnit = printed.unit;
   let candidate: number;
+  let step = printed.step;
   if (printedUnit === null || printedUnit === "count") {
     candidate = printed.value;
   } else {
     const converted = convertValue(printed.value, printedUnit, value.unit);
     if (converted === null) return false;
     candidate = converted;
+    step = convertValue(printed.step, printedUnit, value.unit) ?? printed.step;
   }
-  const slack = printed.step / 2 + 1e-9 * Math.max(1, Math.abs(value.value));
+  const epsilon = epsilonFor(candidate, value.value);
   const distance = Math.abs(candidate - value.value);
-  if (distance <= slack) return true;
+  if (withinTick(value.value, candidate, step / 2, epsilon)) return true;
   if (printed.hedge === "approx") {
-    return distance <= Math.max(printed.step / 2, 0.05 * Math.abs(value.value));
+    return distance <= Math.max(step / 2, 0.05 * Math.abs(value.value));
   }
   if (printed.hedge === "atleast") {
-    return candidate <= value.value + 1e-9 && candidate >= 0.8 * value.value;
+    return candidate <= value.value + epsilon && candidate >= 0.8 * value.value;
   }
   if (printed.hedge === "atmost") {
-    return candidate >= value.value - 1e-9 && candidate <= 1.25 * value.value;
+    return candidate >= value.value - epsilon && candidate <= 1.25 * value.value;
   }
   return false;
 }

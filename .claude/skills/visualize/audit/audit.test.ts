@@ -1,11 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { matchesFact } from "../kit/model/facts.ts";
+import type { EvidenceManifest } from "../kit/model/records.ts";
 import { renderExplanation } from "../kit/model/resolve.ts";
 import { makeExplanation, type FixtureName } from "../fixtures/make.ts";
 import { checkArithmetic } from "./arithmetic.ts";
 import { checkChallenge } from "./challenge.ts";
 import { checkCoverage } from "./coverage.ts";
 import { numbersIn } from "./numbers.ts";
+import { verifyReview } from "./review.ts";
 import { checkSources } from "./sources.ts";
 import { runContentAudit } from "./index.ts";
 
@@ -124,6 +130,61 @@ test("arithmetic: a remainder is checked exactly, thousands separators included"
   assert.equal(checkArithmetic([{ where: "t", text: "2,915,253,606 mod 16 = 14" }]).problems.length, 1);
 });
 
+test("arithmetic: operands convert within a family and a mixed-family sum is refused by name", () => {
+  const mixed = checkArithmetic([{ where: "t", text: "5 mm + 5 s = 10 mm" }]);
+  assert.equal(mixed.checked, 1);
+  assert.ok(mixed.problems.some((problem) => /mixes/i.test(problem)), mixed.problems.join("\n"));
+
+  const converted = checkArithmetic([{ where: "t", text: "0.055 m + 45 mm = 100 mm" }]);
+  assert.equal(converted.checked, 1);
+  assert.deepEqual(converted.problems, [], "0.055 m is 55 mm, and 55 + 45 = 100");
+
+  const refused = checkArithmetic([{ where: "t", text: "1 m + 2 kg = 3 m" }]);
+  assert.ok(refused.problems.some((problem) => /mixes/i.test(problem)), refused.problems.join("\n"));
+});
+
+test("arithmetic: ascii x and / are operators, and frames and calls are units", () => {
+  const product = checkArithmetic([{ where: "t", text: "2 x 3 = 6" }]);
+  assert.ok(product.checked > 0, "2 x 3 is checked");
+  assert.deepEqual(product.problems, []);
+
+  const quotient = checkArithmetic([{ where: "t", text: "6 / 3 = 2" }]);
+  assert.ok(quotient.checked > 0, "6 / 3 is checked");
+  assert.deepEqual(quotient.problems, []);
+
+  const frames = checkArithmetic([{ where: "t", text: "50 frames + 10 frames = 60 frames" }]);
+  assert.equal(frames.checked, 1);
+  assert.deepEqual(frames.problems, []);
+
+  assert.deepEqual(checkArithmetic([{ where: "t", text: "2 × 3 = 6" }]).problems, []);
+  assert.deepEqual(checkArithmetic([{ where: "t", text: "6 ÷ 3 = 2" }]).problems, []);
+  assert.equal(checkArithmetic([{ where: "t", text: "2.67 x 1.4 = 3.94" }]).problems.length, 1);
+});
+
+test("arithmetic: compound units stay whole", () => {
+  const speed = checkArithmetic([{ where: "t", text: "343 m/s + 1 m/s = 344 m/s" }]);
+  assert.equal(speed.checked, 1);
+  assert.deepEqual(speed.problems, []);
+
+  const temperature = checkArithmetic([{ where: "t", text: "20 °C + 5 °C = 25 °C" }]);
+  assert.equal(temperature.checked, 1);
+  assert.deepEqual(temperature.problems, []);
+});
+
+test("arithmetic: a divisor interval that can be zero is a named problem", () => {
+  const zero = checkArithmetic([{ where: "t", text: "6 ÷ 0 = 6" }]);
+  assert.equal(zero.checked, 1);
+  assert.ok(zero.problems.some((problem) => /zero/.test(problem)), zero.problems.join("\n"));
+});
+
+test("arithmetic: an exact sum carries a scale-aware tolerance", () => {
+  const drift = checkArithmetic([{ where: "t", text: "1,000,000,000.1 + 0.2 = 1,000,000,000.3" }]);
+  assert.deepEqual(drift.problems, [], drift.problems.join("\n"));
+
+  const miss = checkArithmetic([{ where: "t", text: "999,999,999 + 0 = 1,000,000,000" }]);
+  assert.equal(miss.problems.length, 1);
+});
+
 test("arithmetic: the clean fixture's shares add up and the planted shares do not", () => {
   assert.deepEqual(only(audit("clean"), "arithmetic:"), []);
   const problems = only(audit("rounded-shares"), "arithmetic:");
@@ -163,6 +224,99 @@ test("coverage: a deferred core topic needs a why and an about mention", () => {
   const problems = checkCoverage(explanation.story);
   assert.ok(problems.some((problem) => problem.includes("deferred without a reason")), problems.join("\n"));
   assert.ok(problems.some((problem) => problem.includes("about text does not say so")));
+});
+
+test("numbers: compound units, negated hedges, the tilde, U+2212, exact spellings and 3D", () => {
+  assert.equal(numbersIn("343 m/s")[0]?.unit, "m/s");
+  assert.equal(numbersIn("20 °C")[0]?.unit, "°C");
+
+  assert.equal(numbersIn("no more than 5 calls")[0]?.hedge, "atmost");
+  assert.equal(numbersIn("not more than 5 calls")[0]?.hedge, "atmost");
+  assert.equal(numbersIn("no less than 5 calls")[0]?.hedge, "atleast");
+  assert.equal(numbersIn("not less than 5 calls")[0]?.hedge, "atleast");
+  assert.equal(numbersIn("about 5 calls")[0]?.hedge, "approx");
+  assert.equal(numbersIn("~55 ms")[0]?.hedge, "approx");
+
+  assert.equal(numbersIn("−5 volts")[0]?.value, -5);
+
+  assert.deepEqual(numbersIn("3D and 2D").map((entry) => entry.value), []);
+
+  const spelled = numbersIn("one thousand two hundred frames")[0];
+  assert.ok(spelled !== undefined);
+  assert.equal(spelled.step, 1, "a spelled number is exact, not a loose scale step");
+  assert.equal(matchesFact(spelled, { value: 1150, unit: "frames" }), false);
+
+  assert.deepEqual(numbersIn("three and four").map((entry) => entry.value), [3, 4]);
+});
+
+test("numbers: a negated hedge passes the audit in its own direction", () => {
+  const atmost = makeExplanation("clean");
+  const atmostStep = atmost.story.steps[1];
+  assert.ok(atmostStep !== undefined);
+  atmostStep.narration = "The turn makes no more than 120 calls.";
+  assert.deepEqual(runContentAudit(atmost, renderExplanation(atmost)), []);
+
+  const atleast = makeExplanation("clean");
+  const atleastStep = atleast.story.steps[1];
+  assert.ok(atleastStep !== undefined);
+  atleastStep.narration = "The turn makes not less than 90 calls.";
+  assert.deepEqual(runContentAudit(atleast, renderExplanation(atleast)), []);
+});
+
+test("runContentAudit: a declared illustrative phrase backs its number through every check", () => {
+  const explanation = makeExplanation("clean");
+  explanation.story.sources = explanation.story.sources.filter((source) => source.id !== "wire-budget");
+  explanation.story.illustrative = ["capped at 1000 tokens"];
+  const rendered = renderExplanation(explanation);
+  assert.deepEqual(runContentAudit(explanation, rendered), []);
+});
+
+test("challenge: a success number declared illustrative is backed", () => {
+  const explanation = makeExplanation("clean");
+  explanation.story.sources = explanation.story.sources.filter((source) => source.id !== "wire-budget");
+  explanation.story.illustrative = ["1000 tokens"];
+  const step = explanation.story.steps[1];
+  assert.ok(step !== undefined && step.tryOut !== undefined);
+  step.tryOut.success = "You made {frames} in 1000 tokens.";
+  assert.deepEqual(checkChallenge(explanation), []);
+});
+
+test("review: a review.json without the record's shape is named, not thrown over", () => {
+  const dir = mkdtempSync(join(tmpdir(), "viz-review-"));
+  try {
+    writeFileSync(join(dir, "review.json"), "{}");
+    const evidence = { cells: [] } as unknown as EvidenceManifest;
+    const problems = verifyReview({
+      root: dir,
+      sceneId: "clean",
+      modelSha256: "m",
+      storySha256: "s",
+      renderedSha256: "r",
+      artifactSha256: "a",
+      evidence,
+    });
+    assert.ok(problems.length > 0);
+    assert.ok(
+      problems.every((problem) => problem.startsWith("review:")),
+      problems.join("\n"),
+    );
+    assert.ok(problems.some((problem) => problem.includes('"sceneId"')), problems.join("\n"));
+
+    writeFileSync(join(dir, "review.json"), JSON.stringify({ sceneId: 7, verdict: null }));
+    const wrongTypes = verifyReview({
+      root: dir,
+      sceneId: "clean",
+      modelSha256: "m",
+      storySha256: "s",
+      renderedSha256: "r",
+      artifactSha256: "a",
+      evidence,
+    });
+    assert.ok(wrongTypes.some((problem) => problem.includes('"sceneId"')), wrongTypes.join("\n"));
+    assert.ok(wrongTypes.some((problem) => problem.includes("verdict")), wrongTypes.join("\n"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("sources: a source value backs an external fact, and removing it fails", () => {
