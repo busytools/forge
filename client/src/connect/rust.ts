@@ -46,7 +46,7 @@ import { playPacket } from '../browser/audio';
 import { observeForeground } from '../foreground';
 import { cannotPaint } from '../paint';
 import { noteSnapshot, noteSubscribeWritten, seatLabel } from '../perf';
-import { READ_BOUND_MS, ReadBounds } from '../read-bound';
+import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from '../read-bound';
 import { refused } from '../refusals';
 import { StreamGate } from '../session/stream';
 import {
@@ -227,15 +227,18 @@ class RustConnection implements Connection {
   private resumed = false;
   private state: ConnectionStatus = 'connecting';
   /**
-   * When a frame last arrived, for the page's silence line.
+   * When the link last delivered, for the page's silence line and for the
+   * read bound's late-versus-lost test.
    *
    * **Stamped here because the shell owns the socket.** The shell's own
    * status is all a page normally knows, and a shell task whose loop has
    * stopped reporting sends no status at all; what arrived through the shell
-   * is the only evidence left. **Four events carry it**: the JSON frames on
+   * is the only evidence left. **Five events carry it**: the JSON frames on
    * `client://inbound`, the browser's and terminal's binary frames, which the
-   * shell forwards on events of their own, and the shell's own liveness beat
-   * on `client://alive`.
+   * shell forwards on events of their own, the shell's own liveness beat on
+   * `client://alive`, and its byte-progress report on `client://progress` -
+   * the last inside the read bound's window, because a frame still crossing
+   * delivers no JSON frame yet.
    */
   private heardAt: number | null = null;
 
@@ -361,16 +364,23 @@ class RustConnection implements Connection {
     report,
   });
 
-  /** The ordinary pass this connection bounds its reads with. */
+  /** The bound this connection arms its reads with. */
   private readonly boundMs: number;
 
   constructor(url: string, boundMs: number = READ_BOUND_MS) {
     this.boundMs = boundMs;
-    this.bounds = new ReadBounds(this.stores, (what) => this.refreshHeld(what), boundMs);
+    this.bounds = new ReadBounds(
+      this.stores,
+      (what) => this.refreshHeld(what),
+      boundMs,
+      SLOW_RETRY_MS,
+      () => this.heardAt,
+      (why) => report('a read deferred past its span; asking it again', why),
+    );
     void this.begin(url);
   }
 
-  /** One bound retry: no scope on the invoke, the ordinary pass. */
+  /** One bound re-ask: no scope on the invoke. */
   private refreshHeld(what: Subject): boolean {
     if (this.state !== 'open') return false;
     if (typeof what !== 'string') this.gate.askSent(what.session);
@@ -405,6 +415,11 @@ class RustConnection implements Connection {
     // and drops - so this is the only word the page gets, and without it a
     // perfectly healthy link would be drawn as quiet.
     this.stops.push(await listen('client://alive', () => this.markHeard(Date.now())));
+    // **Bytes in flight are the link delivering too.** The shell reports
+    // them on its own cadence, inside the read bound: a frame still crossing
+    // stamps nothing the page can see yet, and a read waiting behind it must
+    // not be presumed lost.
+    this.stops.push(await listen('client://progress', () => this.markHeard(Date.now())));
     // **The shell half's own facts (#2513).** A snapshot's raw length and the
     // shell's parse travel beside the frame; a subscribe's write time is
     // reported when the frame is on the wire, not when the page asked.
@@ -1104,9 +1119,9 @@ class RustConnection implements Connection {
     if (this.state !== 'open') return false;
     if (typeof what !== 'string') this.gate.askSent(what.session);
     // **A re-ask that states no scope keeps the shell's held one.** The
-    // deadline is the ordinary pass either way: a sessionless review read's
-    // wait is bounded server-side, and the bound's slow-retry trade covers a
-    // pass that lands inside it.
+    // bound arms either way: a sessionless review read's wait is bounded
+    // server-side, and the bound's slow-retry trade covers a check that
+    // lands inside it.
     const stated = options?.review;
     this.bounds.arm(what, this.boundMs);
     // **The refresh names the page instance too.** It is not only a whole

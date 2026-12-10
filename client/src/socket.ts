@@ -10,7 +10,7 @@
  * refilling on every blip.
  */
 
-import { READ_BOUND_MS, ReadBounds } from './read-bound';
+import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from './read-bound';
 import { refused } from './refusals';
 import { StreamGate } from './session/stream';
 import {
@@ -304,15 +304,18 @@ export interface Connection {
   serverProtocol(): number | null;
   status(): ConnectionStatus;
   /**
-   * When a frame last arrived from the server, stamped at each open, or
-   * `null` before the connection has ever opened.
+   * When the link last delivered, stamped at each open and on every inbound
+   * frame (the shell also stamps its liveness and byte-progress reports),
+   * or `null` before the connection has ever opened.
    *
-   * **The page's own silence clock.** `status()` is the transport's account
-   * of the link; this is what actually arrived. They agree while the
-   * transport is running; a transport whose own loop has stopped reporting
-   * leaves the page only this. The measured case is the 8 November server
-   * wedge, where the process stayed up and the page heard nothing; whether
-   * the shell's beat fired then is not settled. See `silence.ts`.
+   * **The page's own silence clock, and the read bound's evidence.** Two
+   * consumers read it: `silence.ts`'s line (what actually arrived, against
+   * `status()`, the transport's account of the link; `Shell.svelte` seeds
+   * that line from here at boot) and `read-bound.ts`'s late-versus-lost
+   * test, where a frame inside the bound means a still-loading named read is
+   * queued rather than lost. A transport whose own loop has stopped
+   * reporting leaves the page only this; the measured case is the 8 November
+   * server wedge, where the process stayed up and the page heard nothing.
    */
   lastHeard(): number | null;
   /**
@@ -754,7 +757,14 @@ export function connect(
    * it runs out is asked again, so a snapshot lost on a live socket is not
    * a wait with nothing behind it.
    */
-  const bounds = new ReadBounds(stores, (what) => refresh(what), boundMs);
+  const bounds = new ReadBounds(
+    stores,
+    (what) => refresh(what),
+    boundMs,
+    SLOW_RETRY_MS,
+    () => heardAt,
+    (why) => report('a read deferred past its span; asking it again', why),
+  );
   /**
    * The whole-read and patch rule this transport shares with the shell's:
    * see `wire/apply.ts`. Only the three things that are this connection's own
@@ -1057,7 +1067,7 @@ export function connect(
     subscribed.set(key, (subscribed.get(key) ?? 0) + 1);
     // The read this ask owes is bounded from here: nothing else would ask
     // again for a snapshot that simply never came. The review page's own read
-    // gets the same pass: its server-side read no longer waits on the network.
+    // gets the same bound: its server-side read no longer waits on the network.
     bounds.arm(what);
   }
 

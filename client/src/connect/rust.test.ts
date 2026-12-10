@@ -44,7 +44,7 @@ vi.mock('../perf', async (importOriginal) => {
 });
 
 import { noteSnapshot, noteSubscribeWritten } from '../perf';
-import { subjectKey, type Command, type ServerMessage } from '../protocol';
+import { subjectKey, type Command, type ServerMessage, type Subject } from '../protocol';
 import { onRefusal, type Refusal } from '../refusals';
 import { SILENCE_MS, silenceOf } from '../silence';
 import { ANSWERS_THROUGH_A_REPLY, type BrowserFrame, type Connection } from '../socket';
@@ -68,19 +68,20 @@ function fire(name: string, payload: unknown): void {
 }
 
 /** A connection with its listeners in place and the shell's calls answered. */
-async function opened(state: State = OPEN, expected = 9): Promise<Connection> {
+async function opened(state: State = OPEN, expected = 10, boundMs?: number): Promise<Connection> {
   invoke.mockImplementation((command: string) => {
     if (command === 'client_state') return Promise.resolve(state);
     // The shell's own id for the connection it opened, which `close` names.
     if (command === 'client_connect') return Promise.resolve(SOCKET);
     return Promise.resolve(undefined);
   });
-  const connection = connectRust('ws://127.0.0.1:7777/socket');
-  // Nine: the connection, the server's frames, the terminal's bytes (the
-  // connection's half of a binary frame), the shell's own liveness beat, the
-  // refusals, the browser's own frames for the page's canvas, and #2513's
-  // frame facts and subscribe writes - and, under a shell, the phone's
-  // resume (`expected`, 10 there).
+  const connection = connectRust('ws://127.0.0.1:7777/socket', boundMs);
+  // Ten: the connection, the server's frames, the terminal's bytes (the
+  // connection's half of a binary frame), the shell's own liveness beat,
+  // its byte-progress report, the refusals, the browser's own frames for the
+  // page's canvas and its audio packets, and #2513's frame facts and
+  // subscribe writes - and, under a shell, the phone's resume (`expected`,
+  // 11 there).
   await vi.waitFor(() => expect(handlers.size).toBe(expected));
   await vi.waitFor(() =>
     expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
@@ -113,7 +114,7 @@ function dialed(state: State = OPEN): {
 
 /** Every listener in place and the dial asked, its answer still pending. */
 async function listening(): Promise<void> {
-  await vi.waitFor(() => expect(handlers.size).toBe(9));
+  await vi.waitFor(() => expect(handlers.size).toBe(10));
   await vi.waitFor(() =>
     expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
   );
@@ -195,7 +196,7 @@ describe('what the shell is told', () => {
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket');
-    await vi.waitFor(() => expect(handlers.size).toBe(9));
+    await vi.waitFor(() => expect(handlers.size).toBe(10));
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
     );
@@ -1829,7 +1830,7 @@ describe("the connection's own facts", () => {
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket');
-    await vi.waitFor(() => expect(handlers.size).toBe(9));
+    await vi.waitFor(() => expect(handlers.size).toBe(10));
     const moves: string[] = [];
     connection.onStatus((next) => moves.push(next));
     status = 'open';
@@ -1946,7 +1947,7 @@ describe("the connection's own facts", () => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'] = {};
     try {
-      const connection = await opened(OPEN, 10);
+      const connection = await opened(OPEN, 11);
       fire('client://foreground', undefined);
       invoke.mockClear();
       await vi.advanceTimersByTimeAsync(5_000);
@@ -2004,5 +2005,76 @@ describe("the connection's own facts", () => {
       added.mockRestore();
       removed.mockRestore();
     }
+  });
+});
+
+/**
+ * **A delivering shell does not re-ask a read it has not lost - inside its
+ * deferral span.** This is the Android path's half of the rule, and the
+ * phone is where the storm was measured: while `client://inbound` keeps
+ * arriving or the shell's byte progress keeps reporting, a loading subject
+ * is late rather than lost, and the page asks it no whole read inside the
+ * span; at the slow beat it re-asks even while the link keeps delivering.
+ */
+describe('a read on a delivering shell', () => {
+  // **One named subject**, isolated by `afterEach`'s mock reset and a fresh
+  // connection per case, so a bound another test left ticking cannot be
+  // counted as this read's re-ask.
+  const USAGE: Subject = 'usage';
+  /** A short read bound, injected: the shipping figure is five seconds. */
+  const SHORT_READ_BOUND_MS = 40;
+
+  /** The whole re-reads this page asked for `usage`. */
+  function usageRefreshes(): unknown[] {
+    return invoke.mock.calls.filter(
+      ([command, args]) =>
+        command === 'client_refresh' && (args as { what?: unknown } | undefined)?.what === USAGE,
+    );
+  }
+
+  it('leaves a loading read alone while frames keep arriving', async () => {
+    const connection = await opened(OPEN, 10, SHORT_READ_BOUND_MS);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    // **Both clocks are driven together**, so a loaded test process cannot
+    // push a frame past the bound and read a delivering link as quiet.
+    vi.useFakeTimers();
+    connection.subscribe(USAGE);
+    expect(invoke).toHaveBeenCalledWith(
+      'client_subscribe',
+      expect.objectContaining({ what: USAGE }),
+    );
+
+    for (let pass = 0; pass < 6; pass += 1) {
+      fire('client://inbound', { kind: 'pong' });
+      await vi.advanceTimersByTimeAsync(SHORT_READ_BOUND_MS / 2);
+    }
+    expect(usageRefreshes(), 'a delivering shell bought a whole re-read').toEqual([]);
+
+    // The link falls quiet and the read is still loading: now it is lost.
+    await vi.advanceTimersByTimeAsync(SHORT_READ_BOUND_MS);
+    expect(usageRefreshes().length, 'a quiet link left a lost read unanswered').toBe(1);
+  });
+
+  /**
+   * **The shell's byte progress is delivery too.** A frame still crossing
+   * hands the page no JSON frame yet; the shell reports the bytes moving on
+   * its own cadence, and a read waiting behind that frame is late rather
+   * than lost. This is the phone's own shape: the measured storm's second
+   * board read landed one bound after the first while a seat frame of
+   * 186 KB on the wire was crossing.
+   */
+  it("treats the shell's byte progress as a delivering link", async () => {
+    const connection = await opened(OPEN, 10, SHORT_READ_BOUND_MS);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    vi.useFakeTimers();
+    connection.subscribe(USAGE);
+    for (let pass = 0; pass < 6; pass += 1) {
+      fire('client://progress', undefined);
+      await vi.advanceTimersByTimeAsync(SHORT_READ_BOUND_MS / 2);
+    }
+    expect(usageRefreshes(), 'in-flight bytes were read as a quiet link').toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(SHORT_READ_BOUND_MS);
+    expect(usageRefreshes().length, 'a quiet shell left a lost read unanswered').toBe(1);
   });
 });
