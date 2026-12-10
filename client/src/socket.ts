@@ -783,7 +783,10 @@ export function connect(
    * ordinary record would label its base unverified for a check it never
    * asked for.
    */
-  const held = new Map<string, { subject: Subject; answering: boolean; review: boolean }>();
+  const held = new Map<
+    string,
+    { subject: Subject; answering: boolean; review: boolean; ask?: Ask }
+  >();
   const listeners = new Set<(message: ServerMessage) => void>();
   /** The page's watchers of the link's inbound clock (`onHeard`). */
   const heardListeners = new Set<(at: number) => void>();
@@ -1268,14 +1271,19 @@ export function connect(
       // a move feeds include the shown seat's re-attach: answers keep ask
       // order, so the home must be on the wire first.
       status = 'open';
+      // **A want asked for while the socket was down names its own reason**
+      // when it is finally sent: the held entry keeps the ask the page made,
+      // so a delayed open is not relabelled a reconnect (#aa9ff6bf).
       const home = held.get('home');
-      if (home !== undefined) askFor(home.subject, home.answering, home.review, 'resubscribe');
+      if (home !== undefined) {
+        askFor(home.subject, home.answering, home.review, home.ask ?? 'resubscribe');
+      }
       for (const fn of statuses) fn('open');
       retryDelay = RETRY_MS;
       // A fresh link starts its quiet here: no probe is out and nothing has
       // been heard, so the first one is 15 s away.
       armQuiet();
-      for (const { subject, answering, review } of [...held.values()]) {
+      for (const { subject, answering, review, ask } of [...held.values()]) {
         // **A seat here was opened while the socket was DOWN.** `onclose`
         // takes the seats the old connection carried out of this list, so a
         // visited seat is never re-asked by a resume - `session/live.ts`
@@ -1292,7 +1300,7 @@ export function connect(
         // again.
         const already = subscribed.get(subjectKey(subject)) ?? 0;
         for (let remaining = stores.count(subject) - already; remaining > 0; remaining -= 1) {
-          askFor(subject, answering, review, 'resubscribe');
+          askFor(subject, answering, review, ask ?? 'resubscribe');
         }
       }
       if (shown !== null) sendNow({ kind: 'showing', seat: shown });
@@ -1557,12 +1565,13 @@ export function connect(
 
     const answering = options?.answering ?? false;
     const review = options?.review ?? false;
+    const ask = options?.ask ?? 'open';
     const key = subjectKey(what);
     const store = stores.open(what);
 
     const existing = held.get(key);
     if (existing === undefined) {
-      held.set(key, { subject: what, answering, review });
+      held.set(key, { subject: what, answering, review, ask });
     } else {
       if (answering) {
         // The core's stream only ever escalates, so a later answering
@@ -1573,6 +1582,8 @@ export function connect(
       // that let its review read go must be able to take the declaration
       // back; the role only rises, this one does not.
       existing.review = review;
+      // The last page intent is what a reconnect replay should name.
+      existing.ask = ask;
     }
 
     if (isOpen()) {
@@ -1581,7 +1592,7 @@ export function connect(
         what,
         declaration?.answering ?? answering,
         declaration?.review ?? review,
-        options?.ask ?? 'open',
+        declaration?.ask ?? ask,
       );
     }
     return store;
@@ -1695,7 +1706,7 @@ export function connect(
     const existing = held.get(key);
     const answering = existing?.answering === true || options?.answering === true;
     const review = options?.review === true;
-    held.set(key, { subject: what, answering, review });
+    held.set(key, { subject: what, answering, review, ask: 'resubscribe' });
     if (isOpen()) askFor(what, answering, review, 'resubscribe');
   }
 
@@ -1728,8 +1739,12 @@ export function connect(
     // retry for a store still loading says nothing, and turning it into an
     // ordinary record would undo the review read it is retrying.
     const review = options?.review ?? declaration?.review ?? false;
-    if (declaration !== undefined) declaration.review = review;
-    askFor(what, declaration?.answering ?? false, review, options?.ask ?? 'refresh');
+    const ask = options?.ask ?? 'refresh';
+    if (declaration !== undefined) {
+      declaration.review = review;
+      declaration.ask = ask;
+    }
+    askFor(what, declaration?.answering ?? false, review, ask);
     return true;
   }
 

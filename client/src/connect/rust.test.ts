@@ -227,6 +227,11 @@ describe('what the shell is told', () => {
       review: false,
       instance: SOCKET,
     });
+    // **The ask travels with the held command**: recorded when it is sent,
+    // not when the page called for it, so a dropped-and-replayed ask still
+    // pairs with the answer it finally gets (#aa9ff6bf).
+    expect(peekAsk('home'), 'the held home ask names itself').toBe('open');
+    expect(peekAsk('board'), 'and the board one too').toBe('open');
     // **No ask ever names a placeholder.** The dial's id is the only one the
     // shell counts, and anything else is the silent drop this test exists to
     // prevent.
@@ -1773,6 +1778,23 @@ describe("the connection's own facts", () => {
       false,
       12.5,
     );
+  });
+
+  /**
+   * **Every whole read this transport sends names why it went** (row
+   * aa9ff6bf): the ask is recorded where the command leaves, so the answer
+   * the shell forwards can be attributed to the page call that asked.
+   */
+  it('records why each whole read it sends went', async () => {
+    const connection = await opened();
+    connection.subscribe(subject);
+    expect(peekAsk(subjectKey(subject)), 'an open names itself').toBe('open');
+
+    connection.refresh(subject);
+    expect(peekAsk(subjectKey(subject)), 'a refresh names itself').toBe('refresh');
+
+    connection.relist(subject);
+    expect(peekAsk(subjectKey(subject)), 'a relist names itself').toBe('resubscribe');
   });
 
   /**

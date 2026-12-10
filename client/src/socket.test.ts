@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { get } from 'svelte/store';
 
-import { noteSnapshot, noteSubscribe } from './perf';
+import { noteSnapshot, noteSubscribe, peekAsk } from './perf';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
   connect,
@@ -608,6 +608,29 @@ describe('the connection', () => {
   });
 
   /**
+   * **Every whole read this transport sends names why it went** (row
+   * aa9ff6bf): the ask is recorded where the subscribe leaves, so the
+   * snapshot that answers it can be attributed to the page call that asked.
+   * `perf.ts` carries the registry; this pins that the send path uses it.
+   */
+  it('records why each whole read it sends went', async () => {
+    const { server, conn } = await connected();
+    const subject: Subject = { session: ORCHESTRATOR };
+
+    conn.subscribe(subject);
+    await until(() => server.received.length === 1, 'the subscribe to arrive');
+    expect(peekAsk(subjectKey(subject)), 'an open names itself').toBe('open');
+
+    conn.refresh(subject);
+    await until(() => server.received.length === 3, 'the refresh pair to arrive');
+    expect(peekAsk(subjectKey(subject)), 'a refresh names itself').toBe('refresh');
+
+    conn.relist(subject);
+    await until(() => server.received.length === 4, 'the relist to arrive');
+    expect(peekAsk(subjectKey(subject)), 'a relist names itself').toBe('resubscribe');
+  });
+
+  /**
    * The app's first move: `connect` returns before the socket is up, so a
    * subscribe made in that window reached no server and has to be replayed
    * when one answers. Recording it only once open would drop it entirely.
@@ -646,6 +669,7 @@ describe('the connection', () => {
     conn.subscribe(HOME);
     expect(conn.holds(HOME), 'a want asked for while the socket was down was not held').toBe(true);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
+    expect(peekAsk('home'), 'the ask is recorded when it finally crosses').toBe('open');
 
     const seat: Subject = { session: ORCHESTRATOR };
     conn.subscribe(seat);
