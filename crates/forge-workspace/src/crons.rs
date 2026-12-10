@@ -277,16 +277,6 @@ impl Workspace {
         self.cron.remember_cron_name(slot, uuid, cron_id, description);
     }
 
-    /// The schedules the given fired prompts came from, keyed by the prompt's
-    /// own id.
-    pub fn cron_names(
-        &self,
-        slot: &SessionSlot,
-        uuids: &[&str],
-    ) -> std::collections::BTreeMap<String, CronName> {
-        self.cron.cron_names(slot, uuids)
-    }
-
     /// Attach each fired prompt's schedule block to the user row that prompt
     /// drew, for a read that serves the rows from a transcript. The pairing's
     /// policy lives with the family; this is the workspace's pass-through.
