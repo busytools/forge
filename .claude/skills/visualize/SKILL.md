@@ -58,7 +58,7 @@ A lesson directory is code at the developer's trust level, not data. The build l
 `voice.json` and `shots/` are gitignored, so the committed `evidence.json`, `review.json` and `review-report.md` are the author machine's attestation: they were recorded against that machine's screenshots. A clone regenerates them before it can trust or extend the record:
 
 1. `npm ci`.
-2. `node voice/voice.ts examples/<name>` for each example. The first run resolves the Kokoro model revision from the Hugging Face API and downloads the model once into the Transformers.js cache; later runs reuse the cache and record the revision they resolved.
+2. `node voice/voice.ts examples/<name>` for each example. The first run resolves the Kokoro model revision from the Hugging Face API and downloads the model once into the Transformers.js cache. Every later run resolves the revision from the API again - the API must be reachable - and the cache only spares the model download.
 3. `node build/build.ts examples/<name>` for each example. A `--draft` build needs no voice and runs the content audit on its own; the final build embeds the clips.
 4. `node check/check.ts examples/<name>` for each example, which rewrites `shots/` and `evidence.json` from this machine's browser.
 5. Dispatch a fresh verifier for each example, as pipeline step 7 runs it, to write `review.json` and `review-report.md` against the new artifact, evidence and shots; its brief includes the root's `voice.json`, whose four `voice` fields the record copies.
