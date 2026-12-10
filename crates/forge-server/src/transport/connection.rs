@@ -7020,13 +7020,13 @@ mod tests {
     /// back to the next box that reads it (#2283).
     /// The transport over `workspace`, with the caches a connection needs and
     /// nothing else.
-    fn a_transport(workspace: Arc<forge_workspace::Workspace>) -> TransportState {
+    fn a_transport(workspace: &Arc<forge_workspace::Workspace>) -> TransportState {
         TransportState {
-            surface: Arc::new(crate::surface::ViewSurface::new(Arc::clone(&workspace))),
+            surface: Arc::new(crate::surface::ViewSurface::new(Arc::clone(workspace))),
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(Arc::clone(&workspace)),
+            conversation_reads: TransportState::reads_for(Arc::clone(workspace)),
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
@@ -7103,7 +7103,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
-        let transport = a_transport(fleet.workspace());
+        let transport = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         land(&transport, &seat, "spoken words");
 
@@ -7282,7 +7282,7 @@ mod tests {
         // write against it answers `false`.
         let (workspace, _updates) =
             forge_workspace::Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        let transport = a_transport(workspace);
+        let transport = a_transport(&workspace);
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         land(&transport, &seat, "spoken words");
 
@@ -7320,7 +7320,7 @@ mod tests {
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         let workspace = fleet.workspace();
-        let transport = a_transport(Arc::clone(&workspace));
+        let transport = a_transport(&workspace);
         let enrolment = uuid::Uuid::new_v4();
         let blob = base64::engine::general_purpose::STANDARD.encode(b"sealed");
         workspace
@@ -7385,7 +7385,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
-        let transport = a_transport(fleet.workspace());
+        let transport = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         land(&transport, &seat, "spoken words");
 
