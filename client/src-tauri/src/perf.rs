@@ -602,8 +602,10 @@ mod tests {
 
         let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
         let parsed: serde_json::Value = serde_json::from_str(text.trim()).expect("a JSON line");
-        assert_eq!(parsed["ask"], "reread", "the shell must write why the page asked: {text}",);
-        assert_eq!(parsed["via"], "handoff", "the shell must write a frame's origin: {text}",);
+        let asked = format!("the shell must write why the page asked: {text}");
+        let origin = format!("the shell must write a frame's origin: {text}");
+        assert_eq!(parsed["ask"], "reread", "{asked}");
+        assert_eq!(parsed["via"], "handoff", "{origin}");
     }
 
     /// **The column's geometry on a drawn mark survives the write.**
