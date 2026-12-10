@@ -186,6 +186,12 @@ export function purity(explanation: ExplanationSpec): string[] {
       }
       return Reflect.construct(target, args, newTarget);
     },
+    apply() {
+      // Date called as a function reads the clock whatever it is passed: the
+      // function-call form ignores its arguments and answers the current time.
+      touched = touched ?? "Date()";
+      throw new ImpureError("Date()");
+    },
   });
   const hrtimeTrap = ((): never => {
     touched = touched ?? "process.hrtime";

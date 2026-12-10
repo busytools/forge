@@ -273,19 +273,46 @@ async function loadExplanation(root: string): Promise<Explanation> {
   return module.default;
 }
 
+/**
+ * Narrow a parsed dist record once: the fields the voice reads are checked
+ * here, so a hand-edited `<sceneId>.rendered.json` fails naming the path and
+ * the missing field rather than a TypeError from a later dereference.
+ */
+export function parseRendered(value: unknown, path: string): Rendered {
+  const bad = (what: string): Error => new Error(`voice: ${path} is not a rendered record: ${what}`);
+  if (!isRecord(value)) throw bad("the record is not an object");
+  const steps = value["steps"];
+  if (!Array.isArray(steps)) throw bad("steps is not an array");
+  const variants = value["variants"];
+  if (!Array.isArray(variants) || !variants.every((entry) => typeof entry === "string")) {
+    throw bad("variants is not an array of strings");
+  }
+  steps.forEach((entry, index) => {
+    if (!isRecord(entry)) throw bad(`step ${index} is not an object`);
+    if (typeof entry["step"] !== "number" || !Number.isFinite(entry["step"])) {
+      throw bad(`step ${index} has no step number`);
+    }
+    if (typeof entry["variant"] !== "string") throw bad(`step ${index} has no variant name`);
+    if (!isRecord(entry["params"])) throw bad(`step ${index} params is not an object`);
+    if (!isRecord(entry["sim"])) throw bad(`step ${index} sim is not an object`);
+    if (!isRecord(entry["texts"])) throw bad(`step ${index} texts is not an object`);
+    if (typeof entry["slotCount"] !== "number") throw bad(`step ${index} slotCount is not a number`);
+  });
+  return value as unknown as Rendered;
+}
+
 export async function loadRendered(root: string): Promise<Rendered> {
   const explanation = await loadExplanation(root);
   const path = join(root, "dist", `${explanation.story.sceneId}.rendered.json`);
   if (!existsSync(path)) return renderExplanation(explanation);
-  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    !Array.isArray((parsed as { steps?: unknown }).steps)
-  ) {
-    throw new Error(`voice: ${path} is not a rendered record`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`voice: ${path} is not valid JSON (${reason})`);
   }
-  return parsed as Rendered;
+  return parseRendered(parsed, path);
 }
 
 function kokoroSource(tts: Kokoro, voice: Voice, speed: number): SynthSource {

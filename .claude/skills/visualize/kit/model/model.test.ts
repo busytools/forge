@@ -108,6 +108,17 @@ test("units: every unit formats in every slot style", () => {
   assert.equal(formatFact({ value: 3, unit: "count", precision: 0 }, "words"), "three");
 });
 
+test("units: a worded fact singularizes one and keeps the digits fallback", () => {
+  assert.equal(formatFact({ value: 1, unit: "mm" }, "words"), "one millimeter");
+  assert.equal(formatFact({ value: 1, unit: "frames" }, "words"), "one frame");
+  assert.equal(formatFact({ value: 1, unit: "count" }, "words"), "one");
+  assert.equal(formatFact({ value: 2, unit: "frames" }, "words"), "two frames");
+  assert.equal(formatFact({ value: 1, unit: "%" }, "words"), "one percent");
+  assert.equal(formatFact({ value: 1, unit: "x" }, "words"), "one times");
+  assert.equal(formatFact({ value: 1.5, unit: "mm" }, "words"), "1.5 mm", "a decimal falls back to digits");
+  assert.equal(formatFact({ value: 1_000_000, unit: "mm" }, "words"), "1000000 mm", "out of range keeps digits");
+});
+
 test("units: rounding is half up to the fact's precision", () => {
   assert.equal(formatNumber(2.5, 0), "3");
   assert.equal(formatNumber(-2.5, 0), "-3");
@@ -365,6 +376,24 @@ test("story: at least one variant is required", () => {
   assert.ok(problems.some((problem) => problem.includes("at least one variant")));
 });
 
+test("story: a step accent must be one of the palette's five tokens", () => {
+  const unknown = validateStory(
+    story({
+      steps: [step({ step: 1, accents: { composer: "mauve" } }), step({ step: 2 })],
+    }),
+    { "2d": stubScene("strip") },
+  );
+  assert.ok(unknown.some((problem) => problem.includes('"mauve"')), unknown.join("\n"));
+
+  const known = validateStory(
+    story({
+      steps: [step({ step: 1, accents: { composer: "teal" } }), step({ step: 2 })],
+    }),
+    { "2d": stubScene("strip") },
+  );
+  assert.deepEqual(known, []);
+});
+
 test("story: at most two callouts per step, a kebab-case scene id, and a manifest scene per mode", () => {
   const crowded = validateStory(
     story({
@@ -452,6 +481,24 @@ test("purity: new Date, process.env and process.hrtime are impure", () => {
   assert.ok(new Date().getFullYear() >= 2026, "the real Date is restored");
   assert.equal(typeof process.env, "object", "the real env is restored");
   assert.ok(Array.isArray(process.hrtime()), "the real hrtime is restored");
+});
+
+test("purity: a bare Date() call is a clock read, and Date, Date.now and process.env are restored", () => {
+  const realDate = globalThis.Date;
+  const realNow = Date.now;
+  const called = explanation({
+    simModel: (params) => ({
+      calls: { value: params["calls"] ?? 0, unit: "calls" },
+      stamp: { value: Date().length, unit: "count" },
+    }),
+  });
+  const problems = purity(called);
+  assert.ok(problems.some((problem) => problem.includes("Date()")), problems.join("\n"));
+  assert.equal(globalThis.Date, realDate, "the real Date is restored");
+  assert.equal(Date.now, realNow, "the real Date.now is restored");
+  assert.equal(typeof Date(), "string", "a Date() call reads the real clock again");
+  assert.equal(typeof process.env, "object", "the real env is restored");
+  assert.ok(Object.keys(process.env).length > 0, "the env getter answers again");
 });
 
 test("purity: a model reading a file is impure", () => {

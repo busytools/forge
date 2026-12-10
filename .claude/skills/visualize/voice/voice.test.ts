@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ClipManifest } from "../kit/model/records.ts";
 import { renderExplanation } from "../kit/model/resolve.ts";
 import {
@@ -19,14 +20,18 @@ import {
   clipDurationMs,
   encodeWav,
   hashFile,
+  loadRendered,
   MODEL_FILES,
   modelFileHashes,
   padClip,
   parseHubRevision,
+  parseRendered,
   resolveRevision,
   sha256,
   type SynthSource,
 } from "./voice.ts";
+
+const skillRoot = resolve(import.meta.dirname, "..");
 
 function fakeSource(): SynthSource {
   const audio = Buffer.from([1, 2, 3]).toString("base64");
@@ -181,6 +186,53 @@ test("manifest: the resolved revision and model file hashes are recorded", async
   assert.equal(manifest.revision, "rev");
   assert.deepEqual(manifest.modelFiles, modelFiles);
   assert.equal(manifest.model, "m@rev");
+});
+
+test("rendered: the dist record is narrowed with a named error per missing field", () => {
+  assert.throws(
+    () => parseRendered({}, "fixture.rendered.json"),
+    /voice: fixture\.rendered\.json is not a rendered record: steps is not an array/,
+  );
+  assert.throws(
+    () => parseRendered({ steps: [] }, "fixture.rendered.json"),
+    /voice: fixture\.rendered\.json is not a rendered record: variants is not an array of strings/,
+  );
+
+  const record = JSON.parse(JSON.stringify(renderExplanation(makeExplanation("clean")))) as {
+    steps: Record<string, unknown>[];
+  };
+  const missingTexts = record.steps.map((entry) => {
+    const clone: Record<string, unknown> = { ...entry };
+    delete clone["texts"];
+    return clone;
+  });
+  assert.throws(
+    () => parseRendered({ ...record, steps: missingTexts }, "fixture.rendered.json"),
+    /voice: fixture\.rendered\.json is not a rendered record: step 0 texts is not an object/,
+  );
+
+  const parsed = parseRendered(record, "fixture.rendered.json");
+  assert.equal(parsed.steps.length, 4);
+  assert.deepEqual(parsed.variants, ["quick", "slow"]);
+});
+
+test("rendered: loadRendered refuses a hand-edited dist record by name", async () => {
+  const root = mkdtempSync(join(tmpdir(), "viz-rendered-"));
+  try {
+    const fixtureModule = pathToFileURL(join(skillRoot, "fixtures", "make.ts")).href;
+    writeFileSync(
+      join(root, "explanation.ts"),
+      `import { makeExplanation } from ${JSON.stringify(fixtureModule)};\nexport default makeExplanation("clean");\n`,
+    );
+    mkdirSync(join(root, "dist"), { recursive: true });
+    writeFileSync(join(root, "dist", "fixture.rendered.json"), JSON.stringify({ steps: [] }));
+    await assert.rejects(
+      () => loadRendered(root),
+      /voice: .*fixture\.rendered\.json is not a rendered record: variants is not an array of strings/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("duration: padding and the WAV header agree with the sample count", () => {

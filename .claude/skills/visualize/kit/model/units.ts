@@ -23,6 +23,26 @@ export const UNIT_SYMBOL: Record<Unit, string> = {
   count: "",
 };
 
+/**
+ * How a unit is spoken when the value is exactly one, with its leading
+ * separator. A unit with no entry here falls back to its plural form;
+ * hertz and kilohertz are already invariant.
+ */
+const UNIT_WORD_ONE: Partial<Record<Unit, string>> = {
+  mm: " millimeter",
+  m: " meter",
+  s: " second",
+  ms: " millisecond",
+  Hz: " hertz",
+  kHz: " kilohertz",
+  frames: " frame",
+  calls: " call",
+  tokens: " token",
+  bytes: " byte",
+  bits: " bit",
+  samples: " sample",
+};
+
 /** How a unit is spoken, with its leading separator. */
 export const UNIT_WORD: Record<Unit, string> = {
   "%": " percent",
@@ -113,7 +133,10 @@ export function formatFact(fact: Fact, style: SlotStyle = "unit"): string {
     case "words": {
       const word = UNIT_WORD[fact.unit];
       const spoken = numberWords(fact.value);
-      if (spoken !== null && word !== undefined) return spoken + word;
+      if (spoken !== null && word !== undefined) {
+        const unitWord = fact.value === 1 ? (UNIT_WORD_ONE[fact.unit] ?? word) : word;
+        return spoken + unitWord;
+      }
       return number + UNIT_SYMBOL[fact.unit];
     }
     case "about":

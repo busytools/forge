@@ -19,6 +19,15 @@ export const KNOWN_PRIMITIVES: ReadonlySet<string> = new Set([
   "nodeBlock", "link", "region", "lane", "stack", "billboard",
 ]);
 
+/**
+ * Every accent a step may name. The palette reserves these five tokens for
+ * focus and invisible forces, and the engine reads the name as a token key,
+ * so a name outside this set paints nothing.
+ */
+export const KNOWN_ACCENTS: ReadonlySet<string> = new Set([
+  "orange", "cobalt", "ember", "teal", "gold",
+]);
+
 function mentions(text: string, phrase: string): boolean {
   return text.toLowerCase().includes(phrase.toLowerCase());
 }
@@ -41,11 +50,11 @@ function validatePrimitives(mode: Mode, primitives: string[]): string[] {
 /**
  * Structural problems with a story: the declared modes have scenes built from
  * known primitives (from the loaded modules or the Node-safe manifest), the
- * steps run contiguously with at most two callouts, a step does not override a
- * variant's own params, claims and coverage places point at real steps, a
- * deferred core topic carries a why and an about mention, and there is at
- * least one variant and two steps. An empty array means the story is
- * structurally sound.
+ * steps run contiguously with at most two callouts and only the palette's
+ * accents, a step does not override a variant's own params, claims and
+ * coverage places point at real steps, a deferred core topic carries a why
+ * and an about mention, and there is at least one variant and two steps. An
+ * empty array means the story is structurally sound.
  */
 export function validateStory(
   story: Story,
@@ -93,6 +102,13 @@ export function validateStory(
       problems.push(
         `story: step ${step.step} has ${step.callouts.length} callouts; at most two fit on a step`,
       );
+    }
+    for (const [part, accent] of Object.entries(step.accents ?? {})) {
+      if (!KNOWN_ACCENTS.has(accent)) {
+        problems.push(
+          `story: step ${step.step} accents paints "${part}" with the unknown accent "${accent}"; use ${[...KNOWN_ACCENTS].join(", ")}`,
+        );
+      }
     }
   });
 

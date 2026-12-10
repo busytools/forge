@@ -32,13 +32,21 @@ export function applyLexicon(text: string, lexicon: Lexicon): string {
 }
 
 /**
- * Read <root>/lexicon.json. A missing file is an empty lexicon; a file that
- * is not an object of term-to-string entries is refused naming the entry.
+ * Read a lexicon file by path. A missing file is an empty lexicon; invalid
+ * JSON is refused naming the path; a file that is not an object of
+ * term-to-string entries is refused naming the path and the offending entry.
+ * The build and the voice both read a root's lexicon through this one
+ * function, so a hand-edited file cannot pass one reader and fail the other.
  */
-export function loadLexicon(root: string): Lexicon {
-  const path = join(root, "lexicon.json");
+export function readLexicon(path: string): Lexicon {
   if (!existsSync(path)) return {};
-  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`lexicon: ${path} is not valid JSON (${reason})`);
+  }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error(`lexicon: ${path} must be a JSON object mapping terms to spoken forms`);
   }
@@ -51,6 +59,11 @@ export function loadLexicon(root: string): Lexicon {
     lexicon[term] = spoken;
   }
   return lexicon;
+}
+
+/** Read <root>/lexicon.json. */
+export function loadLexicon(root: string): Lexicon {
+  return readLexicon(join(root, "lexicon.json"));
 }
 
 /**
