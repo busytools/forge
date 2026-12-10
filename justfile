@@ -1704,7 +1704,7 @@ release-anchor mode version:
         fi
         current_head=$(git rev-parse HEAD)
         if [ "$current_head" != "$pinned_head" ]; then
-            echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - a preflight step moved the checkout; inspect it before releasing" >&2
+            echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - inspect the checkout before releasing" >&2
             exit 1
         fi
         expected_remote="$current_head"
