@@ -130,8 +130,19 @@ export function numbersIn(text: string): PrintedNumber[] {
   let match: RegExpExecArray | null = digits.exec(plain);
   while (match !== null) {
     const raw = match[0];
-    const value = Number(raw.replace(/,/g, "").replace("−", "-"));
     const at = match.index;
+    // A dotted version ("2.1.280", "1.2.3.4") is a name, not a quantity:
+    // three or more numeric components are skipped whole, as 3D is.
+    const dots = raw.split(".").length - 1;
+    const continuesDotted =
+      plain.charAt(at + raw.length) === "." && /\d/u.test(plain.charAt(at + raw.length + 1));
+    if (dots + (continuesDotted ? 1 : 0) >= 2) {
+      const dotted = /^[-−]?\d[\d,]*(?:\.\d+)+/u.exec(plain.slice(at));
+      if (dotted !== null) digits.lastIndex = Math.max(digits.lastIndex, at + dotted[0].length);
+      match = digits.exec(plain);
+      continue;
+    }
+    const value = Number(raw.replace(/,/g, "").replace("−", "-"));
     const parsed = unitAfter(plain, at + raw.length);
     // a digit glued to letters that name no unit is a label ("3D"), not a quantity
     const gluedToLabel = parsed.unit === null && /\p{L}/u.test(plain.charAt(at + raw.length));
@@ -196,12 +207,20 @@ export function numbersIn(text: string): PrintedNumber[] {
 
 /**
  * Whether a printed number is covered by a declared illustrative phrase in
- * the text that carries it: the phrase names the digits and appears verbatim.
+ * the text that carries it. The phrase must appear in the text, and its own
+ * quantity must be the printed one: the phrase is parsed for whole numbers,
+ * boundaries included, and one must carry the same value and the same unit.
+ * A substring match is not enough - "about 120 ms" does not excuse 20 ms, and
+ * "1000 tokens" does not excuse 0, 10 or 100.
  */
 export function isIllustrative(printed: PrintedNumber, illustrative: string[], text: string): boolean {
-  return illustrative.some(
-    (phrase) => phrase.includes(printed.raw) && text.toLowerCase().includes(phrase.toLowerCase()),
-  );
+  const lower = text.toLowerCase();
+  return illustrative.some((phrase) => {
+    if (!lower.includes(phrase.toLowerCase())) return false;
+    return numbersIn(phrase).some(
+      (quantity) => quantity.value === printed.value && quantity.unit === printed.unit,
+    );
+  });
 }
 
 /** A printed number as a failure message writes it: the digits and their unit. */

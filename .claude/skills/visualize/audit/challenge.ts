@@ -1,4 +1,4 @@
-import type { ExplanationSpec, Fact, Sim } from "../kit/model/types.ts";
+import type { ExplanationSpec, Fact, Params, Sim, Story } from "../kit/model/types.ts";
 import { matchesFact } from "../kit/model/facts.ts";
 import { renderText } from "../kit/model/slots.ts";
 import {
@@ -28,10 +28,41 @@ function backed(
 }
 
 /**
+ * Why a declared reachable set is one the reader cannot produce, or none.
+ * Every key must be a control id set within its slider's range, or a variant
+ * default (the state a variant starts from); a set outside that proves
+ * nothing about what the reader can do.
+ */
+function unreachable(story: Story, step: number, reach: Params): string[] {
+  const problems: string[] = [];
+  const defaults = new Set<string>();
+  for (const variant of story.variants) {
+    for (const key of Object.keys(variant.defaults)) defaults.add(key);
+  }
+  for (const [key, value] of Object.entries(reach)) {
+    const control = story.controls.find((entry) => entry.id === key);
+    if (control !== undefined) {
+      if (!Number.isFinite(value) || value < control.min || value > control.max) {
+        problems.push(
+          `challenge: step ${step} reaches "${key}" at ${value}, outside its control's ${control.min} to ${control.max}`,
+        );
+      }
+      continue;
+    }
+    if (!defaults.has(key)) {
+      problems.push(
+        `challenge: step ${step} reaches "${key}", which is neither a control nor a variant default; a reader cannot produce that set`,
+      );
+    }
+  }
+  return problems;
+}
+
+/**
  * The try-it challenge: unsolved at every variant's defaults, solvable by at
- * least one declared reachable param set, and every number its success text
- * prints backed by the model at the set that solves it (or by an allow value
- * or a source value).
+ * least one declared reachable param set the reader can produce, and every
+ * number its success text prints backed by the model at the set that solves
+ * it (or by an allow value or a source value).
  */
 export function checkChallenge(explanation: ExplanationSpec): string[] {
   const problems: string[] = [];
@@ -47,6 +78,9 @@ export function checkChallenge(explanation: ExplanationSpec): string[] {
     if (tryOut === undefined) continue;
     if (tryOut.reachable.length === 0) {
       problems.push(`challenge: step ${step.step} declares no reachable sets; the check cannot be proven reachable`);
+    }
+    for (const reach of tryOut.reachable) {
+      problems.push(...unreachable(story, step.step, reach));
     }
     let solved = false;
     for (const variant of story.variants) {

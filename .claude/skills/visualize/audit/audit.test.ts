@@ -10,7 +10,7 @@ import { makeExplanation, type FixtureName } from "../fixtures/make.ts";
 import { checkArithmetic } from "./arithmetic.ts";
 import { checkChallenge } from "./challenge.ts";
 import { checkCoverage } from "./coverage.ts";
-import { numbersIn } from "./numbers.ts";
+import { isIllustrative, numbersIn } from "./numbers.ts";
 import { verifyReview } from "./review.ts";
 import { checkSources } from "./sources.ts";
 import { runContentAudit } from "./index.ts";
@@ -171,6 +171,75 @@ test("arithmetic: compound units stay whole", () => {
   assert.deepEqual(temperature.problems, []);
 });
 
+test("arithmetic: samples read whole, seconds stay seconds, and word units keep their prefix", () => {
+  const samples = checkArithmetic([{ where: "t", text: "4000 samples + 4000 = 8000 samples" }]);
+  assert.equal(samples.checked, 1);
+  assert.deepEqual(samples.problems, []);
+
+  const mixed = checkArithmetic([{ where: "t", text: "5 samples + 5 s = 10 s" }]);
+  assert.ok(mixed.problems.some((problem) => /mixes samples and s/.test(problem)), mixed.problems.join("\n"));
+
+  const seconds = checkArithmetic([{ where: "t", text: "2 s + 3 s = 5 s" }]);
+  assert.equal(seconds.checked, 1);
+  assert.deepEqual(seconds.problems, []);
+
+  const milliseconds = checkArithmetic([
+    { where: "t", text: "2 milliseconds + 3 milliseconds = 5 milliseconds" },
+  ]);
+  assert.equal(milliseconds.checked, 1);
+  assert.deepEqual(milliseconds.problems, []);
+
+  const millimetres = checkArithmetic([{ where: "t", text: "5 millimetres + 0.5 cm = 10 mm" }]);
+  assert.equal(millimetres.checked, 1);
+  assert.deepEqual(millimetres.problems, []);
+
+  const swapped = checkArithmetic([
+    { where: "t", text: "5 millimetres + 5 seconds = 10 millimetres" },
+  ]);
+  assert.ok(swapped.problems.some((problem) => /mixes/.test(problem)), swapped.problems.join("\n"));
+});
+
+test("arithmetic: a product converts to its result unit and refuses a dimension mismatch", () => {
+  const converted = checkArithmetic([{ where: "t", text: "2 km x 3 = 6000 m" }]);
+  assert.equal(converted.checked, 1);
+  assert.deepEqual(converted.problems, []);
+
+  const mismatch = checkArithmetic([{ where: "t", text: "2 km x 3 = 6000 s" }]);
+  assert.equal(mismatch.checked, 1);
+  assert.equal(mismatch.problems.length, 1, mismatch.problems.join("\n"));
+
+  const microphone = checkArithmetic([{ where: "t", text: "16000 Hz x 0.5 s = 8000 samples" }]);
+  assert.equal(microphone.checked, 1);
+  assert.deepEqual(microphone.problems, []);
+
+  const wrongMicrophone = checkArithmetic([{ where: "t", text: "16000 Hz x 0.5 s = 9000 samples" }]);
+  assert.equal(wrongMicrophone.problems.length, 1);
+
+  const mixedProductSum = checkArithmetic([{ where: "t", text: "2 x 3 s + 4 mm = 10 s" }]);
+  assert.ok(mixedProductSum.problems.some((problem) => /mixes/.test(problem)), mixedProductSum.problems.join("\n"));
+
+  const sameProductSum = checkArithmetic([{ where: "t", text: "2 x 3 s + 4 s = 10 s" }]);
+  assert.deepEqual(sameProductSum.problems, []);
+});
+
+test("arithmetic: a negative result is checked and tokens are read", () => {
+  const negative = checkArithmetic([{ where: "t", text: "2 + 3 = -1" }]);
+  assert.equal(negative.checked, 1);
+  assert.equal(negative.problems.length, 1);
+  assert.match(negative.problems[0] ?? "", /not -1/);
+
+  const holds = checkArithmetic([{ where: "t", text: "5 − 10 = -5 mm" }]);
+  assert.equal(holds.checked, 1);
+  assert.deepEqual(holds.problems, []);
+
+  const tokens = checkArithmetic([{ where: "t", text: "1000 tokens x 2 = 2000 tokens" }]);
+  assert.equal(tokens.checked, 1);
+  assert.deepEqual(tokens.problems, []);
+
+  const swapped = checkArithmetic([{ where: "t", text: "1000 tokens x 2 = 2000 bytes" }]);
+  assert.ok(swapped.problems.some((problem) => /mixes/.test(problem)), swapped.problems.join("\n"));
+});
+
 test("arithmetic: a divisor interval that can be zero is a named problem", () => {
   const zero = checkArithmetic([{ where: "t", text: "6 ÷ 0 = 6" }]);
   assert.equal(zero.checked, 1);
@@ -271,6 +340,30 @@ test("runContentAudit: a declared illustrative phrase backs its number through e
   assert.deepEqual(runContentAudit(explanation, rendered), []);
 });
 
+test("numbers: an illustrative phrase backs only its own whole quantity", () => {
+  const text = "The retry waits about 120 ms and the frame takes 20 ms.";
+  const found = numbersIn(text);
+  const hundredTwenty = found.find((entry) => entry.value === 120);
+  const twenty = found.find((entry) => entry.value === 20);
+  assert.ok(hundredTwenty !== undefined && twenty !== undefined);
+  assert.equal(isIllustrative(hundredTwenty, ["about 120 ms"], text), true);
+  assert.equal(isIllustrative(twenty, ["about 120 ms"], text), false, "20 is not 120");
+
+  const tokensText = "The frame is capped at 1000 tokens.";
+  const thousand = numbersIn(tokensText).find((entry) => entry.value === 1000);
+  assert.ok(thousand !== undefined);
+  assert.equal(isIllustrative(thousand, ["1000 tokens"], tokensText), true);
+  for (const value of [0, 10, 100]) {
+    const smaller = { raw: String(value), value, step: 1, unit: "tokens" as const, hedge: null, at: 0 };
+    assert.equal(isIllustrative(smaller, ["1000 tokens"], tokensText), false, `${value} is not 1000`);
+  }
+
+  const wrongUnit = { raw: "120", value: 120, step: 1, unit: "s" as const, hedge: null, at: 0 };
+  assert.equal(isIllustrative(wrongUnit, ["about 120 ms"], text), false, "120 s is not 120 ms");
+  assert.equal(isIllustrative(hundredTwenty, ["1000 tokens"], tokensText), false, "a different quantity backs nothing");
+  assert.equal(isIllustrative(hundredTwenty, ["about 120 ms"], "No such phrase."), false);
+});
+
 test("challenge: a success number declared illustrative is backed", () => {
   const explanation = makeExplanation("clean");
   explanation.story.sources = explanation.story.sources.filter((source) => source.id !== "wire-budget");
@@ -360,6 +453,32 @@ test("challenge: defaults stay unsolved, a reachable set solves it, success numb
   assert.ok(badStep !== undefined && badStep.tryOut !== undefined);
   badStep.tryOut.success = "You made {frames} in 37 steps.";
   assert.ok(checkChallenge(badSuccess).some((problem) => problem.includes('"37"')));
+});
+
+test("challenge: a reachable set the reader cannot produce is refused", () => {
+  const outside = makeExplanation("clean");
+  const outsideStep = outside.story.steps[1];
+  assert.ok(outsideStep !== undefined && outsideStep.tryOut !== undefined);
+  outsideStep.tryOut.reachable = [{ calls: 9 }];
+  const outOfRange = checkChallenge(outside);
+  assert.ok(outOfRange.some((problem) => problem.includes("outside its control's")), outOfRange.join("\n"));
+
+  const ghost = makeExplanation("clean");
+  const ghostStep = ghost.story.steps[1];
+  assert.ok(ghostStep !== undefined && ghostStep.tryOut !== undefined);
+  ghostStep.tryOut.reachable = [{ phantom: 1 }];
+  const unknown = checkChallenge(ghost);
+  assert.ok(
+    unknown.some((problem) => problem.includes("neither a control nor a variant default")),
+    unknown.join("\n"),
+  );
+
+  const defaultOnly = makeExplanation("clean");
+  defaultOnly.story.controls = [];
+  const defaultStep = defaultOnly.story.steps[1];
+  assert.ok(defaultStep !== undefined && defaultStep.tryOut !== undefined);
+  defaultStep.tryOut.reachable = [{ calls: 6 }];
+  assert.deepEqual(checkChallenge(defaultOnly), [], "a variant default key is a state the reader starts from");
 });
 
 test("runContentAudit: the clean fixture passes every content check", () => {
