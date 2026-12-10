@@ -19,7 +19,7 @@ Nothing comes from memory. Read:
 - the ledger and every revision of the report;
 - the maintainer's review comments on the portfolio report, and the PRs that touched agents;
 - the transcript scan: the parent session files under `~/.claude/projects/*/*.jsonl`, parsed for tool-use lines and dispatch types. Exclude known templates (peer messages, thread kicks, crons, task notifications) and worktree sessions, as the report's method section does; counts are a floor;
-- the current assets under `crates/forge-workspace/src/agents/` and the replacement map in the report;
+- the current assets under `crates/forge-skills/src/agents/` and the replacement map in the report;
 - the discovery channels (the official and community marketplaces, the large collections, the GitHub topics) and the language review sources the report lists;
 - what changed in the installed plugins on this machine since the last run.
 

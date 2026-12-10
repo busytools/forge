@@ -1,10 +1,10 @@
-//! The forge-authored skill assets, one constant per asset.
+//! The forge-authored skill assets, one constant per asset, and the
+//! catalogue that names them.
 //!
 //! The body each constant carries is the source of truth hard rule 28 names:
-//! `handoff::SHIPPED_SKILLS` installs it, and the installed copy is compared
-//! byte for byte. The three pre-existing bodies stay as `include_str!`
-//! constants in `handoff.rs` because their pinning tests name those
-//! constants.
+//! [`shipped_skills`] installs it, and the installed copy is compared byte
+//! for byte. The three pre-existing bodies (handoff, wizard and review-loop)
+//! are constants here too, beside the assets the portfolio registers.
 
 /// The intake router: classifies an ask and names the workflow.
 pub(crate) const FORGE_ROUTER: &str = include_str!("skills/forge-router/SKILL.md");
@@ -326,6 +326,445 @@ pub(crate) const FORGE_SLIDES: &str = include_str!("skills/forge-slides/SKILL.md
 
 /// Multi-format banners with art-direction options.
 pub(crate) const FORGE_BANNER: &str = include_str!("skills/forge-banner/SKILL.md");
+
+/// The handoff skill forge ships and installs into the config dir.
+pub const HANDOFF_SKILL: &str = include_str!("handoff/SKILL.md");
+
+/// The wizard skill's procedure, and the bash library its stages ride.
+const WIZARD_SKILL: &str = include_str!("wizard/SKILL.md");
+const WIZARD_TEMPLATE: &str = include_str!("wizard/template.sh");
+
+/// The review loop's procedure.
+const REVIEW_LOOP_SKILL: &str = include_str!("review_loop/SKILL.md");
+
+/// One skill forge ships: its name, every file that lands in
+/// `<config_dir>/skills/<name>/`, and the files a previous version
+/// installed that the current asset no longer carries.
+pub struct ShippedSkill {
+    pub name: &'static str,
+    pub files: &'static [(&'static str, &'static str)],
+    /// **Only these names, and a temp file the installer itself left
+    /// behind, are ever swept.** The skills directory is the person's own as
+    /// well as forge's: anything else they put beside ours is theirs and is
+    /// left alone.
+    pub retired: &'static [&'static str],
+}
+
+const HANDOFF_FILES: &[(&str, &str)] = &[("SKILL.md", HANDOFF_SKILL)];
+const WIZARD_FILES: &[(&str, &str)] =
+    &[("SKILL.md", WIZARD_SKILL), ("template.sh", WIZARD_TEMPLATE)];
+const REVIEW_LOOP_FILES: &[(&str, &str)] = &[("SKILL.md", REVIEW_LOOP_SKILL)];
+
+/// Every skill forge installs at boot.
+///
+/// **Handoff stays first.** It is the skill the seat's own handoff prompt
+/// invokes; the wizard is a second directory beside it.
+const SHIPPED_SKILLS: &[ShippedSkill] = &[
+    ShippedSkill { name: "forge-handoff", files: HANDOFF_FILES, retired: &[] },
+    ShippedSkill { name: "forge-wizard", files: WIZARD_FILES, retired: &[] },
+    ShippedSkill { name: "forge-review-loop", files: REVIEW_LOOP_FILES, retired: &[] },
+    ShippedSkill { name: "forge-router", files: &[("SKILL.md", FORGE_ROUTER)], retired: &[] },
+    ShippedSkill {
+        name: "forge-orchestrate",
+        files: &[("SKILL.md", FORGE_ORCHESTRATE)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-thread", files: &[("SKILL.md", FORGE_THREAD)], retired: &[] },
+    ShippedSkill { name: "forge-build", files: &[("SKILL.md", FORGE_BUILD)], retired: &[] },
+    ShippedSkill { name: "forge-review", files: &[("SKILL.md", FORGE_REVIEW)], retired: &[] },
+    ShippedSkill { name: "forge-cut-brief", files: &[("SKILL.md", FORGE_CUT_BRIEF)], retired: &[] },
+    ShippedSkill {
+        name: "forge-thread-lifecycle",
+        files: &[("SKILL.md", FORGE_THREAD_LIFECYCLE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-board-sweep",
+        files: &[("SKILL.md", FORGE_BOARD_SWEEP)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-peer-handoff",
+        files: &[("SKILL.md", FORGE_PEER_HANDOFF)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-incident-triage",
+        files: &[("SKILL.md", FORGE_INCIDENT_TRIAGE)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-spec", files: &[("SKILL.md", FORGE_SPEC)], retired: &[] },
+    ShippedSkill {
+        name: "forge-plan-audit",
+        files: &[("SKILL.md", FORGE_PLAN_AUDIT)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-anchor", files: &[("SKILL.md", FORGE_ANCHOR)], retired: &[] },
+    ShippedSkill { name: "forge-land", files: &[("SKILL.md", FORGE_LAND)], retired: &[] },
+    ShippedSkill {
+        name: "forge-brainstorming",
+        files: &[("SKILL.md", FORGE_BRAINSTORMING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-writing-plans",
+        files: &[("SKILL.md", FORGE_WRITING_PLANS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-executing-plans",
+        files: &[("SKILL.md", FORGE_EXECUTING_PLANS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-subagent-driven-development",
+        files: &[("SKILL.md", FORGE_SUBAGENT_DRIVEN_DEVELOPMENT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-dispatching-parallel-agents",
+        files: &[("SKILL.md", FORGE_DISPATCHING_PARALLEL_AGENTS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-test-driven-development",
+        files: &[("SKILL.md", FORGE_TEST_DRIVEN_DEVELOPMENT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-systematic-debugging",
+        files: &[("SKILL.md", FORGE_SYSTEMATIC_DEBUGGING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-verification-before-completion",
+        files: &[("SKILL.md", FORGE_VERIFICATION_BEFORE_COMPLETION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-requesting-code-review",
+        files: &[("SKILL.md", FORGE_REQUESTING_CODE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-receiving-code-review",
+        files: &[("SKILL.md", FORGE_RECEIVING_CODE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-using-git-worktrees",
+        files: &[("SKILL.md", FORGE_USING_GIT_WORKTREES)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-finishing-a-development-branch",
+        files: &[("SKILL.md", FORGE_FINISHING_A_DEVELOPMENT_BRANCH)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-session-diagnosis",
+        files: &[("SKILL.md", FORGE_SESSION_DIAGNOSIS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skill-authoring",
+        files: &[("SKILL.md", FORGE_SKILL_AUTHORING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-api-review",
+        files: &[("SKILL.md", FORGE_API_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-architecture-review",
+        files: &[("SKILL.md", FORGE_ARCHITECTURE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-blast-radius",
+        files: &[("SKILL.md", FORGE_BLAST_RADIUS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-bug-review",
+        files: &[("SKILL.md", FORGE_BUG_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-code-refinement",
+        files: &[("SKILL.md", FORGE_CODE_REFINEMENT)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-harden", files: &[("SKILL.md", FORGE_HARDEN)], retired: &[] },
+    ShippedSkill {
+        name: "forge-makefile-review",
+        files: &[("SKILL.md", FORGE_MAKEFILE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-math-review",
+        files: &[("SKILL.md", FORGE_MATH_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-performance-review",
+        files: &[("SKILL.md", FORGE_PERFORMANCE_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-rust-review",
+        files: &[("SKILL.md", FORGE_RUST_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-safety-critical-patterns",
+        files: &[("SKILL.md", FORGE_SAFETY_CRITICAL_PATTERNS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-shell-review",
+        files: &[("SKILL.md", FORGE_SHELL_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-test-review",
+        files: &[("SKILL.md", FORGE_TEST_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-tiered-audit",
+        files: &[("SKILL.md", FORGE_TIERED_AUDIT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-unified-review",
+        files: &[("SKILL.md", FORGE_UNIFIED_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-risk-classification",
+        files: &[("SKILL.md", FORGE_RISK_CLASSIFICATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-evaluation-framework",
+        files: &[("SKILL.md", FORGE_EVALUATION_FRAMEWORK)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-supply-chain-advisory",
+        files: &[("SKILL.md", FORGE_SUPPLY_CHAIN_ADVISORY)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-content-sanitization",
+        files: &[("SKILL.md", FORGE_CONTENT_SANITIZATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-damage-control",
+        files: &[("SKILL.md", FORGE_DAMAGE_CONTROL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-decision-journal",
+        files: &[("SKILL.md", FORGE_DECISION_JOURNAL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-markdown-formatting",
+        files: &[("SKILL.md", FORGE_MARKDOWN_FORMATTING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-progressive-loading",
+        files: &[("SKILL.md", FORGE_PROGRESSIVE_LOADING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-error-patterns",
+        files: &[("SKILL.md", FORGE_ERROR_PATTERNS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-testing-quality-standards",
+        files: &[("SKILL.md", FORGE_TESTING_QUALITY_STANDARDS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skills-eval",
+        files: &[("SKILL.md", FORGE_SKILLS_EVAL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-subagent-testing",
+        files: &[("SKILL.md", FORGE_SUBAGENT_TESTING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skill-graph-audit",
+        files: &[("SKILL.md", FORGE_SKILL_GRAPH_AUDIT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-methodology-curator",
+        files: &[("SKILL.md", FORGE_METHODOLOGY_CURATOR)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-modular-skills",
+        files: &[("SKILL.md", FORGE_MODULAR_SKILLS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-design-direction",
+        files: &[("SKILL.md", FORGE_DESIGN_DIRECTION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-design-system",
+        files: &[("SKILL.md", FORGE_DESIGN_SYSTEM)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-ui-build", files: &[("SKILL.md", FORGE_UI_BUILD)], retired: &[] },
+    ShippedSkill { name: "forge-ux-review", files: &[("SKILL.md", FORGE_UX_REVIEW)], retired: &[] },
+    ShippedSkill {
+        name: "forge-accessibility",
+        files: &[("SKILL.md", FORGE_ACCESSIBILITY)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-touch-and-mobile",
+        files: &[("SKILL.md", FORGE_TOUCH_AND_MOBILE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-drawing-first",
+        files: &[("SKILL.md", FORGE_DRAWING_FIRST)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-design-review",
+        files: &[("SKILL.md", FORGE_DESIGN_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-dataviz", files: &[("SKILL.md", FORGE_DATAVIZ)], retired: &[] },
+    ShippedSkill {
+        name: "forge-mutation-testing",
+        files: &[("SKILL.md", FORGE_MUTATION_TESTING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-skill-portfolio-review",
+        files: &[("SKILL.md", FORGE_SKILL_PORTFOLIO_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-authentication-patterns",
+        files: &[("SKILL.md", FORGE_AUTHENTICATION_PATTERNS)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-document-conversion",
+        files: &[("SKILL.md", FORGE_DOCUMENT_CONVERSION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-git-platform",
+        files: &[("SKILL.md", FORGE_GIT_PLATFORM)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-loop-optimization",
+        files: &[("SKILL.md", FORGE_LOOP_OPTIMIZATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-pytest-config",
+        files: &[("SKILL.md", FORGE_PYTEST_CONFIG)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-quota-management",
+        files: &[("SKILL.md", FORGE_QUOTA_MANAGEMENT)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-sem-integration",
+        files: &[("SKILL.md", FORGE_SEM_INTEGRATION)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-service-registry",
+        files: &[("SKILL.md", FORGE_SERVICE_REGISTRY)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-stewardship",
+        files: &[("SKILL.md", FORGE_STEWARDSHIP)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-storage-templates",
+        files: &[("SKILL.md", FORGE_STORAGE_TEMPLATES)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-usage-logging",
+        files: &[("SKILL.md", FORGE_USAGE_LOGGING)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-utility", files: &[("SKILL.md", FORGE_UTILITY)], retired: &[] },
+    ShippedSkill {
+        name: "forge-escalation-governance",
+        files: &[("SKILL.md", FORGE_ESCALATION_GOVERNANCE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-friction-detector",
+        files: &[("SKILL.md", FORGE_FRICTION_DETECTOR)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-hook-authoring",
+        files: &[("SKILL.md", FORGE_HOOK_AUTHORING)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-hook-scope-guide",
+        files: &[("SKILL.md", FORGE_HOOK_SCOPE_GUIDE)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-hooks-eval",
+        files: &[("SKILL.md", FORGE_HOOKS_EVAL)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-metacognitive-self-mod",
+        files: &[("SKILL.md", FORGE_METACOGNITIVE_SELF_MOD)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-plugin-review",
+        files: &[("SKILL.md", FORGE_PLUGIN_REVIEW)],
+        retired: &[],
+    },
+    ShippedSkill {
+        name: "forge-rules-eval",
+        files: &[("SKILL.md", FORGE_RULES_EVAL)],
+        retired: &[],
+    },
+    ShippedSkill { name: "forge-brand", files: &[("SKILL.md", FORGE_BRAND)], retired: &[] },
+    ShippedSkill { name: "forge-slides", files: &[("SKILL.md", FORGE_SLIDES)], retired: &[] },
+    ShippedSkill { name: "forge-banner", files: &[("SKILL.md", FORGE_BANNER)], retired: &[] },
+];
+
+/// The skills forge installs at boot.
+pub fn shipped_skills() -> &'static [ShippedSkill] {
+    SHIPPED_SKILLS
+}
 
 #[cfg(test)]
 mod tests {
