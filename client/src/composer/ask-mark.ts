@@ -14,7 +14,7 @@ export const ASK_MARKS: Record<PendingKind, string> = {
   permission: 'warning',
   slack_draft: 'plane',
   browser_hand_off: 'bell',
-  terminal_hand_off: 'code',
+  terminal_hand_off: 'square-terminal',
   document_hand_off: 'file',
   settings_write: 'settings',
   vault: 'decide',
