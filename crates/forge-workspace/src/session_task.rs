@@ -3640,7 +3640,7 @@ impl SessionTask {
     /// The existing prompt-delivery path handles it identically to a
     /// user-typed prompt - the only difference is the prose body
     /// carries the `[Message id=m-…]` wrapper
-    /// that `forge_server::envelope::detect_inbound` matches, which
+    /// that `crate::envelope::detect_inbound` matches, which
     /// the chat renders as a styled peer block at the CLI's `started`.
     fn deliver_parked_peers(
         &self,

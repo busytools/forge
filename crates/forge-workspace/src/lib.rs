@@ -71,6 +71,7 @@ use forge_dictate::host as dictate;
 pub mod documents;
 mod domain_session;
 pub mod drive;
+pub mod envelope;
 mod error;
 pub mod file_index;
 mod gotify;

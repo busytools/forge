@@ -18,7 +18,7 @@
 //! Every peer message that hits a recipient's chat is wrapped with a
 //! prose header carrying the send's id and the sender's identity. The
 //! recipient's LLM reads this header as part of its prompt context;
-//! `forge_server::envelope::detect_inbound` matches the bracket prefix
+//! `crate::envelope::detect_inbound` matches the bracket prefix
 //! and the recipient's view renders the envelope as a styled peer block.
 
 use std::path::PathBuf;
@@ -132,7 +132,7 @@ pub struct WrappedPrompt {
 impl WrappedPrompt {
     /// Build the exact prose string that gets injected into the
     /// recipient's chat as a `Command::Prompt` text. The format MUST
-    /// match the prefix patterns `forge_server::envelope::detect_inbound`
+    /// match the prefix patterns `crate::envelope::detect_inbound`
     /// looks for.
     pub fn to_prose(&self) -> String {
         match self.kind {

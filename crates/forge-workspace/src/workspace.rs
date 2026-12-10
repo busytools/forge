@@ -11699,7 +11699,7 @@ impl Workspace {
             // thread. Use the workspace's update channel + a fresh
             // Command::Prompt so the orchestrator's claude subprocess sees
             // the envelope as a user turn and the view render path
-            // picks up the bracketed prefix via forge_server::envelope::detect_inbound.
+            // picks up the bracketed prefix via crate::envelope::detect_inbound.
             let orchestrator_slot = entry.spawned_by.clone();
             let pool_has_orchestrator = self.pool.lock().contains_key(&orchestrator_slot);
             if pool_has_orchestrator {

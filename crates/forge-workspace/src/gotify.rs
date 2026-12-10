@@ -33,7 +33,7 @@ use crate::workspace::Workspace;
 /// `SessionUpdate::GotifyNotificationAppended`, and [`to_prose`] is the
 /// single source of the user-turn prose that both the session's LLM (via
 /// `Command::Prompt`) and a view's chat echo (via
-/// `forge_server::envelope::detect_inbound`) consume. Workspace-internal -
+/// `crate::envelope::detect_inbound`) consume. Workspace-internal -
 /// only forge-workspace builds it and a view reads it through the protocol
 /// enums, so it stays out of forge-primitives (logic-free wire types only).
 ///
@@ -48,7 +48,7 @@ pub struct GotifyNotification {
 
 impl GotifyNotification {
     /// The user-turn prose injected into the subscriber's session. The
-    /// format MUST match the prefix `forge_server::envelope::detect_inbound`
+    /// format MUST match the prefix `crate::envelope::detect_inbound`
     /// keys on to render the notification chat block.
     pub fn to_prose(&self) -> String {
         format!(
@@ -486,7 +486,7 @@ impl GotifyHost for SubsystemHost {
     /// dispatch it to the subscriber. This is the only place a
     /// forge-tools match becomes a `GotifyNotification`, so the
     /// prose shape stays workspace-owned
-    /// (`forge_server::envelope::detect_inbound` keys on it).
+    /// (`crate::envelope::detect_inbound` keys on it).
     fn deliver(
         &self,
         subscription: &forge_primitives::GotifySubscription,

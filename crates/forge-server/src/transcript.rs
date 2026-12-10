@@ -5,7 +5,7 @@
 //! it holds. The rules it folds by are not restated here: the row predicates
 //! it opens a turn by ([`forge_workspace::conversation_turns`]) are the ones
 //! the conversation window reads too, and the envelope parser
-//! ([`crate::envelope`]) is the one the read path uses.
+//! ([`forge_workspace::envelope`]) is the one the read path uses.
 
 use std::collections::HashMap;
 
@@ -18,7 +18,7 @@ use forge_workspace::conversation_turns::{
     user_row_text,
 };
 
-use crate::envelope::detect_inbound;
+use forge_workspace::envelope::detect_inbound;
 
 /// Where one turn sits in the conversation it was folded from, and what names
 /// it.
