@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import { ASK_MARKS } from '../composer/ask-mark';
 import { repoPath } from '../repo';
 import { ICONS, SPRITE } from './sprite';
 
@@ -21,9 +22,13 @@ function captures(text: string, pattern: RegExp): string[] {
 }
 
 /** The ids a mockup asks for, as `<use href="#i-...">`. */
-function idsUsedBy(mock: string): Set<string> {
-  const html = readFileSync(repoPath(mock), 'utf8');
+function idsUsedBy(html: string): Set<string> {
   return new Set(captures(html, /href="#i-([a-z0-9-]+)"/g));
+}
+
+/** The ids a mockup defines itself, as its inline `<symbol id="i-...">`. */
+function idsDefinedBy(html: string): Set<string> {
+  return new Set(captures(html, /<symbol id="i-([a-z0-9-]+)"/g));
 }
 
 describe('the icon sprite', () => {
@@ -43,17 +48,21 @@ describe('the icon sprite', () => {
    * An icon a page draws and the sprite lacks renders as nothing, with no
    * error and no gap - the row is simply missing its glyph. The session and
    * composer mockups are what the pages that draw icons are measured
-   * against, so the sprite has to cover what they ask for.
+   * against, so the sprite has to cover what they ask for - and a mockup
+   * carries its own inline sprite, so its own copy has to cover it too.
    */
   it('carries every icon the mockups draw', () => {
     for (const mock of [
       'docs/book/src/ui/client/web-session.html',
       'docs/book/src/ui/client/web-composer.html',
     ]) {
-      const used = idsUsedBy(mock);
+      const html = readFileSync(repoPath(mock), 'utf8');
+      const used = idsUsedBy(html);
+      const defined = idsDefinedBy(html);
       expect(used.size, `${mock} draws no icons`).toBeGreaterThan(0);
       for (const id of used) {
         expect(ICONS, `${mock} draws #i-${id}, which the sprite does not carry`).toContain(id);
+        expect(defined, `${mock} draws #i-${id}, which its own sprite lacks`).toContain(id);
       }
     }
   });
@@ -63,18 +72,17 @@ describe('the icon sprite', () => {
   });
 
   /**
-   * The ask bar picks its mark at runtime, so the mockup scan above cannot
-   * see it: a kind whose mark the sprite lacks draws an empty box where the
-   * glyph should be.
+   * Every ask kind's mark is chosen from the shared map, so a mark the
+   * sprite lacks draws an empty box where the glyph should be - on the
+   * Dock's bar and on the live row's chip alike.
    */
-  it('carries every mark the ask bar can draw', () => {
-    const dock = readFileSync(repoPath('client/src/composer/Dock.svelte'), 'utf8');
-    const block = /const barMark = \$derived\.by\(\(\) => \{([\s\S]*?)\n {2}\}\);/.exec(dock)?.[1];
-    expect(block, 'the ask bar mark block moved, so this pin reads nothing').toBeDefined();
-    const marks = captures(block ?? '', /return '([a-z0-9-]+)'/g);
-    expect(marks.length, 'the ask bar returns no marks').toBeGreaterThan(0);
-    for (const id of marks) {
-      expect(ICONS, `the ask bar draws #i-${id}, which the sprite does not carry`).toContain(id);
+  it('carries every mark an ask kind wears', () => {
+    const entries = Object.entries(ASK_MARKS);
+    expect(entries.length, 'the ask-mark map is empty').toBeGreaterThan(0);
+    for (const [kind, id] of entries) {
+      expect(ICONS, `ask kind '${kind}' wears #i-${id}, which the sprite does not carry`).toContain(
+        id,
+      );
     }
   });
 
