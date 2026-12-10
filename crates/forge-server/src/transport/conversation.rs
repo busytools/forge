@@ -1840,8 +1840,9 @@ pub struct ConversationReadCache {
     /// The total wire the held reads may reach, as a field for the same
     /// reason: a test can force an eviction without a 128 MiB transcript.
     cache_bytes: std::sync::atomic::AtomicU64,
-    /// One read in flight per seat: two asks that missed together parse once,
-    /// and the follower re-checks the map after the leader's read lands.
+    /// One read in flight per seat: two asks that missed together share the
+    /// leader's parse when its read is kept, and the follower re-checks the
+    /// map after the leader's read lands.
     /// Pruned by [`Self::release_flight`] so the map holds no lock per seat
     /// the process ever asked for.
     flights: std::sync::Mutex<HashMap<SessionSlot, Arc<std::sync::Mutex<()>>>>,
