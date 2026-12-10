@@ -2170,7 +2170,15 @@ impl Bridge {
                     // unreadable patches buys one whole encode rather than one
                     // each. That promise is the parked page's, which asks for
                     // none of its own; a page that is drawing asks its socket
-                    // for its own gap read beside this one.
+                    // for its own gap read beside this one. **The page's
+                    // pre-answer hold does not contradict this branch**: that
+                    // rule holds a patch while the page's store has an answer
+                    // on its way, while here the shell holds no read for the
+                    // home in flight and this patch could not be folded into
+                    // the roster it holds, so the read asked is the one owed.
+                    // The server defers a subject's patch behind its own read,
+                    // so this is never a patch merely racing the page's
+                    // subscribe.
                     let mut state = self.lock();
                     if state.held.contains_key("home") && state.refreshing.insert("home".to_owned())
                     {
@@ -6861,6 +6869,176 @@ mod tests {
         let board = reads_of(&heard, &json!("board"));
         assert_eq!(home, 1, "one attach, one whole home read: {heard:?}");
         assert_eq!(board, 1, "one attach, one whole board read: {heard:?}");
+    }
+
+    /// **A fresh socket attach asks each subject once, and the board once.**
+    ///
+    /// Row f6ec21b7's 2026-12-10 attaches put their first three subject
+    /// answers in 0.434 s, 0.193 s and 0.713 s, first subject answer to
+    /// third; the server's own `frame_write` records name each attach's
+    /// three as three subjects' first answers: `dictate` (63 B every time),
+    /// the `home` roster (36,501, 36,521 and 36,535 B) and the `board`
+    /// (357,056, 359,115 and 358,393 B), each the size the record carries as
+    /// handed to the writer. This models the page's burst on this half and
+    /// pins what this half does with it: the shell's connect writes nothing,
+    /// and every subject the page asks for - the board included - is asked
+    /// once. The asks sit at different scopes: dictate at the connection's
+    /// open, the home for the shell's life, the board on the session and
+    /// board routes, and the seat on a page showing one. The shell half
+    /// carried no duplicate; this pins it so a later change cannot add one.
+    #[tokio::test]
+    async fn a_fresh_attach_asks_each_subject_once_and_the_board_once() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        // **Pinned to the connection this test opened.** A redial writes its
+        // own re-asks for the string subjects into the same stub stream, which
+        // would read as asks the shell made; the generation tells a replaced
+        // connection apart from the defect under guard.
+        let generation = bridge.lock().generation;
+        // **The shell's connect path is silent on a fresh attach**: no
+        // replaced page left a watch, so every ask below is this test's own,
+        // standing in for the page's - its connection subscribes dictate as
+        // it opens, and the pages mount the home, the board and the seat.
+        // The 300 ms quiet window `heard_quiet` reads the stub's stream with
+        // is what reads that silence; the connect enqueues only the watches
+        // it holds, synchronously, and a fresh bridge holds none.
+        assert!(heard_quiet(&mut server).await.is_empty(), "the connect wrote a frame of its own");
+        assert_eq!(
+            bridge.lock().generation,
+            generation,
+            "the connection was replaced before the burst",
+        );
+
+        // This test's burst, in the order the server's trace logged the
+        // answers: the page connection's dictate subscribe first, then the
+        // home, the board, and the seat a page showing one asks for. The
+        // page's own order is a race - asks made before the dial answers go
+        // out ahead of dictate - so the order pinned below is this test's
+        // model, not the page's contract. The roles are the page's: the
+        // `answering` flag declares a connection that can show and answer
+        // the browser and terminal hand-offs a page would draw, and home
+        // and the seat carry it while dictate and the board do not; `review`
+        // is false throughout - this models the ordinary read, not the
+        // review page's own.
+        bridge.subscribe(json!("dictate"), false, false);
+        bridge.subscribe(json!("home"), true, false);
+        bridge.subscribe(json!("board"), false, false);
+        bridge.subscribe(seat(), true, false);
+        // **Collected to the last ask, not to a quiet gap.** The four asks
+        // cross one FIFO channel, so hearing the seat's subscribe proves the
+        // three before it are in the stub's log; a quiet window could
+        // truncate the burst on a loaded machine.
+        let mut heard = Vec::new();
+        loop {
+            let frame = server.next_heard().await;
+            let last = frame["kind"] == json!("subscribe") && frame["what"] == seat();
+            heard.push(frame);
+            if last {
+                break;
+            }
+        }
+        let asked: Vec<Value> = heard
+            .iter()
+            .filter(|frame| frame["kind"] == json!("subscribe"))
+            .map(|frame| frame["what"].clone())
+            .collect();
+        assert_eq!(
+            asked,
+            vec![json!("dictate"), json!("home"), json!("board"), seat()],
+            "the fresh attach's asks, in order: {heard:?}",
+        );
+        for what in [json!("dictate"), json!("home"), json!("board"), seat()] {
+            assert_eq!(reads_of(&heard, &what), 1, "the fresh attach's asks for {what}: {heard:?}");
+        }
+
+        // The test pushes one snapshot per answered subject, in the trace's
+        // order; the page hears three subjects' first answers, the board
+        // last and once. The seat's ask is pinned, not answered.
+        for subject in [json!("dictate"), json!("home"), json!("board")] {
+            let mut frame = json!({ "kind": "snapshot", "subject": subject });
+            frame["data"] = json!({});
+            server.say.send(frame).expect("the stub feeds");
+        }
+        let mut seen = Vec::new();
+        while seen.len() < 3 {
+            if let ClientEvent::Inbound(message) = event(&mut rx, is_inbound()).await {
+                seen.push(message["subject"].clone());
+            }
+        }
+        assert_eq!(
+            seen,
+            vec![json!("dictate"), json!("home"), json!("board")],
+            "the three first answers are three subjects, not the board three times",
+        );
+        // **Nothing the bridge already emitted waits behind the three.** Its
+        // forward is synchronous per frame, so a duplicate from that path is
+        // queued here now; the Framed records behind the snapshots are
+        // skipped.
+        while let Ok(event) = rx.try_recv() {
+            if let ClientEvent::Inbound(message) = event {
+                panic!("an answer waited behind the three first answers: {message}");
+            }
+        }
+        // **An answer still crossing the socket's own task** is not queued
+        // yet: the next 200 ms must carry no inbound frame either. A
+        // duplicate forwarded behind the burst is the class this pin exists
+        // for, and a read that stopped at the three it just counted would
+        // pass over it.
+        match tokio::time::timeout(Duration::from_millis(200), async {
+            loop {
+                match rx.recv().await {
+                    Some(ClientEvent::Inbound(message)) => return Some(message),
+                    Some(_) => {}
+                    None => return None,
+                }
+            }
+        })
+        .await
+        {
+            Err(_) => {}
+            Ok(Some(message)) => {
+                panic!("a fourth answer followed the three first answers: {message}")
+            }
+            Ok(None) => panic!("the bridge stopped feeding before the quiet window"),
+        }
+        // **An answer bought no ask, fenced by order rather than by time.**
+        // The unsubscribe crosses the same FIFO the asks do, so when the stub
+        // hears it, every frame this half wrote before it - an ask a snapshot
+        // bought included - is already in the stub's log; a whole read a
+        // replacement or a gap refresh sent behind the three cannot slip
+        // past a loaded machine's quiet window.
+        bridge.unsubscribe(&json!("dictate"));
+        let mut tail = Vec::new();
+        loop {
+            let frame = server.next_heard().await;
+            let marker = frame["kind"] == json!("unsubscribe");
+            tail.push(frame);
+            if marker {
+                break;
+            }
+        }
+        let after = heard_quiet(&mut server).await;
+        // **A redial, not an ask, when these frames are another connection's.**
+        // The generation is read before the fence's own assertions, so a
+        // replaced connection fails by name rather than as the defect under
+        // guard; the second read after them catches one replaced mid-fence.
+        assert_eq!(
+            bridge.lock().generation,
+            generation,
+            "the connection was replaced during the test",
+        );
+        assert!(
+            tail.iter().all(|frame| frame["kind"] != json!("subscribe")),
+            "an answer bought another ask: {tail:?}",
+        );
+        assert!(after.is_empty(), "an ask followed the marker: {after:?}");
+        assert_eq!(
+            bridge.lock().generation,
+            generation,
+            "the connection was replaced after the marker",
+        );
     }
 
     /// **A seat is spent by a re-attach like every other watch.** The
