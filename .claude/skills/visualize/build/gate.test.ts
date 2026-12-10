@@ -222,6 +222,57 @@ test("a record with no voice identity fails the gate", async () => {
   await writeStub();
 });
 
+test("an evidence matrix that names another variant set fails the gate", async () => {
+  const path = join(rootAbs, "evidence.json");
+  const evidence = JSON.parse(readFileSync(path, "utf8")) as EvidenceManifest;
+  evidence.matrix.variants = evidence.matrix.variants.map((variant) => `${variant}-renamed`);
+  writeFileSync(path, JSON.stringify(evidence, null, 2));
+  const result = await runGate(skillRoot, fixture);
+  assert.match(
+    result.problems.join("\n"),
+    /evidence matrix does not match the build's variants, modes and steps/,
+  );
+  await writeStub();
+});
+
+test("a shot whose bytes moved fails the gate", async () => {
+  const record = JSON.parse(readFileSync(join(rootAbs, "review.json"), "utf8")) as ReviewRecord;
+  const first = record.shots[0];
+  assert.ok(first !== undefined);
+  writeFileSync(join(rootAbs, "shots", first.file), "tampered bytes");
+  const result = await runGate(skillRoot, fixture);
+  assert.match(result.problems.join("\n"), /shot .* hash is stale/);
+  await writeStub();
+});
+
+test("a voice identity naming another voice fails the gate", async () => {
+  editRecord((record) => {
+    record.voice = {
+      voice: "af_bella",
+      model: "fixture-silence",
+      revision: "fixture-revision",
+      modelFiles: [{ path: "fixture/model_quantized.onnx", sha256: "f".repeat(64) }],
+    };
+  });
+  const result = await runGate(skillRoot, fixture);
+  assert.match(result.problems.join("\n"), /voice identity is stale/);
+  await writeStub();
+});
+
+test("a voice identity with different model file hashes fails the gate", async () => {
+  editRecord((record) => {
+    record.voice = {
+      voice: "af_heart",
+      model: "fixture-silence",
+      revision: "fixture-revision",
+      modelFiles: [{ path: "fixture/model_quantized.onnx", sha256: "e".repeat(64) }],
+    };
+  });
+  const result = await runGate(skillRoot, fixture);
+  assert.match(result.problems.join("\n"), /voice model files are stale/);
+  await writeStub();
+});
+
 /**
  * A self-contained review root for the verifyReview table: every file the
  * verifier's record names is written beside it, and each test mutates one
