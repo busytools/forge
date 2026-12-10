@@ -1,9 +1,12 @@
 //! Wire-shape types for the peer-coordination MCP feature.
 //!
-//! These types are workspace-internal - only `forge-workspace`
-//! (the tool impls and the spawn-routing handlers) references them. Kept
-//! out of `forge-primitives` because they never cross a crate boundary
-//! (primitives is for cross-crate wire types only).
+//! These types are workspace-owned - `forge-workspace` (the tool impls and
+//! the spawn-routing handlers) builds them. Other crates read them through
+//! this crate's re-exports: `forge-server`'s delivery path matches on
+//! `WrappedKind`, and `WrappedPrompt` rides
+//! `SessionUpdate::PeerEnvelopeAppended`. They stay out of
+//! `forge-primitives` as producer-owned types, not because nothing else
+//! names them.
 //!
 //! ## Identity model
 //!
