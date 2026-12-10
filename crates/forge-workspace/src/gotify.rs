@@ -74,6 +74,18 @@ mod notification_tests {
             n.to_prose(),
             "[Gotify - app 'Backups', priority 3]\nNightly backup complete\nAll volumes backed up",
         );
+        // **The relation the test's name claims.** The literal above would
+        // stay green if the parser's hard-coded prefix drifted from this
+        // format; the round trip is what fails then, and it is the pattern
+        // the peer notice's test already uses (`forge-server::delivery`).
+        assert!(
+            matches!(
+                crate::envelope::detect_inbound(&n.to_prose()),
+                Some(crate::envelope::PeerInboundKind::Gotify { .. })
+            ),
+            "the prose reads back as a Gotify envelope: {:?}",
+            n.to_prose(),
+        );
     }
 
     #[test]
