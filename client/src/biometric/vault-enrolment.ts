@@ -1,15 +1,12 @@
 /**
- * The vault's enrolment lifecycle: enrol this device when the person asks,
- * release that material through the gate on a later start, and rewrite the
- * sealed bytes when the core rotates the refresh token.
+ * The vault's enrolment lifecycle: release the material this device sealed
+ * through the gate on a later start, and rewrite the sealed bytes when the
+ * core rotates the refresh token.
  *
- * **Enrolment is never automatic.** A `vault_lock_changed` frame is slot-less
- * and reaches every connected client, so enrolling on it made every connected
- * client a permanent device and let a revoked phone re-register itself on the
- * next unlock. It needs the session unlocked - which is the password - so a
- * revocation sticks until a person enrols that device again. **No shipped
- * client has an enrol control since the settings page's removal**: this is
- * the path an enrol door would call, kept with the enrol command it sends.
+ * **The enrol and direct-unlock doors went with the settings page's
+ * removal.** A future settings/enrol surface rebuilds them; what stays here
+ * is the lifecycle a client that already holds a sealed row runs, plus the
+ * claim that keeps its rotation current.
  *
  * **The gate holds the wrapping key; the core holds the sealed material.**
  * This module is the only place that knows how the two fit together, and the
@@ -18,8 +15,7 @@
  */
 
 import type { Connection } from '../socket';
-import { isFocusRefusal, reasonOf, release, remove, store } from './index';
-import { deviceName } from './name';
+import { release, remove } from './index';
 
 /** The connection half the commands need: one dispatch doorway, and the
  *  claim that makes a rotation reach this connection. */
@@ -28,13 +24,7 @@ export type VaultConnection = Pick<Connection, 'dispatch' | 'claimVaultEnrolment
  *  commands a rotation's rewrite sends, and the claim that makes a rotation
  *  reach this connection at all. */
 export type VaultWatch = Pick<Connection, 'onMessage' | 'dispatch' | 'claimVaultEnrolment'>;
-import {
-  VAULT_PURPOSE,
-  newWrappingKey,
-  openVaultMaterial,
-  sealVaultMaterial,
-  type VaultMaterial,
-} from './vault';
+import { VAULT_PURPOSE, openVaultMaterial, sealVaultMaterial, type VaultMaterial } from './vault';
 
 /**
  * Where this client keeps the id it minted for this device.
@@ -88,63 +78,8 @@ export type VaultRelease =
   | { outcome: 'refused'; reason: string }
   | { outcome: 'not_enrolled' };
 
-/** What one enrol attempt ended as, as a client draws it. */
-export type VaultEnrolment =
-  | { outcome: 'enrolled' }
-  /// **The core answered no material.** That is a locked session or an
-  /// unlocked one with no refresh token to seal; the card says which it
-  /// finds from the live lock state, never a lock it cannot prove.
-  | { outcome: 'no_material' }
-  | { outcome: 'unavailable'; reason: string }
-  /// **The gate refused and touched neither the record nor the marker.** Both
-  /// are unchanged (a credential the press created may exist), so the page
-  /// keeps an enrolled client's own state rather than drawing an enrolment
-  /// failure. The web gate is the only one that answers this today.
-  | { outcome: 'unchanged'; reason: string }
-  | { outcome: 'failed'; reason: string };
-
-/** What a direct vault unlock ended as. */
-export type VaultUnlock = { outcome: 'unlocked' } | { outcome: 'refused'; reason: string };
-
-/**
- * Unlock the shared vault directly: the master password with the optional
- * 2FA code, or the material the gate released.
- *
- * **The command's wire literal lives here**, with the enrolment's other
- * hand-written commands, so a rename and the server's decoder move together
- * in review. A failure is returned to the caller, never thrown. No shipped
- * client calls this since the settings page's removal.
- */
-export async function unlockVault(
-  connection: VaultConnection,
-  credential: { password: string; two_factor: string } | { released: VaultMaterial },
-): Promise<VaultUnlock> {
-  const command =
-    'released' in credential
-      ? { vault_unlock: { released: credential.released } }
-      : {
-          vault_unlock: {
-            password: credential.password,
-            ...(credential.two_factor === '' ? {} : { two_factor: credential.two_factor }),
-          },
-        };
-  return unlockAnswer(await connection.dispatch(command));
-}
-
-function unlockAnswer(answer: unknown): VaultUnlock {
-  if (answer === null || typeof answer !== 'object') {
-    return { outcome: 'refused', reason: 'the unlock answer did not read' };
-  }
-  const held = answer as Record<string, unknown>;
-  if (held['outcome'] === 'unlocked') return { outcome: 'unlocked' };
-  const reason = held['reason'];
-  return {
-    outcome: 'refused',
-    reason: typeof reason === 'string' && reason !== '' ? reason : 'the vault refused the unlock',
-  };
-}
-
-/** Forget the material this run held: the vault locked, or the card settled. */
+/** Forget the material this run held: the vault locked, or the device's row
+ *  is gone. */
 export function forgetVaultMaterial(): void {
   held = null;
 }
@@ -170,98 +105,13 @@ function forgetEnrolmentId(): void {
 /**
  * Drop the gate's record without letting a failed drop outlive the answer.
  *
- * **Every failed enrol ends here**, so "nothing was stored" is true whether
- * the core refused the write or the socket threw while it was in flight: a
- * record with no row is an orphan the next release would spend a gesture on.
+ * **Every release that proves the row gone ends here**, so "nothing is
+ * stored" is true whether the core answered no row or the socket threw while
+ * it was in flight: a record with no row is an orphan the next release would
+ * spend a gesture on.
  */
 function dropRecord(): Promise<void> {
   return remove(VAULT_PURPOSE).catch(() => {});
-}
-
-/**
- * Enrol this device, from the material the core hands out while its session
- * is unlocked. No shipped client calls it since the settings page's removal:
- * the person's own action, taken while the vault is open, and the path an
- * enrol door would use.
- *
- * A locked session answers no material and nothing is enrolled; a device
- * whose gate cannot hold a key says why, so the card can tell the person
- * instead of leaving the password path unexplained.
- */
-export async function enrolVault(connection: VaultConnection): Promise<VaultEnrolment> {
-  // **The synchronous check first, then the gesture.** The wrapping key is
-  // the only input the ceremony needs and it is made without a round-trip, so
-  // the passkey prompt opens in the press's own turn. A server call first
-  // spends the page's activation and focus, and Chromium then refuses the
-  // ceremony with its focus sentence - the reported defect.
-  const key = newWrappingKey();
-  if (key === null) {
-    return { outcome: 'unavailable', reason: 'this browser cannot make a wrapping key' };
-  }
-  // **The gate first**: a blob registered before its key would be a record
-  // no release could open.
-  try {
-    await store(VAULT_PURPOSE, key);
-  } catch (why) {
-    // **A focus refusal is a no-op on the record and the marker.** Nothing
-    // was proven unusable and the passkey is intact, so the card says to
-    // click again, the held record keeps opening releases, and an enrolled
-    // client keeps its own state.
-    if (isFocusRefusal(why)) return { outcome: 'unchanged', reason: reasonOf(why) };
-    // **Any other failed store drops the record.** A passkey the person
-    // deleted in the browser's own manager makes the held credential's
-    // assertion reject; without the drop, every later press would fail on
-    // that same dead credential. A cancelled prompt is indistinguishable from
-    // it here, so a cancel costs the record; the next press asks the browser
-    // for the passkey this purpose minted here, and either reuses it or mints
-    // one when none answers.
-    await dropRecord();
-    return { outcome: 'failed', reason: reasonOf(why) };
-  }
-  let material: VaultMaterial | null;
-  try {
-    material = await materialFrom(connection);
-  } catch (why) {
-    await dropRecord();
-    return { outcome: 'failed', reason: reasonOf(why) };
-  }
-  // **Null is not always a lock.** The core answers null for a locked
-  // session and for an unlocked one that holds no refresh token; the card
-  // asks the live lock state which of the two it is. The press's ceremony has
-  // already run by now, so its record goes with the missing row; the gate's
-  // marker stays, and the next press finds the passkey again instead of
-  // minting a second one.
-  if (material === null) {
-    await dropRecord();
-    return { outcome: 'no_material' };
-  }
-  const sealed = await sealVaultMaterial(material, key);
-  if (sealed === null) {
-    await dropRecord();
-    return { outcome: 'failed', reason: 'the material could not be sealed' };
-  }
-  let written: boolean;
-  try {
-    written = await writeEnrolment(connection, sealed);
-  } catch (why) {
-    // **The answer that failed and the record go together**, on a throw as
-    // much as on a refusal: a socket that closed mid-write leaves no row.
-    await dropRecord();
-    return { outcome: 'failed', reason: reasonOf(why) };
-  }
-  if (!written) {
-    await dropRecord();
-    return { outcome: 'failed', reason: 'the core did not store the enrolment' };
-  }
-  // **Held only once the write landed.** Material kept past a refused write
-  // would let a later rotation complete an enrolment the card reported
-  // failed.
-  held = { material, key };
-  // **A fresh enrol takes the current material**, so a rotation kept from
-  // before it is spent, and the connection claims the enrolment it now holds.
-  pendingRotation = null;
-  claimEnrolment(connection);
-  return { outcome: 'enrolled' };
 }
 
 /**
@@ -296,7 +146,8 @@ export async function releaseVaultMaterial(connection: VaultConnection): Promise
     // row, but nothing can release without the gate's item, and the id names
     // that item: kept, every new ask card would draw a gesture that silently
     // falls to the password, and a client would keep claiming this client is
-    // enrolled. The row stays in the core's list to be revoked.
+    // enrolled. The row stays in the core's list: no shipped path revokes an
+    // enrolment since the enrol door went (2026-12-09).
     await dropRecord();
     forgetVaultMaterial();
     forgetVaultRotation();
@@ -413,22 +264,6 @@ function stillEnrolled(enrolments: unknown): boolean {
   );
 }
 
-/** The core's current material, or null while the session is locked. */
-async function materialFrom(connection: VaultConnection): Promise<VaultMaterial | null> {
-  const answer = await connection.dispatch({ vault_enrolment_material: {} });
-  return materialOf(answer);
-}
-
-function materialOf(answer: unknown): VaultMaterial | null {
-  if (answer === null || typeof answer !== 'object') return null;
-  const heldMaterial = answer as Record<string, unknown>;
-  const refresh = heldMaterial['refresh_token'];
-  const userKey = heldMaterial['user_key'];
-  if (typeof refresh !== 'string' || refresh === '') return null;
-  if (typeof userKey !== 'string' || userKey === '') return null;
-  return { refresh_token: refresh, user_key: userKey };
-}
-
 /** The sealed bytes the core stores for this device, or null. */
 async function sealedFrom(connection: VaultConnection, enrolment: string): Promise<string | null> {
   const answer = await connection.dispatch({
@@ -464,21 +299,6 @@ async function rewrite(connection: VaultConnection, refreshToken: string): Promi
   await connection.dispatch('vault_lock');
 }
 
-/** Register the sealed bytes on the core; `false` when the write did not land. */
-async function writeEnrolment(connection: VaultConnection, blob: string): Promise<boolean> {
-  const enrolment = enrolmentId();
-  if (enrolment === null) return false;
-  const answer = await connection.dispatch({
-    biometric_enrol: {
-      enrolment,
-      device: deviceName(enrolment),
-      purpose: VAULT_PURPOSE,
-      blob,
-    },
-  });
-  return answer === true;
-}
-
 /**
  * Replace the sealed bytes of an enrolment the core already holds.
  *
@@ -496,28 +316,10 @@ async function writeRewrite(connection: VaultConnection, blob: string): Promise<
 }
 
 /**
- * The device id this client minted, minting one when there is none, or null
- * when this page cannot keep one - storage that is refused loses the id
- * across a restart, so the release path falls back to the password rather
- * than naming a device it cannot.
- */
-export function enrolmentId(): string | null {
-  try {
-    const stored = enrolmentIdIfMinted();
-    if (stored !== null) return stored;
-    const minted = mintedId();
-    if (minted === null) return null;
-    globalThis.localStorage.setItem(DEVICE_STORAGE, minted);
-    return minted;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The id this client already minted, or null - **a read, not a mint**. A
+ * The id this client already holds, or null - **a read, not a mint**. A
  * comparison against the server's list must not create an id as a side
- * effect; only enrolling does that.
+ * effect, and since the enrol door went no shipped path mints one at all;
+ * the id is only ever adopted from what an earlier client stored.
  *
  * **An id under the pre-rename key is adopted**, not read as absent: a client
  * enrolled before the device-scoped key would otherwise see "the server has
@@ -536,16 +338,4 @@ export function enrolmentIdIfMinted(): string | null {
   } catch {
     return null;
   }
-}
-
-/** A UUID v4 from the platform's random source, or null without one. */
-function mintedId(): string | null {
-  const crypto = globalThis.crypto;
-  if (crypto === undefined) return null;
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

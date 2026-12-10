@@ -12,17 +12,13 @@ import { get } from 'svelte/store';
 import { noteSnapshot, noteSubscribe } from './perf';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
-  ANSWERS_THROUGH_A_REPLY,
   connect,
   DIAL_BOUND_MS,
   inflate,
   LIVENESS_DEAD_MS,
   LIVENESS_EVERY_MS,
   MAX_INFLATED_BYTES,
-  REPLY_BOUND_MS,
-  replyBoundFor,
   RETRY_MS,
-  VAULT_UNLOCK_BOUND_MS,
   type BrowserFrame,
   type Connection,
   type ConnectionStatus,
@@ -822,23 +818,14 @@ describe('the connection', () => {
       conn.dispatch({ upsert_review_thread: { project: 'proj', branch: 'main' } }),
       conn.dispatch({ delete_review_thread: { project: 'proj', branch: 'main', thread_id: 't1' } }),
       conn.dispatch({ submit_review: { project: 'proj', branch: 'main' } }),
-      // The vault's four, which the page writes by hand and the server
+      // The vault's two, which the page writes by hand and the server
       // refuses reply-less.
       conn.dispatch({ biometric_release: { enrolment: 'device-1', purpose: 'vault' } }),
       conn.dispatch({
-        biometric_enrol: {
-          enrolment: 'device-1',
-          device: 'macOS (3f2a9c1b)',
-          purpose: 'vault',
-          blob: 'c2VhbGVk',
-        },
-      }),
-      conn.dispatch({
         biometric_rewrite: { enrolment: 'device-1', purpose: 'vault', blob: 'c2VhbGVk' },
       }),
-      conn.dispatch({ vault_enrolment_material: {} }),
     ];
-    await until(() => commands(server.received).length === 11, 'all eleven commands');
+    await until(() => commands(server.received).length === 9, 'all nine commands');
 
     const sent = commands(server.received);
     // **The same answer the desktop gives**: a no-reply command promises the
@@ -852,28 +839,13 @@ describe('the connection', () => {
 
     const ids = sent.slice(2).map((command) => command.reply_to);
     for (const id of ids) expect(typeof id).toBe('number');
-    // Nine asks, nine channels: a shared id hands a caller another's answer.
-    expect(new Set(ids).size).toBe(9);
+    // Seven asks, seven channels: a shared id hands a caller another's answer.
+    expect(new Set(ids).size).toBe(7);
 
     // Nothing here answers them, so they are settled rather than left to
     // reject unhandled when the connection closes.
     conn.close();
     await Promise.allSettled(asks.filter((ask) => ask !== null));
-  });
-
-  /**
-   * **The direct vault unlock is network work.** Prelogin, PBKDF2, login and
-   * sync against the user's Vaultwarden can outlive the command bound, and a
-   * bound that fires first reports a failure the session then contradicts.
-   */
-  it('sends the vault unlock with a reply and its own longer bound', () => {
-    expect(ANSWERS_THROUGH_A_REPLY.has('vault_unlock')).toBe(true);
-    // **The number is pinned here and in the Rust `UNLOCK_BOUND`**, so a
-    // drift on either side reds its own suite rather than leaving the two
-    // halves disagreeing only in production.
-    expect(VAULT_UNLOCK_BOUND_MS).toBe(900_000);
-    expect(replyBoundFor('vault_unlock', REPLY_BOUND_MS)).toBe(VAULT_UNLOCK_BOUND_MS);
-    expect(replyBoundFor('cancel', REPLY_BOUND_MS)).toBe(REPLY_BOUND_MS);
   });
 
   /**

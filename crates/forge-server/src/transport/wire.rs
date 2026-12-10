@@ -159,26 +159,6 @@ pub struct HomeWire {
     /// by it, so no two runs can be confused.
     pub boot_id: String,
     pub service_status: Option<Value>,
-    /// The device enrolments the home read carries. **No wrapped blob is
-    /// here**: no shipped client draws the list since the settings page's
-    /// removal, and the bytes stay behind a release.
-    pub biometric: ReadWire<Vec<forge_primitives::biometric::BiometricEnrolment>>,
-    /// The shared vault session's lock state and idle bound, carried on the
-    /// home read. **No token or key is here**: it says whether the vault is
-    /// open and when it locks itself, and no shipped client draws it since
-    /// the settings page's removal.
-    pub vault: Option<VaultWire>,
-}
-
-/// The shared vault session's lock state and idle bound, carried on the home
-/// read.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct VaultWire {
-    /// Whether the session holds its keys open right now.
-    pub locked: bool,
-    /// The idle bound the config set, or `null` for no idle lock.
-    pub idle_minutes: Option<u64>,
 }
 
 /// The Extensions page's read: the plugin inventory, the PATH checks the
@@ -2612,10 +2592,6 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
         forge_version_short: crate::FORGE_VERSION_SHORT.to_owned(),
         boot_id: boot_id().to_owned(),
         service_status: surface.service_status().and_then(|issue| serde_json::to_value(issue).ok()),
-        biometric: surface.biometric_enrolments().into(),
-        vault: surface
-            .vault_state()
-            .map(|state| VaultWire { locked: state.locked, idle_minutes: state.idle_minutes }),
         agents: agent_rows,
         unseen: agents
             .all()
@@ -3515,10 +3491,6 @@ pub struct HomePatch {
     pub boot_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_status: Option<Option<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub biometric: Option<ReadWire<Vec<forge_primitives::biometric::BiometricEnrolment>>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vault: Option<Option<VaultWire>>,
 }
 
 /// One board change: only the projects whose detail moved.
@@ -4066,8 +4038,6 @@ mod patches {
             forge_version_short,
             boot_id,
             service_status,
-            biometric,
-            vault,
         } = record;
         HomePatch {
             projects: Some(
@@ -4105,8 +4075,6 @@ mod patches {
             forge_version_short: Some(forge_version_short),
             boot_id: Some(boot_id),
             service_status: Some(service_status),
-            biometric: Some(biometric),
-            vault: Some(vault),
         }
     }
 
@@ -4379,8 +4347,6 @@ mod patches {
             "forge_version_short": "abc",
             "boot_id": "boot",
             "service_status": null,
-            "biometric": { "outcome": "read", "value": [] },
-            "vault": null,
         })
     }
 

@@ -22,8 +22,6 @@ function wire(fleet: HomeWire['fleet']): HomeWire {
     forge_version_short: 'test',
     boot_id: 'boot',
     service_status: null,
-    biometric: { outcome: 'read', value: [] },
-    vault: null,
   };
 }
 
@@ -130,12 +128,6 @@ describe('the fleet row a task frame carries', () => {
       dictate: {},
     } as unknown as HomeWire);
     expect(read.dictate.snapshot.failure).toBeNull();
-  });
-
-  /** **A null enrolment list is no device enrolled**, not a failed read. */
-  it('reads a null enrolment list as no device enrolled', () => {
-    const read = homeFrom({ ...wire([]), biometric: null } as unknown as HomeWire);
-    expect(read.biometric).toEqual({ outcome: 'read', value: [] });
   });
 
   /** **A chip state this build cannot name draws as the neutral one.** A

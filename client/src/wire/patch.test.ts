@@ -37,8 +37,6 @@ function aHome(): HomeWire {
     forge_version_short: 'abc',
     boot_id: 'b',
     service_status: null,
-    biometric: { outcome: 'read', value: [] },
-    vault: null,
   } as unknown as HomeWire;
 }
 
@@ -139,11 +137,9 @@ describe('applying a patch', () => {
     const patched = applyPatchFor(HOME, home, {
       cli_version: { installed: '2', latest: '2' },
       service_status: null,
-      vault: { locked: true, idle_minutes: 5 },
     }) as HomeWire;
     expect(patched.cli_version).toEqual({ installed: '2', latest: '2' });
     expect(patched.service_status).toBeNull();
-    expect(patched.vault).toEqual({ locked: true, idle_minutes: 5 });
 
     const cleared = applyPatchFor(
       HOME,

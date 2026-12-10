@@ -123,6 +123,13 @@ impl Subject {
             // **A review store write is slot-less and still not the home's.**
             // No field of the home carries a review row; only a seat's record
             // does, and the transport patches the seats the scope names.
+            //
+            // **Two slot-less vault frames cross for their own reader.** The
+            // enrolment list and the lock state left the home read with the
+            // settings page's residue, so this gate carries
+            // `VaultLockChanged`/`BiometricEnrolmentsChanged` to a home
+            // subscriber for forwarding only: `mark_patches` keeps them out
+            // of the dirty set, and the vault consumer reads them on its own.
             Self::Home => {
                 (fleet_news(update).any()
                     || (update.slot().is_none()
@@ -326,7 +333,7 @@ pub enum ClientMessage {
         purpose: String,
     },
     /// `reply_to` is set only when the client wants an answer - which is the
-    /// eight commands whose reply rides a oneshot, and nothing else.
+    /// seven commands whose reply rides a oneshot, and nothing else.
     ///
     /// Boxed because a command is 360 bytes and every other variant here is
     /// a fraction of that (clippy::large_enum_variant). Serde writes a box

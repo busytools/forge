@@ -351,9 +351,8 @@ census!(Command,
         AnswerDocumentHandOff struct,
         RespondSettingsWrite struct,
         RespondVaultAsk struct,
-        BiometricEnrol struct, BiometricRewrite struct, BiometricRelease struct,
-        BiometricRevoke struct,
-        VaultLock unit, VaultEnrolmentMaterial struct, VaultUnlock struct,
+        BiometricRewrite struct, BiometricRelease struct,
+        VaultLock unit,
         RespondQuestion struct, SetDictateOverride struct, ResetDictateOverrides struct,
         DictateCatalogueCheck struct, DictateInstall struct,
         DictateActivate struct, DictateDeactivate struct, DictateBench struct,
@@ -375,7 +374,7 @@ census!(Command,
         SetReviewThreadStatus struct,
         CloseSession struct, UpsertReviewThread struct, DeleteReviewThread struct,
         SubmitReview struct,
-        VoiceMode struct, VoicePreview struct,
+        VoiceMode struct,
         FileUploadBegin struct, FileUploadResume struct, FileUploadEnd struct,
     ],
     command_census, COMMAND_VARIANTS);
@@ -702,6 +701,7 @@ fn every_socket_record_the_protocol_history_names_exists() {
     }
     assert!(named.iter().any(|version| version == "44"), "the history names no v44 record");
     assert!(named.iter().any(|version| version == "45"), "the history names no v45 record");
+    assert!(named.iter().any(|version| version == "46"), "the history names no v46 record");
     for version in named {
         for record in ["chat.json", "frames.json"] {
             let path = root.join(&version).join(record);
@@ -900,14 +900,9 @@ fn frames_record() -> Value {
     let samples = [
         ServerMessage::Settings {
             document: forge_primitives::SettingsDocument {
-                version: "1.2.3".to_owned(),
-                source: "~/.claude/forge/forge.toml".to_owned(),
                 fingerprint: "0123456789abcdef".to_owned(),
-                totals: forge_primitives::SettingsTotals { keys: 1, areas: 1 },
                 areas: vec![forge_primitives::SettingsArea {
                     id: "server".to_owned(),
-                    name: "server".to_owned(),
-                    note: "the socket".to_owned(),
                     keys: vec![forge_primitives::SettingsKey {
                         path: "server.port".to_owned(),
                         leaf: "port".to_owned(),
@@ -1125,21 +1120,16 @@ fn frames_record() -> Value {
     );
     // **The settings document's own field names.** The client parses this
     // payload by hand with no compile link, so a rename of `document`,
-    // `totals`, `areas`, `keys`, `path`, `kind` or `value` would leave the
-    // shell's axes unset while every census line stayed green; `class` and
-    // `edit` are carried for the settings tools' readers.
+    // `areas`, `keys`, `path`, `kind` or `value` would leave the shell's axes
+    // unset while every census line stayed green; `class` and `edit` are
+    // carried for the settings tools' readers.
     payload_sampled.insert(
         "Settings".to_owned(),
         shape_of(&ServerMessage::Settings {
             document: forge_primitives::SettingsDocument {
-                version: "1.2.3".to_owned(),
-                source: "~/.claude/forge/forge.toml".to_owned(),
                 fingerprint: "0123456789abcdef".to_owned(),
-                totals: forge_primitives::SettingsTotals { keys: 1, areas: 1 },
                 areas: vec![forge_primitives::SettingsArea {
                     id: "server".to_owned(),
-                    name: "server".to_owned(),
-                    note: "the socket".to_owned(),
                     keys: vec![forge_primitives::SettingsKey {
                         path: "server.port".to_owned(),
                         leaf: "port".to_owned(),
@@ -2218,20 +2208,9 @@ fn command_sampled(seat: &SessionSlot) -> BTreeMap<String, BTreeMap<String, Valu
         }),
     );
     // **The vault's app-level commands**, which the client writes by hand:
-    // the enrolment's `enrolment`/`device`/`purpose`/`blob`, the release and
-    // revoke's two names, and the material request. A rename would leave the
-    // client's literal writing a key nothing reads with both sides' suites
-    // green.
-    sampled.insert(
-        "BiometricEnrol".to_owned(),
-        sample(Command::BiometricEnrol {
-            enrolment: uuid::Uuid::new_v4(),
-            device: "this device".to_owned(),
-            purpose: "vault".to_owned(),
-            blob: "c2FtcGxl".to_owned(),
-            respond: None,
-        }),
-    );
+    // the release's two names and the rotation rewrite's three. A rename
+    // would leave the client's literal writing a key nothing reads with both
+    // sides' suites green.
     sampled.insert(
         "BiometricRewrite".to_owned(),
         sample(Command::BiometricRewrite {
@@ -2249,33 +2228,7 @@ fn command_sampled(seat: &SessionSlot) -> BTreeMap<String, BTreeMap<String, Valu
             respond: None,
         }),
     );
-    sampled.insert(
-        "BiometricRevoke".to_owned(),
-        sample(Command::BiometricRevoke {
-            enrolment: uuid::Uuid::new_v4(),
-            purpose: Some("vault".to_owned()),
-        }),
-    );
-    sampled.insert(
-        "VaultEnrolmentMaterial".to_owned(),
-        sample(Command::VaultEnrolmentMaterial { respond: None }),
-    );
     sampled.insert("VaultLock".to_owned(), sample(Command::VaultLock));
-    // The vault's direct unlock, which the client writes by hand: a rename of
-    // `password`, `two_factor` or `released` would leave its literal writing a
-    // key nothing reads with both sides' suites green.
-    sampled.insert(
-        "VaultUnlock".to_owned(),
-        sample(Command::VaultUnlock {
-            password: Some("sample".to_owned()),
-            two_factor: Some("123456".to_owned()),
-            released: Some(forge_primitives::vault::VaultReleased {
-                refresh_token: "sample-refresh".to_owned(),
-                user_key: "sample-user-key".to_owned(),
-            }),
-            respond: None,
-        }),
-    );
     // **The held Slack draft's answer**, which the dock writes by hand: a
     // rename of `answer` or of the send-back's own `note` would leave the
     // client's literal writing a key nothing reads, with both sides' suites

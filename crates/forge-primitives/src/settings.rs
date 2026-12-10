@@ -43,8 +43,6 @@ pub enum SettingKind {
     Number,
     Bool,
     List,
-    Table,
-    Set,
 }
 
 /// The kind of control a key's value would be edited with. The document still
@@ -59,37 +57,30 @@ pub enum EditKind {
     List,
 }
 
-/// One change in a batched save.
+/// One change in a batched save. The MCP tools are the only writer, and they
+/// write every change as `Set`; `settings__unset` writes a `Set` with a null
+/// value. Entry creation and removal went with the settings page (2026-12-04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsEditOp {
     Set,
-    /// **No production caller since the settings page's removal
-    /// (2026-12-04)**: the MCP tools write with `Set`. Kept with its writer
-    /// arm for an entry editor a future surface would bring.
-    Add,
-    /// **No production caller since the settings page's removal
-    /// (2026-12-04)**: `settings__unset` writes a `Set` with a null value.
-    /// Kept with its writer arm for an entry editor a future surface would
-    /// bring.
-    Remove,
 }
 
 /// One edit the settings MCP tools ask the server to apply to `forge.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsEditRequest {
-    /// The catalogue area the edit belongs to; it selects the entry strategy
-    /// for a repeated table.
+    /// The catalogue area the key belongs to. **Nothing routes on it since
+    /// the entry edits went** (2026-12-09): every edit is a `Set`; it is
+    /// carried for the entry editor a future surface would bring.
     pub area: String,
-    /// The key's concrete path for a set or a leaf's removal, and the
-    /// entry's path for an entry's add or removal.
+    /// The key's concrete path.
     pub key_path: String,
-    /// The catalogue pattern the key fills. Empty for an entry edit.
+    /// The catalogue pattern the key fills. Empty when the row itself names
+    /// the pattern.
     #[serde(default)]
     pub pattern: String,
     pub op: SettingsEditOp,
-    /// The new value: the key's value for a set, or an entry's fields for an
-    /// add. Absent for a removal.
+    /// The new value; absent when the change clears the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<serde_json::Value>,
 }
@@ -103,7 +94,8 @@ pub struct SettingsEdit {
     /// The accepted names for an `enum`, empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<String>,
-    /// Whether adding the owning entry requires the key.
+    /// Whether the key may not be cleared: `settings__unset` refuses one that
+    /// is required.
     pub required: bool,
     /// The repeated entry a key belongs to: `account`, `project`, `slack`,
     /// `model` or `org`. Absent for a table's own keys.
@@ -161,8 +153,6 @@ pub enum SettingsWriteEnding {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsArea {
     pub id: String,
-    pub name: String,
-    pub note: String,
     pub keys: Vec<SettingsKey>,
 }
 
@@ -211,39 +201,19 @@ impl std::fmt::Debug for SettingsKey {
     }
 }
 
-/// The header's own totals, built with the document so a reader does not
-/// count for itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SettingsTotals {
-    pub keys: usize,
-    pub areas: usize,
-}
-
 /// The whole effective config, pushed on attach and after every applied
 /// reload.
+///
+/// **Only the axes are drawn**: a client reads the `client` area's keys and
+/// nothing else, so the display metadata a settings page needed - a version,
+/// a source path, key and area totals, an area's name and note - went with
+/// that page (2026-12-04).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsDocument {
-    /// The forge version that built it.
-    pub version: String,
-    /// The resolved `forge.toml` path.
-    pub source: String,
     /// The fingerprint of the raw file text this document was built from.
     /// A save carries it, and a file that has moved since refuses the save.
     pub fingerprint: String,
-    pub totals: SettingsTotals,
     pub areas: Vec<SettingsArea>,
-}
-
-impl SettingsDocument {
-    /// A fresh total over the areas, so a builder cannot ship a count that
-    /// disagrees with what it carries.
-    pub fn with_totals(mut self) -> Self {
-        self.totals = SettingsTotals {
-            keys: self.areas.iter().map(|area| area.keys.len()).sum(),
-            areas: self.areas.len(),
-        };
-        self
-    }
 }
 
 #[cfg(test)]

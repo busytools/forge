@@ -1084,7 +1084,7 @@ describe('the commands that answer through a reply', () => {
    * **Every reply-carrying command, dispatched for real.** The set is shared
    * with the page transport now, and this test is what keeps the desktop path
    * from missing a name: the set drifted once (a thread delete) and the
-   * vault's three commands then shipped reply-less on every native client,
+   * vault's two commands then shipped reply-less on every native client,
    * where the server refuses a reply-less command outright.
    */
   it('every command in the shared set crosses with reply: true', async () => {
@@ -1097,12 +1097,7 @@ describe('the commands that answer through a reply', () => {
     // **The vault's names are asserted literally.** A loop over the very set
     // it checks cannot notice a name missing from it, which is how the
     // desktop path lost these in the first place.
-    for (const name of [
-      'biometric_release',
-      'biometric_enrol',
-      'biometric_rewrite',
-      'vault_enrolment_material',
-    ]) {
+    for (const name of ['biometric_release', 'biometric_rewrite']) {
       expect(ANSWERS_THROUGH_A_REPLY.has(name), `${name} carries a reply`).toBe(true);
     }
     for (const name of ANSWERS_THROUGH_A_REPLY) {
