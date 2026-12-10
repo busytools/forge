@@ -1149,6 +1149,32 @@ fn the_review_loop_skill_dispatches_the_selected_axes() {
     );
 }
 
+/// **Every subagent dispatch runs backgrounded.** A foreground dispatch
+/// holds the caller's turn open and queues every message sent to it, so
+/// the six skills whose text tells a session to fan subagents out carry
+/// the parameter and the never-foreground rule at the moment of
+/// dispatch, beside the always-on block. Their own threshold and
+/// dispatch-list duties are pinned by the skills' tests, not here.
+#[test]
+fn the_dispatch_skills_run_every_subagent_backgrounded() {
+    let clause = "Every subagent dispatch runs backgrounded (`run_in_background: true`), \
+                  never foreground, even when the next step waits on the result: a foreground \
+                  dispatch keeps your turn open and queues every message sent to you until the \
+                  subagent returns, while a backgrounded one leaves your turn free and its \
+                  completion notification brings the result";
+    for name in [
+        "forge-review-loop",
+        "forge-dispatching-parallel-agents",
+        "forge-subagent-driven-development",
+        "forge-build",
+        "forge-thread",
+        "forge-unified-review",
+    ] {
+        let text = body(name).expect("the dispatch skill ships SKILL.md");
+        assert!(text.contains(clause), "the {name} skill drops the backgrounded dispatch rule");
+    }
+}
+
 /// **The anchor track is a bounded look, not a round.** It reads the
 /// reviewed SHA once, checks the ledger closed and the deferred list
 /// accounted for, and rules the merge ready - the orchestrator's half of
