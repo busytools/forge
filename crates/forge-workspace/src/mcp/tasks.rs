@@ -2479,7 +2479,10 @@ mod tests {
             .await;
         assert!(refused.is_error, "an invented field is refused: {refused:?}");
         let refusal = text_of(&refused);
-        assert!(refusal.contains("unknown field `pr`"), "the refusal names the field: {refusal}");
+        assert!(
+            refusal.starts_with("invalid arguments: unknown field `pr`"),
+            "the refusal reads as a parse error naming the field: {refusal}",
+        );
         assert!(facade.updated.lock().is_empty(), "the facade is never reached");
 
         *facade.update_result.lock() = Some(Ok(sample_task()));
