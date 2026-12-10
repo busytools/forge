@@ -1543,9 +1543,7 @@ release-guards version:
     # controls; a same-user process can still rewrite the pinned lines
     # outright, so the guarantee here is to catch a checkout move that does
     # not attack the pin. The pinned HEAD refuses a move between the two
-    # stages, and the eval's own guard (`checkout_state` in
-    # evals/agents/run.py, compared after the case loop) covers the move
-    # inside its run window. The pin is keyed lines: `head`, `config` (the
+    # stages. The pin is keyed lines: `head`, `config` (the
     # SHA-256 of the local git config), `merged` (the SHA-256 of the full
     # merged config view, so a transport or identity setting planted in the
     # global or system file refuses even under a key no check names), one
