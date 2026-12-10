@@ -978,6 +978,20 @@ impl Workspace {
         Ok(())
     }
 
+    /// A hold on the next submitted dictation take's answer, so a transport
+    /// test can drop a connection while the transcript is still running and
+    /// then hand it the words the take would have produced. One hold answers
+    /// one take. Test-only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn install_test_dictate_answers(
+        &self,
+    ) -> Result<std::sync::mpsc::Receiver<std::sync::mpsc::Sender<String>>, String> {
+        let engine = self.dictate.state.engine.lock().clone();
+        engine
+            .map(|engine| engine.install_test_answers())
+            .ok_or_else(|| "no dictate engine is installed".to_owned())
+    }
+
     /// Mark `key` live the way a started session is - a command sender
     /// with nothing behind it - so a liveness gate reads true without a
     /// CLI. Test-only.

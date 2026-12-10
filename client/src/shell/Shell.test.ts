@@ -1083,26 +1083,35 @@ describe('the shell at launch', () => {
   });
 
   /**
-   * **A new server run drops the takes the last one left.** The boot id rides
-   * the home wire, and the Shell is what applies it: without this the wipe is
-   * a function nothing calls, and a restart's fresh generation 1 can match a
-   * stored take from the last run.
+   * **The Shell records the server run the home wire names.** Every take the
+   * landing memory stores carries the run it was written under and is refused
+   * at the read when another run asks; the Shell's part is recording the id,
+   * so a restart's fresh generation 1 cannot match a stored take from the
+   * last run once the page has heard the new run. A seat read that lands
+   * before the home answer still compares against the run the page has
+   * heard.
    */
-  it('drops the stored dictation takes when the server run changes', async () => {
+  it('records the server run the home wire names, without rewriting stored takes', async () => {
     const take = 'forge.dictate.take.session:TestOrg\u0000proj\u0000lead';
     const boot = 'forge.dictate.boot';
-    // The launch's own home read carries the fixture's boot id, so seeding the
-    // same one keeps the first apply a no-op and leaves the take standing.
-    localStorage.setItem(take, '3');
-    localStorage.setItem(boot, '<boot-id>');
+    localStorage.setItem(take, '<boot-id>:3');
     const forge = await stubForge({ font: 'system' });
     forges.push(forge);
     await openAt('/session/TestOrg/proj/orchestrator', forge.address);
     await until(() => forge.homeReads() >= 1, 'the launch to take');
-    expect(localStorage.getItem(take), 'the same run keeps the take').toBe('3');
 
+    forge.home({ ...homeWire, boot_id: '<boot-id>' });
+    await until(() => localStorage.getItem(boot) === '<boot-id>', 'the run to be recorded');
+    expect(
+      localStorage.getItem(take),
+      'the Shell rewrote a stored take: the landing memory owns that value',
+    ).toBe('<boot-id>:3');
+
+    // A restart's id is recorded, and the old value is left for the landing
+    // memory to refuse by its tag rather than deleted by a sweep.
     forge.home({ ...homeWire, boot_id: 'run-b' });
-    await until(() => localStorage.getItem(take) === null, 'the new run to drop the take');
+    await until(() => localStorage.getItem(boot) === 'run-b', 'the new run to be recorded');
+    expect(localStorage.getItem(take), 'a new run deleted the stored take').toBe('<boot-id>:3');
   });
 });
 

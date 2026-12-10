@@ -23,8 +23,15 @@ pub struct DictateView {
 }
 
 impl ViewSurface {
-    /// The connection that was streaming a take for `key` has gone: drop
-    /// the take it started and free the seat for the next one.
+    /// The connection that was streaming a take for `key` has gone: a take
+    /// still capturing is dropped and its seat freed for the next one; a take
+    /// already submitted is left to land.
+    ///
+    /// Answers whether an ABANDON was delivered to a capture: a channel that
+    /// already holds an ending took nothing here, so a caller's line must not
+    /// call the take dropped. A submitted take's words are the seat's until
+    /// they are sent, and the record re-hands them to the page that comes
+    /// back.
     ///
     /// A connection's own lifecycle rather than a user action, which is why
     /// it is a verb here and not a command: nothing a view dispatches means

@@ -34,6 +34,7 @@ import { releaseConversation } from '../chat/conversations';
 import { changeLine } from '../chat/change';
 import { outputs } from '../chat/outputs.svelte';
 import { git, vcsLine } from '../chat/git.svelte';
+import { forgetRun } from '../composer/landing';
 import { cannotPaint } from '../paint';
 import { slotOf, subjectKey, type SessionUpdate, type Subject } from '../protocol';
 import { report, type Connection, type ConnectionStatus } from '../socket';
@@ -1481,13 +1482,29 @@ function createSeat(
         // replaces that field, narrowed exactly as a read narrows it; the
         // frames keep every field the patch does not name.
         if (subjectKey(message.subject) !== key) return;
-        if (seat.wire === null) return;
+        if (seat.wire === null) {
+          // **A patch before the seat's first read has no base to apply to**,
+          // and it can be the ONLY delivery of a landing: the take's own
+          // frames reach the connection that dictated, which a reconnected or
+          // rebuilt page no longer is. The answer the read in flight brings
+          // was encoded before this patch, so the seat asks for one more whole
+          // read - the lost-data door rule 32 keeps for exactly a frame the
+          // client cannot place.
+          reread();
+          return;
+        }
         const patched = patchRecord(seat.wire, message.data);
         if (patched === null) {
           report('a seat patch carried no field this client draws', message.data);
           return;
         }
-        seat.wire = patched;
+        // **A patch carries no take, and this connection's own must survive
+        // it**: the same rule a whole-record answer keeps (#1880). A landing
+        // marks its seat on the server (`mark_patches`), which sends this
+        // patch with the composer's carried notice, and it can arrive beside
+        // the reader's next take on the same seat - clearing the row there
+        // would empty a recording that is still live.
+        seat.wire = withHeldTake(patched, seat.wire);
         // A delta is painted like a frame, not flushed like an answer: this
         // is not a new read of the seat.
         soon();
@@ -1578,9 +1595,9 @@ function createSeat(
       const at = slotOf(message.update);
       if (at === null || subjectKey({ session: at }) !== key) return;
       // **A take's frames ride the connection's dictate subject, not this
-      // seat's.** They carry no seat number, so the gate passes them straight
-      // through, and they apply on arrival rather than through the seat's
-      // sequence, where a gap would park them.
+      // seat's.** They are unnumbered on the seat's counter, so the gate
+      // passes them straight through, and they apply on arrival rather than
+      // through the seat's sequence, where a gap would park them.
       if (isTakeUpdate(message.update)) {
         drawTake(message.update);
         return;
@@ -1613,9 +1630,14 @@ function createSeat(
         // is from before it: the answer the reconnect brings is the whole
         // record, so one is wanted.
         seat.asking = false;
-        // The take goes with the socket: the core drops a take whose reader
-        // went away, so the fold's own claim dies here - left standing, the
-        // record draws a recording that is over (#1880).
+        // **The run is unknown while the socket is down.** A reconnect's
+        // seat answer can beat the home answer that names the new run, and a
+        // stored proof must not be compared against the run it left.
+        forgetRun();
+        // The take's ROW goes with the socket: a still-capturing take is
+        // dropped by the core, and a submitted one's transcript stays the
+        // seat's to re-hand while the row this connection drew is over.
+        // Left standing, the record draws a recording that is over (#1880).
         if (seat.wire !== null && seat.wire.composer.take !== null) {
           seat.wire = { ...seat.wire, composer: { ...seat.wire.composer, take: null } };
           soon();
@@ -1664,17 +1686,23 @@ function createSeat(
  * a snapshot is the one thing this can wipe.
  */
 function withHeldObservations(next: SessionRecord, previous: SessionRecord | null): SessionRecord {
-  const take = previous?.composer.take ?? null;
   const ended =
     next.queue.length > 0
       ? null
       : next.queue_ended !== undefined
         ? next.queue_ended
         : (previous?.queue_ended ?? null);
-  if (take === null && next.queue_ended === ended) return next;
-  return {
-    ...next,
-    composer: take === null ? next.composer : { ...next.composer, take },
-    queue_ended: ended,
-  };
+  const held = withHeldTake(next, previous);
+  if (held.queue_ended === ended) return held;
+  return { ...held, queue_ended: ended };
+}
+
+/**
+ * The take this connection's own updates drew, kept over an answer that
+ * carries none - the whole-record answer and the seat patch alike (#1880).
+ */
+function withHeldTake(next: SessionRecord, previous: SessionRecord | null): SessionRecord {
+  const take = previous?.composer.take ?? null;
+  if (take === null) return next;
+  return { ...next, composer: { ...next.composer, take } };
 }

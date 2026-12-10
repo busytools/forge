@@ -65,7 +65,9 @@ pub mod wire;
 /// **v5 is a bump for the take's owner.** A take belongs to the connection
 /// that started it: every `Dictate*` update is forwarded to that connection
 /// alone, a second take on the seat is refused by name, and a connection
-/// going away DROPS its take rather than submitting what arrived. The
+/// going away DROPS a take still capturing rather than submitting what
+/// arrived; a take already submitted is left to land, which is the close
+/// rule today (it narrowed later without a wire change). The
 /// record's `composer` loses its `take` and `notice` for the same reason -
 /// a take's meter, phases and words are not a fact any other reader may
 /// draw. `baselines/socket/4/` is the record a v4 server emitted.

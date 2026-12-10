@@ -104,8 +104,17 @@ interface TakeWiring {
    */
   onStarted?: ((seat: SessionSlot, generation: number) => void) | undefined;
   /**
-   * The socket left `open` while this take was live: the server DROPS a take
-   * whose reader went away, so nothing lands for it and no frame says so.
+   * The socket left `open` while this take was still CAPTURING, or inside
+   * the release's drain before its stop went: the audio feed, or the stop
+   * itself, went with the connection, so the server drops the take, nothing
+   * lands for it, and no frame says so. Once the stop reaches the connection
+   * the take releases itself and never reaches here; its transcript then
+   * finishes, and the seat keeps the words for the page that comes back.
+   *
+   * **The one shape this path cannot report is a stop the socket takes with
+   * it**: the dispatch is accepted here, the frame never reaches the server,
+   * and this side has already released - the take is dropped there, nothing
+   * lands, and the arm stands.
    *
    * **A surface that keeps a landing arm drops it here**: nothing will spend
    * it, and a standing arm would ride the next carried notice - after a
@@ -403,10 +412,16 @@ export class LocalTake {
       this.start();
       return;
     }
-    // Anything but open mid-take: the server's close handler DROPS the
-    // take - its reader is gone, so nothing lands, and no frame will say so -
-    // and this side releases the microphone. The surface's landing arm goes
-    // with it rather than standing for a notice that will never come.
+    // Anything but open mid-take: a take still capturing, or one draining its
+    // tail before its stop went, is dropped by the server - the audio feed or
+    // the stop went with the connection, so nothing lands and no frame will
+    // say so - and this side releases the microphone. Once the stop reaches
+    // the connection the take releases itself and never reaches this path;
+    // its transcript lands on the seat, and the record re-hands it. The
+    // surface's landing arm goes with the dropped take rather than standing
+    // for a notice that will never come. A stop the socket takes with it is
+    // the shape this path cannot report: the dispatch was accepted, the take
+    // is released here and dropped there, and nothing drops the arm.
     if (this.started) {
       this.wiring.onDropped?.();
       this.release();

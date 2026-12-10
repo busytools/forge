@@ -45,11 +45,16 @@ fn live_session(ws: &crate::Workspace, session: &SessionSlot) {
 /// back its stop channel so a test can watch what arrives.
 fn live_take(ws: &crate::Workspace, owner: &SessionSlot) -> tokio::sync::mpsc::Receiver<bool> {
     let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(1);
-    ws.dictate
-        .runtime
-        .lock()
-        .recordings
-        .insert(owner.clone(), LiveRecording { stop: stop_tx, sink: None, initiator: None });
+    ws.dictate.runtime.lock().recordings.insert(
+        owner.clone(),
+        LiveRecording {
+            stop: stop_tx,
+            sink: None,
+            initiator: None,
+            generation: 0,
+            submitting: false,
+        },
+    );
     stop_rx
 }
 
@@ -1188,11 +1193,23 @@ async fn a_stop_from_another_connection_leaves_the_take_running() {
     assert_eq!(ws.dictate.runtime.lock().recordings.len(), 1, "and the take is still live");
 }
 
-/// A take already submitted is still its connection's to cancel: the
-/// transcript would have no reader left, so the close abandons it - and
-/// another connection's close is not this take's at all.
+/// **A submitted take outlives the connection that submitted it.** The seat's
+/// own record is the reader that comes back - a page reload, a phone that
+/// resumed, a reconnect - and #1360 keeps a landed take's words for exactly
+/// that reader, re-handed as `carried`. A close during transcription must
+/// therefore let the transcript finish and land, not throw the words away.
+///
+/// The phone meets this every time it sleeps mid-transcription: the server
+/// reaps the frozen peer at `HEARTBEAT_DEAD`, the close runs, and the user's
+/// words were lost with no frame and no notice to place (row 94d275ca).
+///
+/// What still holds: a LIVE capture is dropped by its connection's close
+/// (`closing_a_stream_take_drops_it_and_frees_the_seat`), a take another
+/// connection started is never this close's (`a_stop_from_another_connection_
+/// leaves_the_take_running`), and an Escape-cancel that reaches the runner
+/// before the close still discards the take.
 #[tokio::test]
-async fn closing_a_finishing_take_abandons_its_transcript() {
+async fn closing_a_finishing_take_lets_its_transcript_land() {
     let (ws, _updates) = crate::Workspace::testing_stub();
     let session = key("finishing");
     let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel(1);
@@ -1200,19 +1217,172 @@ async fn closing_a_finishing_take_abandons_its_transcript() {
         key: session.clone(),
         stop: stop_tx,
         initiator: Some(1),
+        generation: 1,
     });
 
     assert!(!ws.dictate_close(&session, 2), "another connection's close is not this take's");
+    assert!(
+        !ws.dictate_close(&session, 1),
+        "a submitted take is not the closing connection's to abandon"
+    );
     assert_eq!(
         ws.dictate.runtime.lock().finishing.len(),
         1,
-        "and a foreign close leaves the take awaiting its transcript"
+        "its transcript is still awaited, so the landing can reach the seat's record"
     );
-    assert!(ws.dictate_close(&session, 1), "the submitted take is its owner's to cancel");
+    assert!(
+        matches!(stop_rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)),
+        "the close sends no cancel into a take that already has the words"
+    );
+}
+
+/// **A release outranks the connection's close.** The reader's decision is
+/// recorded where the stop is dispatched, before its routing task runs, so a
+/// close that lands in the window before the runner reads the submit still
+/// leaves the words to land rather than abandoning them.
+#[tokio::test]
+async fn a_dispatch_of_a_submit_outranks_the_connections_close() {
+    let (ws, _updates) = crate::Workspace::testing_stub();
+    let (_dir, engine) = synthetic_engine();
+    *ws.dictate.state.engine.lock() = Some(Arc::clone(&engine));
+    let session = key("submitting");
+    let stream = engine.capture_stream().expect("a stream without its weights");
+    let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel(1);
+    ws.dictate.runtime.lock().recordings.insert(
+        session.clone(),
+        LiveRecording {
+            stop: stop_tx,
+            sink: Some(stream.sink),
+            initiator: Some(1),
+            generation: 1,
+            submitting: false,
+        },
+    );
+
+    ws.dispatch(Command::DictateStop { key: session.clone(), submit: true, initiator: Some(1) })
+        .expect("dispatch");
+
+    assert!(
+        ws.dictate.runtime.lock().recordings.get(&session).is_some_and(|live| live.submitting),
+        "the release is recorded in the ordered dispatch, before its routing task runs"
+    );
+    assert!(!ws.dictate_close(&session, 1), "a close after the release must not abandon the take");
+    {
+        let runtime = ws.dictate.runtime.lock();
+        assert!(
+            runtime.recordings.is_empty(),
+            "the seat is free at once: the submitting take moved to the finishing list"
+        );
+        assert_eq!(runtime.finishing.len(), 1, "and its transcript is still awaited");
+        assert_eq!(runtime.finishing[0].generation, 1, "under its own number");
+    }
     assert_eq!(
-        stop_rx.try_recv(),
-        Ok(false),
-        "the close abandons the transcript rather than submitting it"
+        tokio::time::timeout(std::time::Duration::from_secs(2), stop_rx.recv()).await,
+        Ok(Some(true)),
+        "the routed stop must carry the submit the dispatch recorded, never an abandon"
+    );
+}
+
+/// **A cancel that outruns a submitting close leaves no finishing entry.**
+/// The take's stop channel can already hold an abandon (the parked stop a
+/// registration honours) while the reader's submit is recorded; a close in
+/// that window moves the take to the finishing list, and the runner then
+/// reads the buffered abandon and takes its cancel branch. That branch must
+/// drop the finishing entry its close created, or `live_holder` reports the
+/// seat dictating for the process's lifetime and every model install and
+/// bench is refused.
+#[tokio::test]
+async fn a_cancel_that_outruns_a_submitting_close_leaves_no_finishing_entry() {
+    let (ws, mut updates) = crate::Workspace::testing_stub();
+    let (_dir, engine) = synthetic_engine();
+    *ws.dictate.state.engine.lock() = Some(Arc::clone(&engine));
+    let session = key("cancel-outruns");
+    live_session(&ws, &session);
+
+    // The stop arrives before its start, so it is parked, and the
+    // registration hands it to the take's channel: the take's first stop
+    // decision is already an ABANDON when the runner starts.
+    ws.dispatch(Command::DictateStop { key: session.clone(), submit: false, initiator: Some(1) })
+        .expect("dispatch the parked stop");
+    tokio::task::yield_now().await;
+    ws.dispatch(Command::DictateStream {
+        key: session.clone(),
+        options: DictateAxes::default(),
+        surface: None,
+        initiator: Some(1),
+    })
+    .expect("dispatch the start");
+
+    // **No await between the submit and the close**: on the test's
+    // single-threaded runtime the runner has not polled its buffered
+    // abandon yet, so the close lands in the window the review named.
+    ws.dispatch(Command::DictateStop { key: session.clone(), submit: true, initiator: Some(1) })
+        .expect("dispatch the submit");
+    assert!(
+        !ws.dictate_close(&session, 1),
+        "a recorded submit is not the closing connection's to abandon"
+    );
+    assert_eq!(
+        ws.dictate.runtime.lock().finishing.len(),
+        1,
+        "the close moved the submitting take to the finishing list"
+    );
+
+    // The runner now reads the buffered abandon and takes the cancel branch.
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match updates.recv().await.map(|frame| std::sync::Arc::unwrap_or_clone(frame.update)) {
+                Some(SessionUpdate::DictateEnded { outcome, .. }) => break outcome,
+                Some(_) => {}
+                None => panic!("the update stream closed before the take resolved"),
+            }
+        }
+    })
+    .await
+    .expect("the take must resolve");
+    assert_eq!(ended, DictateOutcome::Cancelled, "the abandon the runner read wins the take");
+    assert!(
+        ws.dictate.runtime.lock().finishing.is_empty(),
+        "the cancelled take must not leave the finishing entry its close created"
+    );
+}
+
+/// **An Escape ends a live take cancelled**, through the command a page
+/// sends: the stop is a cancel the take's own runner honours, and nothing is
+/// transcribed.
+#[tokio::test]
+async fn an_escape_stop_ends_a_live_take_cancelled() {
+    let (ws, mut updates) = crate::Workspace::testing_stub();
+    let (_dir, engine) = synthetic_engine();
+    *ws.dictate.state.engine.lock() = Some(Arc::clone(&engine));
+    let session = key("escape");
+    live_session(&ws, &session);
+    ws.dispatch(Command::DictateStream {
+        key: session.clone(),
+        options: DictateAxes::default(),
+        surface: None,
+        initiator: Some(1),
+    })
+    .expect("dispatch");
+    assert!(ws.dictate_push(&session, &[0.5; 320], Some(1)), "the take is live");
+
+    ws.dispatch(Command::DictateStop { key: session.clone(), submit: false, initiator: Some(1) })
+        .expect("dispatch");
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            match updates.recv().await.map(|frame| std::sync::Arc::unwrap_or_clone(frame.update)) {
+                Some(SessionUpdate::DictateEnded { outcome, .. }) => break Some(outcome),
+                Some(_) => {}
+                None => break None,
+            }
+        }
+    })
+    .await
+    .expect("an Escaped take must resolve rather than hold the seat");
+    assert!(
+        matches!(ended, Some(DictateOutcome::Cancelled)),
+        "an Escape ends the take cancelled, got {ended:?}"
     );
 }
 
@@ -1271,6 +1441,7 @@ async fn closing_the_session_releases_its_live_take() {
         key: owner.clone(),
         stop: finishing_tx,
         initiator: None,
+        generation: 1,
     });
 
     ws.release_session(&owner);

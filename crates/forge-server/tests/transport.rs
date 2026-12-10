@@ -1437,6 +1437,159 @@ async fn a_take_is_heard_by_its_own_connection_and_no_other() {
     }
 }
 
+/// **A landing reaches a connection that only watches the seat.** The words
+/// are the seat's until they are sent, and the take's own frames go to the
+/// connection that dictated; a page that reconnected before the landing hears
+/// it from the seat patch the landed mark buys, never from a take frame it
+/// cannot receive.
+#[tokio::test]
+async fn a_landing_reaches_a_watching_connection_as_a_seat_patch() {
+    let (url, fleet, state) = a_server_with_state().await;
+    wait_for_the_fold(&fleet).await;
+    let mut watcher = connect(&url).await;
+    send(
+        &mut watcher,
+        ClientMessage::Subscribe {
+            what: Subject::Session(orchestrator_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let _ = snapshot_answering(&mut watcher).await;
+
+    // **The fold is held across the emit**, so the connection's own write at
+    // the mark is the only one that can put the words in the composer: the
+    // patch below must carry them even though the transport's fold has not
+    // run. Without that write this times out, which is the negative control.
+    state.conversations.hold_the_fold(true);
+    fleet.emit(SessionUpdate::DictateEnded {
+        key: orchestrator_seat(),
+        outcome: forge_server::surface::DictateOutcome::Landed {
+            text: "the words the reader spoke".to_owned(),
+            truncated: false,
+        },
+        generation: 7,
+        surface: Some("composer".to_owned()),
+        initiator: Some(u64::MAX),
+    });
+
+    let patch = seat_patch_carrying(&mut watcher, &orchestrator_seat(), "composer", 5_000).await;
+    state.conversations.hold_the_fold(false);
+    let patch = patch.expect("the landing never reached a watching connection");
+    let notice = &patch["composer"]["notice"];
+    assert_eq!(notice["text"], "the words the reader spoke");
+    assert_eq!(notice["carried"], true, "the record re-hand is carried, not a live landing");
+    assert_eq!(notice["generation"], 7);
+}
+
+/// **A submitted take outlives the connection that submitted it.** The
+/// phone-sleep shape: the stop goes out, the take is submitted, the socket
+/// dies while the transcript runs, and the words still land - re-handed to
+/// the page that comes back. The engine's answer is held here so the close
+/// is ordered before the transcript: a close that cancelled a finishing
+/// take lost the words, and this patch would never come.
+#[tokio::test]
+async fn a_submitted_take_lands_after_its_connection_closes() {
+    let (url, fleet) = a_server().await;
+    fleet.install_agent("TestOrg", "proj", "orchestrator");
+    let _models =
+        fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
+    let answers =
+        fleet.workspace().install_test_dictate_answers().expect("the answer hold installs");
+
+    let mut first = connect(&url).await;
+    send(
+        &mut first,
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+    )
+    .await;
+    let _ = snapshot_answering(&mut first).await;
+    send(
+        &mut first,
+        ClientMessage::Command {
+            command: Box::new(Command::DictateStream {
+                key: orchestrator_seat(),
+                options: forge_workspace::DictateAxes::default(),
+                surface: None,
+                initiator: None,
+            }),
+            reply_to: None,
+        },
+    )
+    .await;
+    let started = update_until(&mut first, "the take's start", |update| {
+        matches!(update, SessionUpdate::DictateStarted { .. })
+    })
+    .await;
+    let SessionUpdate::DictateStarted { generation, .. } = started else {
+        panic!("the update matched a start");
+    };
+
+    let mut frame = vec![forge_server::transport::frame::Kind::Dictation.tag()];
+    for _ in 0..320 {
+        frame.extend_from_slice(&16384i16.to_le_bytes());
+    }
+    first.send(Message::Binary(frame.into())).await.expect("the frame goes");
+    send(
+        &mut first,
+        ClientMessage::Command {
+            command: Box::new(Command::DictateStop {
+                key: orchestrator_seat(),
+                submit: true,
+                initiator: None,
+            }),
+            reply_to: None,
+        },
+    )
+    .await;
+    update_until(&mut first, "the take's transcribing", |update| {
+        matches!(update, SessionUpdate::DictateTranscribing { .. })
+    })
+    .await;
+
+    // **The transcript is held**, so the close below is ordered before it.
+    let held = tokio::task::spawn_blocking(move || {
+        answers.recv_timeout(std::time::Duration::from_secs(10))
+    })
+    .await
+    .expect("the hold task joins")
+    .expect("the submitted take hands its answer to the hold");
+
+    // The connection the take belongs to goes away, which is the phone
+    // sleep: the server notices and closes the take's connection while the
+    // transcript is still running.
+    let attached = fleet.subscriber_count();
+    drop(first);
+    assert!(
+        wait_for_the_server_to_notice(&fleet, attached).await,
+        "the server must notice the streaming connection is gone",
+    );
+
+    // A page comes back and watches the seat before the transcript lands.
+    let mut back = connect(&url).await;
+    send(
+        &mut back,
+        ClientMessage::Subscribe {
+            what: Subject::Session(orchestrator_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let _ = snapshot_answering(&mut back).await;
+
+    held.send("the words the reader spoke".to_owned()).expect("the held take takes its answer");
+
+    let patch = seat_patch_carrying(&mut back, &orchestrator_seat(), "composer", 5_000)
+        .await
+        .expect("a take submitted before its connection closed must still land");
+    let notice = &patch["composer"]["notice"];
+    assert_eq!(notice["text"], "the words the reader spoke");
+    assert_eq!(notice["carried"], true, "the seat re-hands the words to the page that came back");
+    assert_eq!(notice["generation"], generation);
+}
+
 /// A voice engine that records what it was asked to speak and answers one
 /// clip per request, so the wire's order is the render's order.
 struct RecordingVoice {
@@ -2016,10 +2169,11 @@ async fn a_frame_lands_in_the_read_aloud_recording() {
     .await;
 }
 
-/// A client that drops mid-take leaves nothing behind: the take is DROPPED
-/// rather than submitted - its reader is gone, so nothing it streamed lands
-/// anywhere - and the seat is free, so the same client reconnecting and
-/// starting again lands rather than being refused by the take it left.
+/// **A client that drops mid-CAPTURE leaves nothing behind**: the take never
+/// submits, so it is dropped rather than left to land - its audio feed went
+/// with the reader - and the seat is free, so the same client reconnecting
+/// and starting again lands rather than being refused by the take it left.
+/// A take dropped after its release is the other half: it lands.
 ///
 /// This is the shape the disconnect path exists for, and it was the shape
 /// that broke: with no close handler the orphan held the seat and refused

@@ -948,6 +948,16 @@ pub struct LiveRecording {
     /// a close from any other connection is not this take's. `None`
     /// belongs to no connection.
     pub initiator: Option<u64>,
+    /// The take's own number, minted with its registration: what its entry
+    /// is removed BY, so a runner that resolved after another take
+    /// registered under the same seat cannot take the newer entry with it.
+    pub generation: u64,
+    /// The take is being finalised: set where the reader's stop is
+    /// dispatched, and by the runner when a capture cap or a truncation
+    /// ends the take the same way. The flag is what a connection close
+    /// reads, so a close must not abandon a take it is set on even though
+    /// the runner may not have read the decision yet.
+    pub submitting: bool,
 }
 
 /// A submitted take still awaiting its transcript. The recording is
@@ -956,6 +966,11 @@ pub struct FinishingTake {
     pub key: SessionSlot,
     pub stop: tokio::sync::mpsc::Sender<bool>,
     pub initiator: Option<u64>,
+    /// The take's own number: several takes can be finishing on one seat,
+    /// and each is removed by its own resolution's generation. A closing
+    /// session still clears every take on its seat, and workspace shutdown
+    /// clears all.
+    pub generation: u64,
 }
 
 /// The read-aloud set being recorded, when one is: the audio a client's
@@ -1026,10 +1041,61 @@ impl DictateRuntime {
         {
             return Some(recording.stop.clone());
         }
+        // **The newest first**: one connection runs take after take, so
+        // several of its takes can be finishing on one seat, and a stop names
+        // the take the client holds now - the one it began last.
         self.finishing
             .iter()
+            .rev()
             .find(|take| &take.key == key && take.initiator == initiator)
             .map(|take| take.stop.clone())
+    }
+
+    /// Record that the reader pressed submit, where the stop is DISPATCHED:
+    /// a connection close that lands after the frame must find the decision
+    /// already stated, so the take is left to land rather than abandoned.
+    ///
+    /// **Paired with the routing of the same stop**: whoever calls this must
+    /// also reach `handle_dictate_stop` with the same decision, or a live
+    /// take is left that no connection close will ever drop.
+    ///
+    /// A stop that finds no take of its own parks instead; a registration
+    /// that follows honours it as an ABANDON - the park carries no submit
+    /// decision - which is what a stop before its start has always meant.
+    pub fn note_submit(&mut self, key: &SessionSlot, initiator: Option<u64>, submit: bool) {
+        if !submit {
+            return;
+        }
+        if let Some(live) = self.recordings.get_mut(key)
+            && live.sink.is_some()
+            && live.initiator == initiator
+        {
+            live.submitting = true;
+        }
+    }
+
+    /// Move this connection's SUBMITTING live entry to the finishing list.
+    ///
+    /// **The seat is freed the moment the reader's release outranks the
+    /// close**: the take is finalising, its transcript is the seat's, and a
+    /// page that reconnects must be able to start the next take at once. Its
+    /// runner's own move then finds no live entry and is a no-op.
+    pub fn finish_submitting(&mut self, key: &SessionSlot, initiator: u64) -> bool {
+        let ours = self.recordings.get(key).is_some_and(|live| {
+            live.sink.is_some() && live.initiator == Some(initiator) && live.submitting
+        });
+        if !ours {
+            return false;
+        }
+        if let Some(live) = self.recordings.remove(key) {
+            self.finishing.push(FinishingTake {
+                key: key.clone(),
+                stop: live.stop,
+                initiator: live.initiator,
+                generation: live.generation,
+            });
+        }
+        true
     }
 
     /// The seat holding a live capture, when one is: a recording still
@@ -1184,9 +1250,19 @@ pub fn register_stream_take(
     if !host.session_is_live(key) {
         return Err("the session closed · dictation did not start".to_owned());
     }
+    // The take's own number is minted before its entry exists, so the entry
+    // carries it: a later runner removes only the entry it registered.
+    let generation = runtime.next_generation;
+    runtime.next_generation = runtime.next_generation.wrapping_add(1);
     runtime.recordings.insert(
         key.clone(),
-        LiveRecording { stop: stop_tx.clone(), sink: Some(stream.sink), initiator },
+        LiveRecording {
+            stop: stop_tx.clone(),
+            sink: Some(stream.sink),
+            initiator,
+            generation,
+            submitting: false,
+        },
     );
     // A stop the scheduler ordered before this registration is honoured
     // here: pre-load the abandon so the take ends the moment its runner
@@ -1195,8 +1271,6 @@ pub fn register_stream_take(
         let _ = stop_tx.try_send(false);
     }
     let floor_db = engine.silence_floor();
-    let generation = runtime.next_generation;
-    runtime.next_generation = runtime.next_generation.wrapping_add(1);
     Ok(RegisteredTake {
         capture: stream.capture,
         stop: stop_rx,
@@ -1305,9 +1379,21 @@ async fn run_recording(
     let submit =
         record_until_stopped(&key, &meter, &mut stop, host.as_ref(), cap, generation, initiator)
             .await;
+    if submit {
+        // **The decision is recorded under the lock the close reads.** A
+        // release, a capture cap and a truncation all finalise the take; a
+        // close landing after this must not abandon words already handed on.
+        mark_submitting(&dictate, &key, generation);
+    }
     if !submit {
         drop(capture);
-        clear_recording_if_ours(&dictate, &key, initiator);
+        clear_recording_if_ours(&dictate, &key, initiator, generation);
+        // **The abandon the runner read leaves no transcript to wait for.**
+        // A close that saw the recorded submit may already have moved this
+        // take to the finishing list; the entry would then outlive the take
+        // and hold the seat for the process's lifetime, refusing every
+        // model install and bench. Idempotent when no entry exists.
+        remove_finishing(&dictate, &key, generation);
         record_take_ended(
             &key,
             generation,
@@ -1343,7 +1429,11 @@ async fn run_recording(
             slot = %key.display(),
             "dictation could not submit its take"
         );
-        clear_recording_if_ours(&dictate, &key, initiator);
+        clear_recording_if_ours(&dictate, &key, initiator, generation);
+        // A close may already have moved this take to the finishing list (its
+        // release outranked the close); a submit that then failed must not
+        // leave that entry behind.
+        remove_finishing(&dictate, &key, generation);
         record_take_ended(
             &key,
             generation,
@@ -1363,7 +1453,7 @@ async fn run_recording(
     };
     // The recording is stopped; the runtime entry moves from the live
     // map to awaiting the transcript so Esc still routes here.
-    move_to_finishing(&dictate, &key);
+    move_to_finishing(&dictate, &key, generation);
 
     // The token is cloned out before the ticket moves into the blocking
     // read, so abandoning this take touches only its own jobs - a
@@ -1395,7 +1485,7 @@ async fn run_recording(
             }
         },
     };
-    remove_finishing(&dictate, &key);
+    remove_finishing(&dictate, &key, generation);
     record_take_ended(
         &key,
         generation,
@@ -1581,11 +1671,34 @@ async fn record_until_stopped(
     }
 }
 
+/// Mark this take submitted, when its own runner decides so: the release is
+/// noted at its dispatch, and this covers the cap and a truncation.
+fn mark_submitting(dictate: &Dictate, key: &SessionSlot, generation: u64) {
+    let mut runtime = dictate.runtime.lock();
+    if let Some(live) = runtime.recordings.get_mut(key)
+        && live.generation == generation
+    {
+        live.submitting = true;
+    }
+}
+
 /// Clear the seat's live entry when the take that owns it has resolved -
 /// a teardown may already have removed it, which this tolerates.
-fn clear_recording_if_ours(dictate: &Dictate, key: &SessionSlot, initiator: Option<u64>) {
+///
+/// **Only the entry this take registered**: a runner that wakes after the
+/// reader has started the next take on the seat - possible once a submitted
+/// take no longer has to resolve before a new one begins - must not take the
+/// newer entry with it.
+fn clear_recording_if_ours(
+    dictate: &Dictate,
+    key: &SessionSlot,
+    initiator: Option<u64>,
+    generation: u64,
+) {
     let mut runtime = dictate.runtime.lock();
-    runtime.recordings.remove(key);
+    if runtime.recordings.get(key).is_some_and(|live| live.generation == generation) {
+        runtime.recordings.remove(key);
+    }
     runtime.clear_stop_pending(key, initiator);
 }
 
@@ -1594,21 +1707,36 @@ fn clear_recording_if_ours(dictate: &Dictate, key: &SessionSlot, initiator: Opti
 ///
 /// Public so a host's integration tests can drive the finishing path the
 /// way a stop during transcription reaches it.
-pub fn move_to_finishing(dictate: &Dictate, key: &SessionSlot) {
+/// **`generation` is the calling runner's own take number**: the entry moves
+/// only when it is that take's, so a runner that wakes after the reader has
+/// started the next take leaves the newer entry alone. A mismatched number
+/// (or a take already moved by a close) is a silent no-op - the entry is not
+/// this runner's to move, and the take it does own still resolves on its own
+/// stop channel.
+pub fn move_to_finishing(dictate: &Dictate, key: &SessionSlot, generation: u64) {
     let mut runtime = dictate.runtime.lock();
+    if runtime.recordings.get(key).is_none_or(|live| live.generation != generation) {
+        return;
+    }
     if let Some(live) = runtime.recordings.remove(key) {
         runtime.finishing.push(FinishingTake {
             key: key.clone(),
             stop: live.stop,
             initiator: live.initiator,
+            generation,
         });
     }
 }
 
 /// Drop this take's finishing entry, whatever took it out of routing.
-fn remove_finishing(dictate: &Dictate, key: &SessionSlot) {
+///
+/// **By generation, not by seat**: several of a connection's takes can be
+/// finishing on one seat, and the first to land must leave the others' stop
+/// routes standing - removing them would close their channels, which their
+/// runners read as an abandon.
+fn remove_finishing(dictate: &Dictate, key: &SessionSlot, generation: u64) {
     let mut runtime = dictate.runtime.lock();
-    runtime.finishing.retain(|take| &take.key != key);
+    runtime.finishing.retain(|take| &take.key != key || take.generation != generation);
 }
 
 /// Abandon everything `key` has in flight: a live take goes back
@@ -2390,11 +2518,16 @@ mod dictate_lifecycle_tests {
 
     fn live_take(dictate: &Dictate, owner: &SessionSlot) -> tokio::sync::mpsc::Receiver<bool> {
         let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(1);
-        dictate
-            .runtime
-            .lock()
-            .recordings
-            .insert(owner.clone(), LiveRecording { stop: stop_tx, sink: None, initiator: None });
+        dictate.runtime.lock().recordings.insert(
+            owner.clone(),
+            LiveRecording {
+                stop: stop_tx,
+                sink: None,
+                initiator: None,
+                generation: 0,
+                submitting: false,
+            },
+        );
         stop_rx
     }
 
@@ -2431,7 +2564,7 @@ mod dictate_lifecycle_tests {
         let take = staged_session();
         let mut stop_rx = live_take(&dictate, &take);
 
-        move_to_finishing(&dictate, &take);
+        move_to_finishing(&dictate, &take, 0);
         {
             let runtime = dictate.runtime.lock();
             assert!(runtime.recordings.is_empty(), "a submitted take no longer holds a live entry");
@@ -2441,6 +2574,262 @@ mod dictate_lifecycle_tests {
         assert!(
             matches!(stop_rx.try_recv(), Ok(false)),
             "abandon must still reach the take after it finished recording"
+        );
+    }
+
+    /// **A take that resolves leaves a newer finishing take routed.** Several
+    /// of a connection's takes can be finishing on one seat - a submitted take
+    /// no longer holds the next one back - so removing by seat alone would
+    /// close the newer take's stop channel, which its runner reads as an
+    /// abandon and cancels words nobody let go of.
+    #[tokio::test]
+    async fn a_resolved_take_leaves_a_newer_finishing_take_routed() {
+        let settings: DictateSettings = toml::from_str("enabled = true\n").expect("parse");
+        let dictate = Dictate::new(&settings);
+        let seat = staged_session();
+        let (older_tx, _older_rx) = tokio::sync::mpsc::channel(1);
+        let (newer_tx, mut newer_rx) = tokio::sync::mpsc::channel(1);
+        dictate.runtime.lock().finishing.push(FinishingTake {
+            key: seat.clone(),
+            stop: older_tx,
+            initiator: None,
+            generation: 1,
+        });
+        dictate.runtime.lock().finishing.push(FinishingTake {
+            key: seat.clone(),
+            stop: newer_tx,
+            initiator: None,
+            generation: 2,
+        });
+
+        // The older take's transcript resolves.
+        remove_finishing(&dictate, &seat, 1);
+
+        {
+            let runtime = dictate.runtime.lock();
+            assert_eq!(runtime.finishing.len(), 1, "the newer take is still awaited");
+            assert_eq!(runtime.finishing[0].generation, 2, "and it is the newer one");
+        }
+        handle_dictate_stop(&dictate, &seat, false, None).await;
+        assert_eq!(
+            newer_rx.try_recv(),
+            Ok(false),
+            "its stop route still reaches it: Esc can end the newer take"
+        );
+    }
+
+    /// **A stop names the newest of a connection's finishing takes.** One
+    /// connection runs take after take, so an older take still transcribing
+    /// must not take the Escape meant for the one the reader holds now.
+    #[tokio::test]
+    async fn a_stop_routes_to_the_newest_finishing_take() {
+        let settings: DictateSettings = toml::from_str("enabled = true\n").expect("parse");
+        let dictate = Dictate::new(&settings);
+        let seat = staged_session();
+        let (older_tx, mut older_rx) = tokio::sync::mpsc::channel(1);
+        let (newer_tx, mut newer_rx) = tokio::sync::mpsc::channel(1);
+        dictate.runtime.lock().finishing.push(FinishingTake {
+            key: seat.clone(),
+            stop: older_tx,
+            initiator: None,
+            generation: 1,
+        });
+        dictate.runtime.lock().finishing.push(FinishingTake {
+            key: seat.clone(),
+            stop: newer_tx,
+            initiator: None,
+            generation: 2,
+        });
+
+        handle_dictate_stop(&dictate, &seat, false, None).await;
+        assert_eq!(newer_rx.try_recv(), Ok(false), "the newest take is the one the stop names");
+        assert!(
+            matches!(older_rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)),
+            "the older take is not the stop's"
+        );
+    }
+
+    /// **A stale runner cannot clear or move the take that followed it.** A
+    /// runner that wakes after the reader started the next take on the seat
+    /// is not that take's to touch; a key-blind removal would drop its sink
+    /// and stop route.
+    #[tokio::test]
+    async fn a_stale_take_cannot_clear_or_move_a_newer_live_entry() {
+        let settings: DictateSettings = toml::from_str("enabled = true\n").expect("parse");
+        let dictate = Dictate::new(&settings);
+        let seat = staged_session();
+        let _old = live_take(&dictate, &seat);
+        {
+            let mut runtime = dictate.runtime.lock();
+            let Some(live) = runtime.recordings.get_mut(&seat) else {
+                panic!("the newer take is live");
+            };
+            live.generation = 4;
+        }
+
+        clear_recording_if_ours(&dictate, &seat, None, 3);
+        assert!(
+            dictate.runtime.lock().recordings.contains_key(&seat),
+            "a stale clear removed a newer take's entry"
+        );
+        move_to_finishing(&dictate, &seat, 3);
+        assert!(
+            dictate.runtime.lock().recordings.contains_key(&seat),
+            "a stale move took a newer take's entry"
+        );
+        mark_submitting(&dictate, &seat, 3);
+        assert!(
+            !dictate.runtime.lock().recordings.get(&seat).is_some_and(|live| live.submitting),
+            "a stale runner marked a newer take as submitted"
+        );
+    }
+
+    /// **A take the capture cap submits is marked submitted**, exactly as a
+    /// release is, so a close landing before its runner reads the decision
+    /// cannot abandon words the cap decided to keep.
+    #[test]
+    fn a_cap_submit_is_marked_like_a_release() {
+        let settings: DictateSettings = toml::from_str("enabled = true\n").expect("parse");
+        let dictate = Dictate::new(&settings);
+        let seat = staged_session();
+        let _stop = live_take(&dictate, &seat);
+
+        mark_submitting(&dictate, &seat, 0);
+        assert!(
+            dictate.runtime.lock().recordings.get(&seat).is_some_and(|live| live.submitting),
+            "the runner's own submit was not recorded"
+        );
+    }
+
+    /// **A cancel is not a submit, and another connection's stop is not this
+    /// take's**: neither marks it, so a close still drops an abandoned capture
+    /// and a foreign stop cannot keep a live capture from its own close.
+    #[test]
+    fn only_this_connections_submit_marks_a_take() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let engine = crate::Engine::new(cfg).expect("engine must start");
+        let stream = engine.capture_stream().expect("a stream take starts");
+        let settings: DictateSettings = toml::from_str("enabled = true\n").expect("parse");
+        let dictate = Dictate::new(&settings);
+        let seat = staged_session();
+        let (stop_tx, _stop_rx) = tokio::sync::mpsc::channel(1);
+        dictate.runtime.lock().recordings.insert(
+            seat.clone(),
+            LiveRecording {
+                stop: stop_tx,
+                sink: Some(stream.sink),
+                initiator: None,
+                generation: 1,
+                submitting: false,
+            },
+        );
+
+        let mut runtime = dictate.runtime.lock();
+        runtime.note_submit(&seat, Some(9), true);
+        assert!(
+            !runtime.recordings.get(&seat).is_some_and(|live| live.submitting),
+            "a stop from another connection marked this take",
+        );
+        runtime.note_submit(&seat, None, false);
+        assert!(
+            !runtime.recordings.get(&seat).is_some_and(|live| live.submitting),
+            "a cancel marked the take as submitted",
+        );
+        runtime.note_submit(&seat, None, true);
+        assert!(
+            runtime.recordings.get(&seat).is_some_and(|live| live.submitting),
+            "this take's own submit must mark it",
+        );
+    }
+
+    /// **The runner itself marks a cap submit, before its transcribing
+    /// frame.** A close landing in the statement between the cap decision and
+    /// the move to finishing must find the take submitted and finish it, not
+    /// abandon it. The host here plays the close at that exact emit.
+    #[tokio::test]
+    async fn a_cap_submit_is_marked_before_its_transcribing_frame() {
+        struct ClosingHost {
+            dictate: Arc<Dictate>,
+            initiator: u64,
+            moved: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl DictateHost for ClosingHost {
+            fn session_is_live(&self, _key: &SessionSlot) -> bool {
+                true
+            }
+
+            fn app_support_dir(&self) -> Result<PathBuf, String> {
+                Ok(PathBuf::from("/tmp"))
+            }
+
+            fn emit(&self, update: DictateUpdate) -> bool {
+                if let DictateUpdate::Transcribing { key, .. } = &update {
+                    let moved = self.dictate.runtime.lock().finish_submitting(key, self.initiator);
+                    self.moved.store(moved, std::sync::atomic::Ordering::Release);
+                    if !moved {
+                        // What the close does to an UNMARKED live capture.
+                        let take = self.dictate.runtime.lock().recordings.remove(key);
+                        if let Some(take) = take {
+                            let _ = take.stop.try_send(false);
+                        }
+                    }
+                }
+                true
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::ConfigBuilder::new()
+            .models_dir(dir.path())
+            .normalizer(None)
+            .max_capture(Duration::ZERO)
+            .build();
+        let engine = crate::Engine::new(cfg).expect("engine must start");
+        let stream = engine.capture_stream().expect("a stream take starts");
+        let settings: DictateSettings = toml::from_str("enabled = true\n").expect("parse");
+        let dictate = Arc::new(Dictate::new(&settings));
+        let key = staged_session();
+        let generation = 9;
+        let moved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let host = Arc::new(ClosingHost {
+            dictate: Arc::clone(&dictate),
+            initiator: 7,
+            moved: Arc::clone(&moved),
+        });
+        let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(1);
+        dictate.runtime.lock().recordings.insert(
+            key.clone(),
+            LiveRecording {
+                stop: stop_tx,
+                sink: Some(stream.sink),
+                initiator: Some(7),
+                generation,
+                submitting: false,
+            },
+        );
+
+        run_recording(
+            host,
+            Arc::clone(&dictate),
+            key.clone(),
+            stream.capture,
+            generation,
+            stop_rx,
+            DictateAxes::default().normalize_options(),
+            None,
+            Some(7),
+        )
+        .await;
+
+        assert!(
+            moved.load(std::sync::atomic::Ordering::Acquire),
+            "the runner did not mark the cap's submit before its transcribing frame",
+        );
+        assert!(
+            dictate.runtime.lock().finishing.is_empty(),
+            "the take's finishing entry must not be left behind",
         );
     }
 

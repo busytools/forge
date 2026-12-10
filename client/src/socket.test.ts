@@ -1238,6 +1238,40 @@ describe('the connection', () => {
   });
 
   /**
+   * **A reconnect asks the held home before the other subjects it re-asks.**
+   * The home answer names the server run a stored take is proved against,
+   * and a reconnect's seat answer placed against an unknown run is refused
+   * with nothing to retry it. Answers keep ask order, so the home's ask must
+   * come first however late it was subscribed - insertion order is not good
+   * enough.
+   */
+  it('asks the held home before the other subjects a reconnect re-asks', async () => {
+    const { server, conn } = await connected();
+    conn.subscribe('board');
+    conn.subscribe(HOME);
+    await until(() => server.received.length === 2, 'both subscribes');
+
+    server.drop();
+    await until(() => server.received.length >= 4, 'the re-asks');
+    expect(server.received[2], 'the home answer names the run, so its ask is first').toEqual({
+      kind: 'subscribe',
+      what: HOME,
+      answering: false,
+      review: false,
+    });
+    expect(server.received[3]).toEqual({
+      kind: 'subscribe',
+      what: 'board',
+      answering: false,
+      review: false,
+    });
+
+    // And the home is asked once, not twice: the loop counts the early ask.
+    await quiet(ABSENCE_MS);
+    expect(server.received.slice(4)).toEqual([]);
+  });
+
+  /**
    * **The dictate subscription is taken when the socket opens, and again
    * after a drop.** The server emits `dictate_started` the moment a take
    * begins, so a subscription racing the first press would miss the frame and

@@ -142,6 +142,9 @@
             takeLine = line;
             boardLanding.drop();
           },
+          // A capture the socket takes drops nothing but the arm: the take
+          // is gone, and a standing arm would ride the next carried notice.
+          onDropped: () => boardLanding.drop(),
           onRefused: (line) => {
             lineBox = takeBox ?? pressedBox;
             takeLine = line;

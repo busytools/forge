@@ -3026,6 +3026,30 @@ describe('the record a page holds over an update stream', () => {
    * that was running under the handoff is still running - so the frame is not
    * the answer; the server folds both sources and patches the composer.
    */
+  /**
+   * **A seat patch before the seat's first read asks for another read.** The
+   * patch has no base to apply to, and it can be the only delivery of a
+   * landing after a reconnect: the take's own frames reach the connection
+   * that dictated, which a page that just reconnected no longer is. The
+   * answer the read in flight brings was encoded before the patch, so one
+   * more whole read is owed - the lost-data door rule 32 keeps.
+   */
+  it('asks for the seat when a patch arrives before its first read', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    const asked = page.reads();
+    page.land(
+      patchOf(ORCHESTRATOR, {
+        composer: { machine: null, bind: 'hold', mode: 'toggle', notice: null },
+      }),
+    );
+    // The answer cannot carry the patch; the want is served when it lands.
+    page.land(snapshotOf(ORCHESTRATOR, {}));
+    paint();
+    expect(page.reads(), 'a patch with no record left the seat without a read').toBe(asked + 1);
+    page.stop();
+  });
+
   it('draws the machine turn a patch carries, and asks no read', () => {
     const connection = drivable();
     const page = watch(connection);
@@ -3042,6 +3066,49 @@ describe('the record a page holds over an update stream', () => {
     expect(page.read().wire?.composer.machine, 'the patch did not land on the record').toBe(
       'compacting',
     );
+    page.stop();
+  });
+
+  /**
+   * **A patch carries no take, and the take this connection drew survives
+   * it.** The whole-record rule is #1880's: a replace that dropped the take
+   * emptied the screen while the recording stayed live. A composer patch now
+   * also arrives when a take LANDS (the seat is marked so a page that
+   * reconnected before the landing hears it), and a landing can arrive beside
+   * the reader's next take on the same seat - so the patch path keeps the
+   * same rule the snapshot path does.
+   */
+  it('keeps the take this connection drew across a composer patch', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}));
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    paint();
+    expect(page.read().wire?.composer.take, 'precondition: the fold drew the take').not.toBeNull();
+
+    page.land(
+      patchOf(ORCHESTRATOR, {
+        composer: {
+          machine: null,
+          bind: 'hold',
+          mode: 'toggle',
+          notice: {
+            kind: 'landed',
+            text: 'the words',
+            truncated: false,
+            carried: true,
+            generation: 2,
+          },
+        },
+      }),
+    );
+    paint();
+
+    expect(page.read().wire?.composer.take, 'a patch emptied the recording row').not.toBeNull();
+    expect(page.read().wire?.composer.notice, 'the patch notice did not land').toMatchObject({
+      kind: 'landed',
+      text: 'the words',
+    });
     page.stop();
   });
 
@@ -4804,10 +4871,12 @@ describe('the read, and the answer a frame has outrun', () => {
   });
 
   /**
-   * A socket that leaves `open` takes its take with it: the core drops a take
-   * whose reader went away, so a record that kept drawing one would be a
-   * recording whose only offer is a refusal - and one no later answer clears,
-   * because nothing about it will ever be said again.
+   * A socket that leaves `open` takes its take's ROW with it: a take still
+   * capturing is dropped by the core, and a submitted one's transcript is
+   * the seat's to re-hand while this connection's row is over - so a record
+   * that kept drawing one would be a recording whose only offer is a
+   * refusal, and one no later answer clears, because nothing about it will
+   * ever be said again.
    *
    * `connecting` is the status a real drop reports (`socket.ts`'s close
    * handler), so it is the one this must not miss.

@@ -1339,19 +1339,20 @@ async fn finish(
     let ended = ending(outcome);
     let dictate = &mut life.dictate;
     let watching = &mut life.watching;
-    // Every take this connection started ends with it: each is DROPPED
-    // rather than submitted - its reader is gone, so nothing it produced
-    // would land anywhere - and the seat is free for the next take. A
-    // DEVICE take is not touched - its audio is this machine's, and its
-    // recording task outlives any one client.
+    // **A take still CAPTURING ends with its connection**: its audio feed
+    // went away with the peer, so the take is DROPPED rather than submitted
+    // and the seat is free for the next one. A SUBMITTED take is left alone:
+    // its words are the seat's until they are sent, and the record re-hands
+    // them to the page that comes back (#1360) - the close is a reload, a
+    // phone that slept, a network blip, not a reader who left.
     for claim in &dictate.seats {
         if state.surface.dictate_close(&claim.seat, me) {
             tracing::debug!(
                 target: "forge_server::transport",
-                event_name = "dictate_take_dropped",
+                event_name = "dictate_capture_dropped",
                 ending = ended,
                 slot = %claim.seat.display(),
-                "the connection that was streaming a take went away; the take was dropped",
+                "the connection that was streaming a take went away; the capture was dropped",
             );
         }
     }
@@ -2206,6 +2207,31 @@ where
             heard = next_update(updates) => {
                 let Some(frame) = heard else { break };
                 let update = frame.update;
+                // **A landing is written where its mark is taken.** The
+                // composer is otherwise folded by `fold_the_stream` on its
+                // own task, and a take frame is never numbered on the seat's
+                // counter for the seat's watermark to order that write
+                // against this mark: a lagging fold would spend the mark on
+                // an empty diff and a reconnected page would never hear of
+                // the words. The write is idempotent - the fold applies the
+                // same landing again.
+                //
+                // **A send's spend is the fold's alone.** A connection that
+                // wrote it here would decide with the fold's current
+                // watermark rather than the frame's own position, and a
+                // connection lagging behind the fold could spend a landing
+                // newer than the send it is applying; the mark taken for the
+                // send lets the coalesced re-read carry the clear once the
+                // fold has applied it.
+                if matches!(
+                    &*update,
+                    SessionUpdate::DictateEnded {
+                        outcome: DictateOutcome::Landed { .. },
+                        ..
+                    }
+                ) {
+                    crate::live::Live::lock(&state.live).landed(&update);
+                }
                 // **Which watched records this frame can have moved**, marked
                 // before the frame is consumed by the write path below. A
                 // frame nothing watches marks nothing.
@@ -4747,8 +4773,10 @@ fn home_forwards_only(update: &SessionUpdate) -> bool {
 /// applied there, and re-encoding the seat record per token append would be
 /// the read this cut deletes. Its record's four slices have no frame at all
 /// (`SEAT_PATCH_FIELDS`), so those are what [`seat_slices_moved`] watches.
-/// Dictation has no record to patch - its take frames are its deltas - so it
-/// is never dirty.
+/// **A take's own frames are its deltas and dirty nothing; its LANDING is
+/// different** - the seat's composer notice is a record slice, and the
+/// landing frame reaches only the connection that dictated - so a landed take
+/// dirties its seat and crosses to the others as a patch.
 fn mark_patches(
     surface: &ViewSurface,
     watching: &mut Watching,
@@ -4791,8 +4819,9 @@ fn mark_patches(
 /// review store write (`ReviewsChanged`); `/resume`'s list rides another
 /// non-thread session's occupant and the boot catalog; `composer` rides
 /// `MachineTurn`, the resolved machine the handoff and a compaction both
-/// feed. A variant that carries none of them leaves the seat alone, which is
-/// what keeps a token append from buying a seat encode.
+/// feed, a landed take's words, and the send that spends them. A variant
+/// that carries none of them leaves the seat alone, which is what keeps a
+/// token append from buying a seat encode.
 fn seat_slices_moved(
     surface: &ViewSurface,
     seat: &SessionSlot,
@@ -4802,6 +4831,40 @@ fn seat_slices_moved(
     match update {
         // The seat's own resolved composer, which no frame states.
         SessionUpdate::MachineTurn { key, .. } if key == seat => true,
+        // **A landing is the seat's unsent words moving.** The landing frame
+        // reaches only the connection that dictated; the words themselves are
+        // the seat's, and #1360 re-hands them to any page that reads it. A
+        // page that reconnected before the landing heard nothing at all, and
+        // the words waited for a whole read that might never come - the next
+        // prompt sent on the seat discards them. Only a LANDING moves the
+        // record: a cancel or a refusal writes no words.
+        SessionUpdate::DictateEnded { key, outcome: DictateOutcome::Landed { .. }, .. }
+            if key == seat =>
+        {
+            true
+        }
+        // **A send takes those words away, and the record copy is shared.**
+        // The frame reaches every seat subscriber, but another page draws
+        // the notice from the RECORD it holds, so a seat carrying one must
+        // be patched when a prompt or a dock answer spends it. The fold is
+        // the spend's only writer, and the coalesced re-read this mark buys
+        // runs after it. A seat carrying no notice moves nothing.
+        SessionUpdate::ChatAppended {
+            key,
+            source: Some(forge_workspace::PromptSource::You),
+            ..
+        } if key == seat => match held {
+            Some(record) => notice_stands(&record.projection, None),
+            None => true,
+        },
+        SessionUpdate::PendingInteractionResolved { key, answered_with: Some(words), .. }
+            if key == seat =>
+        {
+            match held {
+                Some(record) => notice_stands(&record.projection, Some(words)),
+                None => true,
+            }
+        }
         // The review rows: a turn's tally lands on the seat that owns the
         // reviewed scope - its branch or its own tree - and the notice is
         // its only announcement.
@@ -4878,6 +4941,21 @@ fn seat_slices_moved(
         }
         _ => false,
     }
+}
+
+/// Whether the held seat projection was carrying a composer notice - and,
+/// when `words` is named, a notice carrying exactly those words. The send
+/// can only move what is there; a seat whose projection predates the notice
+/// is still marked, because the read-in-flight case has no base to compare.
+fn notice_stands(projection: &serde_json::Value, words: Option<&str>) -> bool {
+    let Some(notice) = projection.get("composer").and_then(|composer| composer.get("notice"))
+    else {
+        return false;
+    };
+    if notice.is_null() {
+        return false;
+    }
+    words.is_none_or(|words| notice.get("text").and_then(serde_json::Value::as_str) == Some(words))
 }
 
 /// Re-read each dirty subject once, and send the fields that moved.
@@ -7035,6 +7113,161 @@ mod tests {
 
         upsert(&transport, &seat, "spoken words");
         assert!(!still_landed(&transport, &seat), "and the write that sent them spends them");
+    }
+
+    /// **A landing marks its seat, and a cancel does not.** The landing frame
+    /// reaches only the connection that dictated; the words themselves are the
+    /// seat's, and #1360 re-hands them to any page that reads it. A page that
+    /// reconnected before the landing heard nothing, so its seat must be
+    /// patched - otherwise the words wait for a whole read that may only come
+    /// after the next prompt sent on the seat has discarded them.
+    #[test]
+    fn a_landed_take_marks_its_seat_and_a_cancelled_one_does_not() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let surface = ViewSurface::new(workspace);
+        let seat = SessionSlot::orchestrator("TestOrg", "forge");
+        let ended = |seat: &SessionSlot, outcome: DictateOutcome| SessionUpdate::DictateEnded {
+            key: seat.clone(),
+            outcome,
+            generation: 1,
+            surface: None,
+            initiator: None,
+        };
+
+        assert!(
+            seat_slices_moved(
+                &surface,
+                &seat,
+                None,
+                &ended(
+                    &seat,
+                    DictateOutcome::Landed { text: "spoken words".to_owned(), truncated: false },
+                ),
+            ),
+            "a landing moves the composer's notice, which no frame states for another connection",
+        );
+        for quiet in [
+            DictateOutcome::Cancelled,
+            DictateOutcome::Refused { message: "not ready".to_owned() },
+            DictateOutcome::Failed,
+            DictateOutcome::Empty,
+            DictateOutcome::NoAudio { peak_db: -90.0, seconds: 3 },
+        ] {
+            assert!(
+                !seat_slices_moved(&surface, &seat, None, &ended(&seat, quiet)),
+                "a take that wrote no words moves nothing on the record",
+            );
+        }
+        assert!(
+            !seat_slices_moved(
+                &surface,
+                &seat,
+                None,
+                &ended(
+                    &SessionSlot::orchestrator("TestOrg", "other"),
+                    DictateOutcome::Landed { text: "elsewhere".to_owned(), truncated: false },
+                ),
+            ),
+            "another seat's landing is not this seat's record",
+        );
+
+        // **The mark itself, not only the predicate**: a reconnecting page's
+        // seat is being read, and a mark taken there must survive the read's
+        // seed. The transport test `a_landing_reaches_a_watching_connection_
+        // as_a_seat_patch` proves the delivered patch; this proves the mark
+        // reaches a watched subject at all.
+        let mut watching = Watching::default();
+        let subject = Subject::Session(seat.clone());
+        watching.reading.insert(subject.clone());
+        mark_patches(
+            &surface,
+            &mut watching,
+            &ended(
+                &seat,
+                DictateOutcome::Landed { text: "spoken words".to_owned(), truncated: false },
+            ),
+            Instant::now(),
+        );
+        assert!(
+            watching.dirty.contains(&subject),
+            "a landing marked a seat the connection was reading dirty",
+        );
+    }
+
+    /// **A send that spends the seat's landed words marks the seat; a seat
+    /// with nothing to spend does not.** The frame reaches every seat
+    /// subscriber, but another page draws the notice from the RECORD it
+    /// holds, so the shared copy must be patched when a prompt or a dock
+    /// answer takes the words away - and a seat carrying no notice must not
+    /// buy a seat encode for a prompt it never wanted.
+    #[test]
+    fn a_send_marks_a_seat_carrying_landed_words() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let surface = ViewSurface::new(workspace);
+        let seat = SessionSlot::orchestrator("TestOrg", "forge");
+        let notice = serde_json::json!({
+            "kind": "landed",
+            "text": "spoken words",
+            "truncated": false,
+            "generation": 3,
+            "carried": true,
+        });
+        let record = |notice: serde_json::Value| StreamRecord {
+            version: StreamVersion(1),
+            projection: serde_json::json!({ "composer": { "notice": notice } }),
+            stamp: None,
+        };
+        let mut carrying = record(notice);
+        let mut spent = record(serde_json::Value::Null);
+        let prompt = |source: Option<forge_workspace::PromptSource>| {
+            let msg: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+                "type": "user",
+                "session_id": "s1",
+                "message": {"role": "user", "content": "the prompt"},
+            }))
+            .expect("a user frame");
+            SessionUpdate::ChatAppended { key: seat.clone(), msg, source }
+        };
+
+        assert!(
+            seat_slices_moved(
+                &surface,
+                &seat,
+                Some(&mut carrying),
+                &prompt(Some(forge_workspace::PromptSource::You)),
+            ),
+            "a person's send spends the notice, and every page draws it from this record",
+        );
+        assert!(
+            !seat_slices_moved(
+                &surface,
+                &seat,
+                Some(&mut spent),
+                &prompt(Some(forge_workspace::PromptSource::You)),
+            ),
+            "a seat with no notice has nothing for the send to move",
+        );
+        for quiet in [None, Some(forge_workspace::PromptSource::Forge)] {
+            assert!(
+                !seat_slices_moved(&surface, &seat, Some(&mut carrying), &prompt(quiet)),
+                "a tool result and forge's own machinery are user rows too: {quiet:?}",
+            );
+        }
+
+        let answer = |words: &str| SessionUpdate::PendingInteractionResolved {
+            key: seat.clone(),
+            tool_id: "tu-ask".to_owned(),
+            question_index: None,
+            answered_with: Some(words.to_owned()),
+        };
+        assert!(
+            seat_slices_moved(&surface, &seat, Some(&mut carrying), &answer("spoken words")),
+            "a dock answer carrying the landed words spends them, so its seat moves",
+        );
+        assert!(
+            !seat_slices_moved(&surface, &seat, Some(&mut carrying), &answer("other words")),
+            "and an answer about something else leaves the words standing",
+        );
     }
 
     /// **A closed store is not a send.** The write's own reply says the store

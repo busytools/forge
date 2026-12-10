@@ -426,6 +426,12 @@ pub struct Engine {
     worker: Option<std::thread::JoinHandle<()>>,
     /// Answers [`Engine::wait_ready`] once the worker has the weights.
     readiness: Arc<Readiness>,
+    /// A test's hold on a submitted take's answer, taken once: the take
+    /// submitted while it is installed answers from the hold instead of
+    /// from the engine's own pipeline, so a test can order a socket drop
+    /// against the transcript. Never set in production.
+    #[cfg(feature = "testing")]
+    test_answers: Mutex<Option<Sender<Sender<String>>>>,
 }
 
 impl Drop for Engine {
@@ -497,7 +503,23 @@ impl Engine {
             jobs: Some(jobs),
             worker: Some(handle),
             readiness,
+            #[cfg(feature = "testing")]
+            test_answers: Mutex::new(None),
         }))
+    }
+
+    /// A test's hold on the next submitted take's answer. Test-only: the
+    /// feature is turned on by a host's test build and never in production.
+    ///
+    /// The take submitted while the hold stands hands its answer sender
+    /// here instead of answering from the engine's own pipeline, so a test
+    /// can hold a transcript open across a socket drop and then hand it the
+    /// words the take would have produced. One hold answers one take.
+    #[cfg(feature = "testing")]
+    pub fn install_test_answers(&self) -> Receiver<Sender<String>> {
+        let (answers, held) = channel();
+        *self.test_answers.lock().unwrap_or_else(PoisonError::into_inner) = Some(answers);
+        held
     }
 
     /// Wait for the weights to be in memory.
@@ -840,7 +862,7 @@ impl Capture {
                     .send(FinishTake { options, truncated })
                     .map_err(|_| Error::EngineStopped)?;
                 Ok(Ticket {
-                    answer: answer_rx,
+                    answer: self.answered_by_test(answer_rx),
                     cancel: self.cancel.clone(),
                     delivered: false,
                     segmenter: Some(segmenter),
@@ -848,6 +870,54 @@ impl Capture {
             }
             _ => Err(Error::EngineStopped),
         }
+    }
+
+    /// The answer this take waits on: the engine's own, or - in a `testing`
+    /// build with a hold installed - a channel the test answers with the
+    /// words the take would have produced.
+    ///
+    /// The engine's own answer is still drained so the segmenter that
+    /// produced it exits and the ticket's join returns; its failure without
+    /// models is not this take's answer any more.
+    fn answered_by_test(
+        &self,
+        answer: Receiver<Result<Outcome, Error>>,
+    ) -> Receiver<Result<Outcome, Error>> {
+        #[cfg(feature = "testing")]
+        if let Some(held) =
+            self.engine.test_answers.lock().unwrap_or_else(PoisonError::into_inner).take()
+        {
+            let (held_tx, held_rx) = channel();
+            match held.send(held_tx) {
+                Ok(()) => {
+                    std::thread::spawn(move || {
+                        let _ = answer.recv();
+                    });
+                    let (answer_tx, answer_rx) = channel();
+                    std::thread::spawn(move || {
+                        let answer = match held_rx.recv() {
+                            Ok(text) => Ok(Outcome::Transcript(Transcript {
+                                text: text.clone(),
+                                asr: text,
+                                stages: Stages::default(),
+                                truncated: false,
+                                normalization: None,
+                            })),
+                            Err(_) => Err(Error::EngineStopped),
+                        };
+                        let _ = answer_tx.send(answer);
+                    });
+                    return answer_rx;
+                }
+                // A test that dropped its receiver gets the engine's own
+                // answer, and the hold stays for the next take.
+                Err(_) => {
+                    *self.engine.test_answers.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(held);
+                }
+            }
+        }
+        answer
     }
 
     /// Stop recording and throw the audio away.

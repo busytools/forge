@@ -260,7 +260,8 @@
     // dictate is dropped rather than guessed into its box - the same rule
     // every page that dictates follows. A landing this sheet's own take
     // produced is placed whether the record re-hands it carried or not
-    // (#3193): its composer patch took the take away and arrives here.
+    // (#3193): its take's end frame cleared the record's take and it arrives
+    // here.
     if (!armedHere && composer.notice?.kind === 'landed' && composer.notice.carried === true) {
       return;
     }
@@ -272,10 +273,10 @@
   // **The core's cancelled end is the take's own signal**, and the arm goes
   // with it: nothing landed for that take, so an arm left standing would ride
   // whatever carried notice arrives next. Read from the take's own frame
-  // rather than inferred from the record: a whole-composer patch drops the
-  // take mid-flight for reasons that are not an end (a handoff, a compaction,
-  // another client sending the seat's words), and the record cannot tell the
-  // two apart (#3193 review).
+  // rather than inferred from the record: other answers clear or re-hand the
+  // take for reasons that are not an end (a handoff, a compaction, another
+  // client sending the seat's words), and the record cannot tell the two
+  // apart (#3193 review).
   $effect(() => {
     const seat = picked;
     if (seat === null) return;

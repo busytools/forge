@@ -284,6 +284,9 @@
     // landed): the box that armed keeps it, so a carried re-hand still
     // proves itself this page's.
     onStarted: (seat, generation) => lineBox?.landing.noteTake(boxKey(seat), generation),
+    // **A capture the socket drops takes its arm with it**: no notice will
+    // spend it, and the stored proof is the reload path, not this session's.
+    onDropped: () => lineBox?.landing.drop(),
     onLine: (line) => {
       const target = lineBox ?? box;
       target.dictateLine = line;
