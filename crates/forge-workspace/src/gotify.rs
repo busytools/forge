@@ -34,8 +34,9 @@ use crate::workspace::Workspace;
 /// single source of the user-turn prose that both the session's LLM (via
 /// `Command::PromptUnder`) and a view's chat echo (via
 /// `crate::envelope::detect_inbound`) consume. Workspace-internal -
-/// only forge-workspace builds it and a view reads it through the protocol
-/// enums, so it stays out of forge-primitives (logic-free wire types only).
+/// only forge-workspace builds it in production (forge-server's tests
+/// construct fixtures through this crate's re-export), so it stays out of
+/// forge-primitives (logic-free wire types only).
 ///
 /// [`to_prose`]: GotifyNotification::to_prose
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
