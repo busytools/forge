@@ -58,6 +58,13 @@ export interface Printed {
   /** The precision quantum of the printed form: 0.01 for two decimals, 1 for a word count. */
   step: number;
   hedge: Hedge;
+  /**
+   * True when the `:1` unit was read from the words "to one" after a spelled
+   * number. A range ends the same way ("the round trips fall from three to
+   * one"), so that reading is a guess: the number is also tried without a
+   * unit when the `:1` reading does not carry the fact.
+   */
+  ratioInWords?: boolean;
 }
 
 /** Float-noise tolerance at a value's own scale, far below any printed unit. */
@@ -88,27 +95,36 @@ function withinTick(value: number, candidate: number, half: number, epsilon: num
  */
 export function matchesFact(printed: Printed, value: Fact): boolean {
   const printedUnit = printed.unit;
-  let candidate: number;
-  let step = printed.step;
+  const compare = (candidate: number, step: number): boolean => {
+    const epsilon = epsilonFor(candidate, value.value);
+    const distance = Math.abs(candidate - value.value);
+    if (withinTick(value.value, candidate, step / 2, epsilon)) return true;
+    if (printed.hedge === "approx") {
+      return distance <= Math.max(step / 2, 0.05 * Math.abs(value.value));
+    }
+    if (printed.hedge === "atleast") {
+      return candidate <= value.value + epsilon && candidate >= 0.8 * value.value;
+    }
+    if (printed.hedge === "atmost") {
+      return candidate >= value.value - epsilon && candidate <= 1.25 * value.value;
+    }
+    return false;
+  };
   if (printedUnit === null || printedUnit === "count") {
-    candidate = printed.value;
-  } else {
-    const converted = convertValue(printed.value, printedUnit, value.unit);
-    if (converted === null) return false;
-    candidate = converted;
-    step = convertValue(printed.step, printedUnit, value.unit) ?? printed.step;
+    return compare(printed.value, printed.step);
   }
-  const epsilon = epsilonFor(candidate, value.value);
-  const distance = Math.abs(candidate - value.value);
-  if (withinTick(value.value, candidate, step / 2, epsilon)) return true;
-  if (printed.hedge === "approx") {
-    return distance <= Math.max(step / 2, 0.05 * Math.abs(value.value));
+  const converted = convertValue(printed.value, printedUnit, value.unit);
+  if (converted !== null) {
+    const step = convertValue(printed.step, printedUnit, value.unit) ?? printed.step;
+    if (compare(converted, step)) return true;
   }
-  if (printed.hedge === "atleast") {
-    return candidate <= value.value + epsilon && candidate >= 0.8 * value.value;
-  }
-  if (printed.hedge === "atmost") {
-    return candidate >= value.value - epsilon && candidate <= 1.25 * value.value;
+  // "to one" after a spelled number reads as a ratio's unit or as the end of
+  // a range. When the words do not carry this fact as a ratio, the number
+  // alone is tried, which is how that form read before "to one" was a unit.
+  // The trade: a ratio with no :1 fact passes on a same-valued fact in
+  // another unit.
+  if (printedUnit === ":1" && printed.ratioInWords === true) {
+    return compare(printed.value, printed.step);
   }
   return false;
 }

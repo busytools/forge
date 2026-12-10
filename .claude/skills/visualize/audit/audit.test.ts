@@ -346,6 +346,47 @@ test("numbers: the spoken unit forms the formatter emits are read back", () => {
   assert.equal(ratio.value, 5);
 });
 
+test("numbers: a spelled range's end is not a words ratio", () => {
+  const explanation = makeExplanation("clean");
+  const step = explanation.story.steps[0];
+  assert.ok(step !== undefined);
+  step.narration = "The round trips fall from {roundTrips:words} to one.";
+  const rendered = renderExplanation(explanation);
+  const narrations = rendered.steps.map((entry) => entry.texts.narration);
+  assert.ok(narrations.some((text) => text.includes("from three to one")), narrations.join("\n"));
+  assert.deepEqual(checkNumbers(explanation, rendered), [], "the count fact backs the spelled number");
+});
+
+test("numbers: a words ratio is backed by its :1 fact", () => {
+  const explanation = makeExplanation("clean");
+  const model = explanation.simModel;
+  explanation.simModel = (params, variantName, t) => ({
+    ...model(params, variantName, t),
+    odds: { value: 3, unit: ":1" },
+  });
+  const step = explanation.story.steps[0];
+  assert.ok(step !== undefined);
+  step.narration = "The odds are {odds:words}.";
+  const rendered = renderExplanation(explanation);
+  assert.deepEqual(checkNumbers(explanation, rendered), [], "three to one is the :1 fact");
+});
+
+test("numbers: a words ratio with no :1 fact falls back to the number alone", () => {
+  const [fallback] = numbersIn("three to one");
+  assert.ok(fallback !== undefined);
+  assert.equal(fallback.unit, ":1");
+  assert.equal(fallback.ratioInWords, true);
+  assert.equal(matchesFact(fallback, { value: 3, unit: ":1" }), true, "a real ratio fact matches");
+  assert.equal(matchesFact(fallback, { value: 4, unit: ":1" }), false, "a :1 fact with another value is not bypassed");
+  assert.equal(matchesFact(fallback, { value: 3, unit: "count" }), true, "the documented trade");
+  assert.equal(matchesFact(fallback, { value: 4, unit: "count" }), false);
+
+  const digit = numbersIn("3 to one")[0];
+  assert.ok(digit !== undefined);
+  assert.equal(digit.ratioInWords, undefined, "beside a digit the words are a ratio alone");
+  assert.equal(matchesFact(digit, { value: 3, unit: "count" }), false);
+});
+
 test("numbers: a {speed:words} render is backed by the fact it formats", () => {
   const explanation = makeExplanation("clean");
   const model = explanation.simModel;

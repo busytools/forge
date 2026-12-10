@@ -66,15 +66,22 @@ function wordsValue(phrase: string): number | null {
   return any ? total + current : null;
 }
 
-function unitAfter(text: string, index: number): { unit: Unit | null; end: number } {
+function unitAfter(
+  text: string,
+  index: number,
+): { unit: Unit | null; end: number; ratioInWords: boolean } {
   const match = UNIT_AFTER.exec(text.slice(index));
-  if (match === null) return { unit: null, end: index };
+  if (match === null) return { unit: null, end: index, ratioInWords: false };
   // The whole match, leading space and a multi-word form included, is how far
   // the unit reaches; the text after it starts at `end`.
   const written = (match[1] ?? "").trim();
   const unit = UNIT_NAME.get(written.toLowerCase());
-  if (unit === undefined) return { unit: null, end: index };
-  return { unit, end: index + match[0].length };
+  if (unit === undefined) return { unit: null, end: index, ratioInWords: false };
+  return {
+    unit,
+    end: index + match[0].length,
+    ratioInWords: written.toLowerCase() === "to one",
+  };
 }
 
 function hedgeBefore(plain: string, index: number): Hedge {
@@ -163,14 +170,19 @@ export function numbersIn(text: string): PrintedNumber[] {
         step = 0.01;
       }
       const parsed = unitAfter(plain, afterIndex);
-      out.push({
+      const printed: PrintedNumber = {
         raw: phrase,
         value,
         step,
         unit: parsed.unit,
         hedge: hedgeBefore(plain, at),
         at,
-      });
+      };
+      // A spelled number followed by "to one" may state a ratio or end a
+      // range, so the number keeps that ambiguity for the match to resolve.
+      // Beside a digit the same words read as a ratio and nothing is kept.
+      if (parsed.ratioInWords) printed.ratioInWords = true;
+      out.push(printed);
     }
   }
 
