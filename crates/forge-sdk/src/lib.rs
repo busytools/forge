@@ -54,10 +54,8 @@ mod options;
 pub mod paths;
 pub(crate) mod permissions;
 pub mod request_id;
-pub mod subagents;
 pub mod transport;
 
-pub use crate::mcp::macros::__private;
 pub use client::{Client, ClientEvents, INIT_HANDSHAKE_TIMEOUT};
 pub use error::Error;
 pub use hooks::{
@@ -67,7 +65,7 @@ pub use hooks::{
     SubagentStartInput, SubagentStopInput, UserPromptSubmitHookSpecificOutput,
     UserPromptSubmitInput,
 };
-pub use options::{Options, OptionsBuilder, PermissionMode, SdkPluginConfig, SystemPromptKind};
+pub use options::{Options, OptionsBuilder, PermissionMode, SystemPromptKind};
 pub use paths::{app_support_dir, config_dir_hash, config_dir_store_key, projects_dir_for};
 pub use permissions::CanUseToolCallback;
 pub use transport::process::CLOSE_WAIT_TIMEOUT;

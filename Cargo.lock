@@ -1975,7 +1975,6 @@ dependencies = [
  "alacritty_terminal",
  "parking_lot",
  "rustix 1.1.6",
- "serde",
  "signal-hook",
  "tempfile",
  "thiserror 2.0.21",

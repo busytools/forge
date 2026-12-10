@@ -5,11 +5,8 @@
 //! are the sequences an `xterm-256color` terminal sends. Nothing here names an
 //! agent.
 
-use serde::{Deserialize, Serialize};
-
 /// One named key, pressed in order with the text a call carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Enter,
     Tab,

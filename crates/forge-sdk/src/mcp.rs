@@ -5,8 +5,6 @@
 //! `@tool` decorator model. The wire details were observed from the CLI
 //! rather than specified.
 
-#[macro_use]
-pub mod macros;
 pub(crate) mod orchestration;
 pub mod protocol;
 pub mod server;

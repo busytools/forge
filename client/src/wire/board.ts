@@ -22,13 +22,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * rest of the home's project view - its sessions, accounts and paths - is not
  * carried here: the board neither hears nor draws it (#2517).
  */
-export interface ProjectBoardIdentity {
+interface ProjectBoardIdentity {
   org: string;
   name: string;
 }
 
 /** One sampled agent action: the seat, the tool and the action's own words. */
-export interface SampleRowWire {
+interface SampleRowWire {
   seat: string;
   tool: string;
   detail: string;
@@ -45,7 +45,7 @@ export interface DeltaItemWire {
 }
 
 /** What changed on the board since the person last looked. */
-export interface BoardDeltaWire {
+interface BoardDeltaWire {
   moved: number;
   landed: number;
   expired: number;

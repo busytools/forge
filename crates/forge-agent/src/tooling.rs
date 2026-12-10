@@ -206,8 +206,6 @@ pub fn create_tool_call(
         content: edit_diff_content(name, input),
         raw_input: Some(input.clone()),
         raw_output: None,
-        output_metadata: None,
-        task_metadata: None,
         locations,
         meta: Some(meta),
     }
@@ -399,7 +397,7 @@ mod tests {
             None,
         );
         assert_eq!(r.content.len(), 1);
-        let ToolCallContent::Diff { old, new, .. } = &r.content[0] else { panic!("expected diff") };
+        let ToolCallContent::Diff { old, new, .. } = &r.content[0];
         assert_eq!(old, "a");
         assert_eq!(new, "b");
     }
@@ -409,7 +407,7 @@ mod tests {
         let r =
             create_tool_call("tu", "Write", &json!({"file_path": "/f", "content": "hello"}), None);
         assert_eq!(r.content.len(), 1);
-        let ToolCallContent::Diff { old, new, .. } = &r.content[0] else { panic!() };
+        let ToolCallContent::Diff { old, new, .. } = &r.content[0];
         assert_eq!(old, "");
         assert_eq!(new, "hello");
     }

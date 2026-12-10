@@ -17,13 +17,13 @@ use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 /// The first wait after a death.
-pub const DEFAULT_START: Duration = Duration::from_secs(1);
+const DEFAULT_START: Duration = Duration::from_secs(1);
 /// The longest wait between restarts.
-pub const DEFAULT_CAP: Duration = Duration::from_secs(60);
+const DEFAULT_CAP: Duration = Duration::from_secs(60);
 /// How many consecutive failures a member is restarted through.
-pub const DEFAULT_GIVE_UP_AFTER: u32 = 10;
+const DEFAULT_GIVE_UP_AFTER: u32 = 10;
 /// How long a run must last before its death starts the count over.
-pub const DEFAULT_RESET_AFTER: Duration = Duration::from_secs(60);
+const DEFAULT_RESET_AFTER: Duration = Duration::from_secs(60);
 
 /// How a member's death is handled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

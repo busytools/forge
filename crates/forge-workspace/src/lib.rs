@@ -137,7 +137,7 @@ pub use dictate::{
 };
 pub use domain_session::{ContextUsage, DomainSession, McpServers, TurnLiveness, liveness_of};
 pub use error::WorkspaceError;
-pub use forge_gateway::{LoadingState, Unusable, UsageFetchStatus};
+pub use forge_gateway::{LoadingState, UsageFetchStatus};
 // The shipped assets' tables reach boot and the installer through this
 // facade, so forge-server reads them under the workspace's name.
 pub use forge_skills::{ShippedAgent, ShippedSkill, shipped_agents, shipped_skills};

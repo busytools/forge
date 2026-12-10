@@ -19,7 +19,7 @@ use crate::helpers::{
     BaseUrlCredential, MissingBase, OAUTH_TIMEOUT, base_url_credential, parse_retry_after,
     redacted_body, redacted_message,
 };
-use crate::{AccountEnv, BillingModel, ProbeError, Provider, ProviderBackend, ProviderHost};
+use crate::{AccountEnv, ProbeError, Provider, ProviderBackend, ProviderHost};
 
 /// The OpenRouter `[[accounts]] provider` token.
 pub struct Openrouter;
@@ -28,10 +28,6 @@ pub struct Openrouter;
 impl ProviderBackend for Openrouter {
     fn token(&self) -> Provider {
         Provider::Openrouter
-    }
-
-    fn billing(&self) -> BillingModel {
-        BillingModel::Spend
     }
 
     fn source(&self) -> UsageSourceKind {
@@ -316,12 +312,6 @@ mod tests {
             !key_url("https://openrouter.ai/api").contains("/api/api/"),
             "the documented /api/v1/key path must not be appended to a base that ends in /api",
         );
-    }
-
-    #[test]
-    fn openrouter_backend_is_spend() {
-        assert_eq!(Openrouter.token(), Provider::Openrouter);
-        assert_eq!(Openrouter.billing(), BillingModel::Spend);
     }
 
     /// The arm-routing pin: a base-url credential earns the spend

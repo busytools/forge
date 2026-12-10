@@ -41,8 +41,11 @@ describe('the salvage copies', () => {
    * a fixture the server starts writing is covered the day it lands.
    */
   it("ships the server's own fixtures, byte for byte", () => {
+    // The usage subject's read has no page in this client, so no copy of it is
+    // carried; the pin covers the copies the client does ship.
+    const uncopied = new Set(['usage.json']);
     const names = readdirSync(SERVER_FIXTURES)
-      .filter((name) => name.endsWith('.json'))
+      .filter((name) => name.endsWith('.json') && !uncopied.has(name))
       .sort();
 
     // A control: a directory that could not be read would make the loop below

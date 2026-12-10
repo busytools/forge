@@ -2,58 +2,41 @@ import { describe, expect, it } from 'vitest';
 
 import { settingsDocumentFrom } from './settings';
 
-/** A wire frame with one key of each shape the document carries. */
-function frame(): unknown {
-  return {
-    areas: [
-      {
-        id: 'server',
-        keys: [
-          { path: 'server.port', kind: 'number', value: 8790 },
-          { path: 'accounts.Primary.models', kind: 'list', value: ['a', 'b'] },
-        ],
-      },
-    ],
-  };
-}
-
 describe('the settings frame', () => {
-  it('narrows a document into its areas, paths and values', () => {
-    const document = settingsDocumentFrom(frame());
+  it('narrows a document into its areas, paths and string values', () => {
+    const document = settingsDocumentFrom({
+      areas: [
+        {
+          id: 'client',
+          keys: [
+            { path: 'client.mark', kind: 'string', value: 'klin' },
+            { path: 'client.port', kind: 'number', value: 8790 },
+          ],
+        },
+      ],
+    });
     expect(document, 'a well-formed frame narrows').not.toBeNull();
     expect(document?.areas).toHaveLength(1);
-    expect(document?.areas[0]?.keys[0]?.path).toBe('server.port');
-    expect(document?.areas[0]?.keys[0]?.value).toEqual({ kind: 'number', text: '8790' });
-    expect(document?.areas[0]?.keys[1]?.value).toEqual({ kind: 'list', items: ['a', 'b'] });
+    expect(document?.areas[0]?.keys).toEqual([{ path: 'client.mark', value: 'klin' }]);
   });
 
-  it('keeps a kind this client does not know as the JSON it arrived as', () => {
+  it('drops a value that is not a string, whatever its kind names', () => {
     const document = settingsDocumentFrom({
-      areas: [{ id: 'a', keys: [{ path: 'a.b', kind: 'shape', value: { deep: 1 } }] }],
+      areas: [
+        {
+          id: 'a',
+          keys: [
+            { path: 'a.list', kind: 'list', value: ['x'] },
+            { path: 'a.table', kind: 'table', value: { k: 'v' } },
+            { path: 'a.unset', kind: 'string', value: null },
+            { path: 'a.shape', kind: 'shape', value: { deep: 1 } },
+            null,
+            { kind: 'string', value: 'no path' },
+          ],
+        },
+      ],
     });
-    expect(document?.areas[0]?.keys[0]?.value).toEqual({
-      kind: 'other',
-      text: '{"deep":1}',
-    });
-  });
-
-  it('draws an unset value as unset rather than as a name', () => {
-    const document = settingsDocumentFrom({
-      areas: [{ id: 'client', keys: [{ path: 'client.font', kind: 'string', value: null }] }],
-    });
-    expect(document?.areas[0]?.keys[0]?.value, 'null is the file not setting the key').toEqual({
-      kind: 'unset',
-    });
-  });
-
-  it('draws a table value as its pairs', () => {
-    const document = settingsDocumentFrom({
-      areas: [{ id: 'a', keys: [{ path: 'a.b', kind: 'table', value: { k: 'v' } }] }],
-    });
-    expect(document?.areas[0]?.keys[0]?.value).toEqual({
-      kind: 'table',
-      rows: [{ key: 'k', value: 'v' }],
-    });
+    expect(document?.areas[0]?.keys, 'a non-string value is not a client axis').toEqual([]);
   });
 
   it('answers null for a frame that is not an object', () => {

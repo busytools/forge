@@ -77,7 +77,7 @@ forge-test-harness ─→ primitives + sdk + workspace + server
   in. `forge-workspace` carries the installer and re-exports the tables.
 - **`forge-gateway`** - the account pool: one backend per `forge.toml`
   provider token (credential resolution, the usage probe's HTTP +
-  payload mapping, billing shape), plus account selection by declared
+  payload mapping), plus account selection by declared
   models, account health, probe scheduling and backoff.
   Depends on forge-primitives only; the `claude --version` user agent
   and the TLS-trust client arrive through the `ProviderHost` port
@@ -156,9 +156,9 @@ forge-test-harness ─→ primitives + sdk + workspace + server
   idle release; and the service the browser tools and every viewer call.
   `forge-workspace` carries only the `BrowserHost` port; the frame's wire
   shape is a `forge-primitives` type, and a viewer's drawing is the client's.
-- **`forge-test-harness`** - wire-conformance harness (`sdk_wire`
-  scope): replay-based offline tests + opt-in live capture. Dev tooling,
-  not a published crate.
+- **`forge-test-harness`** - wire-conformance harness (the CLI wire, the
+  server socket record and the port differential): replay-based offline
+  tests + opt-in live capture. Dev tooling, not a published crate.
 
 **The client** lives in `client/` - a Svelte page (`client/src/`) inside
 a Rust shell (`client/src-tauri/`) - and is its own workspace root, drawn
@@ -238,12 +238,14 @@ Work top-down; first match wins.
    seam's two traits (`AskSource`, `AskSink`) are the recorded exception:
    signatures with no state, no I/O and no async, kept there because the
    host and every ask source must both name them.
-6. **Provider credential, probe, usage mapping, billing or repair?**
+6. **Provider credential, probe or usage mapping?**
    (how one `forge.toml` provider token authenticates, what endpoint
-   its usage probe hits, how the payload maps to a snapshot, what a
-   failure allows), or is it which account a session spawns under,
-   whether an account is healthy, or when it is next probed? ->
-   `forge-gateway`, one backend per token and the account pool.
+   its usage probe hits, how the payload maps to a snapshot, how a
+   probe failure is classified), or is it which account a session
+   spawns under, whether an account is healthy, or when it is next
+   probed? -> `forge-gateway`, one backend per token and the account
+   pool. What a failure's disposition is (retry or re-mint) stays in
+   the workspace's account loader.
 7. **I/O for an integration, inbound or outbound?** (its stream client,
    REST lookups, subscription matching, reconnecting subsystem pump, a
    provider's client and crypto), **or the cron scheduler's own state,
@@ -302,7 +304,7 @@ Work top-down; first match wins.
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
 `accounts`, `extensions`, `reviews`, `threads`, `connectors`,
-`dictate`, `biometric_enrolments`, `vault_state`,
+`dictate`,
 `dictate_models`, `voices`, `cli_version`, `conversation`, `slash_commands`,
 `subagents`, `subagent_cards`,
 `file_index`, `resumable_sessions`,

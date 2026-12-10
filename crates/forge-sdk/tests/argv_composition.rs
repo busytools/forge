@@ -10,8 +10,7 @@
 )]
 
 use forge_sdk::argv::build_args;
-use forge_sdk::subagents::{EffortPreset, SubagentEffort};
-use forge_sdk::{OptionsBuilder, PermissionMode, SdkPluginConfig, SystemPromptKind};
+use forge_sdk::{OptionsBuilder, PermissionMode, SystemPromptKind};
 
 fn argv_of(builder: OptionsBuilder) -> Vec<String> {
     build_args(&builder.build()).expect("build_args")
@@ -57,21 +56,6 @@ fn max_turns_emitted_as_string() {
 }
 
 #[test]
-fn plugins_emit_plugin_dir_per_entry() {
-    let argv = argv_of(OptionsBuilder::new().plugins(vec![
-        SdkPluginConfig::Local { path: "/plugins/a".into() },
-        SdkPluginConfig::Local { path: "/plugins/b".into() },
-    ]));
-    let mut occurrences = Vec::new();
-    for (i, a) in argv.iter().enumerate() {
-        if a == "--plugin-dir" {
-            occurrences.push(argv.get(i + 1).map(String::as_str).unwrap_or(""));
-        }
-    }
-    assert_eq!(occurrences, vec!["/plugins/a", "/plugins/b"]);
-}
-
-#[test]
 fn extra_args_handles_bare_and_valued() {
     let argv = argv_of(
         OptionsBuilder::new()
@@ -109,18 +93,6 @@ fn system_prompt_preset_append_uses_dedicated_flag() {
         OptionsBuilder::new().system_prompt(SystemPromptKind::preset_append("extra instructions")),
     );
     assert_eq!(find_flag(&argv, "--append-system-prompt"), Some(Some("extra instructions")));
-}
-
-#[test]
-fn effort_preset_serialises_as_string() {
-    let argv = argv_of(OptionsBuilder::new().effort(SubagentEffort::Preset(EffortPreset::High)));
-    assert_eq!(find_flag(&argv, "--effort"), Some(Some("high")));
-}
-
-#[test]
-fn effort_numeric_serialises_as_integer() {
-    let argv = argv_of(OptionsBuilder::new().effort(SubagentEffort::Numeric(7)));
-    assert_eq!(find_flag(&argv, "--effort"), Some(Some("7")));
 }
 
 #[test]

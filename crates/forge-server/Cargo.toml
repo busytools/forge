@@ -103,9 +103,9 @@ forge-browser = { workspace = true }
 # scoped `cargo nextest run -p forge-server` (no --all-features) compiles
 # them the way a workspace build already does.
 forge-server = { path = ".", features = ["testing"] }
-# The surface's equivalence tests read the same workspace the TUI reads,
-# so they need `Workspace::testing_stub`, its seeding helpers, and the
-# `forge.toml` fixture `Workspace::new_for_test` builds from a tempdir.
+# The surface's equivalence tests read a seeded workspace, so they need
+# `Workspace::testing_stub`, its seeding helpers, and the `forge.toml`
+# fixture `Workspace::new_for_test` builds from a tempdir.
 forge-workspace = { workspace = true, features = ["testing", "test-helpers"] }
 # A session's dictation overrides are this crate's to carry, and their axes
 # are `forge-dictate`'s types, so the test that they arrive populated names

@@ -4,8 +4,6 @@
 //! `Arc<dyn …>` fields - but every wire-shape enum it embeds is data
 //! that the agent + UI also need to reason about.
 
-use serde::{Deserialize, Serialize};
-
 pub use crate::permission::PermissionMode;
 
 /// System-prompt configuration. Wraps the CLI's discriminated union of
@@ -37,16 +35,4 @@ impl SystemPromptKind {
     pub fn preset_append(append: impl Into<String>) -> Self {
         Self::Preset { append: Some(append.into()), exclude_dynamic_sections: None }
     }
-}
-
-/// Plugin config. Wraps the CLI's `SdkPluginConfig`
-/// (`{"type": "local", "path": str}`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum SdkPluginConfig {
-    /// Local filesystem plugin - emits `--plugin-dir <path>`.
-    Local {
-        /// Plugin directory path.
-        path: std::path::PathBuf,
-    },
 }

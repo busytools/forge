@@ -268,9 +268,6 @@ pub struct TtsView {
     pub voices: Vec<String>,
     /// The configured voice; absent means the engine's default.
     pub voice: Option<String>,
-    /// The last preview's render failure. Always `None` in v46: no command
-    /// starts a preview, so nothing sets or clears it.
-    pub preview_error: Option<String>,
 }
 
 impl crate::Workspace {
@@ -404,7 +401,6 @@ impl crate::Workspace {
             variants: VARIANTS.iter().map(row).collect(),
             voices: active_voices,
             voice: settings.voice.clone(),
-            preview_error: self.voice_preview_error.lock().ok().and_then(|slot| slot.clone()),
         }
     }
 }

@@ -17,9 +17,6 @@ pub struct Block<'a> {
     /// whatever the device delivered (or what the resampler produced for
     /// it), so a caller that needs a fixed frame size gathers its own.
     pub samples: &'a [f32],
-    /// The loudest raw sample of the block, before any downmix, so a
-    /// meter can show a channel clipping that the mono mix halves.
-    pub peak: f32,
 }
 
 /// A live capture: the device is open and `on_block` is being fed.
@@ -204,8 +201,8 @@ pub fn open(
                                 plan.config,
                                 move |block: &[f32], _: &cpal::InputCallbackInfo| {
                                     guard_block(&panicked, &input, || {
-                                        converter.push(block, &mut |samples, peak| {
-                                            on_block(Block { samples, peak });
+                                        converter.push(block, &mut |samples| {
+                                            on_block(Block { samples });
                                         });
                                     });
                                 },
@@ -227,8 +224,8 @@ pub fn open(
                                         scaled.extend(
                                             block.iter().map(|sample| i16_sample(*sample)),
                                         );
-                                        converter.push(&scaled, &mut |samples, peak| {
-                                            on_block(Block { samples, peak });
+                                        converter.push(&scaled, &mut |samples| {
+                                            on_block(Block { samples });
                                         });
                                     });
                                 },
@@ -295,7 +292,6 @@ pub fn open(
 #[cfg(test)]
 mod tests_open {
     use super::*;
-    use crate::device::devices;
 
     /// **A panicking block is caught once, and the capture stops.** The
     /// callback body is Rust called from cpal's frame; an unwind out of it
@@ -332,16 +328,17 @@ mod tests_open {
     fn a_capture_reports_the_device_it_opened() {
         // No audio stack in CI, so an unopenable device proves nothing here;
         // what must hold is that the device a capture reports back is the one
-        // the host calls the default, which is the fact a panel draws.
-        let Ok(all) = devices() else { return };
-        let Some(default) = all.iter().find(|device| device.is_default) else { return };
+        // cpal calls the default, which is the fact a panel draws.
+        use cpal::traits::{DeviceTrait, HostTrait};
+
+        let Some(default) = cpal::default_host().default_input_device() else { return };
+        let Ok(default_id) = default.id() else { return };
         let Ok(capture) = open(None, |_| {}) else { return };
         assert_eq!(
             capture.device().id,
-            default.id,
+            default_id.to_string(),
             "naming no device must report the system default back to the caller"
         );
-        assert!(capture.device().is_default, "and report it as the default");
         capture.stop();
     }
 }

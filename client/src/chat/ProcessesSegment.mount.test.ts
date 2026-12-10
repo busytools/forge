@@ -31,7 +31,7 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 
-const walk = (tick: number, memory = 512): ProcessSnapshot => ({
+const walk = (memory = 512): ProcessSnapshot => ({
   processes: [
     {
       pid: 8842,
@@ -41,7 +41,6 @@ const walk = (tick: number, memory = 512): ProcessSnapshot => ({
       memory_bytes: memory,
     },
   ],
-  scanned_at: { secs_since_epoch: tick, nanos_since_epoch: 0 },
 });
 
 const registryRow = (over: Partial<BackgroundTask> = {}): BackgroundTask => ({
@@ -54,8 +53,8 @@ const registryRow = (over: Partial<BackgroundTask> = {}): BackgroundTask => ({
   ...over,
 });
 
-function draw(rows: BackgroundTask[] = [registryRow()], tick = 1) {
-  processes.sync(walk(tick), rows, true);
+function draw(rows: BackgroundTask[] = [registryRow()]) {
+  processes.sync(walk(), rows, true);
   app = mount(ProcessesSegment, { target: document.body });
   flushSync();
 }
@@ -228,7 +227,7 @@ describe("the processes row's interaction state machine", () => {
       registryRow({ task_id: 't-1', description: 'Suite', command: 'cargo nextest run' }),
       registryRow({ task_id: 't-2', description: 'Watch', command: 'tail -f watch.log' }),
     ];
-    const seen = (suite: number, watch: number, tick: number): ProcessSnapshot => ({
+    const seen = (suite: number, watch: number): ProcessSnapshot => ({
       processes: [
         {
           pid: 8842,
@@ -245,9 +244,8 @@ describe("the processes row's interaction state machine", () => {
           memory_bytes: watch,
         },
       ],
-      scanned_at: { secs_since_epoch: tick, nanos_since_epoch: 0 },
     });
-    processes.sync(seen(512, 64, 1), pair, true);
+    processes.sync(seen(512, 64), pair, true);
     app = mount(ProcessesSegment, { target: document.body });
     flushSync();
     toggle()?.click();
@@ -256,7 +254,7 @@ describe("the processes row's interaction state machine", () => {
 
     // The walk swaps them underneath: a live order would re-shuffle the row
     // under the pointer, so the open list holds what it showed.
-    processes.sync(seen(64, 512, 2), pair, true);
+    processes.sync(seen(64, 512), pair, true);
     flushSync();
     expect(rows()[0]?.textContent, 'the open list keeps its held order').toContain('Suite');
 

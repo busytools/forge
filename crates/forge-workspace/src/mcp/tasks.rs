@@ -1284,8 +1284,7 @@ impl Tool for Delete {
         };
         match self.facade.delete_task(&self.slot, &TaskId::from(args.id.as_str()), args.version) {
             Ok(removed) => {
-                let mut envelope =
-                    crate::mcp::deleted::removed_record(&task_to_json(&removed.task));
+                let mut envelope = forge_mcp::removed_record(&task_to_json(&removed.task));
                 envelope["descendants_removed"] = serde_json::json!(removed.descendants_removed);
                 match serde_json::to_string_pretty(&envelope) {
                     Ok(json) => ToolOutput::text(json),

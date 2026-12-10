@@ -4,9 +4,8 @@ import type { BackgroundTask, ProcessSnapshot } from '../session/wire';
 import { joinFrom, outcomesOf } from './outcomes';
 import { Processes } from './processes.svelte';
 
-const walk = (processes: ProcessSnapshot['processes'], tick = 0): ProcessSnapshot => ({
+const walk = (processes: ProcessSnapshot['processes']): ProcessSnapshot => ({
   processes,
-  scanned_at: { secs_since_epoch: tick, nanos_since_epoch: 0 },
 });
 
 const registryRow = (over: Partial<BackgroundTask> = {}): BackgroundTask => ({
@@ -204,34 +203,30 @@ describe('the batch rows', () => {
 
   it('totals the running calls, a settled row excluded', () => {
     const store = new Processes();
-    const pair = (suiteTick: number) =>
-      walk(
-        [
-          {
-            pid: 1,
-            parent_pid: 0,
-            name: 'cargo',
-            command: 'cargo nextest run',
-            memory_bytes: 512,
-          },
-          {
-            pid: 2,
-            parent_pid: 0,
-            name: 'tail',
-            command: 'tail -f watch.log',
-            memory_bytes: 64,
-          },
-        ],
-        suiteTick,
-      );
+    const pair = walk([
+      {
+        pid: 1,
+        parent_pid: 0,
+        name: 'cargo',
+        command: 'cargo nextest run',
+        memory_bytes: 512,
+      },
+      {
+        pid: 2,
+        parent_pid: 0,
+        name: 'tail',
+        command: 'tail -f watch.log',
+        memory_bytes: 64,
+      },
+    ]);
     const rows = [
       registryRow({ task_id: 't-a', command: 'cargo nextest run' }),
       registryRow({ task_id: 't-b', command: 'tail -f watch.log' }),
     ];
-    store.sync(pair(1), rows, true);
+    store.sync(pair, rows, true);
     expect(store.totalBytes(), 'both running families together').toBe(576);
 
-    store.sync(pair(2), [rows[0] as BackgroundTask], true);
+    store.sync(pair, [rows[0] as BackgroundTask], true);
     expect(store.totalBytes(), "a settled call's memory is no longer consumed").toBe(512);
   });
 

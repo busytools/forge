@@ -191,7 +191,7 @@ async fn a_profile_drives_a_page_serves_frames_and_has_one_controller() {
     );
 
     service.detach(7).await;
-    service.close(&seat).await.expect("the profile closes");
+    service.end_host(&seat).await.expect("the host ends");
 }
 
 /// **A requested tab is paired through the real host and driver.** The
@@ -245,7 +245,7 @@ async fn a_requested_tab_is_created_and_named_by_the_real_host() {
     });
     assert!(text.as_deref().unwrap_or_default().contains("Pairing Probe"), "{listed:?}");
 
-    service.close(&seat).await.expect("the profile closes");
+    service.end_host(&seat).await.expect("the host ends");
 }
 
 /// **A typed character on a hand-off's page is a keystroke, not an
@@ -449,7 +449,7 @@ async fn a_hand_off_keystroke_reaches_the_pages_document() {
 
     service.hand_off_finished(&seat, held).await;
     service.detach(7).await;
-    service.close(&seat).await.expect("the profile closes");
+    service.end_host(&seat).await.expect("the host ends");
 }
 
 /// **A host killed under a viewer takes its rows with it, and the next call
@@ -511,7 +511,7 @@ async fn a_killed_host_publishes_no_tabs_and_its_successor_starts_empty() {
         "the old park is not carried onto the successor",
     );
 
-    service.close(&seat).await.expect("the profile closes");
+    service.end_host(&seat).await.expect("the host ends");
 }
 
 /// **An end-to-end smoke check that a closed tab leaves no page behind.** On
@@ -573,7 +573,7 @@ async fn a_closed_tab_leaves_no_page_behind() {
         "a closed tab leaves no page behind, and every page here is a renderer: {targets:?}",
     );
 
-    service.close(&seat).await.expect("the profile closes");
+    service.end_host(&seat).await.expect("the host ends");
 }
 
 /// **A tab listing never creates a page.** Upstream's `browser_tabs` list arm
@@ -892,7 +892,7 @@ async fn a_challenge_state_separates_a_live_widget_from_an_expired_one() {
     assert_eq!(turnstile["vendor"], json!("Turnstile"), "{turnstile}");
     assert_eq!(turnstile["live"], json!(true), "{turnstile}");
 
-    service.close(&seat).await.expect("the profile closes");
+    service.end_host(&seat).await.expect("the host ends");
 }
 
 /// **A driver rebuild renames every page, and a session keeps its own.**
@@ -960,7 +960,7 @@ async fn a_driver_rebuild_keeps_a_sessions_page() {
         .expect("the page id it was shown, not a fresh one, is accepted");
     service.hand_off_finished(&one, held).await;
 
-    service.close(&one).await.expect("the profile closes");
+    service.end_host(&one).await.expect("the host ends");
 }
 
 /// The page id the tool's own listing prints for a seat's first row. **The
@@ -1136,7 +1136,7 @@ async fn an_agent_resize_is_the_window_until_the_next_resize() {
     )
     .await;
 
-    service.close(&seat).await.expect("the profile closes");
+    service.end_host(&seat).await.expect("the host ends");
 }
 
 /// **A page's popup joins the profile as a tab under its opener's session**,
@@ -1310,5 +1310,5 @@ async fn a_pages_popup_joins_the_profile_and_hands_the_session_back() {
     );
 
     service.detach(7).await;
-    service.close(&seat).await.expect("the profile closes");
+    service.end_host(&seat).await.expect("the host ends");
 }

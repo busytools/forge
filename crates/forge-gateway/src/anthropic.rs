@@ -15,7 +15,7 @@ use forge_primitives::usage::oauth::OauthUsageError;
 use forge_primitives::usage::{UsageSnapshot, UsageSourceKind, UsageWindow};
 
 use crate::helpers::{OAUTH_TIMEOUT, parse_retry_after, redacted_body, system_time_from_epoch};
-use crate::{AccountEnv, BillingModel, ProbeError, Provider, ProviderBackend, ProviderHost};
+use crate::{AccountEnv, ProbeError, Provider, ProviderBackend, ProviderHost};
 
 /// The variable the flat `token` key is stamped onto for an Anthropic
 /// account (minted by `claude setup-token`). Its presence makes the
@@ -38,10 +38,6 @@ pub struct Anthropic;
 impl ProviderBackend for Anthropic {
     fn token(&self) -> Provider {
         Provider::Anthropic
-    }
-
-    fn billing(&self) -> BillingModel {
-        BillingModel::Windows
     }
 
     fn source(&self) -> UsageSourceKind {

@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 47;
+export const PROTOCOL_VERSION = 48;
 
 /**
  * The protocol that added `vault_enrolment_claim`.
@@ -152,7 +152,6 @@ export type Subject =
   /** The board's closed view: terminal live rows then the archive. */
   | 'archived'
   | { session: SessionSlot }
-  | 'usage'
   | 'dictate_models'
   | 'extensions'
   | 'dictate';
@@ -180,7 +179,6 @@ const NAMED_SUBJECTS: readonly string[] = [
   'home',
   'board',
   'archived',
-  'usage',
   'dictate_models',
   'extensions',
   'dictate',

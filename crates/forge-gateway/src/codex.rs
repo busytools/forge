@@ -14,7 +14,7 @@ use crate::helpers::{
     BaseUrlCredential, MissingBase, OAUTH_TIMEOUT, anthropic_windowed_probe, base_url_credential,
     snapshot_from_payload_lenient,
 };
-use crate::{AccountEnv, BillingModel, ProbeError, Provider, ProviderBackend, ProviderHost};
+use crate::{AccountEnv, ProbeError, Provider, ProviderBackend, ProviderHost};
 
 /// The Codex `[[accounts]] provider` token.
 pub struct Codex;
@@ -23,10 +23,6 @@ pub struct Codex;
 impl ProviderBackend for Codex {
     fn token(&self) -> Provider {
         Provider::Codex
-    }
-
-    fn billing(&self) -> BillingModel {
-        BillingModel::Windows
     }
 
     fn source(&self) -> UsageSourceKind {
@@ -110,12 +106,6 @@ mod tests {
             matches!(choose_mapper(Err(MissingBase)), Mapper::MissingBase(_)),
             "a missing base surfaces Unmappable, not a probe against a default host",
         );
-    }
-
-    #[test]
-    fn codex_backend_is_windowed() {
-        assert_eq!(Codex.token(), Provider::Codex);
-        assert_eq!(Codex.billing(), BillingModel::Windows);
     }
 
     /// A host that cannot resolve the UA surfaces the UaProbe class -

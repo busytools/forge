@@ -21,7 +21,7 @@ use crate::helpers::{
     BaseUrlCredential, MissingBase, OAUTH_TIMEOUT, base_url_credential, redacted_body,
     redacted_message, system_time_from_epoch,
 };
-use crate::{AccountEnv, BillingModel, ProbeError, Provider, ProviderBackend, ProviderHost};
+use crate::{AccountEnv, ProbeError, Provider, ProviderBackend, ProviderHost};
 
 /// The Zai `[[accounts]] provider` token.
 pub struct Zai;
@@ -30,10 +30,6 @@ pub struct Zai;
 impl ProviderBackend for Zai {
     fn token(&self) -> Provider {
         Provider::Zai
-    }
-
-    fn billing(&self) -> BillingModel {
-        BillingModel::Windows
     }
 
     fn source(&self) -> UsageSourceKind {
@@ -290,12 +286,6 @@ mod tests {
             },
             "success": true
         }"#
-    }
-
-    #[test]
-    fn zai_backend_is_windowed() {
-        assert_eq!(Zai.token(), Provider::Zai);
-        assert_eq!(Zai.billing(), BillingModel::Windows);
     }
 
     /// The arm-routing pin: a base-url credential earns the monitor

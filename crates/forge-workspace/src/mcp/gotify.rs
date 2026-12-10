@@ -255,7 +255,7 @@ impl Tool for Unsubscribe {
         };
         match self.facade.unsubscribe(&self.slot, id) {
             Ok(removed) => {
-                let envelope = crate::mcp::deleted::removed_record(&sub_to_json(&removed));
+                let envelope = forge_mcp::removed_record(&sub_to_json(&removed));
                 match serde_json::to_string_pretty(&envelope) {
                     Ok(json) => ToolOutput::text(json),
                     Err(err) => tool_error(format!("response serialization failed: {err}")),

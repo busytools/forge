@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Wire-conformance harness for forge-sdk against the claude CLI. Replay-based CI plus opt-in live capture."
+description = "Wire-conformance harness for the CLI wire, the server socket record and the port differential. Replay-based CI plus opt-in live capture."
 publish = false
 
 [lints]

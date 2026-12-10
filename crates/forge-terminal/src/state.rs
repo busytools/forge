@@ -7,13 +7,10 @@
 //! falls back to "quiet at a prompt-shaped line" and says `heuristic`, so the
 //! model knows what it has rather than trusting a guess as a fact.
 
-use serde::{Deserialize, Serialize};
-
 use crate::osc::Marks;
 
 /// Where a state answer came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// The shell's OSC 133 marks, or its own exit once it has died.
     Exact,
@@ -22,8 +19,7 @@ pub enum Source {
 }
 
 /// What kind of input the terminal is waiting for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputKind {
     /// The terminal has ECHO off while a marked command runs: a program is
     /// reading a secret.
@@ -35,7 +31,7 @@ pub enum InputKind {
 }
 
 /// One input the terminal is waiting for, with the evidence behind it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputExpected {
     pub kind: InputKind,
     /// One sentence, so the model can disagree with the classifier.
@@ -43,14 +39,14 @@ pub struct InputExpected {
 }
 
 /// A command's exit, as the shell or the process reported it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit {
     pub code: Option<i32>,
     pub signal: Option<i32>,
 }
 
 /// What the terminal is doing.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     /// Whether a command is running.
     pub running: bool,

@@ -835,8 +835,6 @@ mod tests {
             ],
             "the later rows were still attempted"
         );
-        assert_eq!(out.run.summary(), "2 updated, 1 failed, 0 current");
-        assert_eq!(out.run.finished_count(), 2, "the panel's done count for the failed batch");
         let last = progress.lock().expect("progress frames").last().cloned().unwrap_or_default();
         assert_eq!(last.len(), 3, "the final progress frame carries all rows");
         assert!(out.snapshot.is_some(), "the post-batch refresh landed");
@@ -894,7 +892,6 @@ mod tests {
             "the failure names the refresh: {:?}",
             out.run.rows.iter().map(|row| row.detail.clone()).collect::<Vec<_>>()
         );
-        assert_eq!(out.run.finished_count(), 0);
     }
 
     const DETAILS_OUTPUT: &str = "superpowers 6.3.0\n  Description: Core skills library\n  Source: superpowers@claude-plugins-official\n\nComponent inventory\n  Skills (14)  brainstorming, test-driven-development\n  Agents (0)\n  Hooks (1)  SessionStart  (harness-only - no model context cost)\n  MCP servers (0)\n  LSP servers (0)\n\nProjected token cost\n  Always-on:   ~450 tok   added to every session\n\nPer-component (rounded)\n  component                       always-on  on-invoke\n  using-git-worktrees                   ~40      ~1.5k\n";

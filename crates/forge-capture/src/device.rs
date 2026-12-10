@@ -16,9 +16,6 @@ pub struct Device {
     pub id: String,
     /// Human label for a picker. Not an identity.
     pub name: String,
-    /// Whether the system would pick this one when asked for no
-    /// particular device.
-    pub is_default: bool,
 }
 
 /// Every input the host could record from.
@@ -27,43 +24,31 @@ pub struct Device {
 /// default, and one that names a device gets that device or an error.
 pub fn devices() -> Result<Vec<Device>, Error> {
     let host = cpal::default_host();
-    let default = host.default_input_device().and_then(|d| d.id().ok());
     let found =
         host.input_devices().map_err(|error| Error::Capture { message: error.to_string() })?;
 
     Ok(found
         .filter_map(|device| {
             let id = device.id().ok()?;
-            Some(record(&device, Some(&id), default.as_ref()))
+            Some(record(&device, Some(&id)))
         })
         .collect())
 }
 
-/// One device as the host describes it: the id a host persists, the label a
-/// picker shows, and whether the system would pick it unaided.
-fn record(
-    device: &cpal::Device,
-    id: Option<&cpal::DeviceId>,
-    default: Option<&cpal::DeviceId>,
-) -> Device {
-    Device {
-        is_default: id.is_some() && id == default,
-        id: id.map(ToString::to_string).unwrap_or_default(),
-        name: device.to_string(),
-    }
+/// One device as the host describes it: the id a host persists, and the
+/// label a picker shows.
+fn record(device: &cpal::Device, id: Option<&cpal::DeviceId>) -> Device {
+    Device { id: id.map(ToString::to_string).unwrap_or_default(), name: device.to_string() }
 }
 
-/// The host's own record of a device already resolved: its id, its label,
-/// and whether the system would have picked it unaided.
+/// The host's own record of a device already resolved: its id and its label.
 ///
 /// A capture carries this back to its caller, which is how a host names the
-/// input the system default resolved to - the picker's list itself carries
-/// no default mark. A device whose id cannot be read is still described: the
-/// label is what a host draws, and refusing the take over an unreadable id
-/// would lose the recording rather than just its name.
+/// input the system default resolved to. A device whose id cannot be read is
+/// still described: the label is what a host draws, and refusing the take
+/// over an unreadable id would lose the recording rather than just its name.
 pub(crate) fn describe(device: &cpal::Device) -> Device {
-    let default = cpal::default_host().default_input_device().and_then(|d| d.id().ok());
-    record(device, device.id().ok().as_ref(), default.as_ref())
+    record(device, device.id().ok().as_ref())
 }
 
 /// Resolve a caller's choice to a cpal device.
@@ -376,13 +361,10 @@ mod tests_input_config {
 
     #[test]
     #[ignore = "enumerates the real audio devices; run with --run-ignored all on a machine with audio hardware"]
-    fn enumeration_names_at_most_one_default() {
+    fn enumeration_names_every_device_with_an_id() {
         // No audio hardware in CI, so an empty list is a valid answer;
-        // what must never happen is two devices both claiming default,
-        // which would make a host's picker ambiguous.
+        // what must never happen is a device a host cannot persist.
         let Ok(found) = devices() else { return };
-        let defaults = found.iter().filter(|d| d.is_default).count();
-        assert!(defaults <= 1, "at most one input can be the system default, found {defaults}");
         for device in &found {
             assert!(
                 !device.id.is_empty(),
@@ -399,8 +381,7 @@ mod tests_input_config {
         // Guarded on a DEFAULT existing, not merely on the list being
         // non-empty: the second assertion needs `default_input_device()`
         // to be Some, which is a different cpal call.
-        let Ok(found) = devices() else { return };
-        if !found.iter().any(|d| d.is_default) {
+        if cpal::default_host().default_input_device().is_none() {
             return;
         }
         assert!(

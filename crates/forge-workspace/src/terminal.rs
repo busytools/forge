@@ -997,4 +997,15 @@ mod tests {
         assert_eq!(wire.source, TerminalSource::Heuristic);
         assert_eq!(wire.input_expected.expect("an input").kind, TerminalInputKind::Prompt);
     }
+
+    /// forge-terminal duplicates the wire bounds because the leaf rule keeps
+    /// it from depending on primitives; the two sets must stay equal, or a
+    /// resize one half accepts the other refuses.
+    #[test]
+    fn the_terminal_bounds_match_the_wire_bounds() {
+        assert_eq!(forge_terminal::terminal::MIN_COLS, forge_primitives::terminal::MIN_COLS);
+        assert_eq!(forge_terminal::terminal::MAX_COLS, forge_primitives::terminal::MAX_COLS);
+        assert_eq!(forge_terminal::terminal::MIN_ROWS, forge_primitives::terminal::MIN_ROWS);
+        assert_eq!(forge_terminal::terminal::MAX_ROWS, forge_primitives::terminal::MAX_ROWS);
+    }
 }

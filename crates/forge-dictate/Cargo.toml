@@ -60,9 +60,6 @@ forge-primitives = { workspace = true }
 tokio = { workspace = true }
 # The runtime state's mutex, matching the rest of the workspace's choice.
 parking_lot = { workspace = true }
-# `[dictate]` settings deserialize from the same TOML the workspace's
-# config does, and the device override stays an opaque `toml::Value`.
-toml = { workspace = true }
 
 # Metal is the only backend worth naming: elsewhere ggml selects one
 # itself and falls back to CPU.
@@ -72,6 +69,9 @@ llama-cpp-2 = { workspace = true, features = ["metal"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# The settings tests parse fixture TOML through the same deserializer the
+# workspace's config loader uses.
+toml = { workspace = true }
 # The unresolved app-support warning is part of the seam's contract, so a
 # test captures the record the way the config loader's tests do.
 tracing-subscriber = { workspace = true }

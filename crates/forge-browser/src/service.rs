@@ -2864,30 +2864,6 @@ impl BrowserService {
         }
     }
 
-    /// End the seat's browser and forget it. The next call relaunches it over
-    /// the same directory, so a close ends the run and never the logins.
-    pub async fn close(&self, seat: &SessionSlot) -> Result<(), String> {
-        // **The session stays live when its browser closes.** Only the
-        // profile ends here; the next call opens it again, so this must not
-        // tombstone the seat as session-ended.
-        let key = self.target(seat)?;
-        // **The entry leaves the map before its host is ended, and the
-        // map lock is released with it**: a same-key call waits on the
-        // key's own gate, while every other profile keeps being served
-        // through the whole teardown.
-        let gate = self.gate(key.as_str());
-        let _held = gate.lock().await;
-        let profile = self.profiles.lock().await.remove(key.as_str());
-        let Some(profile) = profile else {
-            return Err(format!("no browser profile is open under '{}'", key.as_str()));
-        };
-        self.forget_holds(key.as_str());
-        self.forget_viewing(key.as_str());
-        profile.end(HostEnd::Closed).await;
-        self.publish_rows(key.as_str()).await;
-        Ok(())
-    }
-
     /// End the seat's browser host now, whatever holds it, and answer what
     /// happened. **The failure paths end a host only when no other session's
     /// tab is on it, so a shared host or a popup inside its window can refuse
@@ -4350,8 +4326,8 @@ fn prune_recordings(dir: &Path, keep: usize) {
 }
 
 /// Why a host the service is ending is going, and the level that states it
-/// honestly. **An end forge caused by a fault is a warning; an idle release,
-/// a profile close or a deliberate door is not** (rule 20).
+/// honestly. **An end forge caused by a fault is a warning; an idle release
+/// or a deliberate door is not** (rule 20).
 #[derive(Debug, Clone, Copy)]
 enum HostEnd {
     /// No driver could drive it: a fresh one could not list or attach.
@@ -4362,8 +4338,6 @@ enum HostEnd {
     Unresponsive,
     /// The idle clock released it.
     Idle,
-    /// Its profile was closed.
-    Closed,
     /// Forge stopped.
     Stopped,
     /// An orchestrator session ended it through the end-host door.
@@ -4375,7 +4349,7 @@ impl HostEnd {
     fn level(self) -> tracing::Level {
         match self {
             Self::Undrivable | Self::NeverReady | Self::Unresponsive => tracing::Level::WARN,
-            Self::Idle | Self::Closed | Self::Stopped | Self::Requested => tracing::Level::INFO,
+            Self::Idle | Self::Stopped | Self::Requested => tracing::Level::INFO,
         }
     }
 
@@ -4386,7 +4360,6 @@ impl HostEnd {
             Self::NeverReady => format!("it never became usable: {why}"),
             Self::Unresponsive => format!("it stopped answering: {why}"),
             Self::Idle => "the idle clock released it".to_owned(),
-            Self::Closed => "its profile was closed".to_owned(),
             Self::Stopped => "forge stopped".to_owned(),
             Self::Requested => format!("it was ended on request: {why}"),
         }
@@ -9200,7 +9173,7 @@ mod tests {
             .expect("the gated driver call starts");
 
         let mut state = State::default();
-        profile.teardown(&mut state, Some(HostEnd::Closed), "").await;
+        profile.teardown(&mut state, Some(HostEnd::Idle), "").await;
         gate.release.notify_waiters();
         waiting.await.expect("the waiting chooser joins");
 
@@ -9876,7 +9849,7 @@ mod tests {
             ChooserLedger { surfaced: 1, pre_answered: 0 };
 
         let mut state = State::default();
-        profile.teardown(&mut state, Some(HostEnd::Closed), "").await;
+        profile.teardown(&mut state, Some(HostEnd::Idle), "").await;
 
         assert!(profile.files.borrow().is_none(), "the ask is cleared");
         assert!(
@@ -10158,25 +10131,6 @@ mod tests {
         assert!(refused.contains("8 MiB"), "{refused}");
     }
 
-    /// **A closed profile leaves no chooser and no staged files behind.**
-    #[tokio::test]
-    async fn closing_clears_the_chooser_and_its_uploads() {
-        use forge_primitives::browser::BrowserFileAsk;
-
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        let profile = service.entry(&seat).await.expect("a profile entry");
-        let uploads = profile.dir.join("uploads");
-        std::fs::create_dir_all(&uploads).expect("the uploads dir");
-        std::fs::write(uploads.join("stale.txt"), b"stale").expect("a staged file");
-        profile.files.send_replace(Some(BrowserFileAsk { id: 3, tab: 1, multiple: false }));
-
-        service.close(&seat).await.expect("the profile closes");
-        assert!(profile.files.borrow().is_none(), "the chooser is gone with the profile");
-        assert!(!uploads.exists(), "and so are its staged files");
-    }
-
     /// **An agent's upload is bounded before a browser is opened.** A path
     /// past the cap, a directory, a relative path and an unreadable path are
     /// refused in words; the staging copies a good file beside the profile
@@ -10250,7 +10204,7 @@ mod tests {
     #[ignore = "needs the installed Forge Browser.app at this crate's version"]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_killed_host_is_said_and_the_next_call_relaunches_it() {
-        let exe = crate::host_bundle::executable().expect("the host bundle resolves");
+        let exe = crate::host_bundle::checked_executable().expect("the host bundle resolves");
         assert!(
             exe.is_file(),
             "the host bundle is not installed at {}; stage it with scripts/stage-browser-host.sh",
@@ -10955,22 +10909,6 @@ mod tests {
         drop(guard);
     }
 
-    /// **A close ends the seat's own profile**, and the entry leaves the map.
-    #[tokio::test]
-    async fn a_close_ends_the_seats_profile() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let root = dir.path().join("browser");
-        let service = BrowserService::at(root.clone(), root.join("stack"));
-        let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        service.entry(&seat).await.expect("the seat's profile");
-
-        service.close(&seat).await.expect("the close");
-        assert!(
-            !service.profiles.lock().await.contains_key("TestOrg/default"),
-            "and the entry is gone",
-        );
-    }
-
     /// **A seat resolves the project's override, else its org's, else
     /// `default`.** An empty map is every org's `default`.
     #[test]
@@ -11029,22 +10967,97 @@ mod tests {
     }
 
     /// **A close takes the entry out from under any caller that kept it.**
-    /// The handle from before the close cannot start a second host on the
-    /// profile the map no longer names; the next call opens a fresh entry.
+    /// The handle from before the idle close cannot start a second host on
+    /// the profile the map no longer names; the next call opens a fresh
+    /// entry.
     #[tokio::test]
     async fn a_closed_profile_is_not_reopened_under_a_caller_that_kept_it() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let root = dir.path().join("browser");
-        let service = BrowserService::at(root.clone(), root.join("stack"));
+        let service = idle_service(&root);
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("the entry");
-        service.close(&seat).await.expect("the close");
+        service.idle_pass().await;
+        assert!(
+            !service.profiles.lock().await.contains_key("TestOrg/default"),
+            "the idle pass closed it",
+        );
 
         let why =
             profile.ensure(&service.root, service.stack()).await.expect_err("the ended entry");
         assert!(why.contains("closed"), "the caller is told to open it again: {why}");
         let again = service.entry(&seat).await.expect("a fresh entry");
         assert!(!Arc::ptr_eq(&profile, &again), "the next call answers a new entry");
+    }
+
+    /// **A reopened profile does not reuse a member name.** The name is
+    /// minted from the service's counter, so the old incarnation's driver,
+    /// dropping after its successor started, cannot stop the new
+    /// incarnation's acceptor.
+    #[tokio::test]
+    async fn a_reopened_profile_mints_a_fresh_member_name() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path().join("browser");
+        let service = idle_service(&root);
+        let supervisor = Arc::new(forge_supervise::Supervisor::new());
+        service.set_supervisor(Arc::clone(&supervisor));
+
+        let seat = SessionSlot::orchestrator("O", "p");
+        let first = service.entry(&seat).await.expect("the first profile");
+        let first_name = first.next_member_name("browser_chooser");
+        // The first incarnation's driver holds a pending acceptor.
+        supervisor.spawn(&first_name, forge_supervise::Policy::Never, || async {
+            std::future::pending::<()>().await;
+        });
+        service.idle_pass().await;
+        assert!(
+            !service.profiles.lock().await.contains_key("O/default"),
+            "the idle pass closed the first incarnation",
+        );
+
+        let second = service.entry(&seat).await.expect("the second profile");
+        let second_name = second.next_member_name("browser_chooser");
+        assert_ne!(first_name, second_name, "a reopened profile mints a fresh member name");
+        supervisor.spawn(&second_name, forge_supervise::Policy::Never, || async {
+            std::future::pending::<()>().await;
+        });
+
+        // The old incarnation's driver drops after its successor registered:
+        // its stop and forget reach only its own name.
+        supervisor.stop(&first_name);
+        supervisor.forget(&first_name);
+
+        let member = supervisor
+            .snapshot()
+            .into_iter()
+            .find(|member| member.name == second_name)
+            .expect("the second incarnation's member is registered");
+        assert!(
+            matches!(&member.state, forge_supervise::MemberState::Running { .. }),
+            "the second incarnation's member survives: {:?}",
+            member.state,
+        );
+    }
+
+    /// **A clean end leaves no chooser and no staged files behind.** The
+    /// stop is forge shutting down; nothing of a gone profile's chooser or
+    /// its staged uploads stays on disk.
+    #[tokio::test]
+    async fn a_clean_stop_clears_a_profiles_chooser_and_uploads() {
+        use forge_primitives::browser::BrowserFileAsk;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        let uploads = profile.dir.join("uploads");
+        std::fs::create_dir_all(&uploads).expect("the uploads dir");
+        std::fs::write(uploads.join("stale.txt"), b"stale").expect("a staged file");
+        profile.files.send_replace(Some(BrowserFileAsk { id: 3, tab: 1, multiple: false }));
+
+        service.stop_all().await;
+        assert!(profile.files.borrow().is_none(), "the chooser is gone with the profile");
+        assert!(!uploads.exists(), "and so are its staged files");
     }
 
     /// **A parked hand-off holds the close.** A person being asked to act in
@@ -11107,49 +11120,6 @@ mod tests {
             service.profiles.lock().await.contains_key("TestOrg/default"),
             "a viewed browser is not closed",
         );
-    }
-
-    /// **Another profile is served while one is torn down.** The map lock is
-    /// released before the end (up to the kill bound), so every other
-    /// profile's entry keeps being served.
-    #[tokio::test]
-    async fn another_profile_is_served_while_one_is_torn_down() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let root = dir.path().join("browser");
-        let service = BrowserService::at(root.clone(), root.join("stack"));
-        let one = SessionSlot::orchestrator("TestOrg", "proj");
-        let two = SessionSlot::orchestrator("OtherOrg", "proj");
-        let a = service.entry(&one).await.expect("the first profile");
-        service.entry(&two).await.expect("the second profile");
-
-        // **Hold A's state lock**: the close takes A out of the map, then
-        // its end parks here - the teardown window the other profile must
-        // not wait on.
-        let blocked = a.state.lock().await;
-        let closing = tokio::spawn({
-            let service = Arc::clone(&service);
-            let one = one.clone();
-            async move { service.close(&one).await }
-        });
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if !service.profiles.lock().await.contains_key("TestOrg/default") {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the close took its entry before the teardown");
-
-        let b = tokio::time::timeout(std::time::Duration::from_secs(2), service.entry(&two))
-            .await
-            .expect("another profile is served during the teardown")
-            .expect("the entry answers");
-        assert_eq!(b.key, "OtherOrg/default", "the untouched profile");
-
-        drop(blocked);
-        closing.await.expect("the close task joins").expect("the close completes");
     }
 
     /// **An idle close releases the fleet's map before it tears its host
@@ -12130,7 +12100,7 @@ mod tests {
         note_dialog(&profile, generation, 1, "confirm", "proceed?", JsDialogState::Shown);
 
         // The host dies and a successor takes the same entry over.
-        profile.end(HostEnd::Closed).await;
+        profile.end(HostEnd::Idle).await;
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -12185,7 +12155,7 @@ mod tests {
         service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         let profile = service.find("O/default").await.expect("the profile");
         let dead = profile.host_generation.load(Ordering::Acquire);
-        profile.end(HostEnd::Closed).await;
+        profile.end(HostEnd::Idle).await;
 
         note_dialog(&profile, dead, 1, "confirm", "proceed?", JsDialogState::Shown);
         assert!(
@@ -12267,7 +12237,7 @@ mod tests {
 
         // The host ends; the registry and holds go with it.
         let profile = service.find("O/default").await.expect("the profile");
-        profile.end(HostEnd::Closed).await;
+        profile.end(HostEnd::Idle).await;
         service
             .install_fake_with_boot(
                 &orchestrator,
@@ -12304,7 +12274,7 @@ mod tests {
 
         // The host ends; its successor's first tab takes number 1 again.
         let profile = service.find("O/default").await.expect("the profile");
-        profile.end(HostEnd::Closed).await;
+        profile.end(HostEnd::Idle).await;
         service.install_fake(&thread, FakeDriver::with_blank("T2")).await;
         service
             .call(&thread, "browser_snapshot", json!({}))
@@ -12967,50 +12937,6 @@ mod server_guards {
             )
             .await;
         service.find("O/default").await.expect("the profile")
-    }
-
-    /// **A reopened profile does not reuse a member name.** The name is
-    /// minted from the service's counter, so the old incarnation's driver,
-    /// dropping after its successor started, cannot stop the new
-    /// incarnation's acceptor.
-    #[tokio::test]
-    async fn a_reopened_profile_mints_a_fresh_member_name() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let supervisor = Arc::new(forge_supervise::Supervisor::new());
-        service.set_supervisor(Arc::clone(&supervisor));
-
-        let seat = SessionSlot::orchestrator("O", "p");
-        let first = service.entry(&seat).await.expect("the first profile");
-        let first_name = first.next_member_name("browser_chooser");
-        // The first incarnation's driver holds a pending acceptor.
-        supervisor.spawn(&first_name, forge_supervise::Policy::Never, || async {
-            std::future::pending::<()>().await;
-        });
-        service.close(&seat).await.expect("the profile closes");
-
-        let second = service.entry(&seat).await.expect("the second profile");
-        let second_name = second.next_member_name("browser_chooser");
-        assert_ne!(first_name, second_name, "a reopened profile mints a fresh member name");
-        supervisor.spawn(&second_name, forge_supervise::Policy::Never, || async {
-            std::future::pending::<()>().await;
-        });
-
-        // The old incarnation's driver drops after its successor registered:
-        // its stop and forget reach only its own name.
-        supervisor.stop(&first_name);
-        supervisor.forget(&first_name);
-
-        let member = supervisor
-            .snapshot()
-            .into_iter()
-            .find(|member| member.name == second_name)
-            .expect("the second incarnation's member is registered");
-        assert!(
-            matches!(&member.state, forge_supervise::MemberState::Running { .. }),
-            "the second incarnation's member survives: {:?}",
-            member.state,
-        );
     }
 
     /// **An event deferred while the host is dying goes back for the next
@@ -14443,7 +14369,6 @@ mod server_guards {
             (super::HostEnd::NeverReady, tracing::Level::WARN),
             (super::HostEnd::Unresponsive, tracing::Level::WARN),
             (super::HostEnd::Idle, tracing::Level::INFO),
-            (super::HostEnd::Closed, tracing::Level::INFO),
             (super::HostEnd::Stopped, tracing::Level::INFO),
             (super::HostEnd::Requested, tracing::Level::INFO),
         ] {
@@ -14515,7 +14440,7 @@ mod server_guards {
         // stops the layer firing would pass this test by catching nothing.
         tracing::info!(event_name = "test_sentinel", "the capture is live");
         let mut state = profile.state.lock().await;
-        profile.teardown(&mut state, Some(super::HostEnd::Closed), "").await;
+        profile.teardown(&mut state, Some(super::HostEnd::Idle), "").await;
         drop(state);
         drop(guard);
 
@@ -14580,32 +14505,6 @@ mod server_guards {
         let (level, fields) = &records[0];
         assert_eq!(*level, tracing::Level::INFO, "an idle release is not a warning: {fields}");
         assert!(fields.contains("cause=the idle clock released it"), "{fields}");
-        crate::osr::Ring::unlink(&ring);
-    }
-
-    /// **A profile close is a note that names the profile.** Closing a browser
-    /// is routine, and the record has to say which profile went.
-    #[tokio::test]
-    async fn a_profile_close_is_a_note_that_names_the_profile() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        let profile = profile_for_test(&service).await;
-        let (_, ring) = install_host(&profile, dir.path(), 13).await;
-
-        let caught = Caught::default();
-        let subscriber = tracing_subscriber::registry().with(caught.clone());
-        let guard = tracing::subscriber::set_default(subscriber);
-        service.close(&seat).await.expect("the profile closes");
-        drop(guard);
-
-        let records = ended(&caught);
-        assert_eq!(records.len(), 1, "one close, one record: {records:?}");
-        let (level, fields) = &records[0];
-        assert_eq!(*level, tracing::Level::INFO, "a close is not a warning: {fields}");
-        assert!(fields.contains("cause=its profile was closed"), "{fields}");
-        assert!(fields.contains(&format!("profile={}", profile.key())), "{fields}");
-        assert!(fields.contains("port=13"), "{fields}");
         crate::osr::Ring::unlink(&ring);
     }
 
@@ -15518,7 +15417,7 @@ mod server_guards {
         let subscriber = tracing_subscriber::registry().with(caught.clone());
         let guard = tracing::subscriber::set_default(subscriber);
         let mut state = profile.state.lock().await;
-        profile.teardown(&mut state, Some(super::HostEnd::Closed), "").await;
+        profile.teardown(&mut state, Some(super::HostEnd::Idle), "").await;
         drop(state);
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;

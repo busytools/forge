@@ -15,10 +15,10 @@ export const TERMINAL_OUTPUT_TAG = 4;
 export const TERMINAL_INPUT_TAG = 5;
 
 /** What kind of input the terminal is waiting for. */
-export type TerminalInputKind = 'password' | 'confirm' | 'prompt';
+type TerminalInputKind = 'password' | 'confirm' | 'prompt';
 
 /** One input the terminal is waiting for. */
-export interface TerminalInputExpected {
+interface TerminalInputExpected {
   kind: TerminalInputKind;
 }
 

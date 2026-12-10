@@ -226,7 +226,7 @@ a shipped asset or the table that names one goes in `forge-skills`,
 decision-model I/O goes in `forge-system-one`,
 a terminal's PTY, screen model and command marks go in `forge-terminal`,
 cross-crate types go in `forge-primitives`,
-provider credentials, probes, billing, account selection and account
+provider credentials, probes, account selection and account
 health go in `forge-gateway`,
 integration clients, matching, held asks and tools, inbound or outbound,
 and the cron scheduler's own state and policy, go in `forge-tools` (Gotify's

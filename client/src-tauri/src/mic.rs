@@ -1280,7 +1280,6 @@ mod tests {
         let opened = forge_capture::Device {
             id: "coreaudio:builtin".to_owned(),
             name: "MacBook Pro Microphone".to_owned(),
-            is_default: true,
         };
         assert_eq!(
             device_json(&opened),
@@ -1381,11 +1380,7 @@ mod tests {
                         watching.lock().unwrap().push(seen);
                         opened.lock().unwrap().push(format!("open {name}"));
                         Ok(Box::new(Fake {
-                            device: forge_capture::Device {
-                                id: name,
-                                name: "stand-in".to_owned(),
-                                is_default: device.is_none(),
-                            },
+                            device: forge_capture::Device { id: name, name: "stand-in".to_owned() },
                             carry,
                             log: Arc::clone(&opened),
                         }))
@@ -1865,11 +1860,7 @@ mod tests {
                     let name = device.unwrap_or("default").to_owned();
                     opened.lock().unwrap().push(format!("open {name}"));
                     Ok(Box::new(Fake {
-                        device: forge_capture::Device {
-                            id: name,
-                            name: "stand-in".to_owned(),
-                            is_default: device.is_none(),
-                        },
+                        device: forge_capture::Device { id: name, name: "stand-in".to_owned() },
                         carry,
                         log: Arc::clone(&opened),
                     }))
@@ -2234,11 +2225,7 @@ mod tests {
                     let name = device.unwrap_or("default").to_owned();
                     opened.push(format!("open {name}"));
                     Ok(Box::new(Fake {
-                        device: forge_capture::Device {
-                            id: name,
-                            name: "stand-in".to_owned(),
-                            is_default: false,
-                        },
+                        device: forge_capture::Device { id: name, name: "stand-in".to_owned() },
                         carry,
                         log: Arc::clone(&log),
                     }))
@@ -2617,11 +2604,7 @@ mod tests {
                     }
                     opened.lock().unwrap().push(format!("open {name}"));
                     Ok(Box::new(Fake {
-                        device: forge_capture::Device {
-                            id: name,
-                            name: "stand-in".to_owned(),
-                            is_default: false,
-                        },
+                        device: forge_capture::Device { id: name, name: "stand-in".to_owned() },
                         carry,
                         log: Arc::clone(&opened),
                     }))
@@ -2666,11 +2649,7 @@ mod tests {
                     }
                     opened.lock().unwrap().push(format!("open {name}"));
                     Ok(Box::new(Fake {
-                        device: forge_capture::Device {
-                            id: name,
-                            name: "stand-in".to_owned(),
-                            is_default: false,
-                        },
+                        device: forge_capture::Device { id: name, name: "stand-in".to_owned() },
                         carry,
                         log: Arc::clone(&opened),
                     }))
@@ -2904,11 +2883,7 @@ mod tests {
                         }
                         opened.lock().unwrap().push(format!("open {name}"));
                         Ok(Box::new(Fake {
-                            device: forge_capture::Device {
-                                id: name,
-                                name: "stand-in".to_owned(),
-                                is_default: device.is_none(),
-                            },
+                            device: forge_capture::Device { id: name, name: "stand-in".to_owned() },
                             carry,
                             log: Arc::clone(&opened),
                         }))
@@ -2981,11 +2956,7 @@ mod tests {
                     opener: Box::new(move |device, carry| {
                         let name = device.unwrap_or("default").to_owned();
                         Ok(Box::new(Letting {
-                            device: forge_capture::Device {
-                                id: name,
-                                name: "stand-in".to_owned(),
-                                is_default: device.is_none(),
-                            },
+                            device: forge_capture::Device { id: name, name: "stand-in".to_owned() },
                             carry,
                             entered: Arc::clone(&entered),
                             parked: Arc::clone(&parked),
@@ -3028,11 +2999,7 @@ mod tests {
                         let name = device.unwrap_or("default").to_owned();
                         opened.lock().unwrap().push(format!("open {name}"));
                         Ok(Box::new(Fake {
-                            device: forge_capture::Device {
-                                id: name,
-                                name: "stand-in".to_owned(),
-                                is_default: device.is_none(),
-                            },
+                            device: forge_capture::Device { id: name, name: "stand-in".to_owned() },
                             carry,
                             log: Arc::clone(&opened),
                         }))

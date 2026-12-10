@@ -21,13 +21,13 @@ use sha2::{Digest, Sha256};
 /// single-pass decode derails. Paragraph openings double as the
 /// completeness probes.
 const LONG_SCRIPT: &str = "\
-Okay, opening with the workspace layout. The crates are layered acyclically, primitives is a pure data leaf, the sdk speaks stream json to the claude subprocess, the agent owns env and cloud, the workspace orchestrates sessions, and the tui renders.
+Okay, opening with the workspace layout. The crates are layered acyclically, primitives is a pure data leaf, the sdk speaks stream json to the claude subprocess, the agent owns env and cloud, the workspace orchestrates sessions, and the client draws them.
 [[slnc 8000]]
 Second paragraph, about the single instance guard. The flock lives on a machine local lockfile under app support, never on the config dir, because a sync daemon applying an incoming change rewrites files by rename and would swap the lock inode out from under a running forge.
 [[slnc 8000]]
 Third paragraph, config versus state. Forge toml is the only config file, it is read only and safe to sync, while crons, workers, usage cache and the spinner override live in one redb database that churns about once a minute and must never be synced.
 [[slnc 8000]]
-Fourth paragraph, the dictate crate. It is a leaf that owns model fetching, microphone capture at sixteen kilohertz, transcription with a cohere encoder decoder, and normalization with s one mini, and it may not depend on any other forge crate.
+Fourth paragraph, the dictate crate. It is a leaf that owns model fetching, transcription with a cohere encoder decoder, and normalization with s one mini, and it may not depend on any other forge crate; microphone capture at sixteen kilohertz belongs to the capture leaf, which it takes the sample rate from.
 [[slnc 8000]]
 Fifth paragraph, the capture cap. Thirty minutes is reserved eagerly at four bytes a sample because the audio callback must not allocate, an hour would be two hundred nineteen megabytes, and past the cap the recorder stops itself and flags the take as truncated.
 [[slnc 8000]]

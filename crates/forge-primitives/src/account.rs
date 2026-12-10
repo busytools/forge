@@ -36,8 +36,7 @@ impl Provider {
     /// `true` when the account authenticates with a flat `token`
     /// beside a flat `base_url` (a base-url provider). Both the probe
     /// and preflight's repair copy branch on this rather than on the
-    /// provider itself. The billing model lives on the provider's
-    /// forge-gateway backend instead.
+    /// provider itself.
     pub const fn uses_base_url(self) -> bool {
         matches!(self, Self::Codex | Self::Openrouter | Self::Zai)
     }
@@ -48,7 +47,7 @@ impl Provider {
 /// env onto the child from here.
 pub struct LoadedAccount {
     pub display_name: String,
-    /// Declared backend. Drives the usage probe and the billing shape.
+    /// Declared backend. Drives the usage probe.
     /// See [`Provider`].
     pub provider: Provider,
     /// The flat `base_url` key. `None` for an Anthropic account: the
