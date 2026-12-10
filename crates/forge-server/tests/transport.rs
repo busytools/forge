@@ -15580,6 +15580,7 @@ fn note_held_review_notice(frame: &ServerMessage, at: usize, seen: &mut Option<u
 /// the loop fails the bounded ping wait rather than hanging.
 #[tokio::test]
 async fn a_ping_is_answered_while_a_plain_subscribe_reads() {
+    install_capture();
     let root = tempfile::tempdir().expect("a temp dir");
     let upstream = tempfile::tempdir().expect("an upstream");
     let fleet = Fleet::in_dir(root.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
@@ -15611,6 +15612,12 @@ async fn a_ping_is_answered_while_a_plain_subscribe_reads() {
     });
     let url = format!("ws://{addr}/socket");
     let mut socket = connect(&url).await;
+    let peer = match socket.get_ref() {
+        tokio_tungstenite::MaybeTlsStream::Plain(stream) => {
+            stream.local_addr().expect("the test client's address")
+        }
+        _ => panic!("the test's client is a plain socket"),
+    };
 
     send(
         &mut socket,
@@ -15624,6 +15631,35 @@ async fn a_ping_is_answered_while_a_plain_subscribe_reads() {
     tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
         .await
         .expect("the plain read reaches its page hold");
+
+    // **The parked read is attributable from the live log.** Its start line
+    // names the connection, the seat and the family, so a link that goes
+    // silent while this read is in flight reads as this read rather than as
+    // an unexplained drop (row 16dc664b).
+    let caught = captured();
+    let line = caught
+        .lines()
+        .find(|line| line.contains("\"record_read_started\"") && line.contains(&peer.to_string()))
+        .unwrap_or_else(|| panic!("the parked subscribe names its connection; caught: {caught}"));
+    let parsed: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
+    assert_eq!(parsed["event_name"], "record_read_started", "{line}");
+    assert_eq!(parsed["family"], "subscribe", "{line}");
+    assert_eq!(parsed["slot"], "TestOrg/proj/orchestrator", "{line}");
+    assert_eq!(parsed["level"], "DEBUG", "a read starting is not forge's health: {line}");
+    // **The id is this connection's own**, not merely a number: it equals the
+    // id the attach record names for the same peer, so the line joins the
+    // connection's other records.
+    let attach = caught
+        .lines()
+        .find(|line| line.contains("\"connection_attached\"") && line.contains(&peer.to_string()))
+        .unwrap_or_else(|| panic!("the attach record for this connection; caught: {caught}"));
+    let attach: serde_json::Value = serde_json::from_str(attach).expect("the attach line is JSON");
+    let attached_client = attach["client"].as_u64().expect("the attach names its connection id");
+    assert_eq!(
+        parsed["client"].as_u64(),
+        Some(attached_client),
+        "the start line names this connection's own id: {line}",
+    );
 
     // The read is parked in its page window, so the loop owes this answer
     // with no record materialised yet.
@@ -15648,6 +15684,47 @@ async fn a_ping_is_answered_while_a_plain_subscribe_reads() {
         subject,
         Subject::Session(orchestrator_seat()),
         "the answer is the seat's own snapshot",
+    );
+
+    // **A family read reaches `Reads`'s own caller identity too.** The file
+    // read is served off the loop by `Reads::serve`; its start line names
+    // this connection's own id, not a hand-built one.
+    send(
+        &mut socket,
+        ClientMessage::FileContent {
+            session: orchestrator_seat(),
+            path: "absent.md".to_owned(),
+            sha: None,
+        },
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) =
+            next_server_within(&mut socket, u64::try_from(left.as_millis()).unwrap_or(u64::MAX))
+                .await
+        else {
+            panic!("the file read was never answered");
+        };
+        if matches!(frame, ServerMessage::FileContent { .. }) {
+            break;
+        }
+    }
+    let caught = captured();
+    let line = caught
+        .lines()
+        .find(|line| {
+            line.contains("\"record_read_started\"")
+                && line.contains("\"family\":\"file_content\"")
+                && line.contains(&peer.to_string())
+        })
+        .unwrap_or_else(|| panic!("the file read names its connection; caught: {caught}"));
+    let family: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
+    assert_eq!(
+        family["client"].as_u64(),
+        Some(attached_client),
+        "the family read names this connection's own id: {line}",
     );
 }
 

@@ -1300,6 +1300,7 @@ where
     // everything else - updates, commands, pings, a disconnect - keeps moving
     // while a read waits for its record.
     let mut reads = Reads {
+        who: caller,
         one: None,
         waiting: std::collections::VecDeque::new(),
         reply,
@@ -1610,6 +1611,11 @@ impl OrderedAnswers {
 /// subscribe, not only a review's), the asks that queued behind it, and the
 /// channel its task answers on.
 struct Reads {
+    /// This connection as the log names it. A read that starts in its own
+    /// task leaves a line naming the client and peer it belongs to, so a link
+    /// that goes silent while the read is in flight is attributable from the
+    /// live log rather than reconstructed from archives (row 16dc664b).
+    who: Caller,
     one: Option<Reading>,
     /// The arrival instant rides with each queued ask, so the open it reports
     /// includes the wait it spent here.
@@ -1876,6 +1882,28 @@ enum ReadUnanswered {
     Unfinished,
 }
 
+/// The line a read leaves as it starts in its own task.
+///
+/// **The loop is the connection's liveness**, so a read that starts off-loop
+/// names the connection, the seat and the family it belongs to: a link that
+/// goes silent while one is in flight is then attributable from the live log
+/// rather than reconstructed from archives (row 16dc664b). Debug, not info:
+/// a read starting is information about one session's work, not a claim
+/// about forge's health.
+fn read_started(who: Caller, slot: Option<&SessionSlot>, family: &str) {
+    let slot = slot.map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+    tracing::debug!(
+        target: "forge_server::transport",
+        event_name = "record_read_started",
+        client = who.id,
+        peer = %who.peer,
+        slot = %slot,
+        family,
+        "a client's read started in a task, so the loop keeps reading the socket and answering \
+         the keepalive",
+    );
+}
+
 impl Reads {
     /// Serve one of the client's own id-less reads from a task, so the loop
     /// keeps reading the socket and beating its keepalive while the core
@@ -1929,6 +1957,8 @@ impl Reads {
             return;
         }
         self.in_flight.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The read really starts here; a cap refusal above never reaches it.
+        read_started(self.who, seat.as_ref(), family);
         let reply = self.reply.clone();
         let in_flight = Arc::clone(&self.in_flight);
         let task = tokio::spawn(async move {
@@ -3623,6 +3653,7 @@ where
                 Subject::Session(slot) => Some(slot.clone()),
                 _ => None,
             };
+            read_started(caller, seat.as_ref(), "subscribe");
             // **The subject is in flight from here**, so any update that
             // lands before its answer is deferred behind the answer
             // (`mark_patches` walks this set) rather than patched against
@@ -9578,6 +9609,7 @@ mod tests {
     async fn a_read_past_its_bound_answers_unfinished() {
         let (reply, mut answers) = mpsc::unbounded_channel();
         let mut reads = Reads {
+            who: Caller { id: 0, peer: attached_from() },
             one: None,
             waiting: std::collections::VecDeque::new(),
             reply,
@@ -9629,8 +9661,10 @@ mod tests {
     /// refusal rides the ask's number, so the wire order still holds.
     #[tokio::test(start_paused = true)]
     async fn a_read_past_the_in_flight_cap_is_refused() {
+        let (written, _guard) = catch_records();
         let (reply, mut answers) = mpsc::unbounded_channel();
         let mut reads = Reads {
+            who: Caller { id: 0, peer: attached_from() },
             one: None,
             waiting: std::collections::VecDeque::new(),
             reply,
@@ -9684,6 +9718,53 @@ mod tests {
             matches!(*seen.lock().expect("the cause recorder"), Some(ReadUnanswered::Busy)),
             "a read the cap never started answers Busy, never Unfinished",
         );
+        // **A read that never started leaves no start line.** Only reads in
+        // flight are attributable from the log, so a refused ask cannot be
+        // read as one of them.
+        let caught = String::from_utf8(written.lock().expect("not poisoned").clone())
+            .expect("the capture holds utf-8");
+        assert_eq!(
+            caught.lines().filter(|line| line.contains("\"record_read_started\"")).count(),
+            usize::try_from(cap).expect("the cap fits in usize"),
+            "only the reads that started wrote a line; the refusal wrote none: {caught}",
+        );
+    }
+
+    /// **A read that leaves the loop names itself**: family, seat, this
+    /// connection's id and its peer, at a level the shipped filter keeps, so a
+    /// parked read is attributable while it is parked rather than
+    /// reconstructed from archives (row 9ac4cf0c).
+    #[tokio::test]
+    async fn a_serve_start_names_its_family_seat_and_connection() {
+        let (written, _guard) = catch_records();
+        let (reply, _answers) = mpsc::unbounded_channel();
+        let mut reads = Reads {
+            who: Caller { id: 77, peer: "127.0.0.1:4567".parse().expect("an address") },
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tasks: Vec::new(),
+        };
+        reads.serve(
+            0,
+            Some(orchestrator()),
+            "more",
+            |_| ServerMessage::Pong,
+            std::future::pending::<ServerMessage>(),
+        );
+        let line = record(&written, "record_read_started");
+        assert_eq!(line["level"], "DEBUG", "a read starting is not forge's health: {line}");
+        assert_eq!(line["family"], "more", "{line}");
+        assert_eq!(line["slot"], "TestOrg/proj/orchestrator", "{line}");
+        assert_eq!(
+            line["client"].as_u64(),
+            Some(77),
+            "the connection id is this connection's: {line}",
+        );
+        assert_eq!(line["peer"], "127.0.0.1:4567", "the peer is this connection's: {line}");
     }
 
     /// **Each family's refusal states the cause it was answered with**: the
@@ -9776,6 +9857,7 @@ mod tests {
     async fn a_panicking_read_answers_so_the_order_cannot_stall() {
         let (reply, mut answers) = mpsc::unbounded_channel();
         let mut reads = Reads {
+            who: Caller { id: 0, peer: attached_from() },
             one: None,
             waiting: std::collections::VecDeque::new(),
             reply,
@@ -9839,6 +9921,7 @@ mod tests {
     async fn a_completed_read_frees_its_in_flight_slot() {
         let (reply, mut answers) = mpsc::unbounded_channel();
         let mut reads = Reads {
+            who: Caller { id: 0, peer: attached_from() },
             one: None,
             waiting: std::collections::VecDeque::new(),
             reply,
@@ -9908,6 +9991,7 @@ mod tests {
         let (reply, _answers) = mpsc::unbounded_channel();
         let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut reads = Reads {
+            who: Caller { id: 0, peer: attached_from() },
             one: None,
             waiting: std::collections::VecDeque::new(),
             reply,
