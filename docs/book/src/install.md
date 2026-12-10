@@ -118,8 +118,7 @@ the main-checkout preflight's, the check-group orchestrator's, the book's
 client-page word-count test's, the client-wasm check's,
 the browser-stack patch's, the browser-host focus test's, the
 client-entitlement read-back's, the updater signature read-back's and the
-client notarisation script's, and the shipped agent definitions' static
-gate, `agent-evals-static`), the
+client notarisation script's), the
 Rust workspace
 (`cargo clippy --all-targets --workspace -- -D warnings`
 once per feature set, with and without `--all-features`,
@@ -276,20 +275,7 @@ feature on regardless and so never exercises which configuration
 enables what: the install build leaving `test-helpers` off, or
 `testing` having to forward it.
 
-`just release` gates on both. `just agent-evals-level2` does not gate the
-release: the Level-2 agent-eval loop's three fixture cuts go through the real
-review loop against a scratch forge built from the tree, and a red there does
-not block the tag. Its preconditions are
-macOS, the `claude-headless` binary on `PATH` (the fixture project runs the
-built-in engine), the rustup toolchain, a signing key gpg can use without a
-prompt, a live `forge.toml` carrying an `OpenRouter-TM` account, and a quiet
-window (no config or settings writes, no file-sync daemon such as
-Syncthing applying changes to the config dir, and no toolchain writes
-while it runs). What
-Level-2 measures,
-what it requires and what makes a case pass is defined in
-`evals/agents/README.md` (in the repository:
-https://github.com/busytools/forge/blob/main/evals/agents/README.md).
+`just release` gates on both.
 
 ## Install the binary
 

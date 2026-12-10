@@ -1262,18 +1262,13 @@ and `just check-feature-configs` gate the recipe because `cargo install`
 builds in release mode and would otherwise find the error after the tag
 exists. The second is the one that compiles the configuration `install.sh`
 builds; `check-release`'s `--all-features` enables the test-only features
-that build leaves off. `just agent-evals-level2` does not gate the recipe: it
-runs the three Level-2 fixture cuts through the real review loop against a
-scratch forge built from the tree (`evals/agents/level2-plan.md`), and a red
-there does not block the tag. The run's report lands under
-`evals/agents/scorecards/loop/` with the agent changes it recommends; those
-are proposals filed and landed as their own changes.
+that build leaves off.
 
 ## Workflows in skills
 
 - `.claude/skills/agent-portfolio-review/` - the monthly review of the
   shipped agent portfolio: it re-reads the ledger, the transcript evidence,
-  the current assets and the eval manifest, runs the parity test for any
+  the current assets, runs the parity test for any
   changed agent, and records every decision in
   `docs/superpowers/reports/agent-portfolio-ledger.md` (git-excluded). The
   orchestrator owns the monthly cron created with `cron__create` and recreates it

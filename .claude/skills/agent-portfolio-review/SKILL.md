@@ -19,7 +19,7 @@ Nothing comes from memory. Read:
 - the ledger and every revision of the report;
 - the maintainer's review comments on the portfolio report, and the PRs that touched agents;
 - the transcript scan: the parent session files under `~/.claude/projects/*/*.jsonl`, parsed for tool-use lines and dispatch types. Exclude known templates (peer messages, thread kicks, crons, task notifications) and worktree sessions, as the report's method section does; counts are a floor;
-- the current assets under `crates/forge-workspace/src/agents/`, the eval manifest at `evals/agents/manifest.json`, and the replacement map in the report;
+- the current assets under `crates/forge-workspace/src/agents/` and the replacement map in the report;
 - the discovery channels (the official and community marketplaces, the large collections, the GitHub topics) and the language review sources the report lists;
 - what changed in the installed plugins on this machine since the last run.
 
@@ -33,8 +33,7 @@ Nothing comes from memory. Read:
 
 ## Gates
 
-- `just agent-evals --static` (also in `just check` and CI's `agent definitions` job) checks frontmatter, tool scopes, the description budget, the asset/table set, the no-plugin-names rule and the frontmatter self-test. The install-bytes gate is the Rust test in `crates/forge-workspace/src/agents.rs`; the catalogue and dispatch gates are live-only, through `just agent-evals`. All of them pass before an agent change lands.
-- The benchmark (`just agent-evals`) runs on the changed agents before a release that changes agents and in this monthly loop; the blind sample runs quarterly. Every real miss from actual use becomes a benchmark case.
+- The install-bytes gate is the Rust test in `crates/forge-workspace/src/agents.rs`; it passes before an agent change lands.
 
 ## Autonomy
 
