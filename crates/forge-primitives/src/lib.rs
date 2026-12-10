@@ -20,10 +20,9 @@
 //!   task-lifecycle variants).
 //! - [`content`] - wire-side `ContentBlock` (Text, Thinking, ToolUse,
 //!   ToolResult, server-tool, Image).
-//! - [`public_types`] - public wire types: `AccountInfo`,
-//!   `McpServer*`, `McpStatusResponse`, `ContextUsage*`,
-//!   `SDKSessionInfo`, `SessionMessage*`, `Sandbox*`,
-//!   `StreamEvent`.
+//! - [`public_types`] - public wire types: `McpServer*`,
+//!   `McpStatusResponse`, `ContextUsage*`, `SDKSessionInfo`,
+//!   `SessionMessage*`, `Sandbox*`, `StreamEvent`.
 //! - [`hooks`] - hook event data (`HookKind`, `HookContext`, all 12
 //!   `*Input` structs, the two `*HookSpecificOutput` wrappers).
 //! - [`permissions`] - permission decision data (`PermissionDecision`,
@@ -33,8 +32,7 @@
 //!   `SystemPromptKind`, `SdkPluginConfig`).
 //! - [`subagents`] - `SubagentDefinition` + nested types.
 //! - [`runtime`] - live runtime state: mode/model state, available
-//!   commands/agents/models, rate-limit views, retry classification,
-//!   terminal reasons.
+//!   commands/agents/models, retry classification, terminal reasons.
 //! - [`session_update`] - wire-side support types for streaming session events
 //!   (chunks, tool calls, tool-call updates, plan entries, output
 //!   metadata).
@@ -149,7 +147,7 @@ pub use permissions::{
 };
 pub use project_key::ProjectKey;
 pub use public_types::{
-    AccountInfo, ContextUsageResponse, ConversationHistory, ForgeAccountIdentity, McpServerConfig,
+    ContextUsageResponse, ConversationHistory, ForgeAccountIdentity, McpServerConfig,
     McpServerConnectionStatus, McpServerInfo, McpServerStatus, McpSetServersResponse,
     McpStatusResponse, McpToolAnnotations, McpToolInfo, SDKSessionInfo, SessionHistory,
     SessionMessage, SessionMessageKind, StreamEvent, TranscriptAnchor, TranscriptSpan,
@@ -162,9 +160,8 @@ pub use review::{
 };
 pub use runtime::{
     ApiRetryError, ApiRetryUpdate, AvailableAgent, AvailableCommand, AvailableModel, CurrentModel,
-    EffortLevel, ModeInfo, ModeState, MonitorRecord, MonitorStatus, RateLimitUpdate,
-    RuntimeSessionState, SessionLifecycleState, SessionTurnState, SettingsParseErrorUpdate,
-    TerminalReason,
+    EffortLevel, ModeInfo, ModeState, MonitorRecord, MonitorStatus, RuntimeSessionState,
+    SessionLifecycleState, TerminalReason,
 };
 pub use server::{DEFAULT_SERVER_PORT, ServerConfig};
 pub use session_meta::PromptChunk;

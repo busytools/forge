@@ -7,7 +7,6 @@ import {
   joinedLine,
   previewText,
   searchHits,
-  shortPath,
   stripEscapes,
   withoutLineNumbers,
   withoutMarks,
@@ -451,13 +450,5 @@ describe('the text a command produced, as a page draws it', () => {
     expect(withoutLineNumbers('1\tthis file is not numbered\nthe rest is prose\n')).toBe(
       '1\tthis file is not numbered\nthe rest is prose\n',
     );
-  });
-
-  it('drops the working directory a reader is already in', () => {
-    expect(shortPath('/Users/you/Projects/forge/crates/a.rs', '/Users/you/Projects/forge')).toBe(
-      'crates/a.rs',
-    );
-    expect(shortPath('/etc/hosts', '/Users/you/Projects/forge')).toBe('/etc/hosts');
-    expect(shortPath('crates/a.rs', null)).toBe('crates/a.rs');
   });
 });

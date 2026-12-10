@@ -1154,8 +1154,7 @@ pub fn flatten_mrkdwn<S: BuildHasher>(
 
 /// A `*` opens a bold span only at a word boundary, with text after it and
 /// no doubled marker either side - the `**` of a literal and the `*` of a
-/// glob are literals rather than openers. The rule mirrors `strip_emphasis`
-/// in `forge-server`'s `envelope.rs`; a change there should move here.
+/// glob are literals rather than openers.
 fn opens_bold(chars: &[char], at: usize) -> bool {
     let before = at.checked_sub(1).and_then(|p| chars.get(p));
     let after = chars.get(at + 1).copied();

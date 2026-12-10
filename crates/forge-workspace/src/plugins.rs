@@ -533,7 +533,7 @@ impl Workspace {
 }
 
 /// Run one update batch, reporting progress per row, persisting the
-/// rollback records it earns, and finishing with the refreshed inventory.
+/// update records it earns, and finishing with the refreshed inventory.
 async fn run_update_batch(
     ws: Arc<Workspace>,
     cli: PluginCli,
@@ -542,8 +542,8 @@ async fn run_update_batch(
     run: PluginUpdateRun,
 ) {
     // The clone HEADs before the run, so an applied update records the ref
-    // a rollback later restores. Captured once, from the dispatch's own
-    // scan, before any plugin moves.
+    // it moved from. Captured once, from the dispatch's own scan, before
+    // any plugin moves.
     let mut marketplace_refs = std::collections::HashMap::new();
     for marketplace in marketplaces {
         if let Some(location) = marketplace.install_location
@@ -833,8 +833,8 @@ provider = \"anthropic\"
 
     /// Update-all queues **exactly the stale set**, one row per stale
     /// entry, each in the cwd its own scope runs in; the batch records
-    /// what a rollback restores, and the finished frame carries the
-    /// refreshed inventory.
+    /// what it moved, and the finished frame carries the refreshed
+    /// inventory.
     #[tokio::test]
     async fn update_all_queues_exactly_the_stale_set() {
         let (ws, mut rx) = Workspace::testing_stub();
@@ -861,7 +861,7 @@ provider = \"anthropic\"
         };
         let (cli, calls) = fake_cli(&scan, &refreshed);
         ws.set_plugin_cli(cli);
-        // The rollback records land in the durable store, so the run needs
+        // The update records land in the durable store, so the run needs
         // one open to persist into.
         let dir = tempfile::tempdir().expect("tempdir");
         ws.install_db_for_test(
@@ -906,7 +906,7 @@ provider = \"anthropic\"
             "one update call per stale row, in plan order"
         );
         let records = ws.plugin_update_records();
-        assert_eq!(records.len(), 2, "each applied update recorded what a rollback restores");
+        assert_eq!(records.len(), 2, "each applied update recorded what it moved");
         let stale = records
             .iter()
             .find(|record| record.plugin_id == "stale@probe")

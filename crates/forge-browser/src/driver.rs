@@ -595,49 +595,6 @@ pub fn endpoint_port(endpoint: &str) -> Option<u16> {
     endpoint.strip_prefix("http://127.0.0.1:")?.trim_end_matches('/').parse().ok()
 }
 
-/// The tabs a `browser_tabs` list answer names, as (index, url) pairs. The
-/// driver draws them as `- 0: (current) [title](url)` lines; the pin only
-/// needs the index and the page it points at.
-pub fn browser_tabs_of(list_text: &str) -> Vec<(usize, String)> {
-    let mut tabs = Vec::new();
-    for line in list_text.lines() {
-        let Some(rest) = line.trim_start().strip_prefix("- ") else {
-            continue;
-        };
-        let Some((index_text, remainder)) = rest.split_once(':') else {
-            continue;
-        };
-        let Ok(index) = index_text.trim().parse::<usize>() else {
-            continue;
-        };
-        // The LAST parenthesized run is the URL: the line may open with
-        // `(current)`, and the title's own brackets are not parentheses.
-        let Some(open) = remainder.rfind('(') else {
-            continue;
-        };
-        let Some(close) = remainder.rfind(')') else {
-            continue;
-        };
-        if close <= open {
-            continue;
-        }
-        tabs.push((index, remainder[open + 1..close].to_owned()));
-    }
-    tabs
-}
-
-/// A URL's origin (`scheme://authority`), or the whole thing when it has no
-/// path - compared by EQUALITY, never by prefix: `http://tauri.localhost` as
-/// a prefix would also match `http://tauri.localhost.evil.test`.
-pub fn origin_of(url: &str) -> &str {
-    let Some(scheme_end) = url.find("://") else {
-        return url;
-    };
-    let rest = &url[scheme_end + 3..];
-    let end = rest.find(['/', '?', '#']).map_or(url.len(), |i| scheme_end + 3 + i);
-    &url[..end]
-}
-
 /// Bind the socket the patched MCP surfaces its file choosers on.
 ///
 /// **A stale socket from a driver that died is removed first**: a Unix
@@ -925,36 +882,6 @@ mod tests {
         assert!(refused.contains("cannot carry"), "{refused}");
     }
 
-    /// The tab list parser, against the shapes the driver really prints -
-    /// these are copied from measured answers, parentheses inside URLs
-    /// included.
-    #[test]
-    fn a_tab_list_parses_to_index_and_url() {
-        let text = "### Result\n- 0: (current) [](https://ui.forge.local/)\n- 1: [](https://browser.forge.local/)\n";
-        assert_eq!(
-            browser_tabs_of(text),
-            vec![
-                (0, "https://ui.forge.local/".to_owned()),
-                (1, "https://browser.forge.local/".to_owned())
-            ],
-        );
-
-        let with_error_page =
-            "- 0: (current) [Webpage not available](chrome-error://chromewebdata/)";
-        assert_eq!(
-            browser_tabs_of(with_error_page),
-            vec![(0, "chrome-error://chromewebdata/".to_owned())],
-        );
-
-        let data_page = "- 0: (current) [](data:text/html,<h1 id=h>Forge Probe</h1>)";
-        assert_eq!(
-            browser_tabs_of(data_page),
-            vec![(0, "data:text/html,<h1 id=h>Forge Probe</h1>".to_owned())],
-        );
-
-        assert!(browser_tabs_of("no tabs here").is_empty());
-    }
-
     /// **A listing carries the target id a call selects by**, and nothing
     /// else names a page: the driver's own position renumbers on every close.
     #[test]
@@ -973,16 +900,6 @@ mod tests {
         assert_eq!(endpoint_port("http://127.0.0.1:9411/"), Some(9411));
         assert_eq!(endpoint_port("https://example.com"), None);
         assert_eq!(endpoint_port("http://127.0.0.1:notaport"), None);
-    }
-
-    /// Origin extraction: equality, not a prefix - a lookalike host is not
-    /// the page it copies.
-    #[test]
-    fn an_origin_is_compared_by_equality() {
-        assert_eq!(origin_of("http://tauri.localhost/session/x"), "http://tauri.localhost");
-        assert_eq!(origin_of("https://tauri.localhost"), "https://tauri.localhost");
-        assert_eq!(origin_of("http://10.0.2.2:8123/"), "http://10.0.2.2:8123");
-        assert_eq!(origin_of("about:blank"), "about:blank");
     }
 
     /// The driver's own paths are the vendoring's layout, pinned by name.

@@ -1,11 +1,11 @@
 //! Runtime status - mode/model state, available models/commands/agents,
-//! rate-limit views, retry classification, session status, terminal
-//! reason, monitor records. Wire-shape state the agent ↔ UI channel
-//! passes around to describe "what's the live session doing right now".
+//! retry classification, session status, terminal reason, monitor
+//! records. Wire-shape state the agent ↔ UI channel passes around to
+//! describe "what's the live session doing right now".
 
 use serde::{Deserialize, Serialize};
 
-use crate::messages::{RateLimitStatus, TaskUsage};
+use crate::messages::TaskUsage;
 
 /// One sub-agent instance as a view draws its card: a `Task`/`Agent`
 /// dispatch joined with the frames that ran under it.
@@ -332,26 +332,6 @@ pub enum MachineTurn {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SettingsParseErrorUpdate {
-    pub file: Option<String>,
-    pub path: String,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RateLimitUpdate {
-    pub status: RateLimitStatus,
-    pub resets_at: Option<f64>,
-    pub utilization: Option<f64>,
-    pub rate_limit_type: Option<String>,
-    pub overage_status: Option<RateLimitStatus>,
-    pub overage_resets_at: Option<f64>,
-    pub overage_disabled_reason: Option<String>,
-    pub is_using_overage: Option<bool>,
-    pub surpassed_threshold: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiRetryUpdate {
     pub attempt: u64,
     pub max_retries: u64,
@@ -436,49 +416,6 @@ pub enum SessionLifecycleState {
     /// User triggered `/logout`. The bridge is down; user can start
     /// a new session via /new or by clicking another project.
     LoggedOut,
-}
-
-/// Per-session SDK turn state - model-resolution cache, mode
-/// capability state, MCP per-server cooldowns, and the auth/error
-/// flags that survive across messages. Held authoritatively by
-/// `forge-workspace`; a view projects from there.
-#[derive(Debug, Default)]
-pub struct SessionTurnState {
-    /// Live tool-call store keyed by `tool_use_id` for cross-message
-    /// `tool_use ↔ tool_result` pairing.
-    pub tool_calls: std::collections::HashMap<String, crate::session_update::ToolCall>,
-    /// Maps task-tool `task_id` → `tool_use_id` so `TaskProgress` /
-    /// `TaskNotification` messages can resolve back to the originating
-    /// tool call for `ToolCallUpdate` emission.
-    pub task_tool_use_ids: std::collections::HashMap<String, String>,
-
-    /// Raw model id from the CLI's session-init payload.
-    pub model_id: String,
-    /// Model id explicitly requested via `/model`.
-    pub requested_model_id: Option<String>,
-    /// Resolved model id after runtime fallback from the requested id.
-    pub resolved_runtime_model_id: Option<String>,
-
-    /// Active permission mode (typed enum, not the wire string).
-    /// Populated from System(init).permissionMode and the `SetMode`
-    /// command path.
-    pub mode: Option<crate::permission::PermissionMode>,
-    /// Permission modes the runtime currently supports.
-    pub supported_mode_ids: Vec<crate::permission::PermissionMode>,
-    /// Permission modes recognised but currently unavailable.
-    pub runtime_unavailable_mode_ids: Vec<crate::permission::PermissionMode>,
-    /// Current mode resolution alongside the human-readable label.
-    pub mode_state: Option<ModeState>,
-
-    /// Whether the agents catalogue has been emitted for this turn. The first
-    /// `system/init` of a turn carries it; subsequent re-fires within the same
-    /// turn are no-ops.
-    pub agents_emitted_this_turn: bool,
-
-    /// Last assistant error subtype seen on the wire - survives
-    /// across messages so a subsequent `Result` can classify the
-    /// turn correctly.
-    pub last_assistant_error: Option<String>,
 }
 
 /// Lifecycle status of a Monitor (`Monitor` tool_use).

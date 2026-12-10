@@ -1254,17 +1254,6 @@ impl Conversations {
         }
     }
 
-    /// The seat's conversation if one is held, touched as the LRU's youngest.
-    ///
-    /// **A seat with no copy is touched too**, in the map the budget reads for
-    /// ring-only seats: a read of an evicted seat is a use, and without the
-    /// mark the next eviction would take the seat it just served.
-    /// Every seat whose conversation this server holds a copy of. The
-    /// board's audit sample walks these; nothing else enumerates them.
-    pub fn held_slots(&self) -> Vec<SessionSlot> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect()
-    }
-
     /// The agent actions `project` performed since `since`, newest first,
     /// for the board's audit sample.
     ///

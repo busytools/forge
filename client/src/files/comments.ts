@@ -31,7 +31,7 @@ export function treeScope(slot: SessionSlot): string {
 export const CONTEXT_RADIUS = 3;
 
 /** The context a comment on `line` captures, from the file's own lines:
- *  the crate's `capture_context`, over plain strings. */
+ *  neighbours within `CONTEXT_RADIUS`, over plain strings. */
 export function contextForComment(lines: string[], line: number): string[] {
   const index = line - 1;
   const start = Math.max(0, index - CONTEXT_RADIUS);

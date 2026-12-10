@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { joinFrom, outcomesFrom, outcomesOf } from './outcomes';
+import { joinFrom, outcomesOf } from './outcomes';
 
 const sys = (fields: Record<string, unknown>) => ({ type: 'system', ...fields });
 
@@ -8,60 +8,66 @@ describe('the outcome join', () => {
   it('resolves an updated task through its start frame and keeps the end time', () => {
     // task_updated names only the task_id; the call is the link task_started
     // recorded, which is why the join keeps the owners map at all.
-    const { calls, owners } = outcomesFrom([
-      { messages: [sys({ subtype: 'task_started', task_id: 't1', tool_use_id: 'tu1' })] },
-      {
-        messages: [
-          sys({
-            subtype: 'task_updated',
-            task_id: 't1',
-            patch: { status: 'completed', end_time: 1000 },
-          }),
-        ],
-      },
-    ]);
+    const { calls, owners } = outcomesOf(
+      joinFrom([
+        { messages: [sys({ subtype: 'task_started', task_id: 't1', tool_use_id: 'tu1' })] },
+        {
+          messages: [
+            sys({
+              subtype: 'task_updated',
+              task_id: 't1',
+              patch: { status: 'completed', end_time: 1000 },
+            }),
+          ],
+        },
+      ]),
+    );
 
     expect(calls.get('tu1')).toEqual({ failed: false, ended_ms: 1000, stopped: false });
     expect(owners.get('t1'), 'and the link is kept for a row that lacks its own').toBe('tu1');
   });
 
   it('marks a failed notification by its own tool_use_id, and latches it', () => {
-    const map = outcomesFrom([
-      {
-        messages: [
-          sys({ subtype: 'task_started', task_id: 't2', tool_use_id: 'tu2' }),
-          sys({
-            subtype: 'task_notification',
-            task_id: 't2',
-            tool_use_id: 'tu2',
-            status: 'failed',
-          }),
-          sys({
-            subtype: 'task_updated',
-            task_id: 't2',
-            patch: { status: 'completed', end_time: 2000 },
-          }),
-        ],
-      },
-    ]);
+    const map = outcomesOf(
+      joinFrom([
+        {
+          messages: [
+            sys({ subtype: 'task_started', task_id: 't2', tool_use_id: 'tu2' }),
+            sys({
+              subtype: 'task_notification',
+              task_id: 't2',
+              tool_use_id: 'tu2',
+              status: 'failed',
+            }),
+            sys({
+              subtype: 'task_updated',
+              task_id: 't2',
+              patch: { status: 'completed', end_time: 2000 },
+            }),
+          ],
+        },
+      ]),
+    );
 
     expect(map.calls.get('tu2')?.failed, 'a later frame cannot un-fail the call').toBe(true);
     expect(map.calls.get('tu2')?.ended_ms, 'the updated frame still lands its end time').toBe(2000);
   });
 
   it('leaves a status the CLI did not call failed unmarked', () => {
-    const map = outcomesFrom([
-      {
-        messages: [
-          sys({
-            subtype: 'task_notification',
-            task_id: 't3',
-            tool_use_id: 'tu3',
-            status: 'stopped',
-          }),
-        ],
-      },
-    ]);
+    const map = outcomesOf(
+      joinFrom([
+        {
+          messages: [
+            sys({
+              subtype: 'task_notification',
+              task_id: 't3',
+              tool_use_id: 'tu3',
+              status: 'stopped',
+            }),
+          ],
+        },
+      ]),
+    );
 
     expect(map.calls.get('tu3')?.failed, 'only failed paints the cross').toBe(false);
   });
@@ -70,39 +76,41 @@ describe('the outcome join', () => {
     // The record holds the newest turns only, so a task launched earlier in
     // the session has no owner to resolve. The stop's own task id is enough to
     // stop the strip counting it, and no call outcome is invented without one.
-    const map = outcomesFrom([
-      {
-        messages: [
-          {
-            type: 'assistant',
-            message: {
-              role: 'assistant',
-              content: [
-                {
-                  type: 'tool_use',
-                  id: 'call_stop',
-                  name: 'TaskStop',
-                  input: { task_id: 't-long' },
-                },
-              ],
+    const map = outcomesOf(
+      joinFrom([
+        {
+          messages: [
+            {
+              type: 'assistant',
+              message: {
+                role: 'assistant',
+                content: [
+                  {
+                    type: 'tool_use',
+                    id: 'call_stop',
+                    name: 'TaskStop',
+                    input: { task_id: 't-long' },
+                  },
+                ],
+              },
             },
-          },
-          {
-            type: 'user',
-            message: {
-              role: 'user',
-              content: [
-                {
-                  type: 'tool_result',
-                  tool_use_id: 'call_stop',
-                  content: JSON.stringify({ message: 'Successfully stopped task: t-long' }),
-                },
-              ],
+            {
+              type: 'user',
+              message: {
+                role: 'user',
+                content: [
+                  {
+                    type: 'tool_result',
+                    tool_use_id: 'call_stop',
+                    content: JSON.stringify({ message: 'Successfully stopped task: t-long' }),
+                  },
+                ],
+              },
             },
-          },
-        ],
-      },
-    ]);
+          ],
+        },
+      ]),
+    );
 
     expect(map.stoppedTasks.has('t-long'), 'the stop names the task it ended').toBe(true);
     expect(map.calls.size, 'and no call outcome is invented without a link').toBe(0);
@@ -168,12 +176,12 @@ describe('the outcome join', () => {
       },
     ];
 
-    const quoted = outcomesFrom([{ messages: quoting }]);
+    const quoted = outcomesOf(joinFrom([{ messages: quoting }]));
     expect(quoted.owners.has('t-quoted'), 'a Read quoting the sentence claimed a task launch').toBe(
       false,
     );
 
-    const real = outcomesFrom([{ messages: launched }]);
+    const real = outcomesOf(joinFrom([{ messages: launched }]));
     expect(real.owners.get('t-launched'), 'a Bash launch did not link its task').toBe('call-bash');
   });
 });

@@ -95,9 +95,8 @@ export function anchorHash(line: string): bigint {
 }
 
 /**
- * Up to `radius` lines on each side of `index`, excluding the line itself,
- * as the crate's `capture_context` takes them: neighbours within the hunk,
- * by index, whatever their kind.
+ * Up to `radius` lines on each side of `index`, excluding the line itself:
+ * neighbours within the hunk, by index, whatever their kind.
  */
 export function captureContext(
   lines: DiffLineRecord[],

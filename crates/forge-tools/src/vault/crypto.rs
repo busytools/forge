@@ -118,19 +118,6 @@ impl Unlocked {
         let item_key = cipher_key(cipher, self.base_key(cipher)?)?;
         unwrap_attachment_key(wrapped_key, &item_key, self.private_key.as_ref())
     }
-
-    /// Open one downloaded attachment: unwrap its key with the item key and
-    /// decrypt the `0x02` blob.
-    pub fn open_attachment(
-        &self,
-        cipher: &serde_json::Value,
-        wrapped_key: &str,
-        blob: &[u8],
-    ) -> Result<Vec<u8>, VaultError> {
-        let item_key = cipher_key(cipher, self.base_key(cipher)?)?;
-        let key = unwrap_attachment_key(wrapped_key, &item_key, self.private_key.as_ref())?;
-        decrypt_attachment_blob(blob, &key).map_err(VaultError::Crypto)
-    }
 }
 
 /// The KDF a prelogin answer names. An unknown type is an error rather than a
@@ -155,20 +142,6 @@ pub fn kdf_from_prelogin(pre: &Prelogin) -> Result<Kdf> {
             )?,
         }),
         other => bail!("prelogin returned unknown kdf type {other}"),
-    }
-}
-
-/// The KDF in one line, for a log line or a refusal message.
-pub fn kdf_label(pre: &Prelogin) -> String {
-    match pre.kdf {
-        0 => format!("PBKDF2-HMAC-SHA256, iterations={}", pre.kdf_iterations),
-        1 => format!(
-            "Argon2id, iterations={}, memory={} MiB, parallelism={}",
-            pre.kdf_iterations,
-            pre.kdf_memory.unwrap_or(0),
-            pre.kdf_parallelism.unwrap_or(0)
-        ),
-        other => format!("unknown({other})"),
     }
 }
 
@@ -332,12 +305,6 @@ fn rsa_oaep_unwrap(
         .map_err(|e| anyhow!("unwrapped {what} is not a symmetric key: {e}"))
 }
 
-/// The EncString type byte of a string, without decoding it: `"2...."` gives
-/// `Some(2)`.
-pub fn enc_string_type(enc: &str) -> Option<u8> {
-    enc.split_once('.').and_then(|(kind, _)| kind.parse::<u8>().ok())
-}
-
 /// Unwrap an attachment key by its EncString type.
 ///
 /// Types 0/1/2 are AES-wrapped with the item key. Types 4/6 are RSA-OAEP-SHA1
@@ -469,24 +436,6 @@ pub fn wrap_symmetric_key(
         .encrypt_with_key(wrapping)
         .map(|enc| enc.to_string())
         .map_err(|e| anyhow!("wrapping a symmetric key failed: {e}"))
-}
-
-pub fn unwrap_symmetric_key(
-    enc: &str,
-    wrapping: &SymmetricCryptoKey,
-) -> Result<SymmetricCryptoKey> {
-    let parsed: EncString =
-        enc.parse().map_err(|e| anyhow!("wrapped key EncString parse failed: {e}"))?;
-    let mut raw = Zeroizing::<Vec<u8>>::new(
-        parsed
-            .decrypt_with_key(wrapping)
-            .map_err(|e| anyhow!("wrapped key decrypt failed: {e}"))?,
-    );
-    // The buffer moves into the vendored type rather than being copied; that
-    // one copy has no zeroizing Drop, so this removes the duplicate.
-    let legacy = BitwardenLegacyKeyBytes::from(std::mem::take(&mut *raw));
-    SymmetricCryptoKey::try_from(&legacy)
-        .map_err(|e| anyhow!("unwrapped key is not a symmetric key: {e}"))
 }
 
 pub fn encrypt_str(value: &str, key: &SymmetricCryptoKey) -> Result<String> {
@@ -648,21 +597,6 @@ fn wire_from_enc_string(encrypted: &EncString) -> Result<Vec<u8>> {
         }
         _ => bail!("attachment encryption did not produce an AES-256-CBC-HMAC string"),
     }
-}
-
-/// Decrypt a downloaded attachment blob.
-pub fn decrypt_attachment_blob(wire: &[u8], key: &SymmetricCryptoKey) -> Result<Vec<u8>> {
-    if wire.first() != Some(&0x02) {
-        bail!("unknown attachment format header (expected 0x02)");
-    }
-    if wire.len() < 49 + 16 {
-        bail!("attachment blob is too short to be valid");
-    }
-    let iv: [u8; 16] = wire[1..17].try_into().map_err(|_| anyhow!("bad IV length"))?;
-    let mac: [u8; 32] = wire[17..49].try_into().map_err(|_| anyhow!("bad MAC length"))?;
-    let data = wire[49..].to_vec();
-    let encrypted = EncString::Aes256Cbc_HmacSha256_B64 { iv, mac, data };
-    encrypted.decrypt_with_key(key).map_err(|e| anyhow!("attachment decrypt failed: {e}"))
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -1108,20 +1042,6 @@ mod tests {
         assert_eq!(failed, vec!["org-1"]);
     }
 
-    #[test]
-    fn attachment_blob_round_trips_and_rejects_tampering() {
-        let key = SymmetricCryptoKey::make(SymmetricKeyAlgorithm::Aes256CbcHmac);
-        let data = b"vault attachment contents, round trip";
-        let wire = encrypt_attachment_blob(data, &key).unwrap();
-        assert_eq!(wire[0], 0x02);
-        assert_eq!(decrypt_attachment_blob(&wire, &key).unwrap(), data);
-
-        let mut tampered = wire.clone();
-        let last = tampered.len() - 1;
-        tampered[last] ^= 0xff;
-        assert!(decrypt_attachment_blob(&tampered, &key).is_err());
-    }
-
     /// The live failure shape: a 47-byte plaintext becomes 48 bytes of CBC
     /// ciphertext, so the stored blob is exactly 97 bytes with the 0x02 header.
     #[test]
@@ -1145,7 +1065,6 @@ mod tests {
         let live_shape = encrypt_attachment_blob(&[b'x'; 47], &key).unwrap();
         assert_eq!(live_shape.len(), 97);
         assert_eq!(live_shape[0], 0x02);
-        assert_eq!(decrypt_attachment_blob(&live_shape, &key).unwrap(), vec![b'x'; 47]);
     }
 
     /// **A streamed decrypt is chunk-boundary proof.** The wire is fed in
@@ -1296,13 +1215,6 @@ mod tests {
         let error = unwrap_attachment_key("4.aGk=", &item_key, None).unwrap_err();
 
         assert!(matches!(error, VaultError::MissingPrivateKey), "{error}");
-    }
-
-    #[test]
-    fn enc_string_type_reads_the_header_byte_only() {
-        assert_eq!(enc_string_type("2.aGk=|ZGF0YQ==|bWFj"), Some(2));
-        assert_eq!(enc_string_type("4.aGk=|ZGF0YQ=="), Some(4));
-        assert_eq!(enc_string_type("not-an-encstring"), None);
     }
 
     #[test]

@@ -253,11 +253,6 @@ function lspServers(value: unknown): Record<string, string> {
   return out;
 }
 
-/** One run as a live frame carries it, narrowed the way the read's is. */
-export function updateRunFrom(value: unknown): UpdateRun | null {
-  return runFrom(value);
-}
-
 function runFrom(value: unknown): UpdateRun | null {
   if (value === null || typeof value !== 'object') return null;
   const run = value as Record<string, unknown>;

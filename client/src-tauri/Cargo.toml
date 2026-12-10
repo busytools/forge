@@ -138,7 +138,6 @@ tauri-plugin-updater = "2"
 # The takeover's frames arrive WebP-encoded from the server; the overlay
 # decodes each one and paints it.
 webp = { version = "0.3", default-features = false }
-libc = "0.2"
 # **The biometric gate.** A Keychain item whose access-control policy the
 # system enforces: `security-framework` builds the policy, and the item and
 # query dictionaries are the sys crate over `core-foundation`, because the

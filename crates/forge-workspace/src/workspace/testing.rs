@@ -10,7 +10,6 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
 use crate::config::LoadedConfig;
-use crate::domain_session::PendingInteractions;
 use crate::protocol::SessionUpdate;
 use crate::target::{ProjectKey, SessionSlot};
 use crate::update_fanout::{SeatUpdate, SubscriberRole, UpdateFanout};
@@ -853,12 +852,6 @@ impl Workspace {
         );
     }
 
-    /// Drop a project seeded by [`Self::seed_test_project`], so a test can
-    /// exercise the paths that react to a project leaving the config.
-    pub fn remove_test_project(&self, name: &str) {
-        self.test_extra_projects.lock().retain(|project| project.name != name);
-    }
-
     /// [`Workspace::seed_test_project`] with a Slack binding, so a facade
     /// test can drive the slot-to-workspace resolution. Test-only.
     pub fn seed_test_project_with_slack_workspace(&self, name: &str, path: &str, workspace: &str) {
@@ -915,15 +908,6 @@ impl Workspace {
         });
     }
 
-    /// Set the gateway bind error, so a cross-crate test can render
-    /// the failed state of the preflight gateway row. Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_gateway_bind_error(&self, error: Option<String>) {
-        *self.gateway_bind_error.lock() = error;
-    }
-
-    /// Set the gateway listener's ready flag, so a cross-crate test
-    /// can render each of the preflight gateway row's states. Test-only.
     #[cfg(any(test, feature = "testing"))]
     /// Stand in a stub handle for the next cold spawn, so a test can read
     /// the launch settings the spawn hands its child. Consumed by that
@@ -943,6 +927,7 @@ impl Workspace {
         self.test_spawn_server.lock().clone()
     }
 
+    /// Set the gateway listener's ready flag. Test-only.
     pub fn seed_test_gateway_ready(&self, ready: bool) {
         self.gateway_ready.store(ready, std::sync::atomic::Ordering::Release);
     }
@@ -970,24 +955,6 @@ impl Workspace {
     #[cfg(any(test, feature = "testing"))]
     pub fn seed_test_account_state(&self, account: &str, state: forge_gateway::LoadingState) {
         self.accounts.set_loading(&AccountKey(account.to_owned()), state);
-    }
-
-    /// Record a probe failure on `account`, so a cross-crate test can
-    /// render bailed-row copy keyed on why the account bailed. Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_account_failure(
-        &self,
-        account: &str,
-        status: forge_gateway::UsageFetchStatus,
-    ) {
-        self.accounts.set_last_error(&AccountKey(account.to_owned()), status, None);
-    }
-
-    /// Replace the dictation preflight snapshot, so a cross-crate test
-    /// can render any of its states without fetching 3 GB. Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_dictate_snapshot(&self, snapshot: crate::dictate::DictateSnapshot) {
-        *self.dictate.state.snapshot.lock() = snapshot;
     }
 
     /// Arm dictation with an engine over `models_dir`: its weights are
@@ -1137,25 +1104,6 @@ impl Workspace {
     #[cfg(any(test, feature = "testing"))]
     pub fn seed_test_pending_interaction(&self, slot: &SessionSlot, kind: PendingInteractionKind) {
         self.seed_test_asks(slot, kind, 1);
-    }
-
-    /// Let go of everything parked on `slot`, which is half of what
-    /// answering does: the other half is the update that says so. Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn clear_test_pending(&self, slot: &SessionSlot) {
-        if let Some(domain) = self.domain_session_for(slot) {
-            domain.lock().pending_interactions = PendingInteractions::default();
-        }
-    }
-
-    /// Hold `slot` waiting to be let in, the state a session that cannot
-    /// authenticate reads as. Test-only.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn seed_test_awaiting_login(&self, slot: &SessionSlot) {
-        let domain = self
-            .domain_session_for(slot)
-            .unwrap_or_else(|| self.register_domain_session(slot.clone(), None));
-        domain.lock().awaiting_login = true;
     }
 
     /// Park `count` unanswered asks of `kind` on `slot` under distinct ids,

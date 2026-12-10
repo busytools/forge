@@ -20,8 +20,6 @@
 
 import { SvelteMap } from 'svelte/reactivity';
 
-import { queuedWords } from './units';
-
 /** One send, from the enter that started it to the core's own word about it. */
 export interface PendingSend {
   seat: string;
@@ -254,28 +252,3 @@ class Echoes {
 
 /** One per client, as the seat records are: a seat's pending send outlives the page drawing it. */
 export const echoes = new Echoes();
-
-function blocksOf(content: unknown): { type?: unknown; text?: unknown }[] {
-  if (typeof content === 'string') return [{ type: 'text', text: content }];
-  return Array.isArray(content) ? (content as { type?: unknown; text?: unknown }[]) : [];
-}
-
-/**
- * The reader's own words a frame carries, in either carrier the wire uses.
- *
- * A prompt that starts a turn arrives as the message's own text; one sent
- * while a turn is already running is held by the CLI as a `queued_command`
- * block instead. A reconcile that knew one of them would hang on the other,
- * and the send it hangs on is the one the reader is watching.
- */
-export function ownWords(message: unknown): string[] {
-  const frame = message as { type?: unknown; message?: { content?: unknown } } | null;
-  const out: string[] = [];
-  const queued = queuedWords(message);
-  if (queued !== null) out.push(queued);
-  if (frame?.type !== 'user') return out;
-  for (const block of blocksOf(frame.message?.content)) {
-    if (block.type === 'text' && typeof block.text === 'string') out.push(block.text);
-  }
-  return out;
-}

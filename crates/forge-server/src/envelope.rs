@@ -1,5 +1,5 @@
 //! Envelope parsing for the bracket-wrapped prose `forge_workspace`
-//! injects into user-turn text, plus the Slack mrkdwn converter.
+//! injects into user-turn text.
 //!
 //! Seven header shapes: the three peer kinds the workspace produces
 //! (`Message`, `DeliveryFailure`, `ThreadSpawnFailed`), the `Gotify`, `Cron`
@@ -20,8 +20,8 @@
 ///
 /// Wire envelopes carry fields (the send's id, the originating org) that
 /// the previous chrome surfaced as DIM meta chunks. The redesigned chat
-/// block hides those by default - the parser still retains them, and the
-/// id is what the chat-streak grouping keys a messaging group on.
+/// block hides those by default; the parser retains them as parsed
+/// payload.
 #[derive(Debug)]
 pub enum PeerInboundKind {
     /// `[Message id=m-... from agent 'X' (org 'Y')]\n\n<body>`
@@ -49,27 +49,23 @@ pub enum PeerInboundKind {
     /// `[Gotify - app 'X', priority N]\n<title>\n<message>` - an inbound
     /// external Gotify notification delivered as a user turn. Rendered
     /// with distinct chrome (the ◈ gotify glyph, `Gotify` source label) so it
-    /// reads as an external event, not agent traffic. Never groups with
-    /// peer envelopes (see [`PeerInboundKind::peer_sender_identity`]).
+    /// reads as an external event, not agent traffic.
     Gotify { app: String, title: String, message: String, priority: u8 },
     /// `[Cron]\n\n<prompt>` - a durable cron that fired into this session,
     /// delivered as a user turn. Rendered with the ◴ cron glyph + a `Cron`
     /// source label so it reads as a scheduled internal event, not agent
-    /// traffic. Never groups with peer envelopes (see
-    /// [`PeerInboundKind::peer_sender_identity`]).
+    /// traffic.
     Cron { prompt: String },
     /// `[Voice]\n\n<note>` - forge telling the seat's session the reader is
     /// listening or has stopped, delivered as a user turn. The note is for
     /// the agent, so it draws as an information row rather than as the
-    /// reader's own turn. Never groups with peer envelopes (see
-    /// [`PeerInboundKind::peer_sender_identity`]).
+    /// reader's own turn.
     Voice { note: String },
     /// `[Slack - workspace 'X', <channel>] id ... ts ...` then one
     /// `<author>: <text> [ts ...]` line per delivered message - a
     /// conversation's news, delivered as a user turn. Rendered with the
     /// ◇ glyph + a `Slack` source label so it reads as an external event,
-    /// not agent traffic. Never groups with peer envelopes (see
-    /// [`PeerInboundKind::peer_sender_identity`]).
+    /// not agent traffic.
     Slack {
         workspace: String,
         channel: String,
@@ -85,12 +81,11 @@ pub enum PeerInboundKind {
 }
 
 impl PeerInboundKind {
-    /// The `sender_org` field threaded through every variant - drives
-    /// same-project envelope grouping in a view's chat iteration.
-    /// Variants that carry an explicit org return it; the
-    /// thread-spawn-failure notice has no org of its own (it's
-    /// orchestrator-local, with no sending project) so it returns an empty
-    /// string and naturally groups with adjacent orchestrator-local envelopes.
+    /// The variant's own `org`, when it carries one. Retained on the parsed
+    /// kind; nothing reads it today. Variants that carry an explicit org
+    /// return it; the thread-spawn-failure notice has no org of its own
+    /// (it's orchestrator-local, with no sending project) so it returns an
+    /// empty string.
     pub fn org(&self) -> &str {
         match self {
             Self::Message { org, .. } | Self::DeliveryFailure { org, .. } => org,
@@ -101,38 +96,6 @@ impl PeerInboundKind {
             | Self::Slack { .. } => "",
         }
     }
-
-    /// The peer/thread sender identity used for envelope grouping (the
-    /// `from` / `target` / `label` name). `None` for `Gotify`, `Cron` and
-    /// `Slack`: those are not agent traffic and must never merge into a peer
-    /// messaging group - the grouping predicates key off `Some(..)` here.
-    pub fn peer_sender_identity(&self) -> Option<&str> {
-        match self {
-            Self::Message { from, .. } => Some(from),
-            Self::DeliveryFailure { target, .. } => Some(target),
-            Self::ThreadSpawnFailed { label, .. } => Some(label),
-            Self::Gotify { .. } | Self::Cron { .. } | Self::Voice { .. } | Self::Slack { .. } => {
-                None
-            }
-        }
-    }
-}
-
-/// The envelope's own message id out of a peer wrapper header
-/// (`[Message id=m-1a2b3c from agent ...]`). Unique per delivered
-/// envelope, so it keys an inbound-led messaging group independently
-/// of where the message sits in the session - unlike a positional key,
-/// it survives history pruning and index shifts.
-pub fn inbound_envelope_id(text: &str) -> Option<&str> {
-    // split_once, not split: an unterminated bracket has no header at
-    // all, and `detect_inbound` rejects it for the same reason.
-    let (header, _) = text.strip_prefix('[')?.split_once(']')?;
-    // Anchored on the leading space: the thread-spawn-failure header
-    // puts a caller-supplied label before the id, so a label containing
-    // `id=` would otherwise win the match.
-    let after = header.split_once(" id=")?.1;
-    let id = &after[..after.find([' ', ':']).unwrap_or(after.len())];
-    (!id.is_empty()).then_some(id)
 }
 
 /// Detect a peer wrapper at the start of a user-message text. Returns
@@ -294,87 +257,6 @@ pub fn detect_inbound(text: &str) -> Option<PeerInboundKind> {
     }
 
     None
-}
-
-/// Strip Slack's mrkdwn down to plain text: emphasis markers drop, a labelled
-/// link becomes `label: url`, and the `&`/`<`/`>` entities decode.
-pub fn tidy_mrkdwn(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find('<') {
-        out.push_str(&strip_emphasis(&rest[..open]));
-        let after = &rest[open + 1..];
-        let Some(close) = after.find('>') else {
-            out.push_str(&strip_emphasis(&rest[open..]));
-            return decode_entities(&out);
-        };
-        // The target goes out whole: Slack reads no emphasis inside a URL.
-        if let Some((url, label)) = after[..close].split_once('|') {
-            out.push_str(&strip_emphasis(label));
-            out.push_str(": ");
-            out.push_str(url);
-        } else {
-            out.push('<');
-            out.push_str(&after[..close]);
-            out.push('>');
-        }
-        rest = &after[close + 1..];
-    }
-    out.push_str(&strip_emphasis(rest));
-    decode_entities(&out)
-}
-
-/// Drop the markers around an emphasised span. A marker pair is only emphasis
-/// when each end sits at a word boundary with a single marker, so the `_` in
-/// an identifier, an unpaired `_` and the `**` of a glob all stay literal.
-fn strip_emphasis(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut dropped = vec![false; chars.len()];
-    let mut i = 0;
-    while i < chars.len() {
-        if matches!(chars[i], '*' | '_')
-            && opens_a_span(&chars, i)
-            && let Some(close) = first_closer(&chars, i)
-        {
-            dropped[i] = true;
-            dropped[close] = true;
-            i = close + 1;
-            continue;
-        }
-        i += 1;
-    }
-    chars.iter().zip(&dropped).filter(|(_, dropped)| !**dropped).map(|(c, _)| *c).collect()
-}
-
-/// A marker opens a span only at a word boundary, with text after it and no
-/// doubled marker on either side - the `_` inside an identifier and the `**`
-/// of a glob are both literals rather than openers.
-fn opens_a_span(chars: &[char], i: usize) -> bool {
-    let marker = chars[i];
-    let before = i.checked_sub(1).and_then(|p| chars.get(p));
-    let after = chars.get(i + 1).copied();
-    before.is_none_or(|p| !p.is_alphanumeric() && *p != marker)
-        && after.is_some_and(|n| !n.is_whitespace() && n != marker)
-}
-
-/// The first index able to close a span opened at `open`: the same marker,
-/// with non-space before it, no word character after it, and no ability to open
-/// a span of its own - otherwise the two `*` of a pair of globs would close a
-/// span between them.
-fn first_closer(chars: &[char], open: usize) -> Option<usize> {
-    let marker = chars[open];
-    ((open + 1)..chars.len()).find(|&j| {
-        chars[j] == marker
-            && chars.get(j - 1).is_some_and(|p| !p.is_whitespace())
-            && chars.get(j + 1).is_none_or(|n| !n.is_alphanumeric())
-            && !opens_a_span(chars, j)
-    })
-}
-
-/// Slack escapes `&`, `<` and `>` in message text. The angle-bracket entities
-/// decode first so a doubly-escaped `&amp;lt;` stays the literal it was.
-fn decode_entities(text: &str) -> String {
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
 /// True for a raw Slack id (`C0C0T5E6RM1`, `U9ABCD`) rather than a name: an
@@ -546,50 +428,6 @@ mod tests {
         }
     }
 
-    /// Every real header shape, because the id keys the messaging
-    /// group's collapse level. `DeliveryFailure` and
-    /// `ThreadSpawnFailed` terminate the id with `:` rather than a
-    /// space, so both terminators have to be handled.
-    ///
-    /// The `None` rows matter as much: the caller falls back to a
-    /// positional key when this returns `None`, which is exactly the
-    /// collision the envelope id exists to avoid.
-    #[test]
-    fn inbound_envelope_id_covers_every_header_shape() {
-        let cases: &[(&str, Option<&str>)] = &[
-            ("[Message id=m-1a2b from agent 'orchestrator' (org 'forge')]\n\nbody", Some("m-1a2b")),
-            // replay-only: a transcript recorded before the collapse.
-            (
-                "[Question id=q-1a2b from agent 'orchestrator' (org 'forge')]\n\nbody",
-                Some("q-1a2b"),
-            ),
-            ("[Reply id=m-9f8e from agent 'orchestrator' (org 'forge')]\n\nbody", Some("m-9f8e")),
-            // replay-only: the failure header recorded before the collapse.
-            ("[Ask id=q-77 to agent 'x' (org 'forge') failed to deliver: gone]\n\n", Some("q-77")),
-            // A failure header names no send id, so it keys positionally.
-            ("[Message to agent 'x' (org 'forge') failed to deliver: gone]", None),
-            ("[Thread 'runner' spawn failed id=w-5: boom]", Some("w-5")),
-            // replay-only: the header recorded before the role rename.
-            ("[Worker 'runner' spawn failed id=w-5: boom]", Some("w-5")),
-            // The label is caller-supplied and precedes the id, so the
-            // `id=` anchor has to be the space-prefixed one or a label
-            // containing `id=` wins the match.
-            ("[Thread 'grid=a' spawn failed id=w-5: boom]", Some("w-5")),
-            // No id in the header at all.
-            ("[Gotify - app 'ci', priority 5]\ntitle\nbody", None),
-            ("[Cron]\n\nprompt", None),
-            ("[Voice]\n\nnote", None),
-            // Not an envelope.
-            ("plain user text", None),
-            ("[unterminated id=t-1", None),
-            // Present but empty - must not key a group on "".
-            ("[Message id= from agent 'orchestrator' (org 'forge')]\n\nbody", None),
-        ];
-        for (text, want) in cases {
-            assert_eq!(inbound_envelope_id(text), *want, "for {text:?}");
-        }
-    }
-
     #[test]
     fn detect_inbound_rejects_non_peer_text() {
         assert!(detect_inbound("plain user message").is_none());
@@ -643,19 +481,6 @@ mod tests {
     }
 
     #[test]
-    fn gotify_has_no_peer_sender_identity() {
-        // Grouping keys off peer_sender_identity; Gotify returns None so
-        // it never merges into a peer messaging group.
-        let kind = PeerInboundKind::Gotify {
-            app: "Backups".into(),
-            title: "t".into(),
-            message: "m".into(),
-            priority: 5,
-        };
-        assert_eq!(kind.peer_sender_identity(), None);
-    }
-
-    #[test]
     fn detect_cron_inbound_parses_prompt_body() {
         let text = "[Cron]\n\nrun the morning summary";
         match detect_inbound(text).expect("cron") {
@@ -685,20 +510,6 @@ mod tests {
             }
             other => panic!("expected Voice, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn voice_has_no_peer_sender_identity() {
-        let kind = PeerInboundKind::Voice { note: "x".into() };
-        assert_eq!(kind.peer_sender_identity(), None);
-    }
-
-    #[test]
-    fn cron_has_no_peer_sender_identity() {
-        // Grouping keys off peer_sender_identity; Cron returns None so it
-        // never merges into a peer messaging group (mirrors Gotify).
-        let kind = PeerInboundKind::Cron { prompt: "x".into() };
-        assert_eq!(kind.peer_sender_identity(), None);
     }
 
     /// The shipped prose exactly as `slack_bundle_to_prose` emits it: the
@@ -786,19 +597,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn slack_has_no_peer_sender_identity() {
-        // Grouping keys off peer_sender_identity; Slack returns None so it
-        // never merges into a peer messaging group (mirrors Gotify).
-        let kind = PeerInboundKind::Slack {
-            workspace: "W".into(),
-            channel: "c".into(),
-            author: None,
-            body: "x".into(),
-        };
-        assert_eq!(kind.peer_sender_identity(), None);
-    }
-
     /// Every member of a bundle carries its own `<author>: `, so the header
     /// names none of them: promoting the first would read as the block's
     /// author and silently drop the rest.
@@ -860,65 +658,5 @@ mod tests {
             }
             other => panic!("expected Slack, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn tidy_mrkdwn_strips_emphasis_markers() {
-        assert_eq!(tidy_mrkdwn("_Large STX Transfer_"), "Large STX Transfer");
-        assert_eq!(tidy_mrkdwn("*build failed*"), "build failed");
-    }
-
-    #[test]
-    fn tidy_mrkdwn_turns_a_labelled_link_into_label_colon_url() {
-        assert_eq!(
-            tidy_mrkdwn("View <https://explorer.hiro.so/txid/0x37599daf|Transaction>"),
-            "View Transaction: https://explorer.hiro.so/txid/0x37599daf",
-        );
-    }
-
-    #[test]
-    fn tidy_mrkdwn_leaves_a_plain_string_untouched() {
-        let plain = "Amount: 233468.293536 STX (~$60434.82 USD)";
-        assert_eq!(tidy_mrkdwn(plain), plain);
-    }
-
-    #[test]
-    fn tidy_mrkdwn_decodes_slack_entities() {
-        assert_eq!(tidy_mrkdwn("AT&amp;T &lt;ok&gt;"), "AT&T <ok>");
-        // A doubly-escaped `&amp;lt;` was a literal `<` the author typed, so
-        // it must survive as one rather than decoding twice.
-        assert_eq!(tidy_mrkdwn("&amp;lt;"), "&lt;");
-    }
-
-    /// Marker characters inside a link belong to the link: the URL is emitted
-    /// whole rather than having its `_` read as emphasis.
-    #[test]
-    fn tidy_mrkdwn_leaves_a_link_url_whole() {
-        assert_eq!(
-            tidy_mrkdwn("<https://example.com/a_b|log_file>"),
-            "log_file: https://example.com/a_b",
-        );
-    }
-
-    /// A marker is emphasis only at a word boundary with a single marker at
-    /// each end. An identifier, an unpaired marker and a doubled one are all
-    /// literal - alert text and file paths are full of every shape.
-    #[test]
-    fn tidy_mrkdwn_leaves_a_marker_that_is_not_emphasis() {
-        assert_eq!(tidy_mrkdwn("set some_var_name here"), "set some_var_name here");
-        assert_eq!(tidy_mrkdwn("the _bold_suffix here"), "the _bold_suffix here");
-        assert_eq!(tidy_mrkdwn("**bold**"), "**bold**");
-        assert_eq!(tidy_mrkdwn("__init__"), "__init__");
-        assert_eq!(tidy_mrkdwn("src/**/*.rs"), "src/**/*.rs");
-        assert_eq!(tidy_mrkdwn("src/*.rs and tests/*.rs"), "src/*.rs and tests/*.rs");
-    }
-
-    /// Only a labelled span is a link: a mention token and a bare URL carry no
-    /// `|`, and an unmatched `<` has no `>` to close it, so all three go out
-    /// as they came.
-    #[test]
-    fn tidy_mrkdwn_leaves_an_angle_span_that_is_not_a_link() {
-        assert_eq!(tidy_mrkdwn("ping <@U123> at <https://x>"), "ping <@U123> at <https://x>");
-        assert_eq!(tidy_mrkdwn("a < b"), "a < b");
     }
 }

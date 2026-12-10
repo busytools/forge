@@ -486,26 +486,6 @@ impl Client {
         self.inner.session_id.read().clone()
     }
 
-    /// Read the bare `apiKeySource` field from the cached
-    /// `system/init` payload, returning a partial
-    /// [`forge_primitives::AccountInfo`] (auth source only - no
-    /// email/org/subscription). Returns `None` when the payload is
-    /// absent (init not yet arrived), the field is missing, or the
-    /// value is empty / `"none"`.
-    pub fn account_info_from_init(&self) -> Option<forge_primitives::AccountInfo> {
-        let data = self.inner.cached_init_data.as_ref()?;
-        let api_key_source = data
-            .get("apiKeySource")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .filter(|s| !s.is_empty() && s != "none")?;
-        Some(forge_primitives::AccountInfo {
-            api_key_source: Some(api_key_source.clone()),
-            token_source: Some(api_key_source),
-            ..forge_primitives::AccountInfo::default()
-        })
-    }
-
     /// Send a user prompt as a stream-json user turn.
     ///
     /// Mints the prompt's own id and returns it: the id is stamped on the

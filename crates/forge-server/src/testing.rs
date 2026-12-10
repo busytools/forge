@@ -476,64 +476,10 @@ impl Fleet {
         self.workspace.drain_test_dispatch_buffer()
     }
 
-    /// Give `slot` the core's own record of a spawn that failed, as the
-    /// connection-failure path leaves one.
-    pub fn fail_spawn(&self, org: &str, project: &str, label: &str, reason: &str) {
-        let slot = if label == "orchestrator" {
-            SessionSlot::orchestrator(org, project)
-        } else {
-            SessionSlot::thread(org, project, label)
-        };
-        self.workspace.record_spawn_failure_for_test(&slot, reason);
-    }
-
     /// Hold `slot` on a pending interaction, the way a session that has
     /// asked a person for something reads.
     pub fn seed_test_pending_interaction(&self, slot: &SessionSlot, kind: PendingKind) {
         self.workspace.seed_test_pending_interaction(slot, kind);
-    }
-
-    /// Let go of everything parked on `slot`, which is the half of answering
-    /// that is the core's.
-    pub fn clear_test_pending(&self, slot: &SessionSlot) {
-        self.workspace.clear_test_pending(slot);
-    }
-
-    /// Hold `slot` waiting to be let in, the way a session that cannot
-    /// authenticate reads.
-    pub fn await_login(&self, slot: &SessionSlot) {
-        self.workspace.seed_test_awaiting_login(slot);
-    }
-
-    /// Put `label` under `project` as a thread whose spawn has not
-    /// connected yet, so its row reads as starting rather than asleep.
-    pub fn add_starting_worker(
-        &self,
-        org: &str,
-        project: &str,
-        label: &str,
-    ) -> Result<(), FixtureError> {
-        let key = self.project_key(project)?;
-        self.workspace.seed_test_thread_row(&key, label);
-        self.workspace.insert_live_thread(
-            &key,
-            forge_workspace::ThreadEntry {
-                label: label.to_owned(),
-                charter: format!("charter for {label}"),
-                slot: SessionSlot::thread(org, project, label),
-                session_id: None,
-                status: forge_primitives::ThreadLiveness::Spawning,
-                spawned_at: std::time::SystemTime::UNIX_EPOCH,
-                spawned_by: SessionSlot::orchestrator(org, project),
-                needs_tag: false,
-                is_git_repo_at_spawn: false,
-                cwd: None,
-                diagnostic: None,
-                kick: None,
-            },
-        );
-        self.workspace.register_domain_session(SessionSlot::thread(org, project, label), None);
-        Ok(())
     }
 
     /// Hold `slot` on a queue of `count` unanswered prompts, so a view
@@ -620,15 +566,6 @@ impl Fleet {
             team_role: None,
             wake: true,
         });
-        Ok(())
-    }
-
-    /// Record a transcript row for `project`, as a session that ran and
-    /// ended would leave behind: a project whose session is gone but whose
-    /// history is not.
-    pub fn record_session(&self, project: &str, session_id: &str) -> Result<(), FixtureError> {
-        let path = self.project_view(project)?.path.to_string_lossy().into_owned();
-        self.workspace.record_connected_session(&path, session_id, None);
         Ok(())
     }
 

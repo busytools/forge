@@ -172,30 +172,6 @@ impl Cdp {
             .map_err(|why| format!("{method} could not be sent: {why}"))
     }
 
-    /// Send one call on `session` without waiting for its reply - the same
-    /// one-way ordering `send` gives, addressed the way a flattened session
-    /// needs.
-    ///
-    /// **A command whose reply is not the thing to wait for.** The veto's
-    /// carried navigation must not hold its event loop: a target that
-    /// attaches while the reply is pending - a service worker, above all -
-    /// would keep waiting for a debugger nobody can release (measured
-    /// 2026-10-23, #2534).
-    pub async fn send_in(
-        &mut self,
-        method: &str,
-        params: Value,
-        session: &str,
-    ) -> Result<(), String> {
-        self.next_id += 1;
-        let message =
-            json!({ "id": self.next_id, "method": method, "params": params, "sessionId": session });
-        self.sink
-            .send(Message::Text(message.to_string().into()))
-            .await
-            .map_err(|why| format!("{method} could not be sent: {why}"))
-    }
-
     /// Send one call and hand back the receiver its reply will arrive on, so
     /// a caller can watch a one-way command's outcome from a task of its own.
     ///

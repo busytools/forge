@@ -43,20 +43,6 @@ pub struct CliVersionInfo {
     pub latest: Option<String>,
 }
 
-impl CliVersionInfo {
-    /// `true` when both probes succeeded AND the published version
-    /// is strictly newer than the installed one. Comparison uses
-    /// numeric-tuple semver: a non-parseable token on either side
-    /// collapses to `false` (no update banner shown rather than a
-    /// spurious one).
-    pub fn has_update(&self) -> bool {
-        match (self.installed.as_deref(), self.latest.as_deref()) {
-            (Some(installed), Some(latest)) => is_strictly_newer(latest, installed),
-            _ => false,
-        }
-    }
-}
-
 /// Run both probes in parallel and return the merged snapshot.
 /// Always succeeds - failures collapse to `None` on the affected
 /// field with a WARN log; the workspace caller never has to handle
@@ -276,30 +262,6 @@ fn extract_semver_token(reported: &str) -> Option<&str> {
     reported.split_whitespace().find(|t| t.chars().next().is_some_and(|c| c.is_ascii_digit()))
 }
 
-/// `true` when `lhs` parses as a strictly-greater semver triple than
-/// `rhs`. A parse failure on either side collapses to `false` so the
-/// update banner only fires when the comparison is unambiguous.
-fn is_strictly_newer(lhs: &str, rhs: &str) -> bool {
-    let Some(lhs_tuple) = parse_semver_triple(lhs) else { return false };
-    let Some(rhs_tuple) = parse_semver_triple(rhs) else { return false };
-    lhs_tuple > rhs_tuple
-}
-
-/// Parse `MAJOR.MINOR.PATCH` (ignoring any `-pre.1` / `+build` suffix
-/// after the patch number) into a `(u32, u32, u32)` tuple suitable
-/// for direct tuple comparison.
-fn parse_semver_triple(s: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = s.split('.');
-    let major: u32 = parts.next()?.parse().ok()?;
-    let minor: u32 = parts.next()?.parse().ok()?;
-    // The patch component may carry a `-pre.1` / `+build` suffix -
-    // strip everything from the first non-digit char.
-    let patch_token = parts.next()?;
-    let digits: String = patch_token.chars().take_while(char::is_ascii_digit).collect();
-    let patch: u32 = digits.parse().ok()?;
-    Some((major, minor, patch))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,67 +284,6 @@ mod tests {
     #[test]
     fn extract_token_returns_none_on_no_digit_token() {
         assert!(extract_semver_token("not a version").is_none());
-    }
-
-    #[test]
-    fn parse_semver_triple_basic() {
-        assert_eq!(parse_semver_triple("2.1.116"), Some((2, 1, 116)));
-    }
-
-    #[test]
-    fn parse_semver_triple_strips_pre_suffix() {
-        assert_eq!(parse_semver_triple("2.1.116-pre.1"), Some((2, 1, 116)));
-    }
-
-    #[test]
-    fn parse_semver_triple_strips_build_suffix() {
-        assert_eq!(parse_semver_triple("2.1.116+abc"), Some((2, 1, 116)));
-    }
-
-    #[test]
-    fn parse_semver_triple_rejects_too_short() {
-        assert!(parse_semver_triple("2.1").is_none());
-    }
-
-    #[test]
-    fn parse_semver_triple_rejects_non_numeric() {
-        assert!(parse_semver_triple("v2.1.116").is_none());
-    }
-
-    #[test]
-    fn has_update_when_latest_is_strictly_newer() {
-        let info =
-            CliVersionInfo { installed: Some("2.0.45".into()), latest: Some("2.0.50".into()) };
-        assert!(info.has_update());
-    }
-
-    #[test]
-    fn has_update_when_minor_bumps() {
-        let info =
-            CliVersionInfo { installed: Some("2.0.99".into()), latest: Some("2.1.0".into()) };
-        assert!(info.has_update());
-    }
-
-    #[test]
-    fn no_update_when_versions_match() {
-        let info =
-            CliVersionInfo { installed: Some("2.0.50".into()), latest: Some("2.0.50".into()) };
-        assert!(!info.has_update());
-    }
-
-    #[test]
-    fn no_update_when_installed_is_newer_dev_build() {
-        let info =
-            CliVersionInfo { installed: Some("2.1.0".into()), latest: Some("2.0.50".into()) };
-        assert!(!info.has_update());
-    }
-
-    #[test]
-    fn no_update_when_either_side_missing() {
-        let info = CliVersionInfo { installed: None, latest: Some("2.0.50".into()) };
-        assert!(!info.has_update());
-        let info = CliVersionInfo { installed: Some("2.0.45".into()), latest: None };
-        assert!(!info.has_update());
     }
 
     #[test]

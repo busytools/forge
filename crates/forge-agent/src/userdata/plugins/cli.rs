@@ -351,8 +351,7 @@ pub fn plugin_update_args(plugin_id: &str, scope: &str) -> Vec<String> {
 }
 
 /// The marketplace clone's HEAD, or `None` when the location is not a
-/// git checkout (a directory-sourced marketplace) or git fails. This
-/// ref is what a rollback later restores.
+/// git checkout (a directory-sourced marketplace) or git fails.
 pub async fn marketplace_head(install_location: String) -> Option<String> {
     tokio::task::spawn_blocking(move || {
         let output = git_command::command("git")
@@ -370,99 +369,6 @@ pub async fn marketplace_head(install_location: String) -> Option<String> {
     .await
     .ok()
     .flatten()
-}
-
-/// The two git steps of a rollback, in order: fetch the pre-update
-/// ref, then detach the marketplace clone onto it so `claude plugin
-/// update` resolves the version that manifest points at.
-fn rollback_git_args(install_location: &str, ref_before: &str) -> Vec<Vec<String>> {
-    vec![
-        vec![
-            "-C".to_owned(),
-            install_location.to_owned(),
-            "fetch".to_owned(),
-            "origin".to_owned(),
-            ref_before.to_owned(),
-        ],
-        vec![
-            "-C".to_owned(),
-            install_location.to_owned(),
-            "checkout".to_owned(),
-            "--detach".to_owned(),
-            ref_before.to_owned(),
-        ],
-    ]
-}
-
-/// The two `claude plugin` steps of a rollback, in order: install the
-/// version the rolled-back manifest points at, then move the
-/// marketplace clone forward again so other plugins keep tracking the
-/// latest. Swapping them would silently re-pin the clone at the old
-/// ref.
-fn rollback_claude_args(record: &PluginUpdateRecord) -> Vec<Vec<String>> {
-    vec![
-        plugin_update_args(&record.plugin_id, &record.scope),
-        vec![
-            "plugin".to_owned(),
-            "marketplace".to_owned(),
-            "update".to_owned(),
-            record.marketplace.clone(),
-        ],
-    ]
-}
-
-/// How a rollback's CLI steps landed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PluginRollbackOutcome {
-    /// The plugin reinstalled and the marketplace clone moved forward.
-    RolledBack,
-    /// The plugin reinstalled but the clone could not move forward;
-    /// it is still parked at the old ref. A later `claude plugin
-    /// marketplace update <name>` repairs it.
-    RolledBackCloneParked(String),
-}
-
-/// Roll one plugin back to its recorded previous version: restore the
-/// marketplace clone to the pre-update ref, let `claude plugin update`
-/// install the version that manifest points at, then move the clone
-/// forward again so other plugins keep tracking the latest. A failed
-/// git or plugin-update step aborts with `Err`; only the trailing
-/// clone-restore failure lands as [`PluginRollbackOutcome::
-/// RolledBackCloneParked`].
-pub async fn run_plugin_rollback(
-    claude_path: Option<PathBuf>,
-    cwd_raw: String,
-    record: PluginUpdateRecord,
-    install_location: String,
-) -> Result<PluginRollbackOutcome, String> {
-    let ref_before = record
-        .marketplace_ref_before
-        .clone()
-        .ok_or_else(|| "no pre-update marketplace ref recorded for this plugin".to_owned())?;
-    let git_steps = rollback_git_args(&install_location, &ref_before);
-    let claude_steps = rollback_claude_args(&record);
-    tokio::task::spawn_blocking(move || {
-        let claude_path = resolve_claude_path(claude_path)?;
-        for args in &git_steps {
-            let output = git_command::command("git")
-                .args(args)
-                .output()
-                .map_err(|error| format!("Failed to run git {}: {error}", args.join(" ")))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-                return Err(format!("git {} failed: {stderr}", args.join(" ")));
-            }
-        }
-        // The plugin update decides the rollback; only the trailing
-        // clone restore is allowed to half-land.
-        run_command(&claude_path, &cwd_raw, &claude_steps[0])?;
-        match run_command(&claude_path, &cwd_raw, &claude_steps[1]) {
-            Ok(()) => Ok(PluginRollbackOutcome::RolledBack),
-            Err(message) => Ok(PluginRollbackOutcome::RolledBackCloneParked(message)),
-        }
-    })
-    .await
-    .map_err(|error| format!("Plugin rollback task failed: {error}"))?
 }
 
 /// A plugin's `claude plugin details` projection: the always-on token
@@ -485,42 +391,6 @@ fn parse_always_on_tokens(output: &str) -> Option<u64> {
 /// restart, stated in the update output.
 pub fn output_states_restart_required(output: &str) -> bool {
     output.to_ascii_lowercase().contains("restart required")
-}
-
-/// One `claude plugin update` call: the combined CLI output (the
-/// update classifier reads it, the CLI exits 0 on some failures) plus
-/// whether the output states the restart contract.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpdateOutcome {
-    pub output: String,
-    pub restart_required: bool,
-}
-
-/// Update one installed plugin in one scope.
-pub async fn update_plugin(
-    claude_path: Option<PathBuf>,
-    cwd_raw: String,
-    plugin_id: &str,
-    scope: &str,
-) -> Result<UpdateOutcome, String> {
-    let args = plugin_update_args(plugin_id, scope);
-    let (_, output) = run_cli_command(cwd_raw, claude_path, args).await?;
-    let restart_required = output_states_restart_required(&output);
-    Ok(UpdateOutcome { output, restart_required })
-}
-
-/// One plugin's `claude plugin details` projection.
-pub async fn plugin_details(
-    claude_path: Option<PathBuf>,
-    cwd_raw: String,
-    plugin_id: String,
-) -> Result<PluginDetails, String> {
-    tokio::task::spawn_blocking(move || {
-        let claude_path = resolve_claude_path(claude_path)?;
-        plugin_details_blocking(&claude_path, &cwd_raw, &plugin_id)
-    })
-    .await
-    .map_err(|error| format!("Plugin details task failed: {error}"))?
 }
 
 fn plugin_details_blocking(
@@ -655,7 +525,7 @@ impl UpdateRunner {
 
 /// Everything one update batch needs beyond its queued rows. The
 /// caller owns plan capture: which plugins, their per-row cwd, and the
-/// marketplace clone HEADs a later rollback restores.
+/// marketplace clone HEADs captured before the batch.
 pub struct BatchPlan {
     pub cwd_context: String,
     pub claude_path: Option<PathBuf>,
@@ -666,7 +536,7 @@ pub struct BatchPlan {
     pub run: PluginUpdateRun,
 }
 
-/// The batch's outcome: the finished run, the rollback records for the
+/// The batch's outcome: the finished run, the update records for the
 /// rows that moved, the plugins whose update stated the restart
 /// contract, and the post-batch inventory when the refresh landed.
 pub struct BatchOut {
@@ -766,7 +636,7 @@ pub async fn execute_update_batch(
         });
         let Some(version_after) = version_after else {
             // An entry that vanished from the inventory has no
-            // observable outcome and must not yield a rollback record
+            // observable outcome and must not yield an update record
             // naming a version nobody can see.
             tracing::warn!(
                 target: "forge_agent::userdata::plugins",
@@ -1058,53 +928,6 @@ mod tests {
     }
 
     #[test]
-    fn rollback_git_steps_fetch_then_detach_the_recorded_ref() {
-        let steps = rollback_git_args("/clone/path", "2d7d4c6");
-        assert_eq!(steps.len(), 2);
-        assert_eq!(steps[0], vec!["-C", "/clone/path", "fetch", "origin", "2d7d4c6"]);
-        assert_eq!(steps[1], vec!["-C", "/clone/path", "checkout", "--detach", "2d7d4c6"]);
-    }
-
-    /// Install-from-the-old-manifest must run BEFORE the marketplace
-    /// clone moves forward again; swapped, the rollback would silently
-    /// re-update the plugin to the new version.
-    #[test]
-    fn rollback_claude_steps_update_then_restore_the_clone() {
-        let record = PluginUpdateRecord {
-            plugin_id: "hello@probe-market".to_owned(),
-            marketplace: "probe-market".to_owned(),
-            scope: "user".to_owned(),
-            cwd_raw: "/proj".to_owned(),
-            from_version: Some("0.1.0".to_owned()),
-            to_version: Some("0.2.0".to_owned()),
-            marketplace_ref_before: Some("2d7d4c6".to_owned()),
-            updated_at: String::new(),
-            trigger: forge_primitives::plugins::PluginUpdateTrigger::Manual,
-        };
-        let steps = rollback_claude_args(&record);
-        assert_eq!(steps.len(), 2);
-        assert_eq!(
-            steps[0],
-            vec![
-                "plugin".to_owned(),
-                "update".to_owned(),
-                "hello@probe-market".to_owned(),
-                "--scope".to_owned(),
-                "user".to_owned(),
-            ]
-        );
-        assert_eq!(
-            steps[1],
-            vec![
-                "plugin".to_owned(),
-                "marketplace".to_owned(),
-                "update".to_owned(),
-                "probe-market".to_owned(),
-            ]
-        );
-    }
-
-    #[test]
     fn parses_installed_plugin_entries() {
         let json = r#"
 [
@@ -1209,7 +1032,7 @@ mod tests {
         assert_eq!(
             parsed_sources[0].install_location.as_deref(),
             Some("/tmp/claude/plugins/marketplaces/claude-plugins-official"),
-            "rollback and ref recording need the clone location"
+            "ref recording needs the clone location"
         );
     }
 }

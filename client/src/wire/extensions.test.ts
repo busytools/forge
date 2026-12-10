@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { extensionsFrom, updateRunFrom } from './extensions';
+import { extensionsFrom } from './extensions';
 
 /**
  * The read's own narrowing, where the unknown values enter.
@@ -25,8 +25,12 @@ describe('extensionsFrom', () => {
   });
 
   it('narrows a trigger this client does not know to other', () => {
-    const run = updateRunFrom({ trigger: 'scheduled', finished: true, rows: [] });
-    expect(run?.trigger).toBe('other');
+    const read = extensionsFrom({
+      snapshot: null,
+      update_run: { trigger: 'scheduled', finished: true, rows: [] },
+      lsp: [],
+    });
+    expect(read.update_run?.trigger).toBe('other');
   });
 
   it('keeps a snapshot that is absent as null rather than as an empty one', () => {

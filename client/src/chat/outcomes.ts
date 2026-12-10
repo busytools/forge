@@ -50,10 +50,6 @@ export interface Outcomes {
   stoppedTasks: Set<string>;
 }
 
-export function outcomesFrom(turns: readonly { messages: readonly unknown[] }[]): Outcomes {
-  return outcomesOf(joinFrom(turns));
-}
-
 /** The join over turns carrying their frames, which is what a whole walk folds. */
 export function joinFrom(turns: readonly { messages: readonly unknown[] }[]): TaskJoin {
   const join = seedJoin();
