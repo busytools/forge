@@ -57,8 +57,9 @@ export interface DirectorState {
   telemetry: TelemetryValue[];
   /** The step's texts resolved at its own `at`, which is what a view reads. */
   resolved: ResolvedStep;
-  /** Step numbers whose challenge has verified, across variants. */
+  /** Step numbers whose challenge has verified at least once, across variants. */
   verified: number[];
+  /** Whether the current step's challenge passes for the live inputs now. */
   challengeVerified: boolean;
   /** The voice link whose character-share window holds the playhead. */
   voicePart: string | null;
@@ -277,15 +278,15 @@ function runChallenge(
   issues: RuntimeIssue[],
 ): ChallengeResult {
   if (step.tryOut === undefined) return { verified, challengeVerified: false };
-  if (verified.includes(step.step)) return { verified, challengeVerified: true };
   let ok = false;
   try {
     ok = Boolean(step.tryOut.check(sim, params, variant));
   } catch (error) {
     recordIssue(issues, "challenge", `step:${step.step}`, error);
   }
-  if (ok) return { verified: [...verified, step.step], challengeVerified: true };
-  return { verified, challengeVerified: false };
+  if (!ok) return { verified, challengeVerified: false };
+  if (verified.includes(step.step)) return { verified, challengeVerified: true };
+  return { verified: [...verified, step.step], challengeVerified: true };
 }
 
 function voiceLinkAt(
@@ -532,7 +533,11 @@ export function reduce(
       });
     }
     case "tick": {
-      if (!state.playing || state.reducedMotion) return state;
+      // The clock runs under reduced motion too: the narration keeps playing,
+      // so the playhead must keep up with it and the step must advance at the
+      // clip end. The shell zeroes what a scene is handed (sceneDelta), which
+      // is what keeps the drawing still.
+      if (!state.playing) return state;
       const dt = Number.isFinite(action.dt) && action.dt > 0 ? action.dt : 0;
       if (dt === 0) return state;
       const next = state.playhead + dt;
@@ -607,4 +612,39 @@ export function reduce(
     default:
       return state;
   }
+}
+
+/**
+ * The step a scene advances this frame. Reduced motion leaves the drawing
+ * still while the narration's clock keeps running, so the scene is handed
+ * zero and the transport is not.
+ */
+export function sceneDelta(state: DirectorState, dt: number): number {
+  return state.reducedMotion ? 0 : dt;
+}
+
+export interface ContinueOutcome {
+  action: "next" | "dismiss";
+  /** The pill focus lands on once the challenge card hides. */
+  focusStep: number;
+}
+
+/**
+ * What the challenge card's Continue does, and where focus goes when the
+ * card hides. The last step's Finish leaves the reader on the pill whose
+ * card was open, rather than dropping focus to the body.
+ */
+export function continueOutcome(step: number, lastStep: number): ContinueOutcome {
+  const last = Math.max(0, lastStep);
+  if (step < last) return { action: "next", focusStep: step + 1 };
+  return { action: "dismiss", focusStep: clamp(step, 0, last) };
+}
+
+/** A deep link carries the step as its 1-based number; `state.step` is an index. */
+export function hashStepNumber(index: number): number {
+  return index + 1;
+}
+
+export function stepIndexFromHash(step: number): number {
+  return Math.trunc(step) - 1;
 }

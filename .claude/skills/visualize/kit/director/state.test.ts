@@ -11,8 +11,12 @@ import type {
   Story,
 } from "../model/types.ts";
 import {
+  continueOutcome,
   createDirectorState,
+  hashStepNumber,
   reduce,
+  sceneDelta,
+  stepIndexFromHash,
   type DirectorAction,
   type DirectorState,
 } from "./state.ts";
@@ -272,16 +276,78 @@ test("the voice link focuses its part while the playhead is inside the window", 
   assert.deepEqual(state.focus, ["frame"]);
 });
 
-test("reduced motion freezes the clock and the model's t", () => {
+test("reduced motion advances the transport while the scene is held still", () => {
   let state = initial({ reducedMotion: true });
   state = apply(state, { type: "setPlaying", playing: true });
   state = apply(state, { type: "tick", dt: 5 });
-  assert.equal(state.playhead, 0);
-  assert.equal(value(state.sim, "phase"), 0);
+  // The narration keeps playing, so the playhead follows it; the reducer's
+  // t is the playhead, and the scene is what gets the zero step.
+  assert.equal(state.playhead, 5);
+  assert.equal(value(state.sim, "phase"), 5);
+  assert.equal(sceneDelta(state, 1 / 60), 0);
 
-  state = apply(state, { type: "setReducedMotion", reduced: false });
-  state = apply(state, { type: "tick", dt: 1 });
-  assert.equal(state.playhead, 1);
+  state = apply(state, { type: "tick", dt: 5 });
+  assert.equal(state.step, 1);
+  assert.equal(state.playing, false);
+  assert.equal(state.playhead, 0);
+
+  let moving = initial();
+  assert.equal(sceneDelta(moving, 1 / 60), 1 / 60);
+  moving = apply(moving, { type: "setReducedMotion", reduced: true });
+  assert.equal(sceneDelta(moving, 1 / 60), 0);
+});
+
+test("the transport advances a step at the clip end and stops on the last", () => {
+  let state = initial();
+  state = apply(state, { type: "setPlaying", playing: true });
+  state = apply(state, { type: "tick", dt: 9.5 });
+  assert.equal(state.step, 0);
+  assert.equal(state.playing, true);
+  state = apply(state, { type: "tick", dt: 0.6 });
+  assert.equal(state.step, 1);
+  assert.equal(state.playhead, 0);
+  assert.equal(state.playing, false);
+
+  state = apply(state, { type: "setSim", patch: { calls: 6 } });
+  assert.equal(state.challengeVerified, true);
+  state = apply(state, { type: "setPlaying", playing: true });
+  state = apply(state, { type: "tick", dt: 10.1 });
+  assert.equal(state.step, 1);
+  assert.equal(state.playing, false);
+  assert.equal(state.playhead, 10);
+});
+
+test("the challenge badge follows the live inputs, not the first success", () => {
+  let state = initial();
+  state = apply(state, { type: "seekStep", step: 1 });
+  state = apply(state, { type: "setSim", patch: { calls: 6 } });
+  assert.equal(value(state.sim, "frames"), 8);
+  assert.equal(state.challengeVerified, true);
+  assert.ok(state.verified.includes(2));
+
+  state = apply(state, { type: "setSim", patch: { calls: 0 } });
+  assert.equal(value(state.sim, "frames"), 2);
+  assert.equal(state.challengeVerified, false);
+  // The step stays passable: the latch records that it was verified once.
+  assert.ok(state.verified.includes(2));
+
+  state = apply(state, { type: "setSim", patch: { calls: 6 } });
+  assert.equal(state.challengeVerified, true);
+});
+
+test("deep links carry the 1-based step number the pills show", () => {
+  assert.equal(hashStepNumber(0), 1);
+  assert.equal(hashStepNumber(4), 5);
+  assert.equal(stepIndexFromHash(1), 0);
+  assert.equal(stepIndexFromHash(5), 4);
+  assert.equal(initial({ step: stepIndexFromHash(2) }).step, 1);
+});
+
+test("continue moves focus to the next pill and finish to the card's own pill", () => {
+  assert.deepEqual(continueOutcome(0, 3), { action: "next", focusStep: 1 });
+  assert.deepEqual(continueOutcome(2, 3), { action: "next", focusStep: 3 });
+  assert.deepEqual(continueOutcome(3, 3), { action: "dismiss", focusStep: 3 });
+  assert.deepEqual(continueOutcome(0, 0), { action: "dismiss", focusStep: 0 });
 });
 
 test("a throwing model and formatter are recorded without crashing the reducer", () => {

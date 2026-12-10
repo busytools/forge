@@ -1,5 +1,6 @@
 import {
   createEditorialStage,
+  type AccentKey,
   type StripItemSpec,
   type TrackTileSpec,
 } from "../../kit/engine-c/engine-c.ts";
@@ -212,7 +213,11 @@ const scene: SceneModule = {
       stage.removeMissing(active);
     }
     return {
-      setFocus(ids, _accents) { stage.setFocus(ids, null); },
+      setFocus(ids, accents) {
+        // The story types accents as plain strings; their values are the
+        // engine's own AccentKey set, which is the vocabulary a scene speaks.
+        stage.setFocus(ids, accents as Record<string, AccentKey> | null);
+      },
       setReveal(ids) { stage.setReveal(ids); },
       setCamera(preset, zoom) { lastPreset = preset; lastZoom = zoom; applyCamera(); },
       resetCamera() { stage.resetCamera(); },

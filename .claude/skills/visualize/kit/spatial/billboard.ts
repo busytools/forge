@@ -63,6 +63,14 @@ function drawLabelCanvas(
   return canvas;
 }
 
+function labelTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  return texture;
+}
+
 export function labelSprite(
   text: string,
   options: LabelOptions = {},
@@ -75,11 +83,7 @@ export function labelSprite(
   });
   const canvas = drawLabelCanvas(text, options.theme);
   if (canvas) {
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.minFilter = THREE.LinearFilter;
-    texture.magFilter = THREE.LinearFilter;
-    material.map = texture;
+    material.map = labelTexture(canvas);
   }
 
   const sprite = new THREE.Sprite(material);
@@ -88,9 +92,36 @@ export function labelSprite(
   sprite.renderOrder = 10;
   sprite.userData.isBillboardLabel = true;
   sprite.userData.labelText = text;
+  sprite.userData.labelTheme = options.theme;
   sprite.userData.labelWorldHeight = worldHeight;
   sprite.userData.labelWorldWidth = worldHeight * aspect;
   return sprite;
+}
+
+/**
+ * Redraw a label's chip for a new theme. A label sprite bakes its theme into
+ * the canvas it was drawn on, so one created at mount keeps a light chip on
+ * a page that has since gone dark until it is redrawn here.
+ */
+export function rethemeLabel(sprite: THREE.Sprite, theme: StudioTheme): void {
+  if (sprite.userData.labelTheme === theme) return;
+  sprite.userData.labelTheme = theme;
+  const text =
+    typeof sprite.userData.labelText === "string" ? sprite.userData.labelText : "";
+  const material = sprite.material;
+  material.map?.dispose();
+  const canvas = drawLabelCanvas(text, theme);
+  material.map = canvas === null ? null : labelTexture(canvas);
+  material.needsUpdate = true;
+}
+
+/** Redraw every label under `root` for the theme, after an engine's setTheme. */
+export function rethemeLabels(root: THREE.Object3D, theme: StudioTheme): void {
+  root.traverse((object) => {
+    if (object instanceof THREE.Sprite && object.userData.isBillboardLabel === true) {
+      rethemeLabel(object, theme);
+    }
+  });
 }
 
 export function markSpatialPart(

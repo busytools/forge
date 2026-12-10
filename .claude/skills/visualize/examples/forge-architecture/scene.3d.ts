@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import {
   createStudioStage,
+  type AccentKey,
   type CameraPresetConfig,
 } from "../../kit/engine-a/engine-a.ts";
 import {
-  billboard, link, nodeBlock, region, registerSpatialPart,
+  billboard, link, nodeBlock, region, registerSpatialPart, rethemeLabels,
 } from "../../kit/spatial/index.ts";
 import type { Params, SceneModule, Sim } from "../../kit/model/types.ts";
 
@@ -73,6 +74,7 @@ const scene: SceneModule = {
       theme: ctx.theme, frustumSize: 12, cameraPresets: CAMERA_PRESETS,
       initialCamera: "overview", pixelRatioCap: 2,
     });
+    let currentTheme = ctx.theme;
     let lastPreset = "overview";
     let lastZoom: number | undefined;
     function applyCamera(): void {
@@ -118,7 +120,7 @@ const scene: SceneModule = {
       framesCount = clamped;
       for (const child of [...framesContainer.children]) framesContainer.remove(child);
       framesContainer.add(billboard({
-        text: `frames: ${clamped}`, height: 0.32, theme: ctx.theme,
+        text: `frames: ${clamped}`, height: 0.32, theme: currentTheme,
       }).object);
     }
     const callsContainer = new THREE.Group();
@@ -132,15 +134,23 @@ const scene: SceneModule = {
       callsCount = clamped;
       for (const child of [...callsContainer.children]) callsContainer.remove(child);
       callsContainer.add(billboard({
-        text: `tool calls: ${clamped}`, height: 0.32, theme: ctx.theme,
+        text: `tool calls: ${clamped}`, height: 0.32, theme: currentTheme,
       }).object);
     }
     return {
-      setFocus(ids, _accents) { stage.setFocus(ids, undefined); },
+      setFocus(ids, accents) {
+        // The story types accents as plain strings; their values are the
+        // engine's own AccentKey set, which is the vocabulary a scene speaks.
+        stage.setFocus(ids, accents as Record<string, AccentKey> | undefined);
+      },
       setReveal(ids) { stage.setReveal(ids); },
       setCamera(preset, zoom) { lastPreset = preset; lastZoom = zoom; applyCamera(); },
       resetCamera() { stage.resetCamera(); },
-      setTheme(theme) { stage.setTheme(theme); },
+      setTheme(theme) {
+        currentTheme = theme;
+        stage.setTheme(theme);
+        rethemeLabels(stage.root, theme);
+      },
       resize() { stage.resize(); applyCamera(); },
       getCalloutPos(id) { return stage.projectAnchor(id); },
       update(dt, sim, params, _step) {

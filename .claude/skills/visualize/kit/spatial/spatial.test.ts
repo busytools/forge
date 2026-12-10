@@ -7,6 +7,7 @@ import {
   link,
   nodeBlock,
   region,
+  rethemeLabels,
   stack,
   type SpatialPart,
 } from "./index.ts";
@@ -108,7 +109,143 @@ describe("spatial: labels", () => {
     );
     assert.ok(sprite instanceof THREE.Sprite);
   });
+
+  it("a label redraws its chip in the theme the page switched to", () => {
+    const fake = installFakeCanvas();
+    try {
+      const part = billboard({ text: "Chip", height: 0.5, theme: "light" });
+      const sprite = labelSprites(part).find(
+        (candidate) => candidate.userData.isBillboardLabel === true,
+      );
+      assert.ok(sprite);
+      assert.equal(sprite.userData.labelTheme, "light");
+      assert.ok(sprite.material.map !== null, "no light texture");
+      const lightImage = sprite.material.map.image as unknown as FakeCanvas;
+
+      rethemeLabels(part.object, "dark");
+      assert.equal(sprite.userData.labelTheme, "dark");
+      const darkImage = sprite.material.map?.image as unknown as FakeCanvas;
+      assert.notEqual(darkImage, lightImage, "texture not replaced");
+      assert.ok(
+        darkImage.context.fills.includes("rgba(26, 29, 36, 0.94)"),
+        `dark chip not painted: ${darkImage.context.fills.join(", ")}`,
+      );
+      assert.ok(darkImage.context.texts.includes("Chip"), "label text lost");
+
+      rethemeLabels(part.object, "dark");
+      assert.equal(
+        sprite.material.map?.image,
+        darkImage,
+        "an unchanged theme redrew the texture",
+      );
+    } finally {
+      fake.restore();
+    }
+  });
+
+  it("every part's labels are re-themed together", () => {
+    const fake = installFakeCanvas();
+    try {
+      const parts = buildParts("light");
+      const group = assembled(parts);
+      rethemeLabels(group, "dark");
+      for (const [id, part] of Object.entries(parts)) {
+        for (const sprite of labelSprites(part)) {
+          if (sprite.userData.isBillboardLabel !== true) continue;
+          assert.equal(
+            sprite.userData.labelTheme,
+            "dark",
+            `${id}: label kept the light theme`,
+          );
+        }
+      }
+    } finally {
+      fake.restore();
+    }
+  });
 });
+
+interface FakeContext {
+  font: string;
+  fillStyle: string;
+  strokeStyle: string;
+  lineWidth: number;
+  textAlign: string;
+  textBaseline: string;
+  fills: string[];
+  texts: string[];
+  measureText(text: string): { width: number };
+  scale(): void;
+  beginPath(): void;
+  roundRect(): void;
+  fill(): void;
+  stroke(): void;
+  fillText(text: string): void;
+}
+
+interface FakeCanvas {
+  width: number;
+  height: number;
+  context: FakeContext;
+  getContext(): FakeContext;
+}
+
+/**
+ * Label drawing is canvas work, and the kit's tests run without a DOM. A
+ * minimal canvas records what would be painted, which is enough to prove a
+ * sprite is redrawn for a theme rather than keeping its mount-time chip.
+ */
+function installFakeCanvas(): { restore(): void; canvases: FakeCanvas[] } {
+  const canvases: FakeCanvas[] = [];
+  const fake = {
+    createElement(tag: string): FakeCanvas {
+      if (tag !== "canvas") throw new Error(`fake document: unexpected ${tag}`);
+      const context: FakeContext = {
+        font: "",
+        fillStyle: "",
+        strokeStyle: "",
+        lineWidth: 0,
+        textAlign: "",
+        textBaseline: "",
+        fills: [],
+        texts: [],
+        measureText(text: string) {
+          return { width: Math.max(48, text.length * 16) };
+        },
+        scale() {},
+        beginPath() {},
+        roundRect() {},
+        fill() {
+          this.fills.push(this.fillStyle);
+        },
+        stroke() {},
+        fillText(text: string) {
+          this.texts.push(text);
+        },
+      };
+      const canvas: FakeCanvas = {
+        width: 0,
+        height: 0,
+        context,
+        getContext() {
+          return context;
+        },
+      };
+      canvases.push(canvas);
+      return canvas;
+    },
+  };
+  const globals = globalThis as unknown as { document?: unknown };
+  const previous = globals.document;
+  globals.document = fake;
+  return {
+    canvases,
+    restore() {
+      if (previous === undefined) delete globals.document;
+      else globals.document = previous;
+    },
+  };
+}
 
 describe("spatial: anchors", () => {
   it("every anchor sits on the surface of its solid", () => {

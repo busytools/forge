@@ -1,9 +1,11 @@
 import * as THREE from "three";
 import {
   airVolume, baseMount, boxPlate, createStudioStage, cutawayCylinder, flowRibbon, spring,
-  type CameraPresetConfig, type StudioTheme,
+  type AccentKey, type CameraPresetConfig, type StudioTheme,
 } from "../../kit/engine-a/engine-a.ts";
-import { billboard, labelSprite, registerSpatialPart, stack } from "../../kit/spatial/index.ts";
+import {
+  billboard, labelSprite, registerSpatialPart, rethemeLabels, stack,
+} from "../../kit/spatial/index.ts";
 import type { SceneModule } from "../../kit/model/types.ts";
 
 /**
@@ -135,18 +137,14 @@ const scene: SceneModule = {
 
     let frameLabel: THREE.Sprite | null = null;
     let frameLabelText = "";
-    let frameLabelTheme: StudioTheme = ctx.theme;
     function setFrameLabel(text: string): void {
-      if (frameLabel !== null && text === frameLabelText && frameLabelTheme === currentTheme) {
-        return;
-      }
+      if (frameLabel !== null && text === frameLabelText) return;
       if (frameLabel !== null) {
         frameLabel.removeFromParent();
         frameLabel.material.map?.dispose();
         frameLabel.material.dispose();
       }
       frameLabelText = text;
-      frameLabelTheme = currentTheme;
       frameLabel = labelSprite(text, { theme: currentTheme, height: FRAME_LABEL_HEIGHT });
       frameLabel.position.set(0, frameLabelY, 0);
       frames.object.add(frameLabel);
@@ -186,11 +184,19 @@ const scene: SceneModule = {
     let elapsed = 0;
 
     return {
-      setFocus(ids, _accents) { stage.setFocus(ids, undefined); },
+      setFocus(ids, accents) {
+        // The story types accents as plain strings; their values are the
+        // engine's own AccentKey set, which is the vocabulary a scene speaks.
+        stage.setFocus(ids, accents as Record<string, AccentKey> | undefined);
+      },
       setReveal(ids) { stage.setReveal(ids); },
       setCamera(preset, zoom) { lastPreset = preset; lastZoom = zoom; applyCamera(); },
       resetCamera() { stage.resetCamera(); },
-      setTheme(theme) { currentTheme = theme; stage.setTheme(theme); },
+      setTheme(theme) {
+        currentTheme = theme;
+        stage.setTheme(theme);
+        rethemeLabels(stage.root, theme);
+      },
       resize() { stage.resize(); applyCamera(); },
       getCalloutPos(id) { return stage.projectAnchor(id); },
       update(dt, sim, _params, _step) {

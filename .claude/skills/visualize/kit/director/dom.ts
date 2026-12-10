@@ -19,8 +19,12 @@ import {
 } from "./callouts.ts";
 import {
   clipForStep,
+  continueOutcome,
   createDirectorState,
+  hashStepNumber,
   reduce,
+  sceneDelta,
+  stepIndexFromHash,
   type DirectorAction,
   type DirectorState,
   type RuntimeIssue,
@@ -52,6 +56,7 @@ export interface DirectorHandle {
 }
 
 interface HashState {
+  /** The 0-based step index the hash's 1-based number resolves to. */
   step?: number;
   theme?: Theme;
   variant?: string;
@@ -109,7 +114,9 @@ function readHash(): HashState {
   const params = new URLSearchParams(raw);
   const out: HashState = {};
   const step = Number(params.get("step"));
-  if (params.has("step") && Number.isFinite(step)) out.step = Math.trunc(step);
+  if (params.has("step") && Number.isFinite(step)) {
+    out.step = stepIndexFromHash(step);
+  }
   const theme = params.get("theme");
   if (theme === "dark" || theme === "light") out.theme = theme;
   const variant = params.get("variant");
@@ -122,12 +129,25 @@ function readHash(): HashState {
 function shellHtml(explanation: Explanation, initial: DirectorState): string {
   const story = explanation.story;
   const stepPills = story.steps
-    .map(
-      (step, index) =>
-        `<button type="button" class="sd-step" data-step="${index}" title="${esc(step.title)}"${index === initial.step ? ' aria-current="step"' : ""}>` +
-        `<span class="sd-step-num">${String(index + 1).padStart(2, "0")}</span>` +
-        `<span class="sd-step-name">${esc(step.tab ?? step.title)}</span></button>`,
-    )
+    .map((step, index) => {
+      // The visible text of a pill is its number, plus the tab name while it
+      // is current. The accessible name carries both so a screen reader gets
+      // the step's title instead of a bare number.
+      const num = String(index + 1).padStart(2, "0");
+      const visible = step.tab ?? step.title;
+      const name =
+        visible === step.title
+          ? `Step ${num}: ${step.title}`
+          : `Step ${num}: ${visible} (${step.title})`;
+      return (
+        `<button type="button" class="sd-step" data-step="${index}" title="${esc(step.title)}" aria-label="${esc(name)}"${index === initial.step ? ' aria-current="step"' : ""}>` +
+        // The space between the spans keeps the visible text of a pill
+        // ("01 Question") contiguous in its accessible name; a flex row does
+        // not draw a whitespace-only text node between its items.
+        `<span class="sd-step-num">${num}</span> ` +
+        `<span class="sd-step-name">${esc(visible)}</span></button>`
+      );
+    })
     .join("");
 
   const variantsHtml =
@@ -177,6 +197,7 @@ function shellHtml(explanation: Explanation, initial: DirectorState): string {
   return `<div class="sd-root">
   <main class="sd-stage" aria-label="${esc(story.title)} interactive stage">
     <canvas id="studio-canvas" aria-hidden="true"></canvas>
+    <div class="sd-stage-error" id="sd-stage-error" role="alert" hidden></div>
   </main>
 
   <div class="sd-callouts" id="sd-callouts" aria-hidden="true">
@@ -217,6 +238,7 @@ function shellHtml(explanation: Explanation, initial: DirectorState): string {
       <span class="sd-subtitle-text" id="sd-subtitle-text"></span>
       <span class="sd-sub-progress" aria-hidden="true"><i id="sd-sub-progress-fill"></i></span>
     </div>
+    <span class="sd-sub-more" id="sd-sub-more" aria-hidden="true" hidden>More</span>
   </div>
 
   <section class="sd-tune" id="sd-tune" aria-label="Live simulation controls" hidden>${controlsHtml}</section>
@@ -252,6 +274,7 @@ export function createDirector(
   root.innerHTML = shellHtml(explanation, state);
 
   const stage = must<HTMLElement>(root, ".sd-stage");
+  const stageError = must<HTMLElement>(root, "#sd-stage-error");
   let canvas = must<HTMLCanvasElement>(root, "#studio-canvas");
   const topBar = must<HTMLElement>(root, "#sd-top");
   const stepsNav = must<HTMLElement>(root, "#sd-steps");
@@ -268,6 +291,7 @@ export function createDirector(
   const subtitleWrap = must<HTMLElement>(root, "#sd-subtitle-wrap");
   const subtitleEl = must<HTMLElement>(root, "#sd-subtitle");
   const subtitleTextEl = must<HTMLElement>(root, "#sd-subtitle-text");
+  const subtitleMore = must<HTMLElement>(root, "#sd-sub-more");
   const progressFill = must<HTMLElement>(root, "#sd-sub-progress-fill");
   const tunePanel = must<HTMLElement>(root, "#sd-tune");
   const tuneBtn = root.querySelector<HTMLButtonElement>("#sd-tune-btn");
@@ -285,6 +309,8 @@ export function createDirector(
   let lastCallouts = "";
   let raf = 0;
   let lastFrame = performance.now();
+  let lastClock = lastFrame;
+  let clockTimer = 0;
 
   function recordShellIssue(
     kind: string,
@@ -334,17 +360,32 @@ export function createDirector(
     const element = new Audio(source);
     audio = element;
     element.onended = () => {
-      if (audio === element) audio = null;
+      if (audio !== element) return;
+      audio = null;
+      // The clip's own end settles the manifest length here rather than
+      // waiting for a fallback clock to crawl the last few milliseconds.
+      if (state.playing && state.duration > state.playhead) {
+        commit({ type: "tick", dt: state.duration - state.playhead });
+      }
     };
     element.onerror = () => {
       if (audio === element) audio = null;
     };
-    if (next.playhead > 0) {
+    const seekTo = next.playhead;
+    const applySeek = (): void => {
+      if (seekTo <= 0 || audio !== element) return;
       try {
-        element.currentTime = next.playhead;
+        element.currentTime = seekTo;
       } catch {
-        // The clip's metadata is not ready; playback starts at zero.
+        // A clip whose length is shorter than the playhead stays at its end.
       }
+    };
+    if (seekTo > 0) {
+      // Setting currentTime before the metadata arrives is refused, and the
+      // clip would restart at zero under a playhead that is further in, so
+      // the seek is applied when the element knows its own duration.
+      if (element.readyState >= 1) applySeek();
+      else element.addEventListener("loadedmetadata", applySeek, { once: true });
     }
     void element.play().catch(() => {
       if (audio === element) audio = null;
@@ -378,6 +419,24 @@ export function createDirector(
     applyFocus(next);
   }
 
+  function showStageError(mode: Mode, issue: string): void {
+    const label = mode === "3d" ? "3D" : "2D";
+    stageError.replaceChildren();
+    const head = document.createElement("p");
+    head.className = "sd-stage-error-head";
+    head.textContent = `The ${label} scene could not be drawn`;
+    const body = document.createElement("p");
+    body.className = "sd-stage-error-body";
+    body.textContent = issue;
+    stageError.append(head, body);
+    stageError.hidden = false;
+  }
+
+  function clearStageError(): void {
+    stageError.hidden = true;
+    stageError.replaceChildren();
+  }
+
   function mountScene(next: DirectorState, replace: boolean): void {
     if (controller !== null) {
       try {
@@ -397,11 +456,9 @@ export function createDirector(
     }
     const scene = explanation.scenes[next.mode];
     if (scene === undefined) {
-      recordShellIssue(
-        "scene-missing",
-        next.mode,
-        new Error(`no scene for mode ${next.mode}`),
-      );
+      const issue = `no scene for mode ${next.mode}`;
+      recordShellIssue("scene-missing", next.mode, new Error(issue));
+      showStageError(next.mode, issue);
       return;
     }
     try {
@@ -419,9 +476,14 @@ export function createDirector(
       mounted.setFocus(next.focus, step?.accents ?? null);
       mounted.resize();
       mounted.update(0, next.sim, { ...next.params }, stepNumber(next));
+      clearStageError();
     } catch (error) {
       recordShellIssue("scene-mount", next.mode, error);
       controller = null;
+      showStageError(
+        next.mode,
+        error instanceof Error ? error.message : String(error),
+      );
     }
   }
 
@@ -502,6 +564,17 @@ export function createDirector(
   function calloutItems(next: DirectorState): CalloutItem[] {
     const step = story.steps[next.step];
     if (step === undefined) return [];
+    // Two per step is the budget the layout is drawn for. Validation of the
+    // story is a separate gate; until it rejects a third callout here, the
+    // shell keeps drawing two and says so in the diagnostics rather than
+    // dropping the third silently.
+    if (step.callouts.length > 2) {
+      recordShellIssue(
+        "callout-cap",
+        `step:${step.step}`,
+        new Error(`${step.callouts.length} callouts; the shell draws at most 2`),
+      );
+    }
     const texts = next.resolved.texts.callouts;
     return step.callouts.slice(0, 2).map((callout, index) => ({
       target: callout.target,
@@ -519,6 +592,37 @@ export function createDirector(
       recordShellIssue("challenge-success", `step:${step.step}`, error);
       return "Verified against the live model.";
     }
+  }
+
+  /**
+   * The subtitle clamps its height on small touch screens. When the text
+   * overflows, a small marker says there is more to read; it is hidden once
+   * the reader reaches the end of the text.
+   */
+  function syncSubtitleCue(): void {
+    const overflow = subtitleEl.scrollHeight > subtitleEl.clientHeight + 1;
+    const atEnd =
+      subtitleEl.scrollTop + subtitleEl.clientHeight >= subtitleEl.scrollHeight - 2;
+    subtitleMore.hidden = !overflow || atEnd;
+  }
+
+  function toggleTune(): void {
+    const open = !state.controlsOpen;
+    const focusInside = tunePanel.contains(document.activeElement);
+    commit({ type: "toggleControls" });
+    if (open) {
+      const first = tunePanel.querySelector<HTMLInputElement>("input[data-control]");
+      if (first !== null) first.focus();
+    } else if (focusInside && tuneBtn !== null) {
+      tuneBtn.focus();
+    }
+  }
+
+  function focusStepPill(index: number): void {
+    const pill = stepsNav.querySelector<HTMLButtonElement>(
+      `.sd-step[data-step="${index}"]`,
+    );
+    if (pill !== null) pill.focus();
   }
 
   function syncTune(next: DirectorState): void {
@@ -655,7 +759,9 @@ export function createDirector(
         next.resolved.texts.challenge ?? tryOut.prompt;
       challengeStatusEl.textContent = next.challengeVerified
         ? successText(next)
-        : "Adjust the inputs; the check runs live.";
+        : story.controls.length > 0
+          ? "Open Tune to adjust the inputs; the check runs live."
+          : "The check runs live against the model.";
       continueBtn.textContent =
         next.step < story.steps.length - 1 ? "Continue" : "Finish";
     }
@@ -671,10 +777,11 @@ export function createDirector(
 
     layoutSubtitle();
     layoutCallouts();
+    syncSubtitleCue();
   }
 
   function writeHash(next: DirectorState): void {
-    const hash = `#step=${next.step}&theme=${next.theme}&variant=${encodeURIComponent(next.variant)}&mode=${next.mode}`;
+    const hash = `#step=${hashStepNumber(next.step)}&theme=${next.theme}&variant=${encodeURIComponent(next.variant)}&mode=${next.mode}`;
     if (window.location.hash === hash) return;
     try {
       window.history.replaceState(null, "", hash);
@@ -731,7 +838,14 @@ export function createDirector(
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target;
     const tag = target instanceof HTMLElement ? target.tagName : "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    // A range input claims arrows and Home/End; Space is not one of its own
+    // keys, so the transport keeps it while Tune holds focus.
+    const rangeSpace =
+      event.key === " " &&
+      target instanceof HTMLInputElement &&
+      target.type === "range";
+    if (tag === "TEXTAREA" || tag === "SELECT") return;
+    if (tag === "INPUT" && !rangeSpace) return;
     switch (event.key) {
       case "ArrowRight":
         event.preventDefault();
@@ -756,7 +870,7 @@ export function createDirector(
       case "T":
         if (story.controls.length > 0) {
           event.preventDefault();
-          commit({ type: "toggleControls" });
+          toggleTune();
         }
         break;
       case "d":
@@ -792,6 +906,7 @@ export function createDirector(
     }
     layoutSubtitle();
     layoutCallouts();
+    syncSubtitleCue();
   }
 
   function onMotionChange(event: MediaQueryListEvent): void {
@@ -826,7 +941,7 @@ export function createDirector(
     commit({ type: "seekStep", step: state.step + 1 }),
   );
   resetBtn.addEventListener("click", resetCamera);
-  tuneBtn?.addEventListener("click", () => commit({ type: "toggleControls" }));
+  tuneBtn?.addEventListener("click", toggleTune);
 
   root.addEventListener("click", (event) => {
     const target = event.target;
@@ -855,23 +970,65 @@ export function createDirector(
   });
 
   continueBtn.addEventListener("click", () => {
-    if (state.step < story.steps.length - 1) {
+    const outcome = continueOutcome(state.step, story.steps.length - 1);
+    // Move focus before the card hides: a hidden ancestor would otherwise
+    // drop focus to the body.
+    focusStepPill(outcome.focusStep);
+    if (outcome.action === "next") {
       commit({ type: "seekStep", step: state.step + 1 });
     } else {
       commit({ type: "dismissChallenge" });
     }
   });
 
+  subtitleEl.addEventListener("scroll", syncSubtitleCue, { passive: true });
+
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("resize", onResize);
   window.addEventListener("hashchange", applyHash);
   motionQuery.addEventListener("change", onMotionChange);
 
+  /** The audio's own clock while it plays; null when a wall clock must run. */
+  function mediaSeconds(): number | null {
+    if (audio === null) return null;
+    if (audio.paused || audio.ended) return null;
+    if (audio.readyState < 1 || audio.seeking) return null;
+    const current = audio.currentTime;
+    return Number.isFinite(current) ? current : null;
+  }
+
+  /**
+   * The playhead's clock. Narration keeps playing under reduced motion and
+   * in a hidden tab, so neither the scene's ticks nor rAF can be the only
+   * clock: the audio element's currentTime is the time that was actually
+   * heard, and a throttled timer carries the transport when no clip is
+   * playing. The scene is handed zero under reduced motion (sceneDelta).
+   */
+  function advanceTransport(): void {
+    if (!state.playing) {
+      lastClock = performance.now();
+      return;
+    }
+    const now = performance.now();
+    const media = mediaSeconds();
+    if (media !== null) {
+      commit({ type: "tick", dt: media - state.playhead });
+    } else if (audio === null) {
+      // No clip is playing (sound off, no audio, or the clip failed): the
+      // wall clock carries the transport, including across a hidden tab
+      // where the timer above is throttled but still fires.
+      commit({ type: "tick", dt: Math.max(0, (now - lastClock) / 1000) });
+    }
+    // With an element attached but no readable media time it is loading or
+    // seeking; the playhead holds rather than running ahead of what is heard.
+    lastClock = now;
+  }
+
   function frame(now: number): void {
     const dt = Math.min(0.1, Math.max(0, (now - lastFrame) / 1000));
     lastFrame = now;
-    commit({ type: "tick", dt });
-    const sceneDt = state.reducedMotion ? 0 : dt;
+    advanceTransport();
+    const sceneDt = sceneDelta(state, dt);
     if (controller !== null) {
       try {
         controller.update(
@@ -931,12 +1088,18 @@ export function createDirector(
   applyState(null, state);
   render(state);
   lastFrame = performance.now();
+  lastClock = lastFrame;
   raf = window.requestAnimationFrame(frame);
+  // rAF stops in a hidden tab and reduced motion must not freeze the clock
+  // that the narration is still driving, so the transport also runs on a
+  // timer. It is a no-op while paused.
+  clockTimer = window.setInterval(advanceTransport, 250);
 
   return {
     api,
     destroy(): void {
       window.cancelAnimationFrame(raf);
+      window.clearInterval(clockTimer);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("hashchange", applyHash);
