@@ -276,10 +276,11 @@ dictate-sweep-live:
 # whole configured set. A script of its own receives them as positional
 # parameters.
 #
-# Cost is about ten seconds a mutant on this machine - each mutant pays for a
-# vitest start - so `just mutate src/chat/report.ts` is ten minutes for its 53
-# mutants and the whole 17,042-mutant set is days. Run it per module, not per
-# handover. A run is bounded at both levels: `concurrency` in
+# Cost is about twelve seconds a mutant end to end on this machine - the
+# 53-mutant `src/chat/report.ts` campaign took 10m37s, and most of each mutant's
+# time is the vitest start - so its campaign is ten minutes and the whole
+# 17,042-mutant set is days. Run it per module, not per handover. A run is
+# bounded at both levels: `concurrency` in
 # `stryker.conf.json` caps Stryker's workers at four, and the command pins each
 # worker's vitest fleet with `--maxWorkers=2`, so a run holds the box to about
 # twelve test processes rather than the ~60 the defaults allow - this machine
