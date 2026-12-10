@@ -8,6 +8,7 @@
     type VaultRelease,
   } from '../biometric/vault-enrolment';
   import Icon from '../components/Icon.svelte';
+  import { ASK_MARKS } from './ask-mark';
   import { closeSurface, openSurface, surface } from '../browser/surface.svelte';
   import {
     closeTerminal,
@@ -1295,16 +1296,7 @@
    * folds**, not only the question - the body is one slot, so any ask can give
    * it back to the field for a look, and the bar is the way in and out.
    */
-  const barMark = $derived.by(() => {
-    if (ask.kind === 'question') return 'question';
-    if (ask.kind === 'permission') return 'warning';
-    if (ask.kind === 'slack_draft') return 'plane';
-    if (ask.kind === 'terminal_hand_off') return 'code';
-    if (ask.kind === 'document_hand_off') return 'file';
-    if (ask.kind === 'settings_write') return 'settings';
-    if (ask.kind === 'vault') return 'decide';
-    return 'bell';
-  });
+  const barMark = $derived(ASK_MARKS[ask.kind]);
   const barText = $derived.by(() => {
     if (ask.kind === 'question') return ask.request.question;
     if (ask.kind === 'permission') {

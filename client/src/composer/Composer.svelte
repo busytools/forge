@@ -9,6 +9,7 @@
   import { closeSurface, openSurface, surface } from '../browser/surface.svelte';
   import { clearControlRefusal, closeTerminal, handOff } from '../terminal/surface.svelte';
   import Icon from '../components/Icon.svelte';
+  import { ASK_MARKS } from './ask-mark';
   import { slotOf, subjectKey } from '../protocol';
   import { CONNECTION_DOWN } from '../refusals';
   import { variantOf } from '../session/apply';
@@ -469,34 +470,34 @@
     if (held === null) return null;
     if (held.kind === 'question') {
       return {
-        mark: 'question',
+        mark: ASK_MARKS[held.kind],
         label: `question ${String(held.request.index + 1)} of ${String(held.request.total)}`,
         tone: 'att' as const,
       };
     }
     if (held.kind === 'permission') {
-      return { mark: 'warning', label: 'approval', tone: 'att' as const };
+      return { mark: ASK_MARKS[held.kind], label: 'approval', tone: 'att' as const };
     }
     if (held.kind === 'slack_draft') {
       return {
-        mark: 'plane',
+        mark: ASK_MARKS[held.kind],
         label: `${held.request.operation} waiting`,
         tone: 'att' as const,
       };
     }
     if (held.kind === 'document_hand_off') {
-      return { mark: 'file', label: 'document waiting', tone: 'att' as const };
+      return { mark: ASK_MARKS[held.kind], label: 'document waiting', tone: 'att' as const };
     }
     if (held.kind === 'settings_write') {
-      return { mark: 'settings', label: 'config write waiting', tone: 'att' as const };
+      return { mark: ASK_MARKS[held.kind], label: 'config write waiting', tone: 'att' as const };
     }
     if (held.kind === 'terminal_hand_off') {
-      return { mark: 'bell', label: 'terminal waiting', tone: 'att' as const };
+      return { mark: ASK_MARKS[held.kind], label: 'terminal waiting', tone: 'att' as const };
     }
     if (held.kind === 'vault') {
-      return { mark: 'decide', label: 'vault waiting', tone: 'att' as const };
+      return { mark: ASK_MARKS[held.kind], label: 'vault waiting', tone: 'att' as const };
     }
-    return { mark: 'bell', label: 'browser waiting', tone: 'att' as const };
+    return { mark: ASK_MARKS['browser_hand_off'], label: 'browser waiting', tone: 'att' as const };
   });
 
   /**
