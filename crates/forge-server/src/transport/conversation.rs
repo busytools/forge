@@ -1687,7 +1687,7 @@ fn parse_rfc3339(stated: &str) -> Option<SystemTime> {
 /// five-minute orphan expiry reads (a record exactly at the edge can pair one
 /// ask and age out the next), and the cron-name store a row's block is
 /// attached from (a cron created after the read is attached by the next one).
-pub const CONVERSATION_READ_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+const CONVERSATION_READ_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How much wire the repair reads may hold between them.
 ///
@@ -1708,7 +1708,7 @@ pub const CONVERSATION_READ_WINDOW: std::time::Duration = std::time::Duration::f
 /// seat's read charged about 54.1 MB, so the 64 MiB bound (67.1 MB decimal)
 /// left almost no room for the next seat's burst; 128 MiB holds two such
 /// seats.
-pub const CONVERSATION_READ_CACHE_BYTES: u64 = 128 * 1024 * 1024;
+const CONVERSATION_READ_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// One seat's last whole read: the file revision it saw, the delivery state
 /// its transforms saw, when it was taken, and the rows it produced.
@@ -1884,7 +1884,7 @@ impl ConversationReadCache {
     /// the map until the next insert sweeps it, and the cache's own bound is
     /// what keeps the memory. Two asks that miss together share one read
     /// through the seat's flight.
-    pub fn shared(
+    pub(crate) fn shared(
         &self,
         slot: &SessionSlot,
         cwd_raw: &std::path::Path,
