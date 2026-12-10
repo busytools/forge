@@ -114,6 +114,9 @@ jobs:
               # server carries its bytes.
               - 'crates/forge-terminal/**'
               - 'crates/forge-capture/**'
+              # The shipped assets the workspace installs are on the server's
+              # graph too: a change there rebuilds it and its live test.
+              - 'crates/forge-skills/**'
               - 'crates/forge-system-one/**'
               # The supervisor is a direct dependency of the server, so a
               # change to it may break this job's build.
