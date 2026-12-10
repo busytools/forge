@@ -22,7 +22,7 @@ use forge_primitives::{ContentBlock, Message};
 /// `source_uuid` - the same rule a view keys its rows by. Every other row
 /// carries the prompt's own id as its uuid. A row with neither names no
 /// prompt.
-pub fn row_prompt_id(message: &Message) -> Option<&str> {
+pub(crate) fn row_prompt_id(message: &Message) -> Option<&str> {
     let Message::User { message: envelope, uuid, .. } = message else {
         return None;
     };
@@ -45,7 +45,7 @@ pub fn row_prompt_id(message: &Message) -> Option<&str> {
 /// frame carries the same field, filled from the same record. An id `names`
 /// does not carry leaves its row untouched, and only a user row takes a
 /// block: a reply under a prompt's id names no schedule.
-pub fn attach(messages: &mut [Message], names: &BTreeMap<String, CronName>) {
+pub(crate) fn attach(messages: &mut [Message], names: &BTreeMap<String, CronName>) {
     if names.is_empty() {
         return;
     }
