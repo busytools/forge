@@ -701,7 +701,7 @@ const UPLOAD_SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(1
 /// wait for the next client to arrive.
 ///
 /// The registry's own lock is held across file removal, so the sweep runs on a
-/// blocking thread; the task ends with the surface it sweeps.
+/// blocking thread; the task ends with the state it sweeps.
 async fn sweep_uploads(uploads: std::sync::Weak<upload::Uploads>) {
     let mut tick = tokio::time::interval(UPLOAD_SWEEP_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1020,9 +1020,9 @@ mod tests {
     /// **The inbox is swept on its own clock, not only when a client
     /// arrives.** The task's first tick is immediate, so a restart's orphaned
     /// partials go before any new upload begins, and the task ends with the
-    /// surface it sweeps rather than outliving it.
+    /// state it sweeps rather than outliving it.
     #[tokio::test]
-    async fn the_sweep_task_takes_a_restarts_orphans_at_boot_and_ends_with_the_surface() {
+    async fn the_sweep_task_takes_a_restarts_orphans_at_boot_and_ends_with_the_state() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let project = dir.path().join("inbox").join("Busytools").join("forge");
         std::fs::create_dir_all(&project).expect("the inbox");
@@ -1053,6 +1053,6 @@ mod tests {
         tokio::time::pause();
         tokio::time::advance(UPLOAD_SWEEP_EVERY).await;
         let ended = tokio::time::timeout(std::time::Duration::from_secs(10), task).await;
-        assert!(matches!(ended, Ok(Ok(()))), "the task ends with the surface");
+        assert!(matches!(ended, Ok(Ok(()))), "the task ends with the state");
     }
 }
