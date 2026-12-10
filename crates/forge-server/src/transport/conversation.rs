@@ -1669,9 +1669,11 @@ fn parse_rfc3339(stated: &str) -> Option<SystemTime> {
 /// times a second, writing 45,420 DEBUG lines over 2 min 13 s and spending the
 /// server's CPU on identical parses. What the cache guarantees is **at most
 /// one parse per window while its entry is held, plus one per change; empty,
-/// over-bound and evicted reads are not kept.** An unchanged revision serves exactly
-/// the rows a fresh read would, and a moved transcript, a moved sidecar or a
-/// new delivered prompt takes a fresh read. The live orchestrator session's files
+/// over-bound and evicted reads are not kept.** An unchanged key serves the
+/// rows its own read produced; within the window the re-key's wall clock and
+/// the cron-name store can still differ (below), and a moved transcript, a
+/// moved sidecar or a new delivered prompt takes a fresh read. The live
+/// orchestrator session's files
 /// changed 0.70 times a second, so a burst that asked twelve times a second
 /// parses at most about once a second (the window's own expiry) plus once per
 /// change - a few a second, not twelve.
