@@ -158,7 +158,8 @@ pub enum PluginRunRowStatus {
     AlreadyCurrent,
     /// The update call failed.
     Failed,
-    /// The run did not touch this entry.
+    /// The run left this entry alone. Nothing in this tree produces it; the
+    /// variant is part of the run-report vocabulary the socket carries.
     Skipped,
     /// Check-only: the marketplace reports a different version.
     UpdateAvailable,
