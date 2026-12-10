@@ -303,7 +303,7 @@ dictate-sweep-live:
 mutate target="":
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ -z "{{target}}" ]; then
+    if [ -z {{quote(target)}} ]; then
         npm --prefix client run mutate
     else
         node -e "const { mutate } = require('./client/stryker.conf.json'); if (!mutate.includes(process.argv[1])) { console.error('just mutate: ' + process.argv[1] + ' is not in stryker.conf.json, so its own tests would not run; add it to the mutate set first'); process.exit(1); }" {{quote(target)}}
