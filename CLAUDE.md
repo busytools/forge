@@ -1264,6 +1264,10 @@ exists. The second is the one that compiles the configuration `install.sh`
 builds; `check-release`'s `--all-features` enables the test-only features
 that build leaves off.
 
+**A release gate must be deterministic and bounded.** No model-driven,
+stochastic or unbounded check may sit on the release path; a check of that
+shape belongs in its own cut's review.
+
 ## Workflows in skills
 
 - `.claude/skills/agent-portfolio-review/` - the monthly review of the
