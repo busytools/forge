@@ -185,8 +185,9 @@ pub fn detect_inbound(text: &str) -> Option<PeerInboundKind> {
         // The `id … ts …` tail (and a bundle's member count) sits past the
         // closing bracket, so the body is what follows the newline.
         let (tail, rest) = after_bracket.split_once('\n')?;
-        // `slack_bundle_to_prose` writes `<author>: <text>` on every member
-        // line, so a body without the separator is not this shape at all.
+        // `forge_tools::slack::bundle::to_prose` writes `<author>: <text>` on
+        // every member line, so a body without the separator is not this shape
+        // at all.
         let (author, body) = rest.split_once(": ")?;
         // Every member of a bundle names its own author, so the header names
         // none of them: promoting the first would read as the block's author
@@ -494,7 +495,8 @@ mod tests {
         }
     }
 
-    /// The shipped prose exactly as `slack_bundle_to_prose` emits it: the
+    /// The shipped prose exactly as `forge_tools::slack::bundle::to_prose`
+    /// emits it: the
     /// bracketed part carries the workspace and conversation, and the line
     /// under it is `<author>: <text>`. `unknown` is the producer's last
     /// resort when a message carries no author at all, and it is never

@@ -3777,7 +3777,7 @@ impl SessionTask {
             }
             for messages in by_conversation.into_values() {
                 let Some(first) = messages.first() else { continue };
-                let prose = crate::spawn::slack_bundle_to_prose(
+                let prose = forge_tools::slack::bundle::to_prose(
                     &messages,
                     workspace.slack.slack_stale_after(&first.workspace),
                     std::time::SystemTime::now(),
