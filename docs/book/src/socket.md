@@ -229,9 +229,8 @@ and a reader cannot cut one from `path`. `pattern` is the catalogue pattern
 the key fills (`accounts[].token`), which the writer uses to locate the
 TOML item without re-parsing a display path. `kind` is the value's shape:
 `string`, `number`, `bool`, `list`, `table` or `set`. `class` is one of `live` (read on its next use), `next_session`
-(read when a session or a connection opens), `restart` (built once at
-boot) or `not_read_yet` (the loader accepts the key and nothing consumes
-it). The class catalogue in `crates/forge-workspace/src/settings.rs` is
+(read when a session or a connection opens) or `restart` (built once at
+boot). The class catalogue in `crates/forge-workspace/src/settings.rs` is
 the one source for the frame and for the reload's own summary.
 
 `fingerprint` is a digest of the raw file text the document was built

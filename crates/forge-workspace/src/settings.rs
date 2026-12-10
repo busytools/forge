@@ -51,7 +51,7 @@ pub const AREAS: &[AreaSpec] = &[
     AreaSpec {
         id: "connectors",
         name: "connectors",
-        note: "gotify, slack, system one, the vault and the plugin switch - the integrations that reach outside forge",
+        note: "gotify, slack, system one and the vault - the integrations that reach outside forge",
     },
     AreaSpec {
         id: "server",

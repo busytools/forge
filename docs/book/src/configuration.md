@@ -1183,10 +1183,8 @@ class the reload does:
 - **next session** - read when a session or a connection opens.
 - **restart** - built once at boot; an edit needs a restart.
 
-A fourth display state, **not read yet**, marks a key the loader accepts and
-nothing consumes. The catalogue in `crates/forge-workspace/src/settings.rs`
-is the one source for all four, and a test fails when a key the loader
-accepts has no class.
+The catalogue in `crates/forge-workspace/src/settings.rs` is the one source
+for all three, and a test fails when a key the loader accepts has no class.
 
 | Table or key | Takes effect |
 | --- | --- |
