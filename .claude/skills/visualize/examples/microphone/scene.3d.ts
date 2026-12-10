@@ -152,8 +152,10 @@ const scene: SceneModule = {
 
     registerSpatialPart(stage, "frames", frames, { accent: "gold" });
 
+    // Sits low enough that the fixed challenge card clears the whole chip in
+    // the portrait text framing, where the label projects into its band.
     const text = billboard({
-      text: "the text", position: [3.3, 1.7, 0], height: 0.5, theme: ctx.theme,
+      text: "the text", position: [3.3, 1.2, 0], height: 0.5, theme: ctx.theme,
     });
     registerSpatialPart(stage, "text", text, { accent: "orange" });
 
