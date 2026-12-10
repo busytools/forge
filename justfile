@@ -1697,16 +1697,16 @@ release-anchor mode version:
     while IFS= read -r pinned_url; do check_pinned_destination "$pinned_url"; done <<< "$pinned_push"
     if [ "$mode" = "preflight" ]; then
         if [ -n "$(git status --porcelain)" ]; then
-            echo "[ERROR] working tree changed during the preflight evals - commit / restore before releasing" >&2
+            echo "[ERROR] working tree changed during the preflight - commit / restore before releasing" >&2
             exit 1
         fi
         if [ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then
-            echo "[ERROR] the checkout left main during the preflight evals - move it back before releasing" >&2
+            echo "[ERROR] the checkout left main during the preflight - move it back before releasing" >&2
             exit 1
         fi
         current_head=$(git rev-parse HEAD)
         if [ "$current_head" != "$pinned_head" ]; then
-            echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - the eval stage moved the checkout; inspect it before releasing" >&2
+            echo "[ERROR] HEAD moved since release-guards ($pinned_head -> $current_head) - a preflight step moved the checkout; inspect it before releasing" >&2
             exit 1
         fi
         expected_remote="$current_head"
@@ -1849,7 +1849,7 @@ release-anchor mode version:
     )
     if [ "$remote_main" != "$expected_remote" ]; then
         if [ "$mode" = "preflight" ]; then
-            echo "[ERROR] origin/main is not HEAD after the preflight evals (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
+            echo "[ERROR] origin/main is not HEAD at the preflight (origin $remote_main, HEAD $current_head) - fast-forward before releasing" >&2
         else
             echo "[ERROR] origin/main moved since release-guards (origin $remote_main, pinned $pinned_head) - move it back before pushing" >&2
         fi
