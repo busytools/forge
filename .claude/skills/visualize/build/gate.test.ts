@@ -13,10 +13,12 @@ import { join, resolve } from "node:path";
 import { before, test } from "node:test";
 
 import { verifyReview, type ReviewInputs } from "../audit/review.ts";
+import { EVIDENCE_THEMES, EVIDENCE_WIDTHS } from "../check/manifest.ts";
 import type { EvidenceCell, EvidenceManifest, ReviewRecord } from "../kit/model/records.ts";
 import type { Rendered } from "../kit/model/types.ts";
 import { sha256 } from "./artifact.ts";
 import { buildPage } from "./build.ts";
+import { CSP_POLICY } from "./csp.ts";
 import { runGate } from "./gate.ts";
 
 const skillRoot = resolve(import.meta.dirname, "..");
@@ -31,12 +33,13 @@ async function writeStub(): Promise<void> {
   writeFileSync(join(dist, `${built.name}.rendered.json`), built.renderedJson);
   const rendered = JSON.parse(built.renderedJson) as Rendered;
   const stepCount = rendered.steps.length / rendered.variants.length;
+  const steps = [...new Set(rendered.steps.map((step) => step.step))];
   const shots = join(rootAbs, "shots");
   rmSync(shots, { recursive: true, force: true });
   mkdirSync(shots, { recursive: true });
   const cells: EvidenceCell[] = [];
-  for (const width of [1600, 430]) {
-    for (const theme of ["light", "dark"]) {
+  for (const width of EVIDENCE_WIDTHS) {
+    for (const theme of EVIDENCE_THEMES) {
       for (const variant of rendered.variants) {
         for (const mode of rendered.modes) {
           for (let index = 1; index <= stepCount; index += 1) {
@@ -52,6 +55,8 @@ async function writeStub(): Promise<void> {
               stateSha256: sha256(`state-${file}`),
               shotSha256: sha256(bytes),
               file,
+              settleMs: 700,
+              colors: 8,
             });
           }
         }
@@ -63,15 +68,23 @@ async function writeStub(): Promise<void> {
     pageUrl: `file:///clean.html`,
     artifactSha256: built.artifactSha256,
     expectedCells: cells.length,
+    matrix: {
+      widths: [...EVIDENCE_WIDTHS],
+      themes: [...EVIDENCE_THEMES],
+      variants: [...rendered.variants],
+      modes: [...rendered.modes],
+      steps,
+    },
     cells,
     requests: ["file:///clean.html"],
     loadFailures: [],
     consoleErrors: [],
     cspViolations: [],
+    csp: { policy: CSP_POLICY, passed: true },
     diagnostics: { compileErrors: [], runtimeIssues: [] },
     axe: { violations: 0 },
     keyboard: { passed: true },
-    reducedMotion: { passed: true },
+    reducedMotion: { passed: true, still: true, stepChanged: true, step: 2, exposed: true },
     modeSwitch: {
       passed: true,
       before: rendered.modes[0] ?? null,
@@ -79,7 +92,8 @@ async function writeStub(): Promise<void> {
       requested: [...rendered.modes],
       reached: [...rendered.modes],
     },
-    voiceLed: { passed: true, steps: 2, windows: 4 },
+    stateMatches: { passed: true, cells: cells.length },
+    voiceLed: { passed: true, steps: 2, windows: 4, links: 2 },
     domMatches: { passed: true, cells: cells.length },
     telemetry: { passed: true },
     challenge: { passed: true, steps: 1, reachable: 1 },
@@ -111,6 +125,12 @@ async function writeStub(): Promise<void> {
       report: "review-report.md",
       reportSha256: sha256(report),
       artifactSha256: built.artifactSha256,
+    },
+    voice: {
+      voice: "af_heart",
+      model: "fixture-silence",
+      revision: "fixture-revision",
+      modelFiles: [{ path: "fixture/model_quantized.onnx", sha256: "f".repeat(64) }],
     },
   };
   writeFileSync(join(rootAbs, "review.json"), JSON.stringify(record, null, 2));
@@ -166,6 +186,39 @@ test("a missing shot fails", async () => {
   if (first !== undefined) rmSync(join(rootAbs, "shots", first.file));
   const result = await runGate(skillRoot, fixture);
   assert.match(result.problems.join("\n"), /shot .* is missing/);
+  await writeStub();
+});
+
+test("a {} evidence file is named problems, not a TypeError", async () => {
+  writeFileSync(join(rootAbs, "evidence.json"), "{}");
+  const result = await runGate(skillRoot, fixture);
+  const problems = result.problems.join("\n");
+  assert.ok(problems.length > 0);
+  assert.match(problems, /evidence: /);
+  assert.doesNotMatch(problems, /TypeError/);
+  await writeStub();
+});
+
+test("a stale voice revision fails the gate", async () => {
+  editRecord((record) => {
+    record.voice = {
+      voice: "af_heart",
+      model: "fixture-silence",
+      revision: "some-other-revision",
+      modelFiles: [{ path: "fixture/model_quantized.onnx", sha256: "f".repeat(64) }],
+    };
+  });
+  const result = await runGate(skillRoot, fixture);
+  assert.match(result.problems.join("\n"), /voice revision is stale/);
+  await writeStub();
+});
+
+test("a record with no voice identity fails the gate", async () => {
+  editRecord((record) => {
+    delete record.voice;
+  });
+  const result = await runGate(skillRoot, fixture);
+  assert.match(result.problems.join("\n"), /carries no "voice" identity/);
   await writeStub();
 });
 
@@ -310,6 +363,29 @@ const reviewCases: { name: string; edit: (fixture: ReviewFixture) => void; expec
       fixture.record.verifier.artifactSha256 = "0".repeat(64);
     },
     expect: /verifier read a different artifact/,
+  },
+  {
+    name: "missing verifier report",
+    edit: (fixture) => {
+      rmSync(join(fixture.root, "review-report.md"));
+    },
+    expect: /verifier report is missing/,
+  },
+  {
+    name: "report that does not name the artifact",
+    edit: (fixture) => {
+      const text = "# Review\n\nNo hash here.\n";
+      writeFileSync(join(fixture.root, "review-report.md"), text);
+      fixture.record.verifier.reportSha256 = sha256(text);
+    },
+    expect: /verifier report does not name the artifact/,
+  },
+  {
+    name: "scene id",
+    edit: (fixture) => {
+      fixture.record.sceneId = "other-scene";
+    },
+    expect: /sceneId does not match/,
   },
 ];
 

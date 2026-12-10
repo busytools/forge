@@ -4,12 +4,11 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { CSP_POLICY } from "./csp.ts";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
 const OUT = join(ROOT, "dist", "gallery");
-
-const CSP =
-  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; font-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'";
 
 const FONTS: ReadonlyArray<{
   family: string;
@@ -52,7 +51,7 @@ async function main(): Promise<void> {
     join(ROOT, "kit", "gallery", "gallery.html"),
     "utf8",
   );
-  if (!template.includes(`content="${CSP}"`)) {
+  if (!template.includes(`content="${CSP_POLICY}"`)) {
     throw new Error("gallery.html does not carry the exact CSP meta");
   }
   const html = template.replace("<!--FONTS-->", fontFaces());

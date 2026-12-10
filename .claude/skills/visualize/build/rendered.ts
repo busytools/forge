@@ -5,8 +5,9 @@ import { join } from "node:path";
 
 import { runContentAudit } from "../audit/index.ts";
 import { purity, renderExplanation, spokenText } from "../kit/model/index.ts";
-import type { ClipManifest } from "../kit/model/records.ts";
+import type { ClipManifest, ModelFile, VoiceIdentity } from "../kit/model/records.ts";
 import type { Explanation, ExplanationSpec, Rendered, SceneManifest } from "../kit/model/types.ts";
+import { readLexicon } from "../voice/lexicon.ts";
 
 export interface Prepared {
   rendered: Rendered;
@@ -71,6 +72,34 @@ export function parseClipManifest(text: string, path: string): ClipManifest {
   if (!isRecord(variantsValue)) {
     throw new Error(`voice: ${path} is not a clip manifest: variants is not an object`);
   }
+  let revision: string | undefined;
+  if (parsed["revision"] !== undefined) {
+    if (typeof parsed["revision"] !== "string" || parsed["revision"].length === 0) {
+      throw new Error(`voice: ${path} is not a clip manifest: revision is not a non-empty string`);
+    }
+    revision = parsed["revision"];
+  }
+  let modelFiles: ModelFile[] | undefined;
+  if (parsed["modelFiles"] !== undefined) {
+    const filesValue = parsed["modelFiles"];
+    if (!Array.isArray(filesValue)) {
+      throw new Error(`voice: ${path} is not a clip manifest: modelFiles is not an array`);
+    }
+    modelFiles = filesValue.map((fileValue, index) => {
+      if (
+        !isRecord(fileValue) ||
+        typeof fileValue["path"] !== "string" ||
+        fileValue["path"].length === 0 ||
+        typeof fileValue["sha256"] !== "string" ||
+        fileValue["sha256"].length === 0
+      ) {
+        throw new Error(
+          `voice: ${path} is not a clip manifest: modelFiles entry ${index} is not a path and sha256`,
+        );
+      }
+      return { path: fileValue["path"], sha256: fileValue["sha256"] };
+    });
+  }
   const variants: ClipManifest["variants"] = {};
   for (const [variant, clipsValue] of Object.entries(variantsValue)) {
     if (!Array.isArray(clipsValue)) {
@@ -101,7 +130,38 @@ export function parseClipManifest(text: string, path: string): ClipManifest {
     });
     variants[variant] = clips;
   }
-  return { voice: parsed["voice"], model: parsed["model"], variants };
+  return {
+    voice: parsed["voice"],
+    model: parsed["model"],
+    ...(revision === undefined ? {} : { revision }),
+    ...(modelFiles === undefined ? {} : { modelFiles }),
+    variants,
+  };
+}
+
+/**
+ * The voice identity a clip manifest must carry on a final build: which
+ * revision of the model was loaded and the hash of every file the load read.
+ * A draft tolerates their absence; a final build and the gate do not, because
+ * the review record binds the clips to the weights that made them.
+ */
+export function voiceIdentity(clips: ClipManifest, path: string): VoiceIdentity | string[] {
+  const problems: string[] = [];
+  if (clips.revision === undefined || clips.revision.length === 0) {
+    problems.push(`voice: ${path} records no model revision; rerun node voice/voice.ts`);
+  }
+  if (clips.modelFiles === undefined || clips.modelFiles.length === 0) {
+    problems.push(`voice: ${path} records no model file hashes; rerun node voice/voice.ts`);
+  }
+  if (problems.length > 0 || clips.revision === undefined || clips.modelFiles === undefined) {
+    return problems;
+  }
+  return {
+    voice: clips.voice,
+    model: clips.model,
+    revision: clips.revision,
+    modelFiles: clips.modelFiles,
+  };
 }
 
 /**
@@ -139,15 +199,18 @@ export function prepare(root: string, spec: ExplanationSpec, draft: boolean): Pr
       if (variant !== undefined) clips.variants[variant]?.pop();
     }
     verifyClips(root, rendered, clips);
+    const identity = voiceIdentity(clips, voicePath);
+    if (Array.isArray(identity)) {
+      throw new Error(`voice check failed:\n${identity.join("\n")}`);
+    }
   }
   return { rendered, clips };
 }
 
 function verifyClips(root: string, rendered: Rendered, clips: ClipManifest): void {
-  const lexiconPath = join(root, "lexicon.json");
-  const lexicon = existsSync(lexiconPath)
-    ? (JSON.parse(readFileSync(lexiconPath, "utf8")) as Record<string, string>)
-    : {};
+  // The same reader the voice used to build the clips, so a hand-edited
+  // lexicon fails the build by name instead of silently changing the text.
+  const lexicon = readLexicon(join(root, "lexicon.json"));
   const problems: string[] = [];
   for (const step of rendered.steps) {
     const clip = clips.variants[step.variant]?.find((candidate) => candidate.step === step.step);

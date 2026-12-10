@@ -24,9 +24,9 @@ export function substituteFonts(css: string, fontDir: string): string {
 }
 
 const ASSET_PATTERNS: [RegExp, string][] = [
-  [/\bsrc\s*=\s*["'](?:\/\/|https?:)/i, "remote src"],
-  [/\b(?:href|xlink:href)\s*=\s*["'](?:\/\/|https?:)/i, "remote href"],
-  [/\bsrcset\s*=\s*["'][^"']*(?:\/\/|https?:)/i, "remote srcset"],
+  [/\bsrc\s*=\s*["']?(?:\/\/|https?:)/i, "remote src"],
+  [/\b(?:href|xlink:href)\s*=\s*["']?(?:\/\/|https?:)/i, "remote href"],
+  [/\bsrcset\s*=\s*["']?[^"'>]*?(?:\/\/|https?:)/i, "remote srcset"],
   [/<meta[^>]+http-equiv\s*=\s*["']?refresh/i, "meta refresh"],
   [/@import\s+(?:url\(\s*)?["']?(?:\/\/|https?:)/i, "remote @import"],
   [/url\(\s*["']?(?:\/\/|https?:)/i, "remote css url"],
@@ -36,8 +36,14 @@ const ASSET_PATTERNS: [RegExp, string][] = [
   [/\bXMLHttpRequest\b/, "XMLHttpRequest"],
   [/\b(?:window|document|top|parent|self)\.location(?:\.href)?\s*=\s*["'`]/i, "location assignment"],
   [/(?<![\w.$])location(?:\.href)?\s*=\s*["'`]/, "location assignment"],
+  // A script can hold `window.location` in another name first; the declaration
+  // and the href assignment are the two sinks that makes reachable.
+  [/\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:(?:window|document|top|parent|self)\.)?location(?![\w.])/i, "location alias"],
+  [/\.href\s*=\s*["'`](?:\/\/|https?:)/i, "location assignment"],
   [/\blocation\.(?:assign|replace)\s*\(/i, "location navigation"],
+  [/\.(?:assign|replace)\s*\(\s*["'`](?:\/\/|https?:)/i, "location navigation"],
   [/\b(?:window|top|parent|self)\.open\s*\(/i, "window.open"],
+  [/(?<![\w.$])open\s*\(\s*["'`](?:\/\/|https?:)/i, "window.open"],
   [/\baudio\s*:\s*["'`](?:https?:|\/\/)/i, "remote clip"],
   [/\bnew\s+Function\b/, "new Function"],
   [/(?<![\w.$])eval\s*\(/, "eval"],
