@@ -568,6 +568,9 @@ pub struct TransportState {
     pub surface: Arc<ViewSurface>,
     pub work: Arc<WorkCache>,
     pub conversations: Arc<conversation::Conversations>,
+    /// The repair-read cache: one seat's last whole transcript read, held so a
+    /// catch-up burst of seat-range asks shares one parse.
+    pub conversation_reads: Arc<conversation::ConversationReadCache>,
     /// The shared-file inbox: an upload's registry and its partial files.
     /// **Every operation on it is blocking I/O**, so a caller runs each on a
     /// blocking thread rather than on the connection's loop. Process-wide
@@ -615,6 +618,9 @@ impl TransportState {
                 budget_bytes,
                 evictor,
             )),
+            conversation_reads: Arc::new(conversation::ConversationReadCache::new(Arc::clone(
+                workspace,
+            ))),
             uploads: Arc::new(upload::Uploads::new(workspace.app_support_dir())),
             // The process is another viewer of the same seats, so the
             // attachment count has to see it: a turn finishing on a seat this
@@ -952,6 +958,14 @@ mod tests {
         /// refuses.
         pub(crate) fn no_uploads() -> Arc<upload::Uploads> {
             Arc::new(upload::Uploads::new(Err("this test has no upload inbox".to_owned())))
+        }
+
+        /// A repair-read cache over an in-memory stub core, for a test
+        /// transport that never asks it for a read.
+        pub(crate) fn no_reads() -> Arc<crate::transport::conversation::ConversationReadCache> {
+            Arc::new(crate::transport::conversation::ConversationReadCache::new(
+                forge_workspace::Workspace::testing_stub().0,
+            ))
         }
     }
 
