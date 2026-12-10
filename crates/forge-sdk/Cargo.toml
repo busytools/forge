@@ -15,8 +15,9 @@ workspace = true
 
 [dependencies]
 forge-primitives = { workspace = true }
-# The machine-local path helpers a host and a view both need; a leaf beside
-# this crate, so the browser and server reach them without an sdk edge.
+# The machine-local path helpers the browser host needs directly, and this
+# crate re-exports for callers already on the sdk: a leaf beside this one, so
+# the browser reaches them without an sdk edge.
 forge-paths = { workspace = true }
 # The tool-provider seam an owning family implements; the host consumes it,
 # so the family never depends on this crate.
