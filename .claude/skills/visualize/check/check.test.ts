@@ -20,6 +20,7 @@ import {
   framesEqual,
   outsideWindowTime,
   reducedMotionPassed,
+  runCheck,
   stepDrawingTarget,
   voiceRevertsTo,
   voiceWindowMatches,
@@ -503,6 +504,28 @@ for (const detector of detectors) {
   });
 }
 
+test("a missing later step is named without the exposure problem", () => {
+  // With no later drawing target the check never compared a step change, so
+  // the missing step is the failure to name; the exposure message belongs to
+  // the later-step probe and must stay quiet here, even though the page
+  // reports no applied target either.
+  const value = manifest({
+    reducedMotion: {
+      passed: false,
+      still: true,
+      stepChanged: true,
+      step: null,
+      exposed: false,
+    },
+  });
+  const problems = verifyManifest(value, artifact, 2).join("\n");
+  assert.match(
+    problems,
+    /reduced motion never moved to a later step; no later step has a different drawing target/,
+  );
+  assert.doesNotMatch(problems, /does not expose its applied reveal and camera/);
+});
+
 test("a missing drawn report is named distinctly from a reported zero", () => {
   const zero = manifest();
   const zeroCell = zero.cells[0];
@@ -827,6 +850,38 @@ function makeNoSettleRoot(): string {
 }
 
 /**
+ * A root whose two steps share one drawing target while its scene still
+ * reports what it applied. Both steps name the front camera, so the check
+ * finds no later target to compare, but the applied-target probe must run
+ * at step 0 rather than being skipped with the step change.
+ */
+function makeSingleTargetRoot(): string {
+  const dir = join(skillRoot, "fixtures", ".gen", "single-target");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "explanation.ts"),
+    [
+      'import { makeExplanation } from "../../make.ts";',
+      "",
+      'const explanation = makeExplanation("clean");',
+      'explanation.story.sceneId = "single-target";',
+      'explanation.story.steps[1].camera = { preset: "front" };',
+      "export default explanation;",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(dir, "scene-manifest.ts"),
+    ['import { sceneManifest } from "../../make.ts";', 'export default sceneManifest("clean");', ""].join(
+      "\n",
+    ),
+  );
+  writeFileSync(join(dir, "voice.json"), JSON.stringify(voiceManifest("clean"), null, 2));
+  return dir;
+}
+
+/**
  * The check's VIZ_FAULT hooks each plant one defect the check must report.
  * They spawn the real check so the hook lives where production runs it.
  */
@@ -957,6 +1012,64 @@ test("the check fails a step change its scene never settles", async (t) => {
     rmSync(root, { recursive: true, force: true });
     rmSync(join(skillRoot, "dist", "no-settle.html"), { force: true });
     rmSync(join(skillRoot, "dist", "no-settle.rendered.json"), { force: true });
+  }
+});
+
+test("a single drawing target still probes the applied target", async (t) => {
+  const module = await browserModule();
+  try {
+    module.resolveChrome();
+  } catch (error) {
+    t.skip(error instanceof Error ? error.message : String(error));
+    return;
+  }
+  const root = makeSingleTargetRoot();
+  try {
+    const result = await runCheck(skillRoot, "fixtures/.gen/single-target");
+    const reduced = result.manifest.reducedMotion;
+    assert.equal(reduced.exposed, true, result.problems.join("\n"));
+    assert.equal(reduced.step, null, result.problems.join("\n"));
+    const problems = result.problems.join("\n");
+    assert.match(problems, /reduced motion never moved to a later step/, problems);
+    // The scene reports its applied target, so the failure to name is the
+    // missing later step, not an absent probe.
+    assert.doesNotMatch(problems, /does not expose its applied reveal and camera/, problems);
+    assert.doesNotMatch(problems, /did not move the drawing to its target/, problems);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(join(skillRoot, "dist", "single-target.html"), { force: true });
+    rmSync(join(skillRoot, "dist", "single-target.rendered.json"), { force: true });
+  }
+});
+
+test("the check passes a clean page with two drawing targets", async (t) => {
+  const browser = await browserOrSkip(t);
+  if (browser === null) return;
+  const root = makeFixtureRoot("clean-pass", "clean-pass");
+  try {
+    const result = spawnSync(
+      process.execPath,
+      ["check/check.ts", "fixtures/.gen/clean-pass"],
+      {
+        cwd: skillRoot,
+        encoding: "utf8",
+        env: { ...process.env, VIZ_FAULT: "" },
+        timeout: 240000,
+      },
+    );
+    const output = `${result.stdout}\n${result.stderr}`;
+    assert.equal(result.status, 0, output);
+    assert.match(output, /check: PASS/, output);
+    const evidence = JSON.parse(readFileSync(join(root, "evidence.json"), "utf8")) as EvidenceManifest;
+    const reduced = evidence.reducedMotion;
+    assert.equal(reduced.passed, true, JSON.stringify(reduced));
+    assert.equal(reduced.stepChanged, true, JSON.stringify(reduced));
+    assert.equal(reduced.exposed, true, JSON.stringify(reduced));
+    assert.equal(reduced.step, 2, JSON.stringify(reduced));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(join(skillRoot, "dist", "clean-pass.html"), { force: true });
+    rmSync(join(skillRoot, "dist", "clean-pass.rendered.json"), { force: true });
   }
 });
 

@@ -32,10 +32,11 @@ for (const name of EXAMPLES) {
 }
 
 /**
- * The examples' evidence and voice clips are gitignored local artifacts, so
- * the unit suite cannot run their gate against a fresh checkout. What it can
- * hold is the wiring: the hand-over's `npm run examples-gate` exists and runs
- * the same gate every example must pass before a merge.
+ * The examples' evidence is committed; the voice clips, shots and built pages
+ * (`voice.json`, `shots/`, `dist/`) are gitignored local artifacts, so the
+ * unit suite cannot run their gate against a fresh checkout. What it can hold
+ * is the wiring: the hand-over's `npm run examples-gate` exists and runs the
+ * same gate every example must pass before a merge.
  */
 test("the examples gate is wired as an npm script", () => {
   const root = join(import.meta.dirname, "..");

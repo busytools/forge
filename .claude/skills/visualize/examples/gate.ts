@@ -4,13 +4,15 @@
  *   node examples/gate.ts               every shipped example
  *   node examples/gate.ts <root>...     named roots
  *
- * `npm test` and `npm run faults` never touch the examples: their voice.json
- * and their check evidence are gitignored local artifacts, so the unit suite
- * has nothing to run against a fresh checkout. That leaves a stale evidence
- * record and a stale review record invisible until someone opens the page by
- * hand. This script is the hand-over's step: it refuses an example with no
- * voice clips or no shots, then runs build/gate.ts's checks for every root
- * that has both, and exits non-zero on the first named problem.
+ * `npm test` and `npm run faults` never touch the examples: their voice.json,
+ * shots and built pages are gitignored local artifacts, so the unit suite has
+ * nothing to run the gate against a fresh checkout (their evidence.json is
+ * committed, but the gate refuses a root with no voice clips or no shots).
+ * That leaves a stale evidence record and a stale review record invisible
+ * until someone opens the page by hand. This script is the hand-over's step:
+ * it refuses an example with no voice clips or no shots, then runs
+ * build/gate.ts's checks for every root that has both, and exits non-zero on
+ * the first named problem.
  */
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
