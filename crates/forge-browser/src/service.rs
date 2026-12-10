@@ -10966,6 +10966,79 @@ mod tests {
         );
     }
 
+    /// **A close takes the entry out from under any caller that kept it.**
+    /// The handle from before the idle close cannot start a second host on
+    /// the profile the map no longer names; the next call opens a fresh
+    /// entry.
+    #[tokio::test]
+    async fn a_closed_profile_is_not_reopened_under_a_caller_that_kept_it() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path().join("browser");
+        let service = idle_service(&root);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let profile = service.entry(&seat).await.expect("the entry");
+        service.idle_pass().await;
+        assert!(
+            !service.profiles.lock().await.contains_key("TestOrg/default"),
+            "the idle pass closed it",
+        );
+
+        let why =
+            profile.ensure(&service.root, service.stack()).await.expect_err("the ended entry");
+        assert!(why.contains("closed"), "the caller is told to open it again: {why}");
+        let again = service.entry(&seat).await.expect("a fresh entry");
+        assert!(!Arc::ptr_eq(&profile, &again), "the next call answers a new entry");
+    }
+
+    /// **A reopened profile does not reuse a member name.** The name is
+    /// minted from the service's counter, so the old incarnation's driver,
+    /// dropping after its successor started, cannot stop the new
+    /// incarnation's acceptor.
+    #[tokio::test]
+    async fn a_reopened_profile_mints_a_fresh_member_name() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path().join("browser");
+        let service = idle_service(&root);
+        let supervisor = Arc::new(forge_supervise::Supervisor::new());
+        service.set_supervisor(Arc::clone(&supervisor));
+
+        let seat = SessionSlot::orchestrator("O", "p");
+        let first = service.entry(&seat).await.expect("the first profile");
+        let first_name = first.next_member_name("browser_chooser");
+        // The first incarnation's driver holds a pending acceptor.
+        supervisor.spawn(&first_name, forge_supervise::Policy::Never, || async {
+            std::future::pending::<()>().await;
+        });
+        service.idle_pass().await;
+        assert!(
+            !service.profiles.lock().await.contains_key("O/default"),
+            "the idle pass closed the first incarnation",
+        );
+
+        let second = service.entry(&seat).await.expect("the second profile");
+        let second_name = second.next_member_name("browser_chooser");
+        assert_ne!(first_name, second_name, "a reopened profile mints a fresh member name");
+        supervisor.spawn(&second_name, forge_supervise::Policy::Never, || async {
+            std::future::pending::<()>().await;
+        });
+
+        // The old incarnation's driver drops after its successor registered:
+        // its stop and forget reach only its own name.
+        supervisor.stop(&first_name);
+        supervisor.forget(&first_name);
+
+        let member = supervisor
+            .snapshot()
+            .into_iter()
+            .find(|member| member.name == second_name)
+            .expect("the second incarnation's member is registered");
+        assert!(
+            matches!(&member.state, forge_supervise::MemberState::Running { .. }),
+            "the second incarnation's member survives: {:?}",
+            member.state,
+        );
+    }
+
     /// **A parked hand-off holds the close.** A person being asked to act in
     /// the page must not have it closed under them; once the hold lifts, the
     /// next pass closes it.
