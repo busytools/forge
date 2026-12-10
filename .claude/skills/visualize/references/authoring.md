@@ -15,7 +15,7 @@ return {
 
 Every fact carries a unit from the `Unit` union and may carry a `precision`. `t` is the elapsed seconds for a cyclic subject; a static subject ignores it. Write `model.test.ts` against a separately written reference and the relations the story will claim: direction, monotonicity, edge cases, no NaN, and the challenge's reachability.
 
-`Unit` is a closed union in `kit/model/types.ts`: `%`, `:1`, `x`, `mm`, `m`, `m/s`, `°C`, `s`, `ms`, `Hz`, `kHz`, `frames`, `frames/s`, `calls`, `tokens`, `bytes`, `bits`, `samples`, `count`. Adding one touches `kit/model/types.ts` for the union, `kit/model/units.ts` for `UNIT_SYMBOL` and `UNIT_WORD` (the records make the compiler demand both), and `audit/numbers.ts` for `UNIT_AFTER` and `UNIT_NAME` so a printed number reads it; add it to `UNIT_BODY` in `audit/arithmetic.ts` when equations should read it too.
+`Unit` is a closed union in `kit/model/types.ts`: `%`, `:1`, `x`, `mm`, `m`, `m/s`, `°C`, `s`, `ms`, `Hz`, `kHz`, `frames`, `frames/s`, `calls`, `tokens`, `bytes`, `bits`, `samples`, `count`. Adding one touches `kit/model/types.ts` for the union and `kit/model/units.ts` for `UNIT_SYMBOL`, `UNIT_WORD` and `UNIT_WORD_ONE` (the records make the compiler demand the first two). The audit's two scanners are built from `UNIT_FORMS`, which derives from those three, so a printed number and an equation read the new unit without a scanner edit; a written form the formatter never prints (a British spelling) is added beside that derivation. When equations should convert or combine the unit, add its base scale to `UNIT_SCALES` so a sum can convert it, and its dimension exponents and base to `UNIT_SHAPES` in `audit/arithmetic.ts` so a product carries it.
 
 ## The story (`explanation.ts`)
 

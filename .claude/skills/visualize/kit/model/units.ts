@@ -31,11 +31,14 @@ export const UNIT_SYMBOL: Record<Unit, string> = {
 const UNIT_WORD_ONE: Partial<Record<Unit, string>> = {
   mm: " millimeter",
   m: " meter",
+  "m/s": " meter per second",
+  "°C": " degree Celsius",
   s: " second",
   ms: " millisecond",
   Hz: " hertz",
   kHz: " kilohertz",
   frames: " frame",
+  "frames/s": " frame per second",
   calls: " call",
   tokens: " token",
   bytes: " byte",
@@ -69,6 +72,29 @@ export const UNIT_WORD: Record<Unit, string> = {
 export function isUnit(value: unknown): value is Unit {
   return typeof value === "string" && Object.hasOwn(UNIT_SYMBOL, value);
 }
+
+/**
+ * Every written form the audit's two number scanners read for a unit: the
+ * symbols and words this module prints, both the one and the many, plus the
+ * British spellings a page may write. The scanners are built from this list
+ * rather than their own copies, so a spoken form this module emits ("meters
+ * per second", "degrees Celsius") is always one they read back.
+ */
+export const UNIT_FORMS: readonly { form: string; unit: Unit }[] = (() => {
+  const forms: { form: string; unit: Unit }[] = [];
+  const add = (raw: string, unit: Unit): void => {
+    const form = raw.trim();
+    if (form.length > 0 && !forms.some((entry) => entry.form === form)) forms.push({ form, unit });
+  };
+  for (const unit of Object.keys(UNIT_SYMBOL) as Unit[]) add(UNIT_SYMBOL[unit], unit);
+  for (const unit of Object.keys(UNIT_WORD) as Unit[]) add(UNIT_WORD[unit], unit);
+  for (const [unit, word] of Object.entries(UNIT_WORD_ONE) as [Unit, string][]) add(word, unit);
+  add("millimetre", "mm");
+  add("millimetres", "mm");
+  add("metre", "m");
+  add("metres", "m");
+  return forms;
+})();
 
 /**
  * Half away from zero: the schoolbook "half up" a printed number uses.

@@ -18,6 +18,8 @@
  * as written. This reads the words only; it does not use the page's model.
  */
 
+import { UNIT_FORMS } from "../kit/model/units.ts";
+
 export interface ArithmeticText {
   where: string;
   text: string;
@@ -31,21 +33,50 @@ export interface ArithmeticResult {
 const NUM = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
 const SIGNED_NUM = String.raw`[-−]?${NUM}`;
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
- * Every unit written after a number, the word forms numbers.ts reads among
- * them. Longest first, so `samples` never reads as `s` and `frames/s` never
- * as `frames`; the terminator after each form keeps a unit from matching the
- * start of a longer word, so `millimetres` never reads as `m`. `x`, `:1` and
- * `%` stay glued to their digits.
+ * The written forms only the equation scanner reads: torque and
+ * rotational-speed units and the plain dimensions the story's Unit union
+ * does not carry, plus the British length spellings. Everything else comes
+ * from UNIT_FORMS, so a unit's spoken form cannot drift from what
+ * numbers.ts reads.
+ */
+const EXTRA_UNITS: Record<string, string> = {
+  "N·mm": "N·mm",
+  "N·m": "N·m",
+  vph: "vph",
+  rpm: "rpm",
+  cm: "cm",
+  km: "km",
+  kg: "kg",
+  g: "g",
+  "°": "°",
+  N: "N",
+  V: "V",
+  A: "A",
+  W: "W",
+  teeth: "teeth",
+  links: "links",
+  count: "count",
+};
+
+/**
+ * Every unit written after a number, longest first, so `samples` never reads
+ * as `s` and `frames/s` never as `frames`; the terminator after each form
+ * keeps a unit from matching the start of a longer word, so `millimetres`
+ * never reads as `m`. `x` is left out: with a leading space it is the
+ * multiplication operator, and only a glued `3x` is a unit. `:1` and `%`
+ * stay glued to their digits.
  */
 const WORD_UNITS = [
-  "milliseconds", "millimeters", "millimetres", "millisecond", "millimeter",
-  "millimetre", "kilohertz", "frames/s", "seconds", "samples", "percent",
-  "meters", "metres", "frames", "second", "calls", "tokens", "count",
-  "bytes", "links", "meter", "metre", "teeth", "times", "bits", "kHz",
-  "m/s", "N·mm", "N·m", "vph", "rpm", "mm", "cm", "km", "kg", "Hz", "ms",
-  "°C", "m", "g", "°", "N", "s", "V", "A", "W", "bit",
-].sort((a, b) => b.length - a.length);
+  ...new Set([...UNIT_FORMS.map((entry) => entry.form), ...Object.keys(EXTRA_UNITS)]),
+]
+  .filter((form) => form !== "x")
+  .sort((a, b) => b.length - a.length)
+  .map(escapeRegExp);
 const UNIT_BODY = String.raw`(?:(?:\s?(?:${WORD_UNITS.join("|")})|x|:1|%)(?![\p{L}\d]))?`;
 /** A sign belongs to the number: `-2 x 3` is one negative operand. */
 const OPERAND = `${SIGNED_NUM}${UNIT_BODY}`;
@@ -81,28 +112,11 @@ interface Operand {
 
 type Token = Operand | { op: string };
 
-/** The symbol a written unit form counts as. */
-const UNIT_CANON: Record<string, string> = {
-  millisecond: "ms",
-  milliseconds: "ms",
-  millimeter: "mm",
-  millimeters: "mm",
-  millimetre: "mm",
-  millimetres: "mm",
-  kilohertz: "kHz",
-  second: "s",
-  seconds: "s",
-  meter: "m",
-  meters: "m",
-  metre: "m",
-  metres: "m",
-  percent: "%",
-  times: "x",
-  bit: "bits",
-};
+/** The symbol a written unit form counts as, from the one shared form list. */
+const UNIT_BY_FORM = new Map(UNIT_FORMS.map((entry) => [entry.form, entry.unit as string]));
 
 function canonicalUnit(written: string): string {
-  return UNIT_CANON[written] ?? written;
+  return UNIT_BY_FORM.get(written) ?? EXTRA_UNITS[written] ?? written;
 }
 
 function num(text: string): number {

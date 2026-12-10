@@ -1,6 +1,6 @@
 import type { ExplanationSpec, Rendered, ResolvedStep, Story, Unit } from "../kit/model/types.ts";
 import { describeFacts, matchesFact, type Hedge, type Printed } from "../kit/model/facts.ts";
-import { formatFact } from "../kit/model/units.ts";
+import { formatFact, UNIT_FORMS } from "../kit/model/units.ts";
 
 export interface PrintedNumber extends Printed {
   /** The digits or word phrase as written. */
@@ -31,47 +31,17 @@ const NO_LESS_THAN = /\b(?:no|not)\s+less\s+than\s*$/i;
 const ATLEAST = /\b(more than|over|above|at least|upwards of)\s*$/i;
 const ATMOST = /\b(less than|under|below|at most|up to|within)\s*$/i;
 
-const UNIT_AFTER =
-  /^(?:\s*(milliseconds?|millimeters?|millimetres?|kilohertz|seconds?|meters?|metres?|percent|frames\/s|frames|calls|tokens|bytes|bits?|samples|count|times|m\/s|°C|kHz|Hz|ms|mm|m|s|:1|x|%)(?![\p{L}\d]))/u;
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
-const UNIT_NAME: Record<string, Unit> = {
-  "%": "%",
-  percent: "%",
-  ":1": ":1",
-  x: "x",
-  times: "x",
-  mm: "mm",
-  millimeter: "mm",
-  millimeters: "mm",
-  millimetre: "mm",
-  millimetres: "mm",
-  m: "m",
-  meter: "m",
-  meters: "m",
-  metre: "m",
-  metres: "m",
-  s: "s",
-  second: "s",
-  seconds: "s",
-  ms: "ms",
-  millisecond: "ms",
-  milliseconds: "ms",
-  Hz: "Hz",
-  hertz: "Hz",
-  kHz: "kHz",
-  kilohertz: "kHz",
-  "frames/s": "frames/s",
-  frames: "frames",
-  "m/s": "m/s",
-  "°C": "°C",
-  calls: "calls",
-  tokens: "tokens",
-  bytes: "bytes",
-  bit: "bits",
-  bits: "bits",
-  samples: "samples",
-  count: "count",
-};
+// Longest first, so "meters per second" wins over "meters" and "mm" over
+// "m"; the terminator keeps a form from matching the start of a longer word.
+const AFTER_FORMS = UNIT_FORMS.map((entry) => escapeRegExp(entry.form)).sort(
+  (a, b) => b.length - a.length,
+);
+const UNIT_AFTER = new RegExp(`^(?:\\s*(${AFTER_FORMS.join("|")})(?![\\p{L}\\d]))`, "iu");
+const UNIT_NAME = new Map(UNIT_FORMS.map((entry) => [entry.form.toLowerCase(), entry.unit]));
 
 function wordsValue(phrase: string): number | null {
   let total = 0;
@@ -99,8 +69,10 @@ function wordsValue(phrase: string): number | null {
 function unitAfter(text: string, index: number): { unit: Unit | null; end: number } {
   const match = UNIT_AFTER.exec(text.slice(index));
   if (match === null) return { unit: null, end: index };
+  // The whole match, leading space and a multi-word form included, is how far
+  // the unit reaches; the text after it starts at `end`.
   const written = (match[1] ?? "").trim();
-  const unit = UNIT_NAME[written] ?? UNIT_NAME[written.toLowerCase()];
+  const unit = UNIT_NAME.get(written.toLowerCase());
   if (unit === undefined) return { unit: null, end: index };
   return { unit, end: index + match[0].length };
 }

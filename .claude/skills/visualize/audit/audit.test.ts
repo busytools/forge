@@ -10,7 +10,7 @@ import { makeExplanation, type FixtureName } from "../fixtures/make.ts";
 import { checkArithmetic } from "./arithmetic.ts";
 import { checkChallenge } from "./challenge.ts";
 import { checkCoverage } from "./coverage.ts";
-import { isIllustrative, numbersIn } from "./numbers.ts";
+import { checkNumbers, isIllustrative, numbersIn } from "./numbers.ts";
 import { verifyReview } from "./review.ts";
 import { checkSources } from "./sources.ts";
 import { runContentAudit } from "./index.ts";
@@ -312,6 +312,49 @@ test("coverage: a deferred core topic needs a why and an about mention", () => {
   const problems = checkCoverage(explanation.story);
   assert.ok(problems.some((problem) => problem.includes("deferred without a reason")), problems.join("\n"));
   assert.ok(problems.some((problem) => problem.includes("about text does not say so")));
+});
+
+test("numbers: the spoken unit forms the formatter emits are read back", () => {
+  assert.equal(numbersIn("five meters per second")[0]?.unit, "m/s");
+  assert.equal(numbersIn("five frames per second")[0]?.unit, "frames/s");
+  assert.equal(numbersIn("five hertz")[0]?.unit, "Hz");
+  assert.equal(numbersIn("forty degrees Celsius")[0]?.unit, "°C");
+  const ratio = numbersIn("five to one")[0];
+  assert.ok(ratio !== undefined);
+  assert.equal(ratio.unit, ":1");
+  assert.equal(ratio.value, 5);
+});
+
+test("numbers: a {speed:words} render is backed by the fact it formats", () => {
+  const explanation = makeExplanation("clean");
+  const model = explanation.simModel;
+  explanation.simModel = (params, variantName, t) => ({
+    ...model(params, variantName, t),
+    speed: { value: 5, unit: "m/s" },
+  });
+  const step = explanation.story.steps[0];
+  assert.ok(step !== undefined);
+  step.narration = "The signal runs at {speed:words}.";
+  const rendered = renderExplanation(explanation);
+  assert.deepEqual(checkNumbers(explanation, rendered), []);
+});
+
+test("arithmetic: the spoken unit forms are re-done from the printed digits", () => {
+  const hertz = checkArithmetic([{ where: "t", text: "16000 hertz x 0.5 s = 8000 samples" }]);
+  assert.equal(hertz.checked, 1);
+  assert.deepEqual(hertz.problems, []);
+
+  const celsius = checkArithmetic([
+    { where: "t", text: "20 degrees Celsius + 5 degrees Celsius = 25 degrees Celsius" },
+  ]);
+  assert.equal(celsius.checked, 1);
+  assert.deepEqual(celsius.problems, []);
+
+  const speed = checkArithmetic([
+    { where: "t", text: "2 meters per second + 1 meter per second = 3 meters per second" },
+  ]);
+  assert.equal(speed.checked, 1);
+  assert.deepEqual(speed.problems, []);
 });
 
 test("numbers: compound units, negated hedges, the tilde, U+2212, exact spellings and 3D", () => {
