@@ -98,7 +98,8 @@ forge-test-harness ─→ primitives + sdk + workspace + server
   `config_dir`. A leaf: no forge-* dependency, and per hard rule 14
   nothing here reads the launch directory. A crate that needs only a
   path depends on this rather than on `forge-sdk`; the sdk re-exports the
-  same functions for callers that already depend on it.
+  three infallible joins and keeps an `app_support_dir` wrapper answering
+  its own error type, for callers that already depend on it.
 - **`forge-tools`** - one module per integration: the Gotify and Slack
   connectors, the cron scheduler's family, the outbound Vaultwarden
   client, and the vault family's own session, thirteen held tools and
