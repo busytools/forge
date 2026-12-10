@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { GenerateOptions } from "kokoro-js";
-import type { ClipManifest } from "../kit/model/records.ts";
+import type { ClipManifest, ModelFile } from "../kit/model/records.ts";
 import { renderExplanation } from "../kit/model/resolve.ts";
 import { spokenText } from "../kit/model/spoken.ts";
 import type { Explanation, Rendered } from "../kit/model/types.ts";
@@ -31,6 +31,19 @@ export const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
 export const VOICE: Voice = "af_heart";
 export const SPEED = 0.95;
 
+/** The model files the quantized Kokoro load reads from the local cache. */
+export const MODEL_FILES = [
+  "config.json",
+  "tokenizer_config.json",
+  "tokenizer.json",
+  "onnx/model_quantized.onnx",
+] as const;
+
+export interface ModelIdentity {
+  revision: string;
+  modelFiles: ModelFile[];
+}
+
 export interface SynthClip {
   durationMs: number;
   type: string;
@@ -41,8 +54,85 @@ export interface SynthSource {
   synthesize(spoken: string, tag: string): Promise<SynthClip>;
 }
 
-export function sha256(text: string): string {
+export function sha256(text: string | Buffer): string {
   return createHash("sha256").update(text).digest("hex");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The Hugging Face model API answers the commit that `main` currently points
+ * at. A blank or missing `sha` is a named problem: a revision cannot be pinned
+ * from it, and the voice manifest would claim a provenance it does not have.
+ */
+export function parseHubRevision(value: unknown, modelId: string = MODEL_ID): string {
+  if (!isRecord(value) || typeof value["sha"] !== "string" || value["sha"].length === 0) {
+    throw new Error(`voice: the Hugging Face API returned no commit for ${modelId}`);
+  }
+  return value["sha"];
+}
+
+/** Resolve the model repo's current main commit before anything is loaded. */
+export async function resolveRevision(
+  modelId: string,
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<string> {
+  const response = await fetchFn(`https://huggingface.co/api/models/${modelId}`, {
+    headers: { accept: "application/json" },
+  });
+  if (!response.ok) {
+    throw new Error(`voice: the Hugging Face API answered ${response.status} for ${modelId}`);
+  }
+  return parseHubRevision(await response.json(), modelId);
+}
+
+/** sha256 one model file; a missing file is a named problem, never a blank hash. */
+export function hashFile(path: string): string {
+  if (!existsSync(path)) throw new Error(`voice: the model file ${path} does not exist`);
+  return sha256(readFileSync(path));
+}
+
+/**
+ * The hashes of the files the quantized load reads, relative to the model
+ * cache root. A pinned revision caches under `<model>/<revision>/`, so the
+ * recorded path carries both and binds the clips to the exact weights.
+ */
+export function modelFileHashes(cacheDir: string, modelId: string, revision: string): ModelFile[] {
+  const root = join(cacheDir, modelId, revision);
+  const files: ModelFile[] = [];
+  for (const relative of MODEL_FILES) {
+    const path = join(root, relative);
+    if (!existsSync(path)) {
+      throw new Error(`voice: the model cache has no ${relative} under ${root}`);
+    }
+    files.push({ path: `${modelId}/${revision}/${relative}`, sha256: hashFile(path) });
+  }
+  return files;
+}
+
+/**
+ * Load Kokoro the way `KokoroTTS.from_pretrained` does, but with the revision
+ * passed through: kokoro-js drops extra options, so the two underlying
+ * transformers.js loaders are called directly and the TTS is constructed.
+ */
+async function loadKokoro(
+  revision: string,
+): Promise<{ tts: Kokoro; cacheDir: string }> {
+  const transformers = await import("@huggingface/transformers");
+  const cacheDir = transformers.env.cacheDir;
+  if (typeof cacheDir !== "string" || cacheDir.length === 0) {
+    throw new Error("voice: transformers.js has no filesystem cache; the model hashes cannot be recorded");
+  }
+  const model = await transformers.StyleTextToSpeech2Model.from_pretrained(MODEL_ID, {
+    dtype: "q8",
+    device: "cpu",
+    revision,
+  });
+  const tokenizer = await transformers.AutoTokenizer.from_pretrained(MODEL_ID, { revision });
+  const { KokoroTTS } = await import("kokoro-js");
+  return { tts: new KokoroTTS(model, tokenizer), cacheDir };
 }
 
 /**
@@ -133,6 +223,7 @@ export async function buildManifest(
   source: SynthSource,
   voice: string,
   model: string,
+  identity?: ModelIdentity,
 ): Promise<ClipManifest> {
   const variants: ClipManifest["variants"] = {};
   for (const name of rendered.variants) variants[name] = [];
@@ -162,7 +253,8 @@ export async function buildManifest(
   }
 
   for (const track of Object.values(variants)) track.sort((a, b) => a.step - b.step);
-  return { voice, model, variants };
+  if (identity === undefined) return { voice, model, variants };
+  return { voice, model, revision: identity.revision, modelFiles: identity.modelFiles, variants };
 }
 
 function isExplanation(value: unknown): value is Explanation {
@@ -224,10 +316,18 @@ export async function runVoice(root: string): Promise<ClipManifest> {
   const loaded = loadLexicon(absRoot);
   const lexicon = process.env["VIZ_FAULT"] === "lexicon" ? wrongLexicon(loaded) : loaded;
 
-  const { KokoroTTS } = await import("kokoro-js");
-  const tts = await KokoroTTS.from_pretrained(MODEL_ID, { dtype: "q8", device: "cpu" });
-  const model = `${MODEL_ID} (kokoro-js ${libraryVersion()})`;
-  const manifest = await buildManifest(rendered, lexicon, kokoroSource(tts, VOICE, SPEED), VOICE, model);
+  const revision = await resolveRevision(MODEL_ID);
+  const { tts, cacheDir } = await loadKokoro(revision);
+  const modelFiles = modelFileHashes(cacheDir, MODEL_ID, revision);
+  const model = `${MODEL_ID}@${revision} (kokoro-js ${libraryVersion()})`;
+  const manifest = await buildManifest(
+    rendered,
+    lexicon,
+    kokoroSource(tts, VOICE, SPEED),
+    VOICE,
+    model,
+    { revision, modelFiles },
+  );
 
   const out = join(absRoot, "voice.json");
   writeFileSync(out, JSON.stringify(manifest));

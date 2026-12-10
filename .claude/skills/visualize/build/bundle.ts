@@ -1,6 +1,8 @@
 import { buildSync } from "esbuild";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+
+import { assertSceneId } from "./artifact.ts";
 
 /**
  * Generate the page entry for one explanation root and bundle it with the
@@ -14,7 +16,10 @@ export function bundlePage(
   hasScenes: boolean,
   hasVoice: boolean,
 ): string {
-  const genDir = join(skillRoot, "build", ".gen", name);
+  // The generated entry is per process: two checks may build the same scene
+  // id at once (a test file and a gate, say), and a shared entry file would
+  // let one rewrite the file while the other's esbuild reads it.
+  const genDir = join(skillRoot, "build", ".gen", `${assertSceneId(name)}-${process.pid}`);
   mkdirSync(genDir, { recursive: true });
   const spec = (path: string): string => {
     const rel = relative(genDir, path).replaceAll("\\", "/");
@@ -40,21 +45,25 @@ export function bundlePage(
   const entry = join(genDir, "entry.ts");
   writeFileSync(entry, lines.join("\n"));
 
-  const result = buildSync({
-    entryPoints: [entry],
-    bundle: true,
-    write: false,
-    format: "iife",
-    platform: "browser",
-    target: ["es2022"],
-    minify: true,
-    sourcemap: false,
-    logLevel: "silent",
-    loader: { ".json": "json" },
-  });
-  const output = result.outputFiles[0];
-  if (output === undefined) throw new Error("esbuild produced no output");
-  return output.text;
+  try {
+    const result = buildSync({
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      format: "iife",
+      platform: "browser",
+      target: ["es2022"],
+      minify: true,
+      sourcemap: false,
+      logLevel: "silent",
+      loader: { ".json": "json" },
+    });
+    const output = result.outputFiles[0];
+    if (output === undefined) throw new Error("esbuild produced no output");
+    return output.text;
+  } finally {
+    rmSync(genDir, { recursive: true, force: true });
+  }
 }
 
 export function hasScenesFile(rootAbs: string): boolean {

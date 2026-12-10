@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { before, test } from "node:test";
 
+import { verifyReview, type ReviewInputs } from "../audit/review.ts";
 import type { EvidenceCell, EvidenceManifest, ReviewRecord } from "../kit/model/records.ts";
 import type { Rendered } from "../kit/model/types.ts";
 import { sha256 } from "./artifact.ts";
@@ -51,20 +60,29 @@ async function writeStub(): Promise<void> {
   }
   const evidence: EvidenceManifest = {
     sceneId: built.name,
+    pageUrl: `file:///clean.html`,
     artifactSha256: built.artifactSha256,
     expectedCells: cells.length,
     cells,
     requests: ["file:///clean.html"],
+    loadFailures: [],
     consoleErrors: [],
     cspViolations: [],
+    diagnostics: { compileErrors: [], runtimeIssues: [] },
     axe: { violations: 0 },
     keyboard: { passed: true },
     reducedMotion: { passed: true },
-    modeSwitch: { passed: true },
-    voiceLed: { passed: true },
-    domMatches: { passed: true },
+    modeSwitch: {
+      passed: true,
+      before: rendered.modes[0] ?? null,
+      after: rendered.modes[1] ?? rendered.modes[0] ?? null,
+      requested: [...rendered.modes],
+      reached: [...rendered.modes],
+    },
+    voiceLed: { passed: true, steps: 2, windows: 4 },
+    domMatches: { passed: true, cells: cells.length },
     telemetry: { passed: true },
-    challenge: { passed: true },
+    challenge: { passed: true, steps: 1, reachable: 1 },
     touch: { matched: 10, passed: true },
     callouts: { passed: true, problems: [] },
   };
@@ -150,3 +168,153 @@ test("a missing shot fails", async () => {
   assert.match(result.problems.join("\n"), /shot .* is missing/);
   await writeStub();
 });
+
+/**
+ * A self-contained review root for the verifyReview table: every file the
+ * verifier's record names is written beside it, and each test mutates one
+ * field or one file and expects the matching named problem.
+ */
+interface ReviewFixture {
+  root: string;
+  inputs: ReviewInputs;
+  record: ReviewRecord;
+}
+
+function reviewFixture(): ReviewFixture {
+  const root = mkdtempSync(join(tmpdir(), "viz-review-"));
+  const artifactSha256 = sha256("artifact");
+  const evidenceText = JSON.stringify({
+    cells: [
+      { file: "a.png", shotSha256: "s1" },
+      { file: "b.png", shotSha256: "s2" },
+    ],
+  });
+  writeFileSync(join(root, "evidence.json"), evidenceText);
+  const report = `# Review\n\nThe artifact ${artifactSha256} was read.\n`;
+  writeFileSync(join(root, "review-report.md"), report);
+  const record: ReviewRecord = {
+    sceneId: "clean",
+    modelSha256: sha256("model"),
+    storySha256: sha256("story"),
+    renderedSha256: sha256("rendered"),
+    artifactSha256,
+    evidenceSha256: sha256(evidenceText),
+    shots: [
+      { file: "a.png", sha256: "s1" },
+      { file: "b.png", sha256: "s2" },
+    ],
+    verdict: {
+      status: "pass",
+      summary: "stub",
+      findings: [{ id: "f1", text: "stub", fixed: true }],
+    },
+    builder: { agent: "builder" },
+    verifier: {
+      agent: "verifier",
+      report: "review-report.md",
+      reportSha256: sha256(report),
+      artifactSha256,
+    },
+  };
+  writeFileSync(join(root, "review.json"), JSON.stringify(record, null, 2));
+  const evidence = JSON.parse(evidenceText) as unknown as EvidenceManifest;
+  const inputs: ReviewInputs = {
+    root,
+    sceneId: "clean",
+    modelSha256: record.modelSha256,
+    storySha256: record.storySha256,
+    renderedSha256: record.renderedSha256,
+    artifactSha256,
+    evidence,
+  };
+  return { root, inputs, record };
+}
+
+function withReview(
+  edit: (fixture: ReviewFixture) => void,
+  expect: RegExp,
+): void {
+  const fixture = reviewFixture();
+  try {
+    edit(fixture);
+    writeFileSync(join(fixture.root, "review.json"), JSON.stringify(fixture.record, null, 2));
+    const problems = verifyReview(fixture.inputs);
+    assert.match(problems.join("\n"), expect);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+}
+
+test("a clean review record verifies", () => {
+  const fixture = reviewFixture();
+  try {
+    assert.deepEqual(verifyReview(fixture.inputs), []);
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+const reviewCases: { name: string; edit: (fixture: ReviewFixture) => void; expect: RegExp }[] = [
+  {
+    name: "model hash",
+    edit: (fixture) => {
+      fixture.record.modelSha256 = "0".repeat(64);
+    },
+    expect: /model hash is stale/,
+  },
+  {
+    name: "story hash",
+    edit: (fixture) => {
+      fixture.record.storySha256 = "0".repeat(64);
+    },
+    expect: /story hash is stale/,
+  },
+  {
+    name: "rendered hash",
+    edit: (fixture) => {
+      fixture.record.renderedSha256 = "0".repeat(64);
+    },
+    expect: /rendered hash is stale/,
+  },
+  {
+    name: "evidence hash",
+    edit: (fixture) => {
+      fixture.record.evidenceSha256 = "0".repeat(64);
+    },
+    expect: /evidence hash is stale/,
+  },
+  {
+    name: "report hash",
+    edit: (fixture) => {
+      writeFileSync(join(fixture.root, "review-report.md"), "# Review\n\nrewritten\n");
+    },
+    expect: /verifier report hash is stale/,
+  },
+  {
+    name: "recorded shots",
+    edit: (fixture) => {
+      fixture.record.shots = [{ file: "a.png", sha256: "s1" }];
+    },
+    expect: /recorded shots do not match the evidence/,
+  },
+  {
+    name: "open finding",
+    edit: (fixture) => {
+      fixture.record.verdict.findings = [{ id: "f2", text: "open", fixed: false }];
+    },
+    expect: /finding f2 is open/,
+  },
+  {
+    name: "verifier artifact",
+    edit: (fixture) => {
+      fixture.record.verifier.artifactSha256 = "0".repeat(64);
+    },
+    expect: /verifier read a different artifact/,
+  },
+];
+
+for (const reviewCase of reviewCases) {
+  test(`verifyReview: a stale ${reviewCase.name} fails`, () => {
+    withReview(reviewCase.edit, reviewCase.expect);
+  });
+}

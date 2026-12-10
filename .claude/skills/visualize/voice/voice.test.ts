@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ClipManifest } from "../kit/model/records.ts";
 import { renderExplanation } from "../kit/model/resolve.ts";
 import {
@@ -11,7 +14,19 @@ import {
 import { makeExplanation } from "../fixtures/make.ts";
 import { applyLexicon, wrongLexicon } from "./lexicon.ts";
 import { normalizeSpoken } from "./normalize.ts";
-import { buildManifest, clipDurationMs, encodeWav, padClip, sha256, type SynthSource } from "./voice.ts";
+import {
+  buildManifest,
+  clipDurationMs,
+  encodeWav,
+  hashFile,
+  MODEL_FILES,
+  modelFileHashes,
+  padClip,
+  parseHubRevision,
+  resolveRevision,
+  sha256,
+  type SynthSource,
+} from "./voice.ts";
 
 function fakeSource(): SynthSource {
   const audio = Buffer.from([1, 2, 3]).toString("base64");
@@ -111,6 +126,61 @@ test("manifest: a wrong lexicon entry changes the text hash", async () => {
   const wrong = await buildManifest(rendered, wrongLexicon(lexicon), fakeSource(), "af_heart", "test-model");
   assert.notEqual(trackOf(right, "quick")[0]?.textSha256, trackOf(wrong, "quick")[0]?.textSha256);
   assert.throws(() => wrongLexicon({}), /needs at least one lexicon/);
+});
+
+test("revision: the hub commit is a named field, never a guess", () => {
+  assert.equal(parseHubRevision({ sha: "0123456789abcdef0123456789abcdef01234567" }), "0123456789abcdef0123456789abcdef01234567");
+  assert.throws(() => parseHubRevision({}), /returned no commit/);
+  assert.throws(() => parseHubRevision({ sha: "" }), /returned no commit/);
+  assert.throws(() => parseHubRevision(null), /returned no commit/);
+});
+
+test("revision: the API answer resolves, and a refused lookup fails by name", async () => {
+  const resolved = await resolveRevision("org/model", async () =>
+    new Response(JSON.stringify({ sha: "abc1234" }), { status: 200 }),
+  );
+  assert.equal(resolved, "abc1234");
+  await assert.rejects(
+    () => resolveRevision("org/model", async () => new Response("nope", { status: 404 })),
+    /answered 404/,
+  );
+});
+
+test("model files: every load file is hashed under its revision, a missing one is named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "viz-model-"));
+  const revision = "abc1234";
+  try {
+    for (const relative of MODEL_FILES) {
+      const path = join(dir, "org", "model", revision, relative);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, `bytes:${relative}`);
+    }
+    const files = modelFileHashes(dir, "org/model", revision);
+    assert.deepEqual(
+      files.map((file) => file.path),
+      MODEL_FILES.map((relative) => `org/model/${revision}/${relative}`),
+    );
+    for (const file of files) {
+      const relative = file.path.slice(`org/model/${revision}/`.length);
+      assert.equal(file.sha256, hashFile(join(dir, "org", "model", revision, relative)));
+    }
+    rmSync(join(dir, "org", "model", revision, "config.json"));
+    assert.throws(() => modelFileHashes(dir, "org/model", revision), /no config\.json/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("manifest: the resolved revision and model file hashes are recorded", async () => {
+  const rendered = renderExplanation(makeExplanation("clean"));
+  const modelFiles = [{ path: "org/model/config.json", sha256: "f".repeat(64) }];
+  const manifest = await buildManifest(rendered, {}, fakeSource(), "af_heart", "m@rev", {
+    revision: "rev",
+    modelFiles,
+  });
+  assert.equal(manifest.revision, "rev");
+  assert.deepEqual(manifest.modelFiles, modelFiles);
+  assert.equal(manifest.model, "m@rev");
 });
 
 test("duration: padding and the WAV header agree with the sample count", () => {

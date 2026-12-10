@@ -4,18 +4,70 @@ import { pathToFileURL } from "node:url";
 
 import type { Page } from "puppeteer-core";
 
-import { sha256 } from "../build/artifact.ts";
+import { assertSceneId, sha256 } from "../build/artifact.ts";
 import { buildPage } from "../build/build.ts";
 import type { Diagnostics, StudioApi, StudioStateView } from "../kit/director/api.ts";
 import type { EvidenceCell, EvidenceManifest } from "../kit/model/records.ts";
-import type { Rendered } from "../kit/model/types.ts";
-import { launch } from "./browser.ts";
+import type { Mode, Rendered, VoiceLink } from "../kit/model/types.ts";
 import { verifyManifest } from "./manifest.ts";
 
 const WIDTHS = [1600, 430] as const;
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolveWait) => setTimeout(resolveWait, ms));
+}
+
+/** A channel difference at or below this is capture noise, not motion. */
+const FRAME_NOISE = 3;
+
+/**
+ * Chrome's PNG bytes are not stable between two captures of the same frame:
+ * compression differs, and a stray subpixel can shift by one. A stillness
+ * check decodes both captures and allows noise below a visible threshold,
+ * but no pixel may change by more than it.
+ */
+export async function framesEqual(left: Uint8Array, right: Uint8Array): Promise<boolean> {
+  const { default: sharp } = await import("sharp");
+  const [a, b] = await Promise.all([
+    sharp(Buffer.from(left)).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
+    sharp(Buffer.from(right)).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
+  ]);
+  if (a.info.width !== b.info.width || a.info.height !== b.info.height) return false;
+  const pixels = a.info.width * a.info.height;
+  for (let index = 0; index < pixels * 4; index += 4) {
+    let delta = 0;
+    for (let channel = 0; channel < 4; channel += 1) {
+      delta += Math.abs((a.data[index + channel] ?? 0) - (b.data[index + channel] ?? 0));
+    }
+    if (delta > FRAME_NOISE * 4) return false;
+  }
+  return true;
+}
+
+function unique(values: string[]): string[] {
+  return [...new Set(values)];
+}
+
+/**
+ * A time inside the step at which no voice link holds the playhead: after the
+ * last link when it ends before the narration does, else before the first
+ * link. Null when the links cover the whole narration, so the reversion to
+ * the step focus cannot be observed in that step.
+ */
+export function outsideWindowTime(
+  links: Pick<VoiceLink, "startFraction" | "endFraction">[],
+  duration: number,
+): number | null {
+  if (duration <= 0 || links.length === 0) return null;
+  let firstStart = 1;
+  let lastEnd = 0;
+  for (const link of links) {
+    firstStart = Math.min(firstStart, link.startFraction);
+    lastEnd = Math.max(lastEnd, link.endFraction);
+  }
+  if (lastEnd < 1) return ((lastEnd + 1) / 2) * duration;
+  if (firstStart > 0) return (firstStart / 2) * duration;
+  return null;
 }
 
 interface StudioWindow {
@@ -34,6 +86,69 @@ function getState(page: Page): Promise<StudioStateView> {
 
 function getDiagnostics(page: Page): Promise<Diagnostics> {
   return page.evaluate(() => (window as unknown as StudioWindow).__studio.diagnostics());
+}
+
+export interface DomTexts {
+  /** The current step pill's title attribute, which always carries the step title. */
+  title: string | null;
+  narration: string | null;
+  callouts: string[];
+  challenge: string | null;
+}
+
+/**
+ * Compare the page's own text nodes with the rendered texts for one cell.
+ * The challenge prompt is only drawn for a step that has one, so a step with
+ * no challenge compares nothing there.
+ */
+export function domTextsMatch(
+  texts: { title: string; narration: string; callouts: { label: string }[]; challenge: string | null },
+  dom: DomTexts,
+): boolean {
+  return (
+    dom.title === texts.title &&
+    dom.narration === texts.narration &&
+    JSON.stringify(dom.callouts) === JSON.stringify(texts.callouts.map((callout) => callout.label)) &&
+    (texts.challenge === null || dom.challenge === texts.challenge)
+  );
+}
+
+/**
+ * Inside a voice link's window the playhead must name that link's part and
+ * the scene focus must be exactly that one part - not the step's focus with
+ * the part somewhere in it, which is what the old assertion accepted.
+ */
+export function voiceWindowMatches(
+  voicePart: string | null,
+  focus: string[] | null,
+  part: string,
+): boolean {
+  return voicePart === part && JSON.stringify(focus) === JSON.stringify([part]);
+}
+
+/** Outside every window the voice part clears and the focus is the step's own. */
+export function voiceRevertsTo(
+  voicePart: string | null,
+  focus: string[] | null,
+  stepFocus: string[] | null,
+): boolean {
+  return voicePart === null && JSON.stringify(focus) === JSON.stringify(stepFocus);
+}
+
+function getDomTexts(page: Page): Promise<DomTexts> {
+  return page.evaluate(() => {
+    const pill = document.querySelector('.sd-step[aria-current="step"]');
+    const narration = document.getElementById("sd-subtitle-text");
+    const challenge = document.getElementById("sd-challenge-prompt");
+    return {
+      title: pill instanceof HTMLElement ? pill.getAttribute("title") : null,
+      narration: narration === null ? null : narration.textContent,
+      callouts: [...document.querySelectorAll(".sd-callout-chip")].map(
+        (chip) => chip.textContent ?? "",
+      ),
+      challenge: challenge === null ? null : challenge.textContent,
+    };
+  });
 }
 
 async function call(page: Page, name: string, value: unknown): Promise<void> {
@@ -89,19 +204,26 @@ async function chromeRects(
 
 export async function runCheck(skillRoot: string, rootArg: string): Promise<CheckResult> {
   const built = await buildPage(skillRoot, rootArg, false);
+  const name = assertSceneId(built.name);
   const rootAbs = resolve(skillRoot, rootArg);
   const dist = join(skillRoot, "dist");
   mkdirSync(dist, { recursive: true });
-  const htmlPath = join(dist, `${built.name}.html`);
+  const htmlPath = join(dist, `${name}.html`);
   writeFileSync(htmlPath, built.html);
-  writeFileSync(join(dist, `${built.name}.rendered.json`), built.renderedJson);
+  writeFileSync(join(dist, `${name}.rendered.json`), built.renderedJson);
   const rendered = JSON.parse(built.renderedJson) as Rendered;
   const shotsDir = join(rootAbs, "shots");
   mkdirSync(shotsDir, { recursive: true });
+  const pageUrl = pathToFileURL(htmlPath).href;
 
+  // Loaded after the build on purpose: the model purity check traps
+  // `process.env` while it evaluates, and the browser stack's own imports
+  // read it, so the browser must not be in the process yet.
+  const { launch } = await import("./browser.ts");
   const browser = await launch();
   const cells: EvidenceCell[] = [];
   const requests: string[] = [];
+  const loadFailures: string[] = [];
   const consoleErrors: string[] = [];
   let axeViolations = 0;
   try {
@@ -111,6 +233,10 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
     });
     page.on("pageerror", (error) => consoleErrors.push(String(error)));
     page.on("request", (request) => requests.push(request.url()));
+    page.on("requestfailed", (request) => {
+      const failure = request.failure();
+      loadFailures.push(`${request.url()} ${failure?.errorText ?? "failed"}`);
+    });
     await page.evaluateOnNewDocument(() => {
       const holder = window as unknown as { __cspViolations: string[] };
       holder.__cspViolations = [];
@@ -118,7 +244,7 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
         holder.__cspViolations.push(`${event.violatedDirective} ${event.blockedURI}`);
       });
     });
-    await page.goto(pathToFileURL(htmlPath).href, { waitUntil: "load" });
+    await page.goto(pageUrl, { waitUntil: "load" });
     await page.waitForFunction(
       () => (window as unknown as { __studio?: unknown }).__studio !== undefined,
     );
@@ -129,6 +255,9 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
     const expectedCells = WIDTHS.length * 2 * variants.length * modes.length * stepCount;
 
     let domMatches = true;
+    let domCells = 0;
+    let modeReached = true;
+    const reachedModes: Mode[] = [];
     for (const width of WIDTHS) {
       await page.setViewport({
         width,
@@ -146,6 +275,8 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
               await call(page, "seekStep", index);
               await wait(120);
               const state = await getState(page);
+              if (state.mode !== mode) modeReached = false;
+              else if (!reachedModes.includes(mode)) reachedModes.push(mode);
               const shot = await page.screenshot({ type: "png" });
               const file = `${width}-${theme}-${variant}-${mode}-step${index + 1}.png`;
               writeFileSync(join(shotsDir, file), shot);
@@ -162,9 +293,12 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
               const cell = rendered.steps.find(
                 (entry) => entry.variant === variant && entry.step === index + 1,
               );
-              if (cell === undefined || JSON.stringify(cell.texts) !== JSON.stringify(state.texts)) {
-                domMatches = false;
-              }
+              const dom = await getDomTexts(page);
+              const domCellMatches = cell !== undefined && domTextsMatch(cell.texts, dom);
+              const stateMatches =
+                cell !== undefined && JSON.stringify(cell.texts) === JSON.stringify(state.texts);
+              if (!domCellMatches || !stateMatches) domMatches = false;
+              domCells += 1;
             }
           }
         }
@@ -239,37 +373,68 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
 
     let modeSwitchPassed = true;
     const dual = modes.length > 1;
+    let modeBefore: Mode | null = null;
+    let modeAfter: Mode | null = null;
     if (dual) {
-      await call(page, "setMode", modes[0]);
+      const first = modes[0];
+      const second = modes[1];
+      if (first !== undefined) await call(page, "setMode", first);
       await call(page, "seekStep", 1);
       await call(page, "seekTime", 0.5);
       const before = await getState(page);
-      await call(page, "setMode", modes[1]);
+      modeBefore = before.mode;
+      if (second !== undefined) await call(page, "setMode", second);
       await wait(120);
       const after = await getState(page);
+      modeAfter = after.mode;
       modeSwitchPassed =
+        first !== undefined &&
+        second !== undefined &&
+        before.mode === first &&
+        after.mode === second &&
         after.step === before.step &&
         after.variant === before.variant &&
         after.theme === before.theme &&
         Math.abs(after.playhead - before.playhead) < 0.05;
-      await call(page, "setMode", modes[0]);
+      if (first !== undefined) await call(page, "setMode", first);
     }
     const modeToggle = await page.evaluate(() => document.querySelector(".sd-modes") !== null);
     if (modeToggle !== dual) modeSwitchPassed = false;
+    if (!modeReached) modeSwitchPassed = false;
 
-    let voiceLedPassed = false;
-    for (let index = 0; index < stepCount && !voiceLedPassed; index += 1) {
+    let voiceLedPassed = true;
+    let voiceSteps = 0;
+    let voiceWindows = 0;
+    for (let index = 0; index < stepCount; index += 1) {
       await call(page, "seekStep", index);
       await wait(60);
       const state = await getState(page);
-      const link = state.texts.voiceLinks[0];
-      if (link === undefined || state.duration <= 0) continue;
+      const links = state.texts.voiceLinks;
+      if (links.length === 0) continue;
+      const link = links[0];
+      if (link === undefined) continue;
+      if (state.duration <= 0) {
+        voiceLedPassed = false;
+        continue;
+      }
+      voiceSteps += 1;
       const at = ((link.startFraction + link.endFraction) / 2) * state.duration;
       await call(page, "seekTime", at);
       await wait(120);
-      const after = await getState(page);
-      voiceLedPassed = after.focus !== null && after.focus.includes(link.part);
+      const inside = await getState(page);
+      voiceWindows += 1;
+      if (!voiceWindowMatches(inside.voicePart, inside.focus, link.part)) voiceLedPassed = false;
+      const outside = outsideWindowTime(links, state.duration);
+      if (outside !== null) {
+        await call(page, "seekTime", outside);
+        await wait(120);
+        const after = await getState(page);
+        voiceWindows += 1;
+        const stepFocus = diagnostics.steps[index]?.focus ?? null;
+        if (!voiceRevertsTo(after.voicePart, after.focus, stepFocus)) voiceLedPassed = false;
+      }
     }
+    if (voiceSteps === 0) voiceLedPassed = false;
 
     await call(page, "seekStep", 0);
     await call(page, "setTheme", "light");
@@ -319,35 +484,42 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
     }
 
     let challengePassed = diagnostics.challenges.length > 0;
-    const challenge = diagnostics.challenges[0];
-    if (challenge !== undefined) {
-      await call(page, "seekStep", challenge.step - 1);
-      await wait(80);
-      const active = await getState(page);
-      if (!active.challenge.active) challengePassed = false;
-      const reachable = challenge.reachable[0];
-      if (reachable === undefined) {
-        challengePassed = false;
-      } else {
+    let challengeSteps = 0;
+    let challengeReachable = 0;
+    for (const challenge of diagnostics.challenges) {
+      challengeSteps += 1;
+      let verifiedAny = false;
+      for (const reachable of challenge.reachable) {
+        challengeReachable += 1;
+        await call(page, "seekStep", challenge.step - 1);
+        await wait(80);
+        const active = await getState(page);
+        if (!active.challenge.active) challengePassed = false;
         await call(page, "setSim", reachable);
         await wait(80);
         const verified = await getState(page);
-        if (!verified.challenge.verified) challengePassed = false;
+        if (verified.challenge.verified) verifiedAny = true;
       }
+      if (!verifiedAny) challengePassed = false;
     }
+
+    const driveDiagnostics = await getDiagnostics(page);
 
     await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
     await page.reload({ waitUntil: "load" });
     await page.waitForFunction(
       () => (window as unknown as StudioWindow).__studio !== undefined,
     );
+    // The transport stays paused: the drawing is what reduced motion freezes,
+    // and the narration's progress bar and step advance are not part of that
+    // claim, so comparing while playing measures the wrong thing.
     await call(page, "seekStep", 0);
-    await call(page, "setPlaying", true);
     await wait(300);
     const stillA = await page.screenshot({ type: "png" });
     await wait(500);
     const stillB = await page.screenshot({ type: "png" });
-    const reducedMotionPassed = Buffer.compare(stillA, stillB) === 0;
+    const reducedMotionPassed = await framesEqual(stillA, stillB);
+    const motionDiagnostics = await getDiagnostics(page);
 
     if (process.env["VIZ_FAULT"] === "external-request") {
       await page.evaluate(() => {
@@ -367,25 +539,52 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
     const cspViolations = await page.evaluate(
       () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
     );
+    if (process.env["VIZ_FAULT"] === "navigation") {
+      // The CSP cannot govern a top-level navigation, so the launcher's host
+      // resolver is what has to refuse it. The failed request is recorded.
+      await page.evaluate(() => {
+        window.location.href = "https://example.com/egress";
+      });
+      await wait(800);
+      if (page.url() !== pageUrl) loadFailures.push(`navigated away: ${page.url()}`);
+    }
 
     if (process.env["VIZ_FAULT"] === "missing-cell") cells.pop();
 
+    const runtimeIssues = unique(
+      [...diagnostics.runtimeIssues, ...driveDiagnostics.runtimeIssues, ...motionDiagnostics.runtimeIssues]
+        .map((issue) => `${issue.kind} ${issue.label}: ${issue.message}`),
+    );
+    const compileErrors = unique(
+      [...diagnostics.compileErrors, ...driveDiagnostics.compileErrors, ...motionDiagnostics.compileErrors]
+        .map((error) => `${error.label}: ${error.message}`),
+    );
+
     const manifest: EvidenceManifest = {
-      sceneId: built.name,
+      sceneId: name,
+      pageUrl,
       artifactSha256: built.artifactSha256,
       expectedCells,
       cells,
-      requests,
-      consoleErrors,
+      requests: unique(requests),
+      loadFailures: unique(loadFailures),
+      consoleErrors: unique(consoleErrors),
       cspViolations,
+      diagnostics: { compileErrors, runtimeIssues },
       axe: { violations: axeViolations },
       keyboard: { passed: keyboardPassed },
       reducedMotion: { passed: reducedMotionPassed },
-      modeSwitch: { passed: modeSwitchPassed },
-      voiceLed: { passed: voiceLedPassed },
-      domMatches: { passed: domMatches },
+      modeSwitch: {
+        passed: modeSwitchPassed,
+        before: modeBefore,
+        after: modeAfter,
+        requested: [...modes],
+        reached: reachedModes,
+      },
+      voiceLed: { passed: voiceLedPassed, steps: voiceSteps, windows: voiceWindows },
+      domMatches: { passed: domMatches, cells: domCells },
       telemetry: { passed: telemetryPassed },
-      challenge: { passed: challengePassed },
+      challenge: { passed: challengePassed, steps: challengeSteps, reachable: challengeReachable },
       touch: { matched: touch.matched, passed: touchPassed },
       callouts: { passed: calloutsPassed, problems: calloutProblems },
     };

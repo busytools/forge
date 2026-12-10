@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,13 @@ const SYSTEM_CANDIDATES = [
   "/usr/bin/chromium",
   "/usr/bin/chromium-browser",
 ];
+
+function fromPath(command: string): string | null {
+  const result = spawnSync("which", [command], { encoding: "utf8" });
+  if (result.status !== 0) return null;
+  const path = result.stdout.trim();
+  return path.length > 0 && existsSync(path) ? path : null;
+}
 
 /**
  * Resolve a Chromium binary: $CHROME_PATH first, then the puppeteer cache,
@@ -41,6 +49,10 @@ export function resolveChrome(): string {
       }
     }
   }
+  for (const command of ["google-chrome", "chromium"]) {
+    const resolved = fromPath(command);
+    if (resolved !== null) return resolved;
+  }
   for (const candidate of SYSTEM_CANDIDATES) {
     if (existsSync(candidate)) return candidate;
   }
@@ -48,14 +60,22 @@ export function resolveChrome(): string {
 }
 
 /**
- * Launch headless Chromium. No file-access flag: the page loads only what it
- * inlines. `--enable-unsafe-swiftshader` is what gives the 3D scenes a WebGL2
- * context in headless mode; without it the renderer fails to create one.
+ * Launch headless Chromium for both checks. No file-access flag: the page
+ * loads only what it inlines. `--enable-unsafe-swiftshader` is what gives the
+ * 3D scenes a WebGL2 context in headless mode; without it the renderer fails
+ * to create one. `--host-resolver-rules=MAP * ~NOTFOUND` is the egress gate:
+ * every non-local hostname resolves to nothing, so the CSP's blind spot - a
+ * top-level navigation - cannot reach the network either. `file:` URLs and
+ * inline `data:` URLs are unaffected.
  */
 export function launch(): Promise<Browser> {
   return puppeteer.launch({
     executablePath: resolveChrome(),
     headless: true,
-    args: ["--no-sandbox", "--hide-scrollbars", "--enable-unsafe-swiftshader"],
+    args: [
+      "--hide-scrollbars",
+      "--enable-unsafe-swiftshader",
+      "--host-resolver-rules=MAP * ~NOTFOUND",
+    ],
   });
 }

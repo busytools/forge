@@ -3,7 +3,14 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { ExplanationSpec } from "../kit/model/types.ts";
-import { pageHtml, scanPage, sha256, substituteFonts } from "./artifact.ts";
+import {
+  assertSceneId,
+  pageHtml,
+  scanPage,
+  sha256,
+  styleBreakout,
+  substituteFonts,
+} from "./artifact.ts";
 import { bundlePage, hasScenesFile } from "./bundle.ts";
 import { prepare } from "./rendered.ts";
 
@@ -29,7 +36,7 @@ export async function buildPage(
     default: ExplanationSpec;
   };
   const spec = module.default;
-  const name = spec.story.sceneId;
+  const name = assertSceneId(spec.story.sceneId);
   const { rendered, clips } = prepare(rootAbs, spec, draft);
   const script = bundlePage(skillRoot, name, rootAbs, hasScenesFile(rootAbs), clips !== null);
   const css = substituteFonts(
@@ -37,7 +44,13 @@ export async function buildPage(
     join(skillRoot, "kit", "director", "fonts"),
   );
   const lessonStyle = join(rootAbs, "style.css");
-  const style = existsSync(lessonStyle) ? `${css}\n${readFileSync(lessonStyle, "utf8")}` : css;
+  let style = css;
+  if (existsSync(lessonStyle)) {
+    const lesson = readFileSync(lessonStyle, "utf8");
+    const breakout = styleBreakout(lesson);
+    if (breakout !== null) throw new Error(`asset scan: ${breakout}`);
+    style = `${css}\n${lesson}`;
+  }
   let html = pageHtml({ title: spec.story.title, css: style, script });
   const fault = process.env["VIZ_FAULT"];
   if (fault === "timestamp") {

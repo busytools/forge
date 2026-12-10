@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import puppeteer, { type Browser, type Page } from "puppeteer-core";
+import { type Browser, type Page } from "puppeteer-core";
+
+import { launch, resolveChrome } from "./browser.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
@@ -40,56 +40,6 @@ interface RowStats {
   pixels: number;
   nonBackground: number;
   colors: number;
-}
-
-function fromPath(command: string): string | null {
-  const result = spawnSync("which", [command], { encoding: "utf8" });
-  if (result.status !== 0) return null;
-  const path = result.stdout.trim();
-  return path.length > 0 && existsSync(path) ? path : null;
-}
-
-function puppeteerCacheChrome(): string | null {
-  const root = join(homedir(), ".cache", "puppeteer", "chrome");
-  if (!existsSync(root)) return null;
-  const candidates: string[] = [];
-  for (const version of readdirSync(root)) {
-    const base = join(root, version);
-    for (const entry of readdirSync(base, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const platform = join(base, entry.name);
-      candidates.push(
-        join(
-          platform,
-          "Google Chrome for Testing.app",
-          "Contents",
-          "MacOS",
-          "Google Chrome for Testing",
-        ),
-        join(platform, "chrome"),
-      );
-    }
-  }
-  return candidates.find((candidate) => existsSync(candidate)) ?? null;
-}
-
-function resolveChrome(): string {
-  const ordered: Array<string | null> = [
-    process.env.CHROME_PATH ?? null,
-    puppeteerCacheChrome(),
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-    fromPath("google-chrome"),
-    fromPath("chromium"),
-  ];
-  for (const candidate of ordered) {
-    if (candidate !== null && candidate.length > 0 && existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  throw new Error(
-    "No Chrome found. Set CHROME_PATH, or install Chrome or Chromium.",
-  );
 }
 
 async function openPage(
@@ -204,12 +154,8 @@ async function main(): Promise<void> {
   }
   mkdirSync(SHOTS, { recursive: true });
 
-  const chrome = resolveChrome();
-  console.log(`chrome: ${chrome}`);
-  const browser = await puppeteer.launch({
-    executablePath: chrome,
-    headless: true,
-  });
+  console.log(`chrome: ${resolveChrome()}`);
+  const browser = await launch();
 
   try {
     const cleanUrl = pathToFileURL(GALLERY).href;

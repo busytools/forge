@@ -1,14 +1,65 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+import type { Browser } from "puppeteer-core";
 
 import type { EvidenceManifest } from "../kit/model/records.ts";
+import { voiceManifest } from "../fixtures/make.ts";
+import { buildPage } from "../build/build.ts";
+import { scanPage } from "../build/artifact.ts";
+import {
+  domTextsMatch,
+  framesEqual,
+  outsideWindowTime,
+  voiceRevertsTo,
+  voiceWindowMatches,
+  type DomTexts,
+} from "./check.ts";
 import { verifyManifest } from "./manifest.ts";
 
+const skillRoot = resolve(import.meta.dirname, "..");
 const artifact = "a".repeat(64);
+const pageUrl = "file:///tmp/clean.html";
+
+/**
+ * A private fixture root written here rather than read from fixtures/.gen/
+ * clean, which parallel test files regenerate.
+ */
+function makeFixtureRoot(name: string, sceneId?: string): string {
+  const dir = join(skillRoot, "fixtures", ".gen", name);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const explanation =
+    sceneId === undefined
+      ? 'export default makeExplanation("clean");'
+      : [
+          'const explanation = makeExplanation("clean");',
+          `explanation.story.sceneId = ${JSON.stringify(sceneId)};`,
+          "export default explanation;",
+        ].join("\n");
+  writeFileSync(
+    join(dir, "explanation.ts"),
+    ['import { makeExplanation } from "../../make.ts";', explanation, ""].join("\n"),
+  );
+  writeFileSync(
+    join(dir, "scene-manifest.ts"),
+    ['import { sceneManifest } from "../../make.ts";', 'export default sceneManifest("clean");', ""].join(
+      "\n",
+    ),
+  );
+  writeFileSync(join(dir, "voice.json"), JSON.stringify(voiceManifest("clean"), null, 2));
+  return dir;
+}
 
 function manifest(overrides: Partial<EvidenceManifest> = {}): EvidenceManifest {
   return {
     sceneId: "clean",
+    pageUrl,
     artifactSha256: artifact,
     expectedCells: 2,
     cells: [
@@ -33,17 +84,19 @@ function manifest(overrides: Partial<EvidenceManifest> = {}): EvidenceManifest {
         file: "b.png",
       },
     ],
-    requests: ["file:///tmp/clean.html"],
+    requests: [pageUrl],
+    loadFailures: [],
     consoleErrors: [],
     cspViolations: [],
+    diagnostics: { compileErrors: [], runtimeIssues: [] },
     axe: { violations: 0 },
     keyboard: { passed: true },
     reducedMotion: { passed: true },
-    modeSwitch: { passed: true },
-    voiceLed: { passed: true },
-    domMatches: { passed: true },
+    modeSwitch: { passed: true, before: "2d", after: "3d", requested: ["2d", "3d"], reached: ["2d", "3d"] },
+    voiceLed: { passed: true, steps: 2, windows: 4 },
+    domMatches: { passed: true, cells: 2 },
     telemetry: { passed: true },
-    challenge: { passed: true },
+    challenge: { passed: true, steps: 1, reachable: 1 },
     touch: { matched: 10, passed: true },
     callouts: { passed: true, problems: [] },
     ...overrides,
@@ -60,15 +113,45 @@ test("a missing cell fails", () => {
   assert.match(verifyManifest(value, artifact, 2).join("\n"), /captured 1 of 2 cells/);
 });
 
-test("an external request fails", () => {
-  const value = manifest({ requests: ["file:///tmp/clean.html", "https://example.com/x"] });
-  assert.match(verifyManifest(value, artifact, 2).join("\n"), /non-file request https/);
+test("a request outside the page fails", () => {
+  const value = manifest({ requests: [pageUrl, "https://example.com/x"] });
+  assert.match(verifyManifest(value, artifact, 2).join("\n"), /request outside the page: https/);
+});
+
+test("a sibling asset request fails even though it is a file URL", () => {
+  const value = manifest({ requests: [pageUrl, "file:///tmp/planted.css"] });
+  assert.match(verifyManifest(value, artifact, 2).join("\n"), /request outside the page: file:.*planted/);
+});
+
+test("an inline data request passes", () => {
+  const value = manifest({ requests: [pageUrl, "data:audio/wav;base64,AAAA"] });
+  assert.deepEqual(verifyManifest(value, artifact, 2), []);
+});
+
+test("a fragment on the page's own URL passes", () => {
+  const value = manifest({ requests: [pageUrl, `${pageUrl}#step=7&theme=dark`] });
+  assert.deepEqual(verifyManifest(value, artifact, 2), []);
 });
 
 test("an empty request list fails", () => {
   assert.match(
     verifyManifest(manifest({ requests: [] }), artifact, 2).join("\n"),
     /no requests/,
+  );
+});
+
+test("a manifest with no page URL fails", () => {
+  assert.match(verifyManifest(manifest({ pageUrl: "" }), artifact, 2).join("\n"), /no page URL/);
+});
+
+test("a load failure fails", () => {
+  assert.match(
+    verifyManifest(
+      manifest({ loadFailures: ["https://example.com/egress net::ERR_NAME_NOT_RESOLVED"] }),
+      artifact,
+      2,
+    ).join("\n"),
+    /load failure https:.*ERR_NAME_NOT_RESOLVED/,
   );
 });
 
@@ -90,6 +173,387 @@ test("a CSP violation fails", () => {
   );
 });
 
+test("a compile error fails", () => {
+  assert.match(
+    verifyManifest(
+      manifest({ diagnostics: { compileErrors: ["scene.2d: boom"], runtimeIssues: [] } }),
+      artifact,
+      2,
+    ).join("\n"),
+    /compile error scene\.2d: boom/,
+  );
+});
+
+test("a runtime issue fails", () => {
+  assert.match(
+    verifyManifest(
+      manifest({
+        diagnostics: { compileErrors: [], runtimeIssues: ["model variant:quick: boom"] },
+      }),
+      artifact,
+      2,
+    ).join("\n"),
+    /runtime issue model variant:quick: boom/,
+  );
+});
+
 test("a stale artifact fails", () => {
   assert.match(verifyManifest(manifest(), "b".repeat(64), 2).join("\n"), /artifact hash/);
+});
+
+interface DetectorCase {
+  name: string;
+  edit: (value: EvidenceManifest) => void;
+  expect: RegExp;
+}
+
+const detectors: DetectorCase[] = [
+  {
+    name: "expectedCells",
+    edit: (value) => {
+      value.expectedCells = 3;
+    },
+    expect: /expected 2 cells, manifest says 3/,
+  },
+  {
+    name: "axe",
+    edit: (value) => {
+      value.axe.violations = 2;
+    },
+    expect: /2 axe violations/,
+  },
+  {
+    name: "keyboard",
+    edit: (value) => {
+      value.keyboard.passed = false;
+    },
+    expect: /keyboard navigation failed/,
+  },
+  {
+    name: "reducedMotion",
+    edit: (value) => {
+      value.reducedMotion.passed = false;
+    },
+    expect: /reduced motion failed/,
+  },
+  {
+    name: "modeSwitch",
+    edit: (value) => {
+      value.modeSwitch.passed = false;
+    },
+    expect: /mode switch lost state/,
+  },
+  {
+    name: "modeSwitch before",
+    edit: (value) => {
+      value.modeSwitch.before = "3d";
+    },
+    expect: /did not start in the first mode/,
+  },
+  {
+    name: "modeSwitch after",
+    edit: (value) => {
+      value.modeSwitch.after = null;
+    },
+    expect: /did not land in the second mode/,
+  },
+  {
+    name: "modeSwitch reached",
+    edit: (value) => {
+      value.modeSwitch.reached = ["2d"];
+    },
+    expect: /3d mode was requested but never reached/,
+  },
+  {
+    name: "voiceLed",
+    edit: (value) => {
+      value.voiceLed.passed = false;
+    },
+    expect: /voice-led focus failed/,
+  },
+  {
+    name: "voiceLed exercised",
+    edit: (value) => {
+      value.voiceLed.windows = 0;
+    },
+    expect: /voice-led focus was never exercised/,
+  },
+  {
+    name: "domMatches",
+    edit: (value) => {
+      value.domMatches.passed = false;
+    },
+    expect: /page text differs/,
+  },
+  {
+    name: "domMatches cells",
+    edit: (value) => {
+      value.domMatches.cells = 0;
+    },
+    expect: /no cell compared the page text/,
+  },
+  {
+    name: "telemetry",
+    edit: (value) => {
+      value.telemetry.passed = false;
+    },
+    expect: /telemetry did not update/,
+  },
+  {
+    name: "challenge",
+    edit: (value) => {
+      value.challenge.passed = false;
+    },
+    expect: /challenge did not verify/,
+  },
+  {
+    name: "challenge steps",
+    edit: (value) => {
+      value.challenge.steps = 0;
+    },
+    expect: /no challenge step was exercised/,
+  },
+  {
+    name: "touch",
+    edit: (value) => {
+      value.touch = { matched: 10, passed: false };
+    },
+    expect: /touch targets failed/,
+  },
+  {
+    name: "callouts",
+    edit: (value) => {
+      value.callouts = { passed: false, problems: ["step 2: a overlaps b"] };
+    },
+    expect: /callout budget or separation failed \(step 2: a overlaps b\)/,
+  },
+];
+
+for (const detector of detectors) {
+  test(`the ${detector.name} detector fails the manifest`, () => {
+    const value = manifest();
+    detector.edit(value);
+    const problems = verifyManifest(value, artifact, 2);
+    assert.match(problems.join("\n"), detector.expect);
+  });
+}
+
+test("domTextsMatch: every rendered text node is compared, not the state", () => {
+  const texts = {
+    title: "The composer",
+    narration: "One frame leaves",
+    callouts: [{ label: "the composer" }],
+    challenge: null,
+  };
+  const dom: DomTexts = {
+    title: "The composer",
+    narration: "One frame leaves",
+    callouts: ["the composer"],
+    challenge: null,
+  };
+  assert.equal(domTextsMatch(texts, dom), true);
+  assert.equal(domTextsMatch(texts, { ...dom, title: "Other" }), false);
+  assert.equal(domTextsMatch(texts, { ...dom, narration: "Changed" }), false);
+  assert.equal(domTextsMatch(texts, { ...dom, callouts: ["other"] }), false);
+  assert.equal(domTextsMatch(texts, { ...dom, callouts: [] }), false);
+  const challenged = { ...texts, challenge: "Reach 8" };
+  assert.equal(domTextsMatch(challenged, { ...dom, challenge: "Reach 8" }), true);
+  assert.equal(domTextsMatch(challenged, { ...dom, challenge: "Reach 9" }), false);
+});
+
+test("voiceWindowMatches rejects the vacuous states the old assertion accepted", () => {
+  assert.equal(voiceWindowMatches("composer", ["composer"], "composer"), true);
+  // The part is in focus but the playhead is not naming the link.
+  assert.equal(voiceWindowMatches(null, ["composer"], "composer"), false);
+  assert.equal(voiceWindowMatches("other", ["composer"], "composer"), false);
+  // The focus carries more than the link's part.
+  assert.equal(voiceWindowMatches("composer", ["result", "composer"], "composer"), false);
+  assert.equal(voiceWindowMatches("composer", null, "composer"), false);
+  assert.equal(voiceRevertsTo(null, ["result"], ["result"]), true);
+  assert.equal(voiceRevertsTo("composer", ["result"], ["result"]), false);
+  assert.equal(voiceRevertsTo(null, null, ["result"]), false);
+  assert.equal(voiceRevertsTo(null, null, null), true);
+});
+
+test("outsideWindowTime: after the last link, before the first, or neither", () => {
+  assert.equal(outsideWindowTime([{ startFraction: 0.2, endFraction: 0.4 }], 10), 7);
+  assert.equal(outsideWindowTime([{ startFraction: 0.6, endFraction: 1 }], 10), 3);
+  assert.equal(outsideWindowTime([{ startFraction: 0, endFraction: 1 }], 10), null);
+  assert.equal(
+    outsideWindowTime(
+      [
+        { startFraction: 0.1, endFraction: 0.2 },
+        { startFraction: 0.5, endFraction: 0.7 },
+      ],
+      10,
+    ),
+    8.5,
+  );
+  assert.equal(outsideWindowTime([], 10), null);
+  assert.equal(outsideWindowTime([{ startFraction: 0.2, endFraction: 0.4 }], 0), null);
+});
+
+interface OneFileFiles {
+  dir: string;
+  cleanUrl: string;
+  plantedUrl: string;
+}
+
+let filesPromise: Promise<OneFileFiles> | null = null;
+let browserPromise: Promise<Browser> | null = null;
+
+/**
+ * The browser stack is imported lazily on purpose: the model purity check
+ * traps `process.env` while it evaluates, and puppeteer's imports read it, so
+ * the build has to finish before the browser enters the process.
+ */
+async function browserModule(): Promise<typeof import("./browser.ts")> {
+  return import("./browser.ts");
+}
+
+function oneFileFiles(): Promise<OneFileFiles> {
+  if (filesPromise === null) {
+    filesPromise = (async (): Promise<OneFileFiles> => {
+      makeFixtureRoot("one-file");
+      const built = await buildPage(skillRoot, "fixtures/.gen/one-file", false);
+      const dir = mkdtempSync(join(tmpdir(), "viz-onefile-"));
+      const cleanUrl = pathToFileURL(join(dir, "clean.html")).href;
+      const plantedUrl = pathToFileURL(join(dir, "planted.html")).href;
+      writeFileSync(join(dir, "clean.html"), built.html);
+      writeFileSync(
+        join(dir, "planted.html"),
+        built.html.replace("</head>", '<link rel="stylesheet" href="./planted.css">\n</head>'),
+      );
+      writeFileSync(join(dir, "planted.css"), "body{}\n");
+      return { dir, cleanUrl, plantedUrl };
+    })();
+  }
+  return filesPromise;
+}
+
+async function browserOrSkip(t: { skip: (message: string) => void }): Promise<Browser | null> {
+  const module = await browserModule();
+  try {
+    module.resolveChrome();
+  } catch (error) {
+    t.skip(error instanceof Error ? error.message : String(error));
+    return null;
+  }
+  if (browserPromise === null) browserPromise = module.launch();
+  return browserPromise;
+}
+
+after(async () => {
+  if (browserPromise !== null) await (await browserPromise).close();
+  if (filesPromise !== null) rmSync((await filesPromise).dir, { recursive: true, force: true });
+  rmSync(join(skillRoot, "fixtures", ".gen", "one-file"), { recursive: true, force: true });
+});
+
+test("one file: the built page carries its clips and fonts inline", async () => {
+  const root = makeFixtureRoot("one-file");
+  const built = await buildPage(skillRoot, "fixtures/.gen/one-file", false);
+  const voice = JSON.parse(readFileSync(join(root, "voice.json"), "utf8")) as {
+    variants: Record<string, { audio: string }[]>;
+  };
+  const audio = voice.variants["quick"]?.[0]?.audio;
+  assert.ok(audio !== undefined && audio.length > 0);
+  assert.ok(built.html.includes(audio), "the clip bytes are inlined");
+  assert.ok(built.html.includes("data:font/woff2;base64,"), "the fonts are inlined");
+  assert.ok(!/url\(\s*["']?(?:fonts\/|\.\.?\/)/.test(built.html), "no font is a relative file");
+  assert.deepEqual(scanPage(built.html), []);
+});
+
+test("one file: the page opens alone with no request beyond itself", async (t) => {
+  const files = await oneFileFiles();
+  const browser = await browserOrSkip(t);
+  if (browser === null) return;
+  const page = await browser.newPage();
+  try {
+    const requests: string[] = [];
+    page.on("request", (request) => requests.push(request.url()));
+    await page.goto(files.cleanUrl, { waitUntil: "load" });
+    const extra = requests.filter((url) => url !== files.cleanUrl && !/^(data|blob):/.test(url));
+    assert.deepEqual(extra, []);
+    const problems = verifyManifest(manifest({ pageUrl: files.cleanUrl, requests }), artifact, 2);
+    assert.ok(!problems.some((problem) => problem.includes("request outside")));
+  } finally {
+    await page.close();
+  }
+});
+
+test("one file: a planted sibling asset is a request the manifest fails", async (t) => {
+  const files = await oneFileFiles();
+  const browser = await browserOrSkip(t);
+  if (browser === null) return;
+  const page = await browser.newPage();
+  try {
+    const requests: string[] = [];
+    page.on("request", (request) => requests.push(request.url()));
+    await page.goto(files.plantedUrl, { waitUntil: "load" });
+    const sibling = requests.find((url) => url.endsWith("/planted.css"));
+    assert.ok(sibling !== undefined, `no sibling request (saw ${requests.join(", ")})`);
+    const problems = verifyManifest(manifest({ pageUrl: files.plantedUrl, requests }), artifact, 2);
+    assert.ok(problems.some((problem) => problem.includes(`request outside the page: ${sibling}`)));
+  } finally {
+    await page.close();
+  }
+});
+
+test("egress: the launcher refuses every non-local host", async (t) => {
+  const browser = await browserOrSkip(t);
+  if (browser === null) return;
+  const page = await browser.newPage();
+  try {
+    await assert.rejects(
+      () => page.goto("https://example.com/egress", { timeout: 10000 }),
+      /ERR_NAME_NOT_RESOLVED|net::ERR_/,
+    );
+  } finally {
+    await page.close();
+  }
+});
+
+test("framesEqual tolerates capture noise but not motion", async () => {
+  const { default: sharp } = await import("sharp");
+  const width = 40;
+  const height = 40;
+  const encode = async (pixels: Buffer): Promise<Buffer> =>
+    sharp(pixels, { raw: { width, height, channels: 3 } }).png().toBuffer();
+  const pixels = Buffer.alloc(width * height * 3, 30);
+  const same = await encode(pixels);
+  const noisyPixels = Buffer.from(pixels);
+  noisyPixels[0] = 31;
+  const noisy = await encode(noisyPixels);
+  const movedPixels = Buffer.alloc(width * height * 3, 30);
+  movedPixels[0] = 30;
+  movedPixels[3] = 200;
+  const moved = await encode(movedPixels);
+  assert.equal(await framesEqual(same, noisy), true);
+  assert.equal(await framesEqual(same, moved), false);
+});
+
+test("the check's console-error fault hook fails the run", async (t) => {
+  const browser = await browserOrSkip(t);
+  if (browser === null) return;
+  const root = makeFixtureRoot("hook-fault", "hook-fault");
+  try {
+    const result = spawnSync(
+      process.execPath,
+      ["check/check.ts", "fixtures/.gen/hook-fault"],
+      {
+        cwd: skillRoot,
+        encoding: "utf8",
+        env: { ...process.env, VIZ_FAULT: "console-error" },
+        timeout: 120000,
+      },
+    );
+    const output = `${result.stdout}\n${result.stderr}`;
+    assert.equal(result.status, 1, output);
+    assert.match(output, /console error planted console error/);
+    assert.match(output, /check: FAIL/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(join(skillRoot, "dist", "hook-fault.html"), { force: true });
+    rmSync(join(skillRoot, "dist", "hook-fault.rendered.json"), { force: true });
+  }
 });
