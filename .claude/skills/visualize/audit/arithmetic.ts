@@ -61,6 +61,24 @@ const EXTRA_UNITS: Record<string, string> = {
   teeth: "teeth",
   links: "links",
   count: "count",
+  // A power is its own unit, not the base: `6 m²` is an area, and reading
+  // it as `m` would refuse every correct area equation.
+  "m²": "m²",
+  "cm²": "cm²",
+  "mm²": "mm²",
+  "km²": "km²",
+  "m³": "m³",
+  "cm³": "cm³",
+  "mm³": "mm³",
+  "km³": "km³",
+  "m^2": "m²",
+  "cm^2": "cm²",
+  "mm^2": "mm²",
+  "km^2": "km²",
+  "m^3": "m³",
+  "cm^3": "cm³",
+  "mm^3": "mm³",
+  "km^3": "km³",
 };
 
 /**
@@ -194,6 +212,14 @@ const UNIT_SHAPES: Record<string, Shape> = {
   N: { dim: [1, 1, -2], base: 1 },
   "N·m": { dim: [2, 1, -2], base: 1 },
   "N·mm": { dim: [2, 1, -2], base: 0.001 },
+  "m²": { dim: [2, 0, 0], base: 1 },
+  "cm²": { dim: [2, 0, 0], base: 0.0001 },
+  "mm²": { dim: [2, 0, 0], base: 0.000001 },
+  "km²": { dim: [2, 0, 0], base: 1000000 },
+  "m³": { dim: [3, 0, 0], base: 1 },
+  "cm³": { dim: [3, 0, 0], base: 0.000001 },
+  "mm³": { dim: [3, 0, 0], base: 1e-9 },
+  "km³": { dim: [3, 0, 0], base: 1e9 },
 };
 
 const NO_SHAPE: Shape = { dim: DIMENSIONLESS, base: 1 };

@@ -241,6 +241,18 @@ test("arithmetic: a product converts to its result unit and refuses a dimension 
   assert.deepEqual(sameProductSum.problems, []);
 });
 
+test("arithmetic: an area or volume result is its own unit, not the base", () => {
+  assert.deepEqual(checkArithmetic([{ where: "t", text: "2 m × 3 m = 6 m²" }]).problems, []);
+  assert.deepEqual(checkArithmetic([{ where: "t", text: "2 m x 3 m x 4 m = 24 m³" }]).problems, []);
+  assert.deepEqual(checkArithmetic([{ where: "t", text: "2 m x 3 m = 6 m^2" }]).problems, []);
+  assert.deepEqual(checkArithmetic([{ where: "t", text: "2 km x 3 km = 6 km²" }]).problems, []);
+
+  const base = checkArithmetic([{ where: "t", text: "2 m x 3 m = 6 m" }]);
+  assert.ok(base.problems.some((problem) => problem.includes("do not combine to m")), base.problems.join("\n"));
+  const cube = checkArithmetic([{ where: "t", text: "2 m x 3 m = 24 m³" }]);
+  assert.ok(cube.problems.some((problem) => problem.includes("do not combine")), cube.problems.join("\n"));
+});
+
 test("arithmetic: a negative result is checked and tokens are read", () => {
   const negative = checkArithmetic([{ where: "t", text: "2 + 3 = -1" }]);
   assert.equal(negative.checked, 1);
