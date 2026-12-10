@@ -28,7 +28,7 @@ const said = (value: string): unknown => ({
   },
 });
 
-/** A peer message, as `peers/types.rs`'s `to_prose` writes it. */
+/** A peer message, as `forge-workspace`'s `peers.rs` `to_prose` writes it. */
 const peer = (id: string, body: string): unknown => ({
   type: 'user',
   uuid: `u-${id}`,
