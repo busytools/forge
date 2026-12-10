@@ -362,6 +362,8 @@ pub struct PluginUpdateRecord {
     pub trigger: PluginUpdateTrigger,
 }
 
+/// What started a plugin update run: a manual action by the reader. Every
+/// run a current forge produces is [`Self::Manual`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginUpdateTrigger {
