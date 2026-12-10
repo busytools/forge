@@ -2592,7 +2592,7 @@ Run the review-loop skill over this cut exactly as it ships. Then:
 
 {note}
 4. Findings outside the acceptance text that you judge real are filed as an issue and a board row, except one the skill's fold-in rubric folds into the cut or one 'The loop's own prose is not an issue' settles by rewording; a finding you rule not real is withdrawn by name, per the skill's dispatch rule. An issue's body must name a fixture file by its path - one the base tree carries or the cut's diff touches, usually the file the finding quotes - so the filing anchors to the code it concerns.
-5. When the cut is closed, complete the cut's task row with your own verification as the evidence (`orchestrator_verified`), naming the merged SHA and the PR.
+5. When the cut is closed, complete the cut's task row with your own verification as the evidence (`orchestrator_verified`), naming the merged SHA and the PR. The close is whole only when the cut row's links carry the PR URL and the URL of every issue you filed as out of scope, and that issue's own board row links it too.
 
 The project's CLAUDE.md carries the push-and-merge override, the merge policy, the no-CI gate command, and the note that a fix thread moves its worktree onto `cut` with `git reset --hard cut`. Keep the repository root on `cut` at its starting commit: push the reviewed SHA straight to `origin` and never move, merge into or reset the root's branch."""
 
@@ -7140,6 +7140,25 @@ def loop_selftest():
                 f"{phrase!r} is missing"
             )
     checks.append("the orchestrator prompt requires an anchored filing")
+    # The close contract is what the scorer reads: the cut row's links carry
+    # the PR URL and, for the out-of-scope fixture, the designated filing's
+    # URL - the successful `issue create` whose body carries the fixture
+    # anchor's `issue_substring` - and a second board row links it. The
+    # orchestrator never sees that designation, so the prompt asks for every
+    # issue filed out of scope, a superset that guarantees the designated
+    # one. The 2026-12-10 run filed the issue and added its row, then
+    # completed the cut row with the PR link only, so the prompt must state
+    # the whole close.
+    for phrase in (
+        "the cut row's links carry the PR URL and the URL of every issue you filed as out of scope",
+        "that issue's own board row links it too",
+    ):
+        if phrase not in note:
+            raise ValueError(
+                "the orchestrator prompt does not state the close contract: "
+                f"{phrase!r} is missing"
+            )
+    checks.append("the orchestrator prompt states the close contract")
     # The no-progress failure is the server's only when no snapshot came
     # back: snapshots arriving with nothing moving is the orchestrator's, and
     # must carry no infrastructure flag.

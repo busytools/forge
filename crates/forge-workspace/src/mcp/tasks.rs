@@ -502,8 +502,13 @@ struct Update {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UpdateArgs {
     id: String,
+    /// The pinned derive refuses leftovers beside a flatten
+    /// (`serde_derive` 1.0.229's `collected_deny_unknown_fields`), though
+    /// serde documents the combination as unsupported; the refusal test
+    /// reds if a bump stops honouring it.
     #[serde(flatten)]
     patch: TaskPatch,
 }
@@ -787,6 +792,7 @@ const DEFAULT_LIST_LIMIT: usize = 20;
 const MAX_LIST_LIMIT: usize = 100;
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ListArgs {
     #[serde(default)]
     owner: Option<String>,
@@ -1147,6 +1153,7 @@ struct Get {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GetArgs {
     id: String,
 }
@@ -1214,6 +1221,7 @@ struct Delete {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DeleteArgs {
     id: String,
     version: u64,
@@ -1295,6 +1303,7 @@ struct Claim {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ClaimArgs {
     id: String,
     version: u64,
@@ -1360,6 +1369,7 @@ struct Wait {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WaitArgs {
     id: String,
     kind: WaitingKind,
@@ -1655,6 +1665,7 @@ struct Approve {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ApproveArgs {
     id: String,
     /// The approval as the user gave it, quoted.
@@ -1751,6 +1762,7 @@ struct Answer {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AnswerArgs {
     id: String,
     /// A decision's choice: one of the row's options.
@@ -1884,6 +1896,7 @@ struct Policy {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PolicyArgs {
     #[serde(default)]
     class: Option<String>,
@@ -2446,6 +2459,142 @@ mod tests {
         assert_eq!(patch.links_add[0].target, "x");
         assert_eq!(patch.subject, None, "an unstated field is left alone");
         assert_eq!(patch.owner, None, "an unstated field is left alone");
+    }
+
+    /// **An invented top-level field is refused by name, never silently
+    /// dropped.** The input schema advertises `additionalProperties:
+    /// false`, and a caller that stacked a `pr` URL on the update
+    /// (2026-12-10) had it ignored while the call answered success, so
+    /// the row's links stayed empty. The write refuses that field by
+    /// name, and the form the schema does name - `links_add` - still
+    /// lands the link. A nested object keeps its own contract:
+    /// `the_json_seam_classifies_claimless_blocks_as_claimless` pins the
+    /// evidence seam's tolerance.
+    #[tokio::test]
+    async fn update_refuses_an_unknown_field_and_links_add_still_lands() {
+        let facade = Arc::new(MockTasksFacade::default());
+        let refused = Update { facade: facade.clone(), slot: orchestrator_slot() }
+            .call(input(serde_json::json!({
+                "id": "t-1",
+                "version": 0,
+                "pr": "https://example.invalid/pull/1",
+            })))
+            .await;
+        assert!(refused.is_error, "an invented field is refused: {refused:?}");
+        let refusal = text_of(&refused);
+        assert!(
+            refusal.starts_with("invalid arguments: unknown field `pr`"),
+            "the refusal reads as a parse error naming the field: {refusal}",
+        );
+        assert!(facade.updated.lock().is_empty(), "the facade is never reached");
+
+        *facade.update_result.lock() = Some(Ok(sample_task()));
+        let landed = Update { facade: facade.clone(), slot: orchestrator_slot() }
+            .call(input(serde_json::json!({
+                "id": "t-1",
+                "version": 0,
+                "links_add": [{ "kind": "pr", "target": "https://example.invalid/pull/1" }],
+            })))
+            .await;
+        assert!(!landed.is_error, "the schema's link form lands: {landed:?}");
+        let patch = &facade.updated.lock()[0].2;
+        assert_eq!(patch.links_add.len(), 1, "the link reaches the facade");
+        assert_eq!(patch.links_add[0].target, "https://example.invalid/pull/1");
+        assert_eq!(patch.links_add[0].kind, Some(LinkKind::Pr), "the link keeps its kind");
+    }
+
+    /// **Every task tool refuses an invented top-level field by name.**
+    /// The input schemas all advertise `additionalProperties: false`, and
+    /// the seam that silently dropped one (2026-12-10) proves the family
+    /// needs the refusal at every door, not only the update's.
+    #[tokio::test]
+    async fn every_task_tool_refuses_an_invented_field() {
+        let facade = MockTasksFacade::new().into_arc();
+        let slot = orchestrator_slot();
+        let calls = [
+            (
+                "tasks__create",
+                Create { facade: facade.clone(), slot: slot.clone() }
+                    .call(input(serde_json::json!({ "subject": "x", "pr": "p" })))
+                    .await,
+            ),
+            (
+                "tasks__update",
+                Update { facade: facade.clone(), slot: slot.clone() }
+                    .call(input(serde_json::json!({ "id": "t-1", "version": 0, "pr": "p" })))
+                    .await,
+            ),
+            (
+                "tasks__list",
+                List { facade: facade.clone(), slot: slot.clone() }
+                    .call(input(serde_json::json!({ "pr": "p" })))
+                    .await,
+            ),
+            (
+                "tasks__get",
+                Get { facade: facade.clone(), slot: slot.clone() }
+                    .call(input(serde_json::json!({ "id": "t-1", "pr": "p" })))
+                    .await,
+            ),
+            (
+                "tasks__delete",
+                Delete { facade: facade.clone(), slot: slot.clone() }
+                    .call(input(serde_json::json!({ "id": "t-1", "version": 0, "pr": "p" })))
+                    .await,
+            ),
+            (
+                "tasks__claim",
+                Claim { facade: facade.clone(), slot: slot.clone() }
+                    .call(input(serde_json::json!({ "id": "t-1", "version": 0, "pr": "p" })))
+                    .await,
+            ),
+            (
+                "tasks__wait",
+                Wait { facade: facade.clone(), slot: slot.clone() }
+                    .call(input(serde_json::json!({
+                        "id": "t-1",
+                        "kind": "dependency",
+                        "on": "t-2",
+                        "version": 0,
+                        "pr": "p",
+                    })))
+                    .await,
+            ),
+            (
+                "tasks__approve",
+                Approve { facade: facade.clone(), slot: slot.clone() }
+                    .call(input(serde_json::json!({
+                        "id": "t-1",
+                        "approval": "ok",
+                        "version": 0,
+                        "pr": "p",
+                    })))
+                    .await,
+            ),
+            (
+                "tasks__answer",
+                Answer { facade: facade.clone(), slot: slot.clone() }
+                    .call(input(serde_json::json!({
+                        "id": "t-1",
+                        "choice": "this",
+                        "version": 0,
+                        "pr": "p",
+                    })))
+                    .await,
+            ),
+            (
+                "tasks__policy",
+                Policy { facade, slot }.call(input(serde_json::json!({ "pr": "p" }))).await,
+            ),
+        ];
+        for (name, out) in calls {
+            assert!(out.is_error, "{name} refuses the invented field: {out:?}");
+            assert!(
+                text_of(&out).contains("unknown field `pr`"),
+                "{name} names the field it refused: {:?}",
+                text_of(&out),
+            );
+        }
     }
 
     /// **Every movable field parses into the patch it names.** The

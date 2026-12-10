@@ -126,6 +126,7 @@ impl EvidenceDraft {
 /// A task as `tasks__create` states it: the fields the caller supplies,
 /// before the project, the id and the timestamps are stamped on.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TaskDraft {
     pub subject: String,
     #[serde(default)]
