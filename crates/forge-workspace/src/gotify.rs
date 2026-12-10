@@ -37,7 +37,8 @@ use crate::workspace::Workspace;
 /// `SessionUpdate::GotifyNotificationAppended`. Workspace-internal -
 /// only forge-workspace builds it in production (forge-server's tests
 /// construct fixtures through this crate's re-export), so it stays out of
-/// forge-primitives (logic-free wire types only).
+/// forge-primitives (data shapes only, with the ask seam's `AskSource` /
+/// `AskSink` traits the recorded exception).
 ///
 /// [`to_prose`]: GotifyNotification::to_prose
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
