@@ -960,12 +960,13 @@ mod tests {
             Arc::new(upload::Uploads::new(Err("this test has no upload inbox".to_owned())))
         }
 
-        /// A repair-read cache over an in-memory stub core, for a test
-        /// transport that never asks it for a read.
-        pub(crate) fn no_reads() -> Arc<crate::transport::conversation::ConversationReadCache> {
-            Arc::new(crate::transport::conversation::ConversationReadCache::new(
-                forge_workspace::Workspace::testing_stub().0,
-            ))
+        /// A repair-read cache over `workspace` - the transport's own core -
+        /// so a hand-built state that does receive a `SeatRange` answers from
+        /// the same workspace the fleet seeded.
+        pub(crate) fn reads_for(
+            workspace: Arc<forge_workspace::Workspace>,
+        ) -> Arc<crate::transport::conversation::ConversationReadCache> {
+            Arc::new(crate::transport::conversation::ConversationReadCache::new(workspace))
         }
     }
 
