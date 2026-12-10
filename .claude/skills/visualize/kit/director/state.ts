@@ -623,14 +623,40 @@ export function sceneDelta(state: DirectorState, dt: number): number {
   return state.reducedMotion ? 0 : dt;
 }
 
+function sameValues(a: Params, b: Params): boolean {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => a[key] === b[key])
+  );
+}
+
+function sameFocus(a: string[] | null, b: string[] | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
 /**
  * Whether a state change owes the scene a settle pass. Under reduced motion
  * the scene gets a zero delta every frame, so the eased camera, reveal and
  * focus targets only arrive when the change itself lands them; above it the
- * glides are the motion the reader asked for.
+ * glides are the motion the reader asked for. A change that leaves every
+ * drawing target where it was (a playhead tick) owes nothing: settling each
+ * tick would render the still scene on top of the frame loop.
  */
-export function needsSettle(state: DirectorState): boolean {
-  return state.reducedMotion;
+export function needsSettle(before: DirectorState | null, after: DirectorState): boolean {
+  if (!after.reducedMotion) return false;
+  if (before === null) return true;
+  return (
+    before.step !== after.step ||
+    before.variant !== after.variant ||
+    before.theme !== after.theme ||
+    before.mode !== after.mode ||
+    before.reducedMotion !== after.reducedMotion ||
+    !sameFocus(before.focus, after.focus) ||
+    !sameValues(before.params, after.params)
+  );
 }
 
 export interface ContinueOutcome {

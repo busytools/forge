@@ -554,7 +554,7 @@ export function createDirector(
       }
     }
 
-    if (needsSettle(after)) settleScene(after);
+    if (needsSettle(before, after)) settleScene(after);
 
     const stepChanged = before === null || before.step !== after.step;
     const variantChanged = before !== null && before.variant !== after.variant;
@@ -880,7 +880,9 @@ export function createDirector(
         recordShellIssue("set-camera", `step:${step.step}`, error);
       }
     }
-    if (needsSettle(state)) settleScene(state);
+    // A reset is not a state commit: there is no before/after pair, and the
+    // camera was just re-targeted, so it settles whenever reduce is on.
+    if (needsSettle(null, state)) settleScene(state);
   }
 
   function applyHash(): void {
@@ -964,7 +966,7 @@ export function createDirector(
         recordShellIssue("resize", "window", error);
       }
     }
-    if (needsSettle(state)) settleScene(state);
+    if (needsSettle(null, state)) settleScene(state);
     layoutSubtitle();
     layoutCallouts();
     syncSubtitleCue();

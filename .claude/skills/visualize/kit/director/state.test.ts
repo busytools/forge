@@ -299,19 +299,33 @@ test("reduced motion advances the transport while the scene is held still", () =
 });
 
 test("a reduced-motion state change owes the scene one settle pass", () => {
-  let state = initial({ reducedMotion: true });
-  assert.equal(needsSettle(state), true);
+  const state = initial({ reducedMotion: true });
+  assert.equal(needsSettle(null, state), true);
   assert.equal(sceneDelta(state, 1 / 60), 0);
 
   // A step change is the case the ease cannot carry under a zero delta: the
   // shell settles the new step's camera, reveal and focus at the change.
   const next = apply(state, { type: "seekStep", step: 1 });
-  assert.equal(needsSettle(next), true);
+  assert.equal(needsSettle(state, next), true);
   assert.equal(sceneDelta(next, 1 / 60), 0);
 
+  // A playhead tick moves no drawing target, so it owes no render pass; a
+  // seek that crosses a voice window moves the focus, so it does.
+  const played = apply(state, { type: "setPlaying", playing: true });
+  const ticked = apply(played, { type: "tick", dt: 0.5 });
+  assert.equal(needsSettle(played, ticked), false);
+  const intoWindow = apply(state, { type: "seekTime", seconds: 2 });
+  assert.equal(needsSettle(state, intoWindow), true, "a seek into the voice window moves the focus");
+
+  const theme = apply(state, { type: "setTheme", theme: "dark" });
+  assert.equal(needsSettle(state, theme), true);
+
   const moving = initial();
-  assert.equal(needsSettle(moving), false);
+  assert.equal(needsSettle(null, moving), false);
   assert.equal(sceneDelta(moving, 1 / 60), 1 / 60);
+
+  const turned = apply(moving, { type: "setReducedMotion", reduced: true });
+  assert.equal(needsSettle(moving, turned), true);
 });
 
 test("the transport advances a step at the clip end and stops on the last", () => {
