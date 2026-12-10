@@ -19,6 +19,7 @@ import {
   domTextsMatch,
   framesEqual,
   outsideWindowTime,
+  reducedMotionPassed,
   stepDrawingTarget,
   voiceRevertsTo,
   voiceWindowMatches,
@@ -735,6 +736,17 @@ test("appliedTargetMatches asserts exposed reveal and camera against the target"
   });
   // The capability is optional: no probe means nothing to compare, not a failure.
   assert.deepEqual(appliedTargetMatches({}, target), { exposed: false, passed: true });
+});
+
+test("a reduced-motion pass is only recorded when the probe ran", () => {
+  assert.equal(reducedMotionPassed(true, true, true, true), true);
+  assert.equal(reducedMotionPassed(false, true, true, true), false);
+  assert.equal(reducedMotionPassed(true, false, true, true), false);
+  // The clean fixture's shape: no later step compared, so nothing was shown
+  // to move, and the page never exposed what it applied.
+  assert.equal(reducedMotionPassed(true, true, false, true), false);
+  // The probe exposed a target but the page had not landed it.
+  assert.equal(reducedMotionPassed(true, true, true, false), false);
 });
 
 /**

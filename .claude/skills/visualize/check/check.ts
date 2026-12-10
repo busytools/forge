@@ -99,6 +99,22 @@ export function appliedTargetMatches(
   return { exposed, passed };
 }
 
+/**
+ * A reduced-motion pass is only recorded when the probe actually ran: the
+ * two stills match, a later step's drawing target moved the drawing, and the
+ * page exposed the applied target and matched it. A page with no later
+ * drawing target, or one that never reports what it applied, has not been
+ * shown to reach its step under reduce.
+ */
+export function reducedMotionPassed(
+  still: boolean,
+  stepChanged: boolean,
+  exposed: boolean,
+  exposedPassed: boolean,
+): boolean {
+  return still && stepChanged && exposed && exposedPassed;
+}
+
 async function stageShot(page: Page): Promise<Buffer> {
   const stage = await page.$(".sd-stage");
   if (stage === null) throw new Error("the page has no .sd-stage");
@@ -660,7 +676,12 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
         if (!applied.exposed || !applied.passed) reducedExposedPassed = false;
       }
     }
-    const reducedMotionPassed = reducedStill && reducedStepChanged && reducedExposedPassed;
+    const reducedMotionPass = reducedMotionPassed(
+      reducedStill,
+      reducedStepChanged,
+      reducedExposed,
+      reducedExposedPassed,
+    );
     const reducedStep = laterIndex === null ? null : laterIndex + 1;
 
     if (process.env["VIZ_FAULT"] === "external-request") {
@@ -718,7 +739,7 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
       axe: { violations: axeViolations },
       keyboard: { passed: keyboardPassed },
       reducedMotion: {
-        passed: reducedMotionPassed,
+        passed: reducedMotionPass,
         still: reducedStill,
         stepChanged: reducedStepChanged,
         step: reducedStep,
