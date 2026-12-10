@@ -227,6 +227,7 @@ const scene: SceneModule = {
       setCamera(preset, zoom) { lastPreset = preset; lastZoom = zoom; applyCamera(); },
       resetCamera() { stage.resetCamera(); },
       settle() { stage.settle(); },
+      appliedTarget() { return stage.getAppliedTarget(); },
       setTheme(theme) { stage.setTheme(theme); },
       resize() { stage.resize(); applyCamera(); },
       getCalloutPos(id) { return stage.projectAnchor(id); },

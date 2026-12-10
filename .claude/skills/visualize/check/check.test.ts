@@ -327,6 +327,20 @@ const detectors: DetectorCase[] = [
     expect: /did not move the drawing to its target/,
   },
   {
+    name: "reducedMotion step target",
+    edit: (value) => {
+      value.reducedMotion.step = null;
+    },
+    expect: /never moved to a later step/,
+  },
+  {
+    name: "reducedMotion applied target",
+    edit: (value) => {
+      value.reducedMotion.exposed = false;
+    },
+    expect: /does not expose its applied reveal and camera/,
+  },
+  {
     name: "csp",
     edit: (value) => {
       value.csp = { policy: "default-src *", passed: false };
@@ -734,6 +748,49 @@ test("appliedTargetMatches asserts exposed reveal and camera against the target"
 });
 
 /**
+ * A root whose two steps name different camera targets and whose scene has
+ * no settle(): under reduced motion the step change can never land, and
+ * only the chrome moving would otherwise read as a drawn step change.
+ */
+function makeNoSettleRoot(): string {
+  const dir = join(skillRoot, "fixtures", ".gen", "no-settle");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "explanation.ts"),
+    [
+      'import { makeExplanation } from "../../make.ts";',
+      "",
+      'const explanation = makeExplanation("clean");',
+      'explanation.story.sceneId = "no-settle";',
+      'explanation.story.steps[1].camera = { preset: "top" };',
+      "const noSettle = (primitive: string) => ({",
+      "  PRIMITIVES: [primitive],",
+      "  mount() {",
+      "    return {",
+      "      setFocus() {}, setReveal() {}, setCamera() {}, resetCamera() {},",
+      "      setTheme() {}, resize() {},",
+      "      getCalloutPos() { return null; },",
+      "      update() {}, dispose() {},",
+      "    };",
+      "  },",
+      "});",
+      'explanation.scenes = { "2d": noSettle("strip"), "3d": noSettle("nodeBlock") };',
+      "export default explanation;",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(dir, "scene-manifest.ts"),
+    ['import { sceneManifest } from "../../make.ts";', 'export default sceneManifest("clean");', ""].join(
+      "\n",
+    ),
+  );
+  writeFileSync(join(dir, "voice.json"), JSON.stringify(voiceManifest("clean"), null, 2));
+  return dir;
+}
+
+/**
  * The check's VIZ_FAULT hooks each plant one defect the check must report.
  * They spawn the real check so the hook lives where production runs it.
  */
@@ -775,6 +832,27 @@ for (const faultCase of faultCases) {
     }
   });
 }
+
+test("the check fails a step change its scene never settles", async (t) => {
+  const browser = await browserOrSkip(t);
+  if (browser === null) return;
+  const root = makeNoSettleRoot();
+  try {
+    const result = spawnSync(
+      process.execPath,
+      ["check/check.ts", "fixtures/.gen/no-settle"],
+      { cwd: skillRoot, encoding: "utf8", timeout: 240000 },
+    );
+    const output = `${result.stdout}\n${result.stderr}`;
+    assert.equal(result.status, 1, output);
+    assert.match(output, /reduced motion/, output);
+    assert.match(output, /does not expose its applied reveal and camera/, output);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(join(skillRoot, "dist", "no-settle.html"), { force: true });
+    rmSync(join(skillRoot, "dist", "no-settle.rendered.json"), { force: true });
+  }
+});
 
 test("the check's console-error fault hook fails the run", async (t) => {
   const browser = await browserOrSkip(t);

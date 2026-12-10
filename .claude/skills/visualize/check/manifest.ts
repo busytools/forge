@@ -491,8 +491,18 @@ export function verifyManifest(
   if (!manifest.reducedMotion.still) {
     problems.push("evidence: the two reduced-motion stills at one step differ");
   }
+  if (manifest.reducedMotion.step === null) {
+    problems.push(
+      "evidence: reduced motion never moved to a later step; no later step has a different drawing target",
+    );
+  }
   if (!manifest.reducedMotion.stepChanged) {
     problems.push("evidence: a reduced-motion step did not move the drawing to its target");
+  }
+  if (!manifest.reducedMotion.exposed) {
+    problems.push(
+      "evidence: the page does not expose its applied reveal and camera; a reduced-motion step change cannot be asserted",
+    );
   }
   if (!manifest.reducedMotion.passed) problems.push("evidence: reduced motion failed");
   if (!manifest.modeSwitch.passed) problems.push("evidence: mode switch lost state");

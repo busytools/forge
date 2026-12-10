@@ -1,4 +1,4 @@
-import type { Mode, Sim, Texts } from "../model/types.ts";
+import type { AppliedTarget, Mode, Sim, Texts } from "../model/types.ts";
 import type { CalloutBox } from "./callouts.ts";
 import type {
   DirectorAction,
@@ -43,6 +43,12 @@ export interface StudioStateView {
   challenge: ChallengeView;
   focus: string[] | null;
   voicePart: string | null;
+  /**
+   * The reveal and camera the scene has applied, present only when it
+   * reports them (`appliedTarget`); absent means the page cannot say.
+   */
+  reveal?: string[] | null;
+  camera?: string;
 }
 
 export interface StepDiagnostic {
@@ -82,6 +88,7 @@ export interface StudioHandles {
   sceneId: string;
   getState(): DirectorState;
   getCalloutBoxes(): CalloutBox[];
+  getAppliedTarget(): AppliedTarget | null;
   dispatch(action: DirectorAction): void;
   diagnostics(): Diagnostics;
 }
@@ -96,7 +103,8 @@ export function createStudioApi(handles: StudioHandles): StudioApi {
   return {
     state(): StudioStateView {
       const state = handles.getState();
-      return {
+      const applied = handles.getAppliedTarget();
+      const view: StudioStateView = {
         sceneId: handles.sceneId,
         step: state.step,
         stepTitle: state.resolved.texts.title,
@@ -123,6 +131,13 @@ export function createStudioApi(handles: StudioHandles): StudioApi {
         focus: state.focus === null ? null : [...state.focus],
         voicePart: state.voicePart,
       };
+      // Both fields appear only when the scene reports them, so a page with
+      // no probe reads as unexposed rather than as a blank match.
+      if (applied !== null) {
+        view.reveal = applied.reveal;
+        view.camera = applied.camera;
+      }
+      return view;
     },
     seekStep(k: number): void {
       if (Number.isFinite(k)) {

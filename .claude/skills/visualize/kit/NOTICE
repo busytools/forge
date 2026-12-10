@@ -4,9 +4,12 @@ This skill vendors material from Visualize
 
 Local change to the vendored code: kit/engine-a and kit/engine-c each
 expose a stage settle(), which lands the eased camera, reveal and focus
-targets in one frame. The director calls it after a state change under
-prefers-reduced-motion, where every frame is otherwise handed a zero
-delta and a step change would never apply its targets.
+targets in one frame, and a getAppliedTarget() reporting the reveal and
+camera that settle last landed. The director calls settle after a state
+change under prefers-reduced-motion, where every frame is otherwise handed
+a zero delta and a step change would never apply its targets, and reads
+getAppliedTarget back through the page's state() so the check can prove
+the step's camera and reveal landed rather than only the chrome changing.
 
 Code under kit/engine-a, kit/engine-c and kit/director is MIT licensed:
 

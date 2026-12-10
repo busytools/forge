@@ -81,9 +81,10 @@ export function stepDrawingTarget(step: StepDiagnostic | undefined): string | nu
 
 /**
  * Compare the page's own applied reveal/camera with the step's resolved
- * target when the page exposes either. The capability is optional - the
- * director's state view carries no scene probe today - so absence is not a
- * failure, only a reason the screenshot comparison carries the check alone.
+ * target when the page exposes either. The helper reports exposure
+ * separately because absence here is not the same as a match: the check
+ * requires both, so a page whose scene never landed the target fails even
+ * when the chrome around the stage changed.
  */
 export function appliedTargetMatches(
   state: unknown,
@@ -667,7 +668,10 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
       if (target !== undefined) {
         const applied = appliedTargetMatches(await getState(page), target);
         reducedExposed = applied.exposed;
-        if (!applied.passed) reducedExposedPassed = false;
+        // Exposure is part of the assertion: without the probe, chrome that
+        // moves is all the pixel comparison sees, and a scene that never
+        // landed the step's camera would still read as a changed drawing.
+        if (!applied.exposed || !applied.passed) reducedExposedPassed = false;
       }
     }
     const reducedMotionPassed = reducedStill && reducedStepChanged && reducedExposedPassed;

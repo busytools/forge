@@ -1449,6 +1449,8 @@ export interface EditorialStage {
   resetCamera(): void;
   /** Land the camera springs and every eased entity in one frame. */
   settle(): void;
+  /** What settle() last landed: the revealed ids, null when all are shown, and the camera preset. */
+  getAppliedTarget(): { reveal: string[] | null; camera: string };
   setTheme(theme: StudioTheme): void;
   resize(): void;
   projectAnchor(id: string): ProjectedPoint;
@@ -1735,6 +1737,9 @@ export function createEditorialStage(
 
   let activePresetName = initialPresetName;
   let activePresetZoom: number | undefined = initialPreset.zoom;
+  // What the last settle landed; the shell reads it back through the stage.
+  let appliedReveal: string[] | null = null;
+  let appliedCamera = initialPresetName;
 
   let camTarget: CameraState = {
     x: initialPreset.x,
@@ -4698,6 +4703,8 @@ export function createEditorialStage(
     camX = { value: camTarget.x, velocity: 0 };
     camY = { value: camTarget.y, velocity: 0 };
     camZoom = { value: camTarget.zoom, velocity: 0 };
+    appliedReveal = revealSet === null ? null : [...revealSet];
+    appliedCamera = activePresetName;
     settlesNextFrame = true;
     render(0);
   }
@@ -4733,6 +4740,7 @@ export function createEditorialStage(
     goToCamera: setCamera,
     resetCamera,
     settle,
+    getAppliedTarget: () => ({ reveal: appliedReveal, camera: appliedCamera }),
     setTheme,
     resize,
     projectAnchor,

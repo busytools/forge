@@ -137,6 +137,14 @@ export interface SceneContext {
   theme: "light" | "dark";
 }
 
+/** What a scene has actually landed, as opposed to what a step asked for. */
+export interface AppliedTarget {
+  /** The ids landed as revealed, or null when every part is shown. */
+  reveal: string[] | null;
+  /** The camera preset landed. */
+  camera: string;
+}
+
 export interface SceneController {
   setFocus(ids: string[] | null, accents?: Record<string, string> | null): void;
   setReveal(ids: string[] | null): void;
@@ -148,6 +156,11 @@ export interface SceneController {
   update(dt: number, sim: Sim, params: Params, step: number): void;
   /** Land the eased camera, reveal and focus targets in one frame. */
   settle?(): void;
+  /**
+   * What the scene has applied, reported so the check can tell a step's
+   * camera and reveal really landed rather than only the chrome changing.
+   */
+  appliedTarget?(): AppliedTarget | null;
   dispose(): void;
 }
 

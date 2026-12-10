@@ -10,6 +10,7 @@ A scene module exports `mount(canvas, ctx)` and `PRIMITIVES`. `ctx` is `{ mode, 
 - `setReveal(ids)`: which parts are shown.
 - `setCamera(preset, zoom)`, `resetCamera()`.
 - `settle()` (optional; `SceneController` declares it as `settle?()`): land the eased camera, reveal and focus targets in one frame. The shell probes for it and calls it after a state change under reduced motion, where the per-frame delta is zero and the springs would otherwise never arrive; a scene that omits it will not place a step change for a reduced-motion reader.
+- `appliedTarget()` (optional; `SceneController` declares it as `appliedTarget?()`): `{ reveal, camera }`, what the scene has actually landed. The shell reports it through `state()`, and the check refuses a page that does not expose it, because the step's camera and reveal landing is otherwise asserted by a screenshot the chrome can change by itself.
 - `setTheme(theme)`, `resize()`.
 - `getCalloutPos(id)`: `{ x, y, visible }` in CSS pixels, or null.
 - `update(dt, sim, params, step)`: called every frame.
@@ -21,7 +22,7 @@ The root's `scene-manifest.ts` is the Node-safe claim about the scenes: `{ modes
 
 `window.__studio` is how the headless check drives the page:
 
-- `state()`: sceneId, step (0-based index), stepTitle, variant, theme, mode, modes, playing, soundOn, captionsOpen, controlsOpen, playhead, duration, params, sim, texts, telemetry, callouts, challenge, focus, voicePart.
+- `state()`: sceneId, step (0-based index), stepTitle, variant, theme, mode, modes, playing, soundOn, captionsOpen, controlsOpen, playhead, duration, params, sim, texts, telemetry, callouts, challenge, focus, voicePart, and, when the scene reports them through `appliedTarget()`, the `reveal` and `camera` it has actually landed.
 - `seekStep(k)`, `seekTime(seconds)`, `setPlaying(on)`, `setVariant(name)`, `setTheme(t)`, `setMode(m)`, `setSim(patch)`.
 - `diagnostics()`: primitives, modes, variants, steps, challenges, compileErrors, runtimeIssues.
 

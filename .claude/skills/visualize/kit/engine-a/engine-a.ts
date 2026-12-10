@@ -3815,6 +3815,8 @@ export interface StudioStage {
   resetCamera(): void;
   /** Land the camera, reveal and focus targets in one frame. */
   settle(): void;
+  /** What settle() last landed: the revealed ids, null when all are shown, and the camera preset. */
+  getAppliedTarget(): { reveal: string[] | null; camera: string };
   setCameraPreset(name: string, config: CameraPresetConfig): void;
   getRegisteredIds(): string[];
   getCameraPresets(): string[];
@@ -3975,6 +3977,12 @@ export function createStudioStage(
   controls.minPolarAngle = Math.PI * 0.06;
 
   let cameraTransition: CameraTransition | null = null;
+  // The targets goToCamera and setReveal ask for, and the ones the last
+  // settle actually landed; the shell reads the second pair back.
+  let pendingCamera = initialCameraName;
+  let pendingReveal: string[] | null = null;
+  let appliedCamera = initialCameraName;
+  let appliedReveal: string[] | null = null;
   const onControlStart = (): void => {
     // Immediately yield Director camera transition when the user drags/zooms.
     cameraTransition = null;
@@ -4251,6 +4259,7 @@ export function createStudioStage(
   };
 
   const setReveal = (ids: string[] | null): void => {
+    pendingReveal = ids === null ? null : [...ids];
     if (ids === null) {
       for (const part of parts.values()) {
         part.revealTarget = 1;
@@ -4276,6 +4285,7 @@ export function createStudioStage(
     if (!(preset in presets)) {
       console.error(`[engine-a] Unknown camera preset "${preset}"`);
     }
+    pendingCamera = preset;
     const cfg = presets[preset] ?? presets.hero ?? DEFAULT_CAMERA_PRESETS.hero!;
     cameraTransition = {
       targetPos: new THREE.Vector3(...cfg.position),
@@ -4504,6 +4514,8 @@ export function createStudioStage(
       part.focusWeight = isFocused ? 1 : 0;
       part.dimWeight = isFocusMode && !isFocused ? 1 : 0;
     }
+    appliedReveal = pendingReveal;
+    appliedCamera = pendingCamera;
     // A zero delta keeps the values just written; the pass exists to apply
     // them to the materials, edges and scales the way a rendered frame does.
     render(0);
@@ -4529,6 +4541,7 @@ export function createStudioStage(
     goToCamera,
     resetCamera,
     settle,
+    getAppliedTarget: () => ({ reveal: appliedReveal, camera: appliedCamera }),
     setCameraPreset,
     getRegisteredIds,
     getCameraPresets,

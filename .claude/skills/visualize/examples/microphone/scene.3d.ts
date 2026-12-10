@@ -193,6 +193,7 @@ const scene: SceneModule = {
       setCamera(preset, zoom) { lastPreset = preset; lastZoom = zoom; applyCamera(); },
       resetCamera() { stage.resetCamera(); },
       settle() { stage.settle(); },
+      appliedTarget() { return stage.getAppliedTarget(); },
       setTheme(theme) {
         currentTheme = theme;
         stage.setTheme(theme);

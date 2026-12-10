@@ -1146,6 +1146,15 @@ export function createDirector(
     sceneId: story.sceneId,
     getState: () => state,
     getCalloutBoxes: () => calloutLayer.boxes(),
+    getAppliedTarget: () => {
+      if (controller === null) return null;
+      try {
+        return controller.appliedTarget?.() ?? null;
+      } catch (error) {
+        recordShellIssue("scene-applied-target", `step:${state.step}`, error);
+        return null;
+      }
+    },
     dispatch: (action) => commit(action),
     diagnostics,
   });
