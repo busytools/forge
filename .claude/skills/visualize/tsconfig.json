@@ -1,0 +1,30 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "exactOptionalPropertyTypes": false,
+    "allowImportingTsExtensions": true,
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "target": "es2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "skipLibCheck": true,
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true
+  },
+  "include": [
+    "kit/**/*.ts",
+    "audit/**/*.ts",
+    "build/**/*.ts",
+    "check/**/*.ts",
+    "voice/**/*.ts",
+    "examples/**/*.ts",
+    "app/**/*.ts"
+  ],
+  "exclude": ["build/.gen", "fixtures/.gen"]
+}
