@@ -701,6 +701,7 @@ fn every_socket_record_the_protocol_history_names_exists() {
     }
     assert!(named.iter().any(|version| version == "44"), "the history names no v44 record");
     assert!(named.iter().any(|version| version == "45"), "the history names no v45 record");
+    assert!(named.iter().any(|version| version == "46"), "the history names no v46 record");
     for version in named {
         for record in ["chat.json", "frames.json"] {
             let path = root.join(&version).join(record);

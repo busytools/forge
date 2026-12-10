@@ -274,7 +274,7 @@ pub struct TtsView {
     pub voices: Vec<String>,
     /// The configured voice; absent means the engine's default.
     pub voice: Option<String>,
-    /// The last preview's render failure. Always `None` in v45: no command
+    /// The last preview's render failure. Always `None` in v46: no command
     /// starts a preview, so nothing sets or clears it.
     pub preview_error: Option<String>,
 }

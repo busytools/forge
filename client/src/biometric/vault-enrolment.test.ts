@@ -127,7 +127,7 @@ function mintDeviceId(): string {
  * the device id and the core's sealed blob. The gate is the mock, so
  * `gateStore.mock.calls[0]` is the key the release will be answered with.
  *
- * **Nothing is dispatched**: the enrol frame no v45 server decodes, and the
+ * **Nothing is dispatched**: the enrol frame no v46 server decodes, and the
  * caller is answered from the returned blob. The core's row is the test's
  * own `biometric_release` answer.
  */
