@@ -61,7 +61,7 @@ A lesson directory is code at the developer's trust level, not data. The build l
 2. `node voice/voice.ts examples/<name>` for each example. The first run resolves the Kokoro model revision from the Hugging Face API and downloads the model once into the Transformers.js cache; later runs reuse the cache and record the revision they resolved.
 3. `node build/build.ts examples/<name>` for each example. A `--draft` build needs no voice and runs the content audit on its own; the final build embeds the clips.
 4. `node check/check.ts examples/<name>` for each example, which rewrites `shots/` and `evidence.json` from this machine's browser.
-5. Dispatch a fresh verifier for each example, as pipeline step 7 runs it, to write `review.json` and `review-report.md` against the new artifact, evidence and shots.
+5. Dispatch a fresh verifier for each example, as pipeline step 7 runs it, to write `review.json` and `review-report.md` against the new artifact, evidence and shots; its brief includes the root's `voice.json`, whose four `voice` fields the record copies.
 6. `node build/gate.ts examples/<name>` for each example.
 
 The build is deterministic: a no-op rebuild against the same `voice.json` is byte-identical, which `build.ts <root> --check-repro` proves. The HTML artifact and the `dist/<sceneId>.rendered.json` sidecar it writes are therefore reproducible. The screenshot bytes that `evidence.json` hashes are not stable across machines, browsers or driver versions, so a clone's shots, evidence and record differ from the committed ones even when its artifact does not.

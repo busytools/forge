@@ -10,6 +10,7 @@ Give the verifier:
 - the built page at `dist/<sceneId>.html`, the `dist/<sceneId>.rendered.json` sidecar and every shot under `<root>/shots/`;
 - `model.ts`, `model.test.ts`, `explanation.ts`, the scene files and `scene-manifest.ts`;
 - `evidence.json`, and the sources the story names (fetch them where a URL exists);
+- `voice.json`, which the voice step wrote and the gate reads; it is gitignored, so a clone regenerates it before the record can be written;
 - the builder's agent id, to write into `builder.agent`.
 
 Ask it to:
