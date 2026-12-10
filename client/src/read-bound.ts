@@ -18,7 +18,7 @@
  * without asking.
  *
  * **A NAMED subject is the string arm of `Subject`** (`protocol.ts`):
- * `home`, `board`, `archived`, `usage`, `dictate`, `dictate_models`,
+ * `home`, `board`, `archived`, `dictate`, `dictate_models`,
  * `extensions`. A SEAT is the object arm, `{ session: SessionSlot }`. The
  * deferral below belongs to the named arm alone.
  *
