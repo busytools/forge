@@ -266,6 +266,24 @@ test("playback advances the playhead and stops at a challenge step", () => {
   assert.equal(state.playhead, 0);
 });
 
+test("a step opens at its at phase and animates from there", () => {
+  const first = STORY.steps[0];
+  const second = STORY.steps[1];
+  assert.ok(first !== undefined && second !== undefined);
+  const explanation: Explanation = {
+    ...EXPLANATION,
+    story: { ...STORY, steps: [{ ...first, at: 2 }, second] },
+  };
+  const state = createDirectorState(explanation, CLIPS);
+  assert.equal(value(state.sim, "phase"), 2, "the live sim opens at the step's at");
+
+  const later = reduce(explanation, CLIPS, state, { type: "seekTime", seconds: 1 });
+  assert.equal(value(later.sim, "phase"), 3, "the live sim advances from at with the playhead");
+
+  // The resolved texts are the build's evaluation, which is at `at` alone.
+  assert.equal(value(state.resolved.sim, "phase"), 2);
+});
+
 test("the voice link focuses its part while the playhead is inside the window", () => {
   let state = initial();
   state = apply(state, { type: "seekTime", seconds: 2 });

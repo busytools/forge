@@ -34,7 +34,7 @@ The default export is `{ simModel, story }`. The story's fields, as `kit/model/t
 
 One tryOut, usually on the last step.
 
-A step's `at` is the `t` passed to `simModel` for that step, `0` when absent: the elapsed seconds a cyclic subject reads, which a static subject ignores. Its `params` merge over the variant's `defaults` for every evaluation of the step, and a key it names may not be a variant key (the story validator refuses one).
+A step's `at` is the phase the step opens on, `0` when absent: the elapsed seconds a cyclic subject reads, which a static subject ignores. The build's resolved texts and the audit evaluate `simModel` at `at`; the live page evaluates it at `at` plus the narration playhead, so a step opens on its `at` phase and animates from there. Its `params` merge over the variant's `defaults` for every evaluation of the step, and a key it names may not be a variant key (the story validator refuses one).
 
 ## Slots and units
 

@@ -313,7 +313,16 @@ function derived(
   const issues = state.issues.slice();
   const duration = clipDuration(clips, state.variant, step.step, state.step);
   const playhead = clamp(state.playhead, 0, duration);
-  const sim = computeSim(explanation, state.params, state.variant, playhead, issues);
+  // The build's texts and the audit evaluate the model at the step's `at`;
+  // the live page evaluates the same model at `at` plus the narration
+  // playhead, so the step opens on its `at` phase and animates from there.
+  const sim = computeSim(
+    explanation,
+    state.params,
+    state.variant,
+    playhead + (step.at ?? 0),
+    issues,
+  );
   const telemetry = computeTelemetry(
     explanation.story,
     sim,
