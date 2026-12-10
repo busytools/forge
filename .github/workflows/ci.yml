@@ -31,9 +31,10 @@ jobs:
   # depends on every job, and fails when a job that ran failed or when a job
   # whose paths changed was skipped. A skipped job therefore means "nothing it
   # covers moved", never "the gate passed without looking". Only the `changes`
-  # job, the Unicode gate and the aggregate itself are unfiltered: the first
-  # names the paths, the gate scans every file type, and the aggregate reports
-  # when everything else skipped.
+  # job, the path-free gates (`unicode-punct`, `rename-sweep`, `ui-word-count`)
+  # and the aggregate itself are unfiltered: the first names the paths, each
+  # gate reads the files it guards, and the aggregate reports when everything
+  # else skipped.
   #
   # `gate` is the fail-safe group: a change to the gate's own definition
   # (this file, the composite action, the justfile) runs everything.
