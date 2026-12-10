@@ -29,6 +29,7 @@ testing = ["forge-agent/testing", "forge-dictate/testing", "forge-gateway/testin
 
 [dependencies]
 forge-primitives = { workspace = true }
+forge-skills = { workspace = true }
 forge-gateway = { workspace = true }
 forge-mcp = { workspace = true }
 forge-tools = { workspace = true }

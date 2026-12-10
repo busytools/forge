@@ -31,6 +31,7 @@ Strictly acyclic:
 ```
 forge-primitives      leaf: data shapes + the ask seam; no logic, no I/O, no async
 forge-capture         leaf: microphone capture, depends on no forge-* crate
+forge-skills          leaf: the shipped assets, depends on no forge-* crate
 forge-dictate     ->  capture + primitives
 forge-tts             leaf: speech synthesis, depends on no forge-* crate
 forge-system-one      leaf: decision-model client, depends on no forge-* crate
@@ -41,7 +42,7 @@ forge-gateway     ->  primitives
 forge-tools       ->  primitives + mcp
 forge-sdk         ->  primitives + mcp
 forge-agent       ->  primitives + sdk + gateway
-forge-workspace   ->  primitives + agent + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp
+forge-workspace   ->  primitives + agent + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + skills
 forge-browser     ->  primitives + sdk
 forge-server      ->  primitives + workspace + sdk + browser
 forge-test-harness->  primitives + sdk
@@ -51,6 +52,7 @@ forge-test-harness->  primitives + sdk
 |---|---|
 | [`forge-primitives`](crates/forge-primitives) | Every type that crosses a crate boundary: message envelopes, content blocks, hook and permission payloads, IDs, render-side views. Pure data, plus the ask seam's two stateless trait signatures. |
 | [`forge-capture`](crates/forge-capture) | Microphone capture: the input device, the input plan, the downmix and resampler, and the mono model-rate audio a host reads from it. A leaf: depends on no forge-* crate, so a client's own shell captures through it and `forge-dictate` takes its sample rate. |
+| [`forge-skills`](crates/forge-skills) | The shipped assets and nothing else: the 92 skills, the 30 agent definitions, the handoff skill, the wizard's skill and template, the review-loop skill and the orchestrator charter, with the tables that name them. Data only: no installation, no path policy and no runtime state, so it depends on no forge-* crate; `forge-workspace` carries the installer. |
 | [`forge-dictate`](crates/forge-dictate) | The dictation primitive: audio in, text out. Owns its model files, speech recognition and normalization, and takes audio as mono frames a host pushes in. Its forge-* dependencies are the capture leaf, for the sample rate, and `forge-primitives`, whose types its host trait crosses on; the leaf rule's intent is no workspace or server coupling, not no primitives. It knows nothing about a host. |
 | [`forge-tts`](crates/forge-tts) | The speech primitive: text in, audio chunks out. Owns the Kokoro-82M engine (ONNX Runtime in process, with Misaki's G2P), the model files a speaking model is made of, sentence splitting and the utterance bound. A leaf: it depends on no forge-* crate and knows nothing about a host. |
 | [`forge-system-one`](crates/forge-system-one) | The System One decision-model client: the `[systemone]` config shape, the wire question/answer types with their validation, and the HTTP call with its timeout and error mapping. Depends on no forge-* crate. |

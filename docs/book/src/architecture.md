@@ -1,10 +1,11 @@
 # Architecture
 
-Sixteen crates, layered so the dependency graph stays acyclic.
+Seventeen crates, layered so the dependency graph stays acyclic.
 
 ```
 forge-primitives      leaf: data shapes + the ask seam; no logic, no I/O, no async
 forge-capture         leaf: microphone capture, depends on no forge-* crate
+forge-skills          leaf: the shipped assets, depends on no forge-* crate
 forge-dictate     ->  capture + primitives
 forge-tts             leaf: speech synthesis, depends on no forge-* crate
 forge-system-one      leaf: decision-model client, depends on no forge-* crate
@@ -15,7 +16,7 @@ forge-gateway     ->  primitives
 forge-tools       ->  primitives + mcp
 forge-sdk         ->  primitives + mcp
 forge-agent       ->  primitives + sdk + gateway
-forge-workspace   ->  primitives + agent + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp
+forge-workspace   ->  primitives + agent + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + skills
 forge-browser     ->  primitives + sdk
 forge-server      ->  primitives + workspace + sdk + browser
 forge-test-harness->  primitives + sdk
@@ -25,6 +26,7 @@ forge-test-harness->  primitives + sdk
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `forge-primitives`   | Every type that crosses a crate boundary: message envelopes, content blocks, hook and permission payloads, IDs, render-side view structs. No logic, no I/O, no async - with one recorded exception, the ask seam's two traits (`AskSource`, `AskSink`), which are stateless signatures kept here because the host and every ask source must both name them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `forge-capture`      | Microphone capture: the input device, the input plan, the downmix and resampler, and the mono model-rate audio a host reads from it. A leaf: it depends on no forge-* crate and knows nothing about a host, a take or a wire, so a client's own shell captures through it and `forge-dictate` takes its sample rate.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `forge-skills`       | The shipped assets and nothing else: the 92 skills, the 30 agent definitions, the handoff skill, the wizard's skill and template, the review-loop skill and the orchestrator charter, with the tables that name them. Data only: no installation, no path policy and no runtime state, so it depends on no forge-* crate; `forge-workspace` carries the installer and re-exports the tables.                                                                                                                                                                                                                                                                                                                                                                                      |
 | `forge-dictate`      | The dictation primitive: audio in, text out. Owns its model files, speech recognition and transcript normalization, and takes audio as mono frames a host pushes in. Its forge-* dependencies are the capture leaf, for the sample rate, and `forge-primitives`, whose types its host trait crosses on; the leaf rule's intent is no workspace or server coupling, not no primitives. It knows nothing about the program embedding it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `forge-tts`          | The speech primitive: text in, audio chunks out. Owns the Kokoro-82M engine (ONNX Runtime in process, with Misaki and its bundled espeak-ng for G2P), the model files a speaking model is made of, sentence splitting and the utterance bound. A leaf: it depends on no forge-* crate and knows nothing about a seat, a tool or a wire. |
 | `forge-system-one`   | The System One decision-model client: the `[systemone]` config shape, the wire question/answer types and their validation, the HTTP call with its timeout and error mapping. A leaf: depends on no forge-* crate, and its types stay there for consumers to import.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -123,6 +125,11 @@ Work top-down; the first match wins.
     its stop, the snapshot of what is running) goes in `forge-supervise`.
     A leaf: it depends on no forge-* crate, and a member's own loop stays
     in the crate that owns it.
+15. **A shipped asset, or the table that names one** (a skill, an agent
+    definition, the wizard's template, the review loop, the orchestrator
+    charter) goes in `forge-skills`. Data only: it depends on no forge-*
+    crate, and the installer, the install paths and the byte comparison
+    stay in `forge-workspace`.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
