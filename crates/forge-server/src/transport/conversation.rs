@@ -1936,9 +1936,11 @@ impl ConversationReadCache {
             Err(ReadMiss::NoEntry) => preflight,
             Err(miss) => miss,
         };
-        // **Every parse passes here**, so this is where a read is counted:
-        // the burst's claim is that several asks share one, and the transport
-        // test reads this to prove the call site still takes the shared path.
+        // **Every parse this cache takes passes here**, so this is where a
+        // cached read is counted: the burst's claim is that several asks
+        // share one, and the transport test reads this to prove the call
+        // site still takes the shared path. The surface's own whole-read
+        // verb does not count here - it never goes through the cache.
         #[cfg(any(test, feature = "testing"))]
         self.reads_run.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let history = Arc::new(read_conversation(&self.workspace, slot, &session_id, &cwd));
