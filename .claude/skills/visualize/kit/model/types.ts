@@ -162,11 +162,12 @@ export interface SceneController {
    */
   appliedTarget?(): AppliedTarget | null;
   /**
-   * How many content primitives the scene drew in its last frame, reported
-   * so the check can tell a scene that drew nothing from a page whose
-   * backdrop alone carries colours.
+   * How many content primitives the scene drew in its last frame, required
+   * so every page can say whether it drew; a scene that genuinely cannot
+   * count reports null. The check fails a reported zero and names a missing
+   * report distinctly, so neither can pass for a drawing.
    */
-  drawn?(): number | null;
+  drawn(): number | null;
   dispose(): void;
 }
 

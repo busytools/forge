@@ -49,7 +49,8 @@ A lesson directory is code at the developer's trust level, not data. The build l
    - a voice-led window that does not focus its part or does not revert to the step focus;
    - page text that differs from the rendered text: the state texts (telemetry included), and the DOM's own title, narration, callout and challenge text nodes;
    - telemetry that never updates, or a challenge that does not verify;
-   - a touch target under 44 px, or the callout budget, separation or clearance from the chrome.
+   - a touch target under 44 px, or the callout budget, separation or clearance from the chrome;
+   - a scene that draws no content primitives in a cell: a reported zero, or no count reported at all.
 7. Verifier: dispatch a fresh subagent, not the builder, with the brief in `references/review.md`, the shots, the model and the page. It reads the rendered steps and the model against the sources and writes `review.json` and `review-report.md` with its own agent id.
 8. Gate: `node build/gate.ts examples/<name>`. It rebuilds, verifies the evidence against the artifact, and verifies the record against all of it. A stale hash, an open finding, a fail verdict, a missing or stale verifier report, or a verifier equal to the builder fails the gate. On a failure, follow the fix loop in `references/review.md`: fix, rebuild, re-check, re-record, re-verify.
 

@@ -391,7 +391,15 @@ const detectors: DetectorCase[] = [
       const first = value.cells[0] as unknown as Record<string, unknown>;
       delete first["drawn"];
     },
-    expect: /the scene drew nothing in 1600\|light\|quick\|2d\|1/,
+    expect: /the scene reported no drawn count in 1600\|light\|quick\|2d\|1/,
+  },
+  {
+    name: "drawn cell with a non-numeric report",
+    edit: (value) => {
+      const first = value.cells[0] as unknown as Record<string, unknown>;
+      first["drawn"] = "one";
+    },
+    expect: /the scene reported no drawn count in 1600\|light\|quick\|2d\|1/,
   },
   {
     name: "modeSwitch",
@@ -494,6 +502,22 @@ for (const detector of detectors) {
     assert.match(problems.join("\n"), detector.expect);
   });
 }
+
+test("a missing drawn report is named distinctly from a reported zero", () => {
+  const zero = manifest();
+  const zeroCell = zero.cells[0];
+  assert.ok(zeroCell !== undefined);
+  zeroCell.drawn = 0;
+  const zeroProblems = verifyManifest(zero, artifact, 2).join("\n");
+  assert.match(zeroProblems, /the scene drew nothing in 1600\|light\|quick\|2d\|1/);
+  assert.doesNotMatch(zeroProblems, /reported no drawn count/);
+  const missing = manifest();
+  const missingCell = missing.cells[0] as unknown as Record<string, unknown>;
+  delete missingCell["drawn"];
+  const missingProblems = verifyManifest(missing, artifact, 2).join("\n");
+  assert.match(missingProblems, /the scene reported no drawn count in 1600\|light\|quick\|2d\|1/);
+  assert.doesNotMatch(missingProblems, /the scene drew nothing in /);
+});
 
 test("domTextsMatch: every rendered text node is compared, not the state", () => {
   const texts = {
@@ -783,6 +807,7 @@ function makeNoSettleRoot(): string {
       "      getCalloutPos() { return null; },",
       "      update() {}, dispose() {},",
       "      appliedTarget() { return { reveal, camera }; },",
+      "      drawn() { return 1; },",
       "    };",
       "  },",
       "});",
@@ -924,9 +949,10 @@ test("the check fails a step change its scene never settles", async (t) => {
     const output = `${result.stdout}\n${result.stderr}`;
     assert.equal(result.status, 1, output);
     assert.match(output, /did not move the drawing to its target/, output);
-    // The scene reports its applied target, so the failure to name is the
-    // still drawing, not an absent probe.
+    // The scene reports its applied target and a drawn count, so the failure
+    // to name is the still drawing, not an absent probe or a blank cell.
     assert.doesNotMatch(output, /does not expose its applied reveal and camera/, output);
+    assert.doesNotMatch(output, /drew nothing|reported no drawn count/, output);
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(join(skillRoot, "dist", "no-settle.html"), { force: true });

@@ -12,7 +12,7 @@ Two renderers, one contract. The 2D kit is the tactile studio; the 3D kit is the
 - `stage.stageNode(id, { x, y, value, sublabel, state, accent, shape })`: a ceramic tile or dial.
 - `stage.flowPipe(id, { from, to, rate, active, accent, label, laneOffset })`: a conduit with moving packets.
 - `stage.removeMissing(activeIds)`: remove anything not in the set. Call it every update.
-- `stage.setFocus`, `setReveal`, `setCamera(preset, zoom?)`, `resetCamera`, `settle()`, `setTheme`, `resize`, `render(dt)`, `destroy()`. `settle()` lands the camera springs and every eased entity in one frame, which the shell uses to place a step change under reduced motion.
+- `stage.setFocus`, `setReveal`, `setCamera(preset, zoom?)`, `resetCamera`, `settle()`, `setTheme`, `resize`, `render(dt)`, `getDrawnCount()`, `destroy()`. `settle()` lands the camera springs and every eased entity in one frame, which the shell uses to place a step change under reduced motion.
 - `stage.projectAnchor(id)`: the entity's anchor in CSS pixels as `{ x, y, scale, visible }`; an unknown or hidden entity comes back not visible at an off-canvas point, never as an exception. The controller's `getCalloutPos(id)` forwards to it, and a dynamic scene may also read it to decide whether a connector's target is on screen.
 
 Use strips for sequences, tracks for queues and recency, arcs for links, nodes for endpoints and states, pipes for messages.
@@ -23,9 +23,22 @@ Use strips for sequences, tracks for queues and recency, arcs for links, nodes f
 
 - `registerPart(id, object, { anchor, accent })`: add a part and, optionally, the local anchor a callout tethers to.
 - `projectAnchor(id)`: the registered anchor in CSS pixels as `{ x, y, visible }`, or null for an unknown id.
-- `setFocus`, `setReveal`, `goToCamera`, `resetCamera`, `settle()`, `setCameraPreset`, `setTheme`, `render`, `resize`.
+- `setFocus`, `setReveal`, `goToCamera`, `resetCamera`, `settle()`, `setCameraPreset`, `setTheme`, `render`, `resize`, `getDrawnCount()`.
 
 Machine parts: `cutawayCylinder`, `bladeRing`, `combustorRing`, `shaft`, `pipe`, `spring`, `gear`, `glassVessel`, `liquidVolume`, `gasVolume`, `boxPlate`, `pistonPlunger`, `mistCone`, `baseMount`, `airVolume`, `jetPlume`, `flowRibbon`. Use them for physical subjects: a microphone capsule, a vessel, a machine.
+
+## The drawn count
+
+Each stage counts what its last render pass actually drew, and a scene forwards that count through its controller's required `drawn()`:
+
+```ts
+drawn() { return stage.getDrawnCount(); }
+```
+
+- `engine-c` (2D) counts every entity across the stage's families (zones, nodes, array rows, connectors, packets, strips, tracks, arc links, stage nodes and flow pipes) whose group is not `display: none`. The canvas mat and dot grid are backdrop and never count.
+- `engine-a` (3D) counts every registered part whose reveal alpha is above the 0.01 visibility cut in the last render pass. The room, the shadow floor and the ring are backdrop and never count.
+
+A scene that draws content outside these counters still reports what it drew, and one that genuinely cannot count reports null. The check fails a reported zero by name and names a missing report distinctly, so neither can pass for a drawing.
 
 ## The six general parts (`kit/spatial`)
 

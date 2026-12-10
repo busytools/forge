@@ -1158,6 +1158,9 @@ export function createDirector(
     getDrawn: () => {
       if (controller === null) return null;
       try {
+        // Required by the contract, but a scene written against the older
+        // shape still mounts; read it defensively so the check names the
+        // missing count instead of the shell throwing on it.
         return controller.drawn?.() ?? null;
       } catch (error) {
         recordShellIssue("scene-drawn", `step:${state.step}`, error);

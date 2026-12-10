@@ -106,14 +106,12 @@ export function narrowEvidence(value: unknown): EvidenceManifest | string[] {
       const shotSha256 = cellValue["shotSha256"];
       const file = cellValue["file"];
       const settleMs = cellValue["settleMs"];
-      // A missing `drawn` narrows to null so the verify pass can name it as
-      // a scene that drew nothing; a value of the wrong type is a typed-field
-      // problem.
+      // A missing or non-numeric `drawn` narrows to null, the scene's
+      // "cannot report" state, so the verify pass names it distinctly from a
+      // scene that reported drawing zero.
       const drawn = cellValue["drawn"];
-      const drawnOk =
-        drawn === undefined ||
-        drawn === null ||
-        (typeof drawn === "number" && Number.isFinite(drawn));
+      const drawnCount =
+        typeof drawn === "number" && Number.isFinite(drawn) ? drawn : null;
       const invalid =
         typeof width !== "number" ||
         !Number.isFinite(width) ||
@@ -131,8 +129,7 @@ export function narrowEvidence(value: unknown): EvidenceManifest | string[] {
         typeof file !== "string" ||
         file.length === 0 ||
         typeof settleMs !== "number" ||
-        !Number.isFinite(settleMs) ||
-        !drawnOk;
+        !Number.isFinite(settleMs);
       if (invalid) {
         problems.push(`evidence: evidence.json cell ${index} is missing a typed field`);
         return;
@@ -147,7 +144,7 @@ export function narrowEvidence(value: unknown): EvidenceManifest | string[] {
         shotSha256,
         file,
         settleMs,
-        drawn: typeof drawn === "number" ? drawn : null,
+        drawn: drawnCount,
       });
     });
   }
@@ -559,7 +556,9 @@ export function verifyManifest(
         `evidence: cell ${cellKey(cell)} was captured ${cell.settleMs} ms after its seek, under the ${MIN_CELL_SETTLE_MS} ms settle floor`,
       );
     }
-    if (cell.drawn === null || cell.drawn < 1) {
+    if (cell.drawn === null) {
+      problems.push(`evidence: the scene reported no drawn count in ${cellKey(cell)}`);
+    } else if (cell.drawn < 1) {
       problems.push(`evidence: the scene drew nothing in ${cellKey(cell)}`);
     }
   }

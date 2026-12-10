@@ -33,6 +33,9 @@ function stubScene(primitive: string): SceneModule {
         },
         update() {},
         dispose() {},
+        drawn() {
+          return 0;
+        },
       };
     },
   };
