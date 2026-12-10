@@ -25,6 +25,7 @@
  *   of frames can never become a poll.
  */
 
+import type { Ask } from '../perf';
 import { subjectKey, type Subject } from '../protocol';
 import type { Store } from '../stores';
 import { applyPatchFor } from './patch';
@@ -40,7 +41,7 @@ export interface StreamHost {
    * nothing, because its reconnect re-subscribes every held subject and that
    * answer is the read the gap wanted.
    */
-  refresh(subject: Subject): boolean;
+  refresh(subject: Subject, options?: { ask?: Ask }): boolean;
   /** Say what could not be placed, with the payload, rather than dropping it. */
   report(why: string, data?: unknown): void;
 }
@@ -148,6 +149,6 @@ export class SubjectStreams {
     if (this.resyncing.has(key)) return;
     this.resyncing.add(key);
     this.host.report(`the ${key} stream skipped a version; asking for one whole read`, { why });
-    if (!this.host.refresh(subject)) this.resyncing.delete(key);
+    if (!this.host.refresh(subject, { ask: 'read' })) this.resyncing.delete(key);
   }
 }
