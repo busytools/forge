@@ -1,7 +1,7 @@
 {
   "sceneId": "microphone",
   "pageUrl": "file:///Users/vedhavyas/Projects/forge/.claude/worktrees/visualize-native/.claude/skills/visualize/dist/microphone.html",
-  "artifactSha256": "6165fb02f8f274212119470fda3ab2ef9e21bd9b53e386c4ab48bbe4ce300cfd",
+  "artifactSha256": "e17a31d6da2c5f9221f6ce89052429f197719f658e1c2e34cd9cd29fc48c87ec",
   "expectedCells": 56,
   "matrix": {
     "widths": [
@@ -37,7 +37,7 @@
       "mode": "3d",
       "step": 1,
       "stateSha256": "c57ea302de217b24df760dfb0c2026d2968fcbdf37b9c3fa3b6a011593c40355",
-      "shotSha256": "f6133a11483e10331e9a84e880886041497b3bccf4835324a9d5f256ff6606f3",
+      "shotSha256": "14749f6a6c7b4f577b88c2a81732f7651b433988d5c6ba68caf5897749eac008",
       "file": "1600-light-word-3d-step1.png",
       "settleMs": 700,
       "drawn": 1
@@ -49,7 +49,7 @@
       "mode": "3d",
       "step": 2,
       "stateSha256": "d6ed044fe14649ea18a41abf0b5f426eb2ff86d131a4ce531abb26fd90dcf71a",
-      "shotSha256": "2ab8b9da850fd1fda0153439c216a20325e54dd8535d16fecefd1f29f8e69e5f",
+      "shotSha256": "304ebead0a95f65392b23a1f7a252308a4758378ae2dce02aac8482348cf6d02",
       "file": "1600-light-word-3d-step2.png",
       "settleMs": 700,
       "drawn": 1
@@ -60,8 +60,8 @@
       "variant": "word",
       "mode": "3d",
       "step": 3,
-      "stateSha256": "75835d80fc4727e28e310201f716ec613adcb901ec2f5624784af68716468b45",
-      "shotSha256": "0956800bc15e75d356f93a0d884e6f1b6e5b2de16b898c10d531594e13fed591",
+      "stateSha256": "f73f4b48ce7210432ec29d1c76e9e21e785057286b21a7b096f3d9b44eef53e2",
+      "shotSha256": "2fa8944505dec3d6bb9f7a1d0ee1098ded8264ff3301fd3d082ec1064ebebb18",
       "file": "1600-light-word-3d-step3.png",
       "settleMs": 700,
       "drawn": 2
@@ -73,7 +73,7 @@
       "mode": "3d",
       "step": 4,
       "stateSha256": "7e193b75aae2f98697eaaa69d8f6e011f1ca9c1f894862a513413140e5067566",
-      "shotSha256": "d1b0682c71f9d91901973af5aaa5b8d63dd916226dc52153bb32825aa6a8ea36",
+      "shotSha256": "b89377ba7c4236a3fa675392280da8deb15b56290becdfd32ecef16df0042590",
       "file": "1600-light-word-3d-step4.png",
       "settleMs": 700,
       "drawn": 5
@@ -85,7 +85,7 @@
       "mode": "3d",
       "step": 5,
       "stateSha256": "c82795aee6a336146d9a3405f260128781b81971dd52e51a349c2e6195d6299a",
-      "shotSha256": "ee3fe367262ae5b3e9b2cd9a9c836dea9ec15a71094024175fadcb883ea497ef",
+      "shotSha256": "7a888234d1c044b765bfb9392530816521fa84ed034b3904be7e25c6600c2eef",
       "file": "1600-light-word-3d-step5.png",
       "settleMs": 700,
       "drawn": 6
@@ -97,7 +97,7 @@
       "mode": "3d",
       "step": 6,
       "stateSha256": "efc6549bbb50501b09d407f5de389ef45711206fd27a67057e35c9f1371314a4",
-      "shotSha256": "e36acb1e2e37f20a9953216978134d2bbd5992ac94912c0d1c2c0e4faf7def9a",
+      "shotSha256": "8475ac2bc7d9e5d98fb3ec8fd975320f80c1c43b2039939a2d500f992630f4b0",
       "file": "1600-light-word-3d-step6.png",
       "settleMs": 700,
       "drawn": 7
@@ -109,7 +109,7 @@
       "mode": "3d",
       "step": 7,
       "stateSha256": "d63023365a582bb77542a164d6a4da4e9071f3ad38ad3e5bb1c4cae677c5bc9b",
-      "shotSha256": "2667a26c742247a1fd9e9f09207614c11ed67bb5ddb4cc9650ffe8e8d64e8570",
+      "shotSha256": "1f7dc113d3a4ae95c3e644fd2d943a51df5f3f54273b446448bd2b139573005c",
       "file": "1600-light-word-3d-step7.png",
       "settleMs": 700,
       "drawn": 8
@@ -121,7 +121,7 @@
       "mode": "3d",
       "step": 1,
       "stateSha256": "1953b02d4d29d9c400b5e8bf413e85a45b5bfa206af272daf4f0009b002f6feb",
-      "shotSha256": "0c1cc4e225ac5443cdaa246043900f698d42d96139d23c0aa3df78c25060c83c",
+      "shotSha256": "0995d554e19c819f797fb684249a866070f535fc682ea98db3d12709bb1a6cdc",
       "file": "1600-light-sentence-3d-step1.png",
       "settleMs": 700,
       "drawn": 1
@@ -133,7 +133,7 @@
       "mode": "3d",
       "step": 2,
       "stateSha256": "6d42354ed83851c4f5849691ef1769b3a508aa84ca96a418c208cdd7802296e4",
-      "shotSha256": "f3035e390621f744768defcf520d39f06b97d32ee0becf15f26a8e16065ca1bb",
+      "shotSha256": "8d8620cb69ba0d2c4fff4764742276968af46b51d77322042c3e229d3cb7b2d7",
       "file": "1600-light-sentence-3d-step2.png",
       "settleMs": 700,
       "drawn": 1
@@ -145,7 +145,7 @@
       "mode": "3d",
       "step": 3,
       "stateSha256": "813d8dce936c11ff629f1112eca64b8310fa0b5319593d9bc39e3345d7cf67ae",
-      "shotSha256": "b09677d7212062f30f7e7f6a74e5eab12f992ba7dd9d7f20b9a631132e2d1fc6",
+      "shotSha256": "8bde54b71035e61856f4d20a31b267f61a541b80ca968a2c7816a6490e1b47f2",
       "file": "1600-light-sentence-3d-step3.png",
       "settleMs": 700,
       "drawn": 2
@@ -157,7 +157,7 @@
       "mode": "3d",
       "step": 4,
       "stateSha256": "c2984c8bb8b8152c1a1a2e6c8a8c8f3a94d04098f46b7b82e44ec4ba2b6ebe6c",
-      "shotSha256": "ce012dc2b3dd66653e505fdb4a98719f09368ea87abe3bf5f4ca87b0c500ca52",
+      "shotSha256": "09024691a8fd02b5cfa8f5a684fb16e3636af15fd26b0c06f5e771f4265fe939",
       "file": "1600-light-sentence-3d-step4.png",
       "settleMs": 700,
       "drawn": 5
@@ -169,7 +169,7 @@
       "mode": "3d",
       "step": 5,
       "stateSha256": "672cca78cc1e894664517b804b5a3566a07c81428cc495a7fbfe0a3bd0007b55",
-      "shotSha256": "e98da4f8e9e34f6f1ca7d78b987e2e20573bb516c34523a7eb8a19cb1bffa92a",
+      "shotSha256": "273b8eb733e7b7ea57e8edc3500abbb3718f38c341f33c42053d7c3e9fa06a7e",
       "file": "1600-light-sentence-3d-step5.png",
       "settleMs": 700,
       "drawn": 6
@@ -181,7 +181,7 @@
       "mode": "3d",
       "step": 6,
       "stateSha256": "9971c60d162c61f922586589e7367a5ca7f7761d6732fb332aa364bda0e1e704",
-      "shotSha256": "03468de64a120577cc8a2b530266cd9940312cca5151e3b4d8de84a64bc48f5e",
+      "shotSha256": "e323b132b180a741d8e6e5a191b2445b4e6ca906249819bebc2f9604e52f61d0",
       "file": "1600-light-sentence-3d-step6.png",
       "settleMs": 700,
       "drawn": 7
@@ -193,7 +193,7 @@
       "mode": "3d",
       "step": 7,
       "stateSha256": "8f801ed2f308726b6af0885632ffa956c08480166d4be8db81fad84904276e94",
-      "shotSha256": "721de88d6190cc3c0ab7833cd71657471c714d185579a03e10220b38701c388d",
+      "shotSha256": "39716538ed18076191aa9e3362995cdf33244e7141078c1c4e2d6c7d0084e007",
       "file": "1600-light-sentence-3d-step7.png",
       "settleMs": 700,
       "drawn": 8
@@ -205,7 +205,7 @@
       "mode": "3d",
       "step": 1,
       "stateSha256": "16cd74ac44ae590ea048b79545da6133219ba1942233c164a29a63d158fb5076",
-      "shotSha256": "3a9cddc6d0d32a46711953e1f377516fc93095214603fcecadaadf1af3d6300d",
+      "shotSha256": "7d16d101c545f7580e4119dc5f5580a85dd3f486d6e980a0a2d242d0ef4f3e24",
       "file": "1600-dark-word-3d-step1.png",
       "settleMs": 700,
       "drawn": 1
@@ -217,7 +217,7 @@
       "mode": "3d",
       "step": 2,
       "stateSha256": "afa190c4bc4e1c5390b5ce84b5f3a947e5f19fb2ddcef0a3f342a3969a087332",
-      "shotSha256": "65782088f81cab69b629a2a43aff05f5253e4d87df7ca8da12cacaff013dafd3",
+      "shotSha256": "dc48aa119d69dbf2a5ce348f36dd8890af2d90c632c751d6015c93e1bc2bb029",
       "file": "1600-dark-word-3d-step2.png",
       "settleMs": 700,
       "drawn": 1
@@ -228,8 +228,8 @@
       "variant": "word",
       "mode": "3d",
       "step": 3,
-      "stateSha256": "354ca904093bb49a7f9c1ec3a467c38ef05369a5954f5215dabb748f4eb049e9",
-      "shotSha256": "9406ad5c81521d91fd838b17a0d954f299bc04d87dc4fc860aa508ad1d2fa9ca",
+      "stateSha256": "509131cd85c8aec3aef75fd504914e0c8387f4b21b94c6e5957163be2f398cbf",
+      "shotSha256": "a8d2ea3127400a26fbd6493bc7393e8b830a8f97dfb7f26915769588729f426f",
       "file": "1600-dark-word-3d-step3.png",
       "settleMs": 700,
       "drawn": 2
@@ -240,8 +240,8 @@
       "variant": "word",
       "mode": "3d",
       "step": 4,
-      "stateSha256": "f5d5cbb6158b9631cb01082477f36f56193cb51bdae9d5d5ea151c6ce67e5fae",
-      "shotSha256": "64274c64200f5dbaa6e93e3c4ff85e9bacb0038354caeac5368d26d8793f0b2e",
+      "stateSha256": "62d653b4a2e0cbba833676f356de6c1ab0614786999157cf89bf5b3fe26862c8",
+      "shotSha256": "aab38e8c29d2109ea6407688d1d5282c0c12ab2537fbf88d022c27f57176c2c3",
       "file": "1600-dark-word-3d-step4.png",
       "settleMs": 700,
       "drawn": 5
@@ -253,7 +253,7 @@
       "mode": "3d",
       "step": 5,
       "stateSha256": "e9d4cfdde30874732955b4cb6fe9078331a9428d0c820900a3237f195989baa0",
-      "shotSha256": "2d0f4fde89e2f4809217a2d37ed02e1c68e1f623519c3f3f014ed7c21ca8e076",
+      "shotSha256": "15bac99f08cc7b007741c0a68fa5012cb31082c0dd587f1ad2ffc1aacd4cbc66",
       "file": "1600-dark-word-3d-step5.png",
       "settleMs": 700,
       "drawn": 6
@@ -265,7 +265,7 @@
       "mode": "3d",
       "step": 6,
       "stateSha256": "2d397ec5dcefb4ae90e6cbbf4b289af9b572d856603178579167e87660fd7de4",
-      "shotSha256": "3bf2348a5ba03bc0d50a7f124cfe6b0ca5abee7d3ec7cc7e76153cc931dffab7",
+      "shotSha256": "f652d9517675cc0df16bf16c3b27bddb8d835958a71d0d5ed09f3a637a137e17",
       "file": "1600-dark-word-3d-step6.png",
       "settleMs": 700,
       "drawn": 7
@@ -277,7 +277,7 @@
       "mode": "3d",
       "step": 7,
       "stateSha256": "358a7153588945264ce715f77feebbb00ce2e7518a5dc84328d50ed13e032c17",
-      "shotSha256": "39b1b843a41f11e2963200f851bc793c3c6c4f9309cb61f3a816e735be4f9acf",
+      "shotSha256": "cda0f5a9f98bddcd9f2345c4eba358fb2459a84644eb49ba564f9b18ca19263f",
       "file": "1600-dark-word-3d-step7.png",
       "settleMs": 700,
       "drawn": 8
@@ -289,7 +289,7 @@
       "mode": "3d",
       "step": 1,
       "stateSha256": "e5e50188d4f29f668fe4e94b28703039227f2c1730d7d74dac724b5387012fc9",
-      "shotSha256": "192606370d6007e9a8cb3a44390551604b97d736dc5d7d0f60ebbe0ef2de877e",
+      "shotSha256": "5ca153e2b486e72624a2ecdd1bc0c2b6b94036f799da41ee5d492d959e51e80c",
       "file": "1600-dark-sentence-3d-step1.png",
       "settleMs": 700,
       "drawn": 1
@@ -301,7 +301,7 @@
       "mode": "3d",
       "step": 2,
       "stateSha256": "b712c8bea0cf63b3a268fd33088fab54541aeeace2a6f0a8ad3ee6ba45d5ad3d",
-      "shotSha256": "ceaf6d7e2b9b519de07fd5291b8a21dd1d8ef183259330988d24e0660011181e",
+      "shotSha256": "2d535ce472b24e2b1ead848979a79d855d249a305657e37c96fd12da88f5babf",
       "file": "1600-dark-sentence-3d-step2.png",
       "settleMs": 700,
       "drawn": 1
@@ -313,7 +313,7 @@
       "mode": "3d",
       "step": 3,
       "stateSha256": "ecaaf46ccbe5708a337c3e6f55cd17c745b77e9a44982d09bf27b19f77277f1f",
-      "shotSha256": "b8e9874b3155f111b74a05ef461e22eb20be3b69b7c5f27055bab75851708541",
+      "shotSha256": "610995b0625b5a2a4e248002708dc8cf024b09e5d7971aef94cff6acc523ccb6",
       "file": "1600-dark-sentence-3d-step3.png",
       "settleMs": 700,
       "drawn": 2
@@ -325,7 +325,7 @@
       "mode": "3d",
       "step": 4,
       "stateSha256": "ba1dc501c07ba3ace1207f88b7972f24512cfee1d3fa59e4ff9e882cf290c588",
-      "shotSha256": "4b5d724e02a467de74e9eee6a91fa459cd038af20eb8c1b29b2668e2fc713225",
+      "shotSha256": "51104ec44a4a26c7c6085ba368d84943c4527544d767367251c9630dc31ad112",
       "file": "1600-dark-sentence-3d-step4.png",
       "settleMs": 700,
       "drawn": 5
@@ -337,7 +337,7 @@
       "mode": "3d",
       "step": 5,
       "stateSha256": "b844c9d671f2add8852bbed660f1e9d32ede10888f4fae5cb49088d7c4b0bdcc",
-      "shotSha256": "744c4c609cee70af35b1b9530e96c5036a1ee1c0a2636d6617ad38db8d8242ce",
+      "shotSha256": "0bbab6562d5287749b011e783a73e2fda8a7334f3f649a1d057648da4a5f7595",
       "file": "1600-dark-sentence-3d-step5.png",
       "settleMs": 700,
       "drawn": 6
@@ -349,7 +349,7 @@
       "mode": "3d",
       "step": 6,
       "stateSha256": "494c2d5687ba04c0b796dca38bc395d06aa07a7bc52d99941a3159eadfdcbdd9",
-      "shotSha256": "8ee9605bfdedc6a35f24ad2fd93f4fa7d9f0ec9da55e8649f084f52bd3a35d2a",
+      "shotSha256": "025856558eb9099c95a39032c5741b44a54685d1535b8378529d01234dd10eeb",
       "file": "1600-dark-sentence-3d-step6.png",
       "settleMs": 700,
       "drawn": 7
@@ -361,7 +361,7 @@
       "mode": "3d",
       "step": 7,
       "stateSha256": "5a346c999a5961182987de850e02df69563228369a00f1a5e1a99011dc3783b2",
-      "shotSha256": "5eb8b5bf84a5d09c9de9b1aa727ac2c74f03797080066d72eadfe616c2baf1f5",
+      "shotSha256": "bd7bd264cbc0831d86a8020fdc8f5fa96374e75c804ba1b883aeef556aa8baed",
       "file": "1600-dark-sentence-3d-step7.png",
       "settleMs": 700,
       "drawn": 8
@@ -373,7 +373,7 @@
       "mode": "3d",
       "step": 1,
       "stateSha256": "824dd8fcc596bf2faa5f5587d7c9d8252ba0854d081704dad2c1d3930997c1e7",
-      "shotSha256": "36da81a0c3ed8d10c9d287ca2547f17ffa1dfb944879cd7f2953066a1f3480bb",
+      "shotSha256": "f15399e0f3cf9fb783105d2df25d55c2267b1140bee594acbab42cc4b2d1c4f2",
       "file": "430-light-word-3d-step1.png",
       "settleMs": 700,
       "drawn": 1
@@ -385,7 +385,7 @@
       "mode": "3d",
       "step": 2,
       "stateSha256": "4983122e6d3e6547b234de670307cac7040567885bb6b94495b36019677c6023",
-      "shotSha256": "25f216fe1cb43cba7417f11b4db32dd513f9b82bef240ec1f9bd3d1e4796a096",
+      "shotSha256": "0e850a8b64d11877a4949d3287f46f6d426ae6d342230fe7d48f2ea680d678fc",
       "file": "430-light-word-3d-step2.png",
       "settleMs": 700,
       "drawn": 1
@@ -396,8 +396,8 @@
       "variant": "word",
       "mode": "3d",
       "step": 3,
-      "stateSha256": "504c3a55bf058b2b662ba75416f52a56e995e3be953f484b84e96644d17691eb",
-      "shotSha256": "7226115f63fa7821d48f49fc37a301118c723915463e1034d70e18c3d775e9ca",
+      "stateSha256": "de1bb8af6d9657573752e5eebfbee951ed82731b4f893764c02ef505227ce510",
+      "shotSha256": "260f3ac29982bef1a359a4fea4c1a7ea804798bf4cf39a01701c3d2014c61f85",
       "file": "430-light-word-3d-step3.png",
       "settleMs": 700,
       "drawn": 2
@@ -409,7 +409,7 @@
       "mode": "3d",
       "step": 4,
       "stateSha256": "c4f8e5a8638525436627b485e63d9e6cca718f28aadcc590a5b6598c106ed20f",
-      "shotSha256": "7ee087da77904970a5d64f303041539e7eeb28801d2254123b7b1a404bd1f06a",
+      "shotSha256": "06bed49d81aa4dcf2b8031b019970f60b18656fd49f91aaddffcb1eef87879a4",
       "file": "430-light-word-3d-step4.png",
       "settleMs": 700,
       "drawn": 5
@@ -421,7 +421,7 @@
       "mode": "3d",
       "step": 5,
       "stateSha256": "d5bd860bd202fa757dab9376949df21ec3b9fd75d4a944ff0b378be72ed54ccf",
-      "shotSha256": "d269dfe9436860d171dbeb9393cebcbedfed96195d017426c2370ffc24ceda79",
+      "shotSha256": "fd4dfe146e5b7e0ee8e36aef665cd73887cfdbdd2e9f00e419c98a5b43921316",
       "file": "430-light-word-3d-step5.png",
       "settleMs": 700,
       "drawn": 6
@@ -433,7 +433,7 @@
       "mode": "3d",
       "step": 6,
       "stateSha256": "b3d38087963e9c5ccc49ebe2a66f8f5f72d0b4a5748e6f6cfff4bf8fab4aaa89",
-      "shotSha256": "ea22c02ed4700effd6c5b8c78b1d3d7f9bfbd9a4f05dc1246e82f3158cc25229",
+      "shotSha256": "807bb9f9414eb2d04c5c3877ae458e59f235a7eabb3eb6b93cd4258c17b5c201",
       "file": "430-light-word-3d-step6.png",
       "settleMs": 700,
       "drawn": 7
@@ -445,7 +445,7 @@
       "mode": "3d",
       "step": 7,
       "stateSha256": "d63023365a582bb77542a164d6a4da4e9071f3ad38ad3e5bb1c4cae677c5bc9b",
-      "shotSha256": "1012f76d23de686cc207baf052e733bec47dc6bce026a80609c9427c02932ee6",
+      "shotSha256": "08cba86e63a0d5a1f8d1d67fb3b89fea2cdf374b2174a93637fc664c714f374a",
       "file": "430-light-word-3d-step7.png",
       "settleMs": 700,
       "drawn": 8
@@ -457,7 +457,7 @@
       "mode": "3d",
       "step": 1,
       "stateSha256": "91b5fead356a01622a9c6adecafaecea3def078e94562555b8874dfd5b796b58",
-      "shotSha256": "c9de14815689ff18a8af88fdafef7445a19261cb514fc65b8f7f2e33361adc7b",
+      "shotSha256": "07291165da024bb871baabf13a441906e94ddd04db2b003b6558a54cdb3cbfc6",
       "file": "430-light-sentence-3d-step1.png",
       "settleMs": 700,
       "drawn": 1
@@ -469,7 +469,7 @@
       "mode": "3d",
       "step": 2,
       "stateSha256": "59b48913cb3bd8069e3b0ec03350b5986bcd49d8327f543d762e6667ce4992d0",
-      "shotSha256": "dbafb8a808fac7b86cbdc98988ac53ac04c1d0941a596ae0f11b4bc01d7f2693",
+      "shotSha256": "2621f437220f306155a247de2718381b071b54480555835c46b1d2604ab42394",
       "file": "430-light-sentence-3d-step2.png",
       "settleMs": 700,
       "drawn": 1
@@ -481,7 +481,7 @@
       "mode": "3d",
       "step": 3,
       "stateSha256": "da7d87b90f08cd810f5e0c8fff6afc66ec578c5b40cb5600c118f4147dddee6d",
-      "shotSha256": "b257e12f4ecd9e2a2e7d8b719f15971f9d341d8070d1a1fc4241c33e4ed62a91",
+      "shotSha256": "98bb2920cfdf5af69be729e79fa34c49d485d04256e7308b3b62539c3a9dd04b",
       "file": "430-light-sentence-3d-step3.png",
       "settleMs": 700,
       "drawn": 2
@@ -493,7 +493,7 @@
       "mode": "3d",
       "step": 4,
       "stateSha256": "97b0768c91d5b64fdc638b9e72fe07e22638fc00884c5f9ae733a992c1d36146",
-      "shotSha256": "e590ba659a13ca71524b5fdfd8334b028187f48f492a0c404faba283661d0bff",
+      "shotSha256": "c87d6504c9113b66d35b7ed63a01124235b074449a8435e81bf961c06beb820e",
       "file": "430-light-sentence-3d-step4.png",
       "settleMs": 700,
       "drawn": 5
@@ -505,7 +505,7 @@
       "mode": "3d",
       "step": 5,
       "stateSha256": "15ac10452f3ff58aa98f3dc1936abffa836989d28ca75dd9312c2df10df88098",
-      "shotSha256": "47f3849fdd7918f583b0c3843a7c4b6486f51a4ad11712d3f1444ba7b1e516a1",
+      "shotSha256": "99f5354b711c15b4577400df36670540a249cd3985c33d2086b6f7e64d47bcef",
       "file": "430-light-sentence-3d-step5.png",
       "settleMs": 700,
       "drawn": 6
@@ -517,7 +517,7 @@
       "mode": "3d",
       "step": 6,
       "stateSha256": "a23cf735a4e6ebc90c305c7cab904afbc23942743f7fd9ecd218b508c0bd8c7b",
-      "shotSha256": "23bb24b75b6d6709444d15364bcfa2b0124b64230a9ccc415bfebc6e0abb3f34",
+      "shotSha256": "55580bd8a547e51e54bc9453681e089164fbf70cb3fa1366a9d75364dc90071a",
       "file": "430-light-sentence-3d-step6.png",
       "settleMs": 700,
       "drawn": 7
@@ -529,7 +529,7 @@
       "mode": "3d",
       "step": 7,
       "stateSha256": "8f801ed2f308726b6af0885632ffa956c08480166d4be8db81fad84904276e94",
-      "shotSha256": "0cbc83f8837733df4dc20c65be8a8fcc8e1a6598405cec3c4ba2db6625cdf559",
+      "shotSha256": "d0c41175f5b398121d595f04f32d7b5b76389603db8cb729f7ec35eb1265366f",
       "file": "430-light-sentence-3d-step7.png",
       "settleMs": 700,
       "drawn": 8
@@ -541,7 +541,7 @@
       "mode": "3d",
       "step": 1,
       "stateSha256": "a8b140805f7c2b46af6d7b6b1842827b50da64f6795037a37a4dd4b91651bbd9",
-      "shotSha256": "60c2ddc72ed443ca763c4f1e46353d2985dd77ec18b53ade2152ce18152e9141",
+      "shotSha256": "4ddaa4a511df4be127706a362cf83f7d49f3d9d91aebb9f388906adddc1b1e0c",
       "file": "430-dark-word-3d-step1.png",
       "settleMs": 700,
       "drawn": 1
@@ -553,7 +553,7 @@
       "mode": "3d",
       "step": 2,
       "stateSha256": "597419e2c8e3695f0e2480d68fa5766b607c9c2723bf0d66db37c91bcc1d1c79",
-      "shotSha256": "758077e3785de997392e44f5a8830c905fb342ab625ec64d73979789ccbc4210",
+      "shotSha256": "f103bcc96ada4326c7919726736986e3ab9e69188f4dd8bcd8572a2661859129",
       "file": "430-dark-word-3d-step2.png",
       "settleMs": 700,
       "drawn": 1
@@ -564,8 +564,8 @@
       "variant": "word",
       "mode": "3d",
       "step": 3,
-      "stateSha256": "41541f1d17eefaa1a2eec06414b7a29dbc2f2dbed950d6f0d0a0578e4a6887b2",
-      "shotSha256": "829ef4b92079ddbc0d743291df259d00951034c47a89555d235794fc5837d1a8",
+      "stateSha256": "37b2d9bb0293bb9e17895deb6fa93eabd61b7d2260e40bb89e9b6d21d65ec8c6",
+      "shotSha256": "d361b824e50933b23b2c95c98eb4e837ba7330f6f97171ededf4d06f0d7499e0",
       "file": "430-dark-word-3d-step3.png",
       "settleMs": 700,
       "drawn": 2
@@ -576,8 +576,8 @@
       "variant": "word",
       "mode": "3d",
       "step": 4,
-      "stateSha256": "2d425d2e50da7bae335a36268a2b5e876e96293e9dcd5180323c3e61fe624b53",
-      "shotSha256": "8d4724fb2c838afcf69a866600019a9d77505b429d362b25befb4d2b01ba9044",
+      "stateSha256": "dd65b0be14bca923c855ce84fbc8eba4aac03a2798b6687a52d4d70c22749bca",
+      "shotSha256": "186506c5a957d9f4194acb3e27ae9c7687a3ac1cd2f77ff2903e485a39d399d2",
       "file": "430-dark-word-3d-step4.png",
       "settleMs": 700,
       "drawn": 5
@@ -589,7 +589,7 @@
       "mode": "3d",
       "step": 5,
       "stateSha256": "47e1577208f68225781a289b0c6f674e65e42c6d7cc1c079d1b9ef34a960c566",
-      "shotSha256": "0b2ef08192826d8e49d99fc2b93d74c0c22e41a2fa3acbd2e0a3e55acd1035dc",
+      "shotSha256": "1eb5ef62411e46efce8e47e6bd2eed20d7edf48cd7dbb360351040b24bc7e52e",
       "file": "430-dark-word-3d-step5.png",
       "settleMs": 700,
       "drawn": 6
@@ -601,7 +601,7 @@
       "mode": "3d",
       "step": 6,
       "stateSha256": "b9b2bc9983519bd46390ceec408f4c5af52e55f6d10f53f147b79e71de508c8c",
-      "shotSha256": "2646a777d293d7b304860a7240670e0cdeccacb5bef6736fac6470841ffbd53d",
+      "shotSha256": "62b585b309bd916f87c449c22622d404f15b1f62d57d6ae0534e9feb7f559def",
       "file": "430-dark-word-3d-step6.png",
       "settleMs": 700,
       "drawn": 7
@@ -613,7 +613,7 @@
       "mode": "3d",
       "step": 7,
       "stateSha256": "358a7153588945264ce715f77feebbb00ce2e7518a5dc84328d50ed13e032c17",
-      "shotSha256": "26588088d069d841b0c3c440e647c520b0b68b6cbad08eea411d268f90f97030",
+      "shotSha256": "fd302f0a139d716a8b7e4f576786555ab4e1173d898aad1a39745a42434344bb",
       "file": "430-dark-word-3d-step7.png",
       "settleMs": 700,
       "drawn": 8
@@ -625,7 +625,7 @@
       "mode": "3d",
       "step": 1,
       "stateSha256": "951c1b11dd049e139d6685401b956fbb3936cb45635b0c8658f28e72c518db94",
-      "shotSha256": "231c36e3929f7d971a137725f62140a0bbcb8b5542b4b12fe7fd5fdbccd222d3",
+      "shotSha256": "83ae3ec6379f04f0e7ea131181d10d8822a1ccc1131dbaa62e7b6ca4db7cdf02",
       "file": "430-dark-sentence-3d-step1.png",
       "settleMs": 700,
       "drawn": 1
@@ -637,7 +637,7 @@
       "mode": "3d",
       "step": 2,
       "stateSha256": "6ad0932d08521ce8333ec2fa270b6060fd8b8c0520c1296002c95e3806077f04",
-      "shotSha256": "5e5a9f41791b031013cb252df59f2007b2ae2c1e5bf9956df636d18909ecf8c5",
+      "shotSha256": "ffc4a82b4ae0ec83ae0af8edbc194382eaa0c4223712b2caef0b66d1501d11e5",
       "file": "430-dark-sentence-3d-step2.png",
       "settleMs": 700,
       "drawn": 1
@@ -648,8 +648,8 @@
       "variant": "sentence",
       "mode": "3d",
       "step": 3,
-      "stateSha256": "856a6e5bd43615397c9eec86345b058b07a68ce73756e48da47c440af04e3faa",
-      "shotSha256": "fba7c4e77d5e76c56223b2e84c94ca30809a749fb91465e60aa08a829c0cfd29",
+      "stateSha256": "d63a806b3e8acaae28e798ca413729cbecc637dbb97d48dee29122acb17a0541",
+      "shotSha256": "c7a8b70b5bd3bf582ca4b4de0d6276dcef9d89373632562128712c2b0550a064",
       "file": "430-dark-sentence-3d-step3.png",
       "settleMs": 700,
       "drawn": 2
@@ -660,8 +660,8 @@
       "variant": "sentence",
       "mode": "3d",
       "step": 4,
-      "stateSha256": "c68e7d0c7c43d66c75f1886185563f2867b0dd5fce039bca38fd79d627d63a54",
-      "shotSha256": "22cdccbb88ae1877b7af0aad1e562074dcf9c122487312854cc3e8d93936e1bf",
+      "stateSha256": "7242edf998d4b67338f673b522d03a0bc0bf7dff50350c5a8cb027d4cf3cb48e",
+      "shotSha256": "c92785384165b1d33bedb75c5ae17eadeb95fc8e0f8b7622c6c2660783bb2eb5",
       "file": "430-dark-sentence-3d-step4.png",
       "settleMs": 700,
       "drawn": 5
@@ -673,7 +673,7 @@
       "mode": "3d",
       "step": 5,
       "stateSha256": "05a0bd1742e312d89d946ccf28a0506bd73699c24f8bf4d2e84988827b662968",
-      "shotSha256": "e0eeee47d8477ce4175e858e0ec37335ca12ff5f090711432f33d310c2167ca3",
+      "shotSha256": "908ecc45a0ac85ea406447af0a903f1d82be2cac7c5f4c50dcded3bf845a3a98",
       "file": "430-dark-sentence-3d-step5.png",
       "settleMs": 700,
       "drawn": 6
@@ -685,7 +685,7 @@
       "mode": "3d",
       "step": 6,
       "stateSha256": "4969fac90c9790c3a195365b80232ef582b9d2fe49893a3b8492a09e35a07b02",
-      "shotSha256": "600010bc71b120fd5d32e9490ce277c07a9244e2e74a850f3852156a8a0bcaf4",
+      "shotSha256": "bd5261a5926171abcc657e54f9d519928540ab51dd2a57a4e4fb32733baf3ba2",
       "file": "430-dark-sentence-3d-step6.png",
       "settleMs": 700,
       "drawn": 7
@@ -697,7 +697,7 @@
       "mode": "3d",
       "step": 7,
       "stateSha256": "5a346c999a5961182987de850e02df69563228369a00f1a5e1a99011dc3783b2",
-      "shotSha256": "34124da88aade55c2eec84cc9b93b6adb70b444aa6628d614bf858f9763e20bd",
+      "shotSha256": "3ea8f7d645e5627d7f2cf412bfa41b95ea93a753823c5c031d3c242c4686843b",
       "file": "430-dark-sentence-3d-step7.png",
       "settleMs": 700,
       "drawn": 8
