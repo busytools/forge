@@ -18,7 +18,23 @@ import { pathToFileURL } from "node:url";
 
 import { runGate } from "../build/gate.ts";
 
-export const EXAMPLE_ROOTS = ["examples/forge-architecture", "examples/microphone"] as const;
+/**
+ * Every example root: a directory under `examples/` that carries a
+ * `scene-manifest.ts`, which is what makes it a buildable lesson. Derived
+ * rather than listed, so an author who adds an example cannot have the gate
+ * quietly skip it.
+ */
+export function exampleRoots(skillRoot: string): string[] {
+  const dir = join(skillRoot, "examples");
+  return readdirSync(dir, { withFileTypes: true })
+    .filter(
+      (entry) => entry.isDirectory() && existsSync(join(dir, entry.name, "scene-manifest.ts")),
+    )
+    .map((entry) => `examples/${entry.name}`)
+    .sort();
+}
+
+export const EXAMPLE_ROOTS: readonly string[] = exampleRoots(resolve(import.meta.dirname, ".."));
 
 function shotCount(root: string): number {
   const dir = join(root, "shots");

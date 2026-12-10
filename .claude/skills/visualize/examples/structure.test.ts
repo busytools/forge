@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import type { ExplanationSpec } from "../kit/model/types.ts";
+import { EXAMPLE_ROOTS, runExamplesGate } from "./gate.ts";
 
 /**
  * Both shipped examples are the reference the skill is judged by: a story
@@ -42,4 +44,28 @@ test("the examples gate is wired as an npm script", () => {
   };
   assert.equal(pkg.scripts?.["examples-gate"], "node examples/gate.ts");
   assert.ok(existsSync(join(root, "examples", "gate.ts")));
+});
+
+test("the examples gate covers every example directory", () => {
+  const dir = import.meta.dirname;
+  const expected = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(join(dir, entry.name, "scene-manifest.ts")))
+    .map((entry) => `examples/${entry.name}`)
+    .sort();
+  assert.deepEqual([...EXAMPLE_ROOTS], expected, "the gate's roots are the example directories");
+  assert.ok(expected.includes("examples/forge-architecture") && expected.includes("examples/microphone"));
+});
+
+test("the examples gate refuses a root with no voice or shots, naming each", async () => {
+  const root = mkdtempSync(join(tmpdir(), "viz-examples-gate-"));
+  try {
+    mkdirSync(join(root, "lesson"), { recursive: true });
+    const result = await runExamplesGate(root, ["lesson"]);
+    assert.deepEqual(result.passed, []);
+    const problems = result.problems.join("\n");
+    assert.match(problems, /lesson: no voice\.json/);
+    assert.match(problems, /lesson: no shots/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
