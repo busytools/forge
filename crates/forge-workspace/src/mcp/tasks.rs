@@ -2597,6 +2597,441 @@ mod tests {
         }
     }
 
+    /// The catalogue a built server serves, read from its own `tools/list` -
+    /// the same answer a session receives, so the sweep below reads what a
+    /// caller is actually offered.
+    async fn listed_tools(server: &forge_sdk::mcp::server::McpServer) -> Vec<serde_json::Value> {
+        let request = forge_sdk::mcp::protocol::JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(serde_json::json!(1)),
+            method: "tools/list".to_owned(),
+            params: None,
+        };
+        let response = server.dispatch(&request).await.expect("a tools/list is answered");
+        let result = serde_json::to_value(response.result.expect("tools/list succeeds"))
+            .expect("serializes");
+        result["tools"].as_array().expect("a tools array").clone()
+    }
+
+    /// One call through the served door, answered as the text and error flag
+    /// the sweep reads.
+    async fn call_listed_tool(
+        server: &forge_sdk::mcp::server::McpServer,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> (String, bool) {
+        let request = forge_sdk::mcp::protocol::JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(serde_json::json!(1)),
+            method: "tools/call".to_owned(),
+            params: Some(serde_json::json!({ "name": name, "arguments": arguments })),
+        };
+        let response = server.dispatch(&request).await.expect("a tools/call is answered");
+        let result = serde_json::to_value(response.result.expect("the call is answered"))
+            .expect("serializes");
+        (
+            result["content"][0]["text"].as_str().unwrap_or_default().to_owned(),
+            result["isError"].as_bool().unwrap_or(false),
+        )
+    }
+
+    /// A value of the advertised shape, so a property the schema names
+    /// parses unless the struct behind it disagrees; array items and objects
+    /// are built from their own schema for the same reason.
+    fn dummy_value(schema: &serde_json::Value) -> serde_json::Value {
+        if let Some(first) = schema["enum"].as_array().and_then(|values| values.first()) {
+            return first.clone();
+        }
+        match schema["type"].as_str() {
+            Some("integer" | "number") => serde_json::json!(0),
+            Some("boolean") => serde_json::json!(true),
+            Some("array") => match schema["items"]["type"].as_str() {
+                None => serde_json::json!([]),
+                Some("object") => serde_json::json!([dummy_object(&schema["items"])]),
+                Some(_) => serde_json::json!([dummy_value(&schema["items"])]),
+            },
+            Some("object") => dummy_object(schema),
+            _ => serde_json::json!("probe"),
+        }
+    }
+
+    /// An object carrying the schema's required properties, so a nested
+    /// value the sweep sends is one the advertised shape accepts.
+    fn dummy_object(schema: &serde_json::Value) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        for name in schema["required"].as_array().into_iter().flatten() {
+            let Some(name) = name.as_str() else { continue };
+            let value = schema["properties"]
+                .get(name)
+                .map_or_else(|| serde_json::json!("probe"), dummy_value);
+            map.insert(name.to_owned(), value);
+        }
+        serde_json::Value::Object(map)
+    }
+
+    /// **Every property a served task schema advertises is one its args
+    /// struct parses, and every tool refuses a field it does not
+    /// advertise.** The ten-verb refusal test is hand-built, so a verb
+    /// added later could ship a schema property its struct drops or retypes,
+    /// or an args struct without `deny_unknown_fields`, with every earlier
+    /// test green. This reads the catalogue `add_tools` builds, so a verb
+    /// that registers is covered without being named here; each violation
+    /// names the tool and the property or field it caught.
+    ///
+    /// The property half sends a value of the advertised shape - every
+    /// advertised enum member, not only the first - and any `invalid
+    /// arguments` answer is the schema and the struct disagreeing, whether
+    /// the key is unknown, its type no longer fits, or a member no variant
+    /// accepts. Business refusals word themselves differently and are not
+    /// this sweep's question; the control call keys on the same wording, so
+    /// a tool that words its parse refusal otherwise fails here rather than
+    /// leaving the property loop silently blind.
+    async fn schema_property_violations(server: &forge_sdk::mcp::server::McpServer) -> Vec<String> {
+        let mut violations = Vec::new();
+        for entry in listed_tools(server).await {
+            let name = entry["name"].as_str().expect("a listed tool is named").to_owned();
+            let schema = &entry["inputSchema"];
+            let properties = schema["properties"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{name} serves no properties object: {entry}"));
+            let required: Vec<&str> = schema["required"]
+                .as_array()
+                .map(|names| names.iter().filter_map(|name| name.as_str()).collect())
+                .unwrap_or_default();
+            let arguments = |property: &str, value: serde_json::Value| {
+                let mut map = serde_json::Map::new();
+                for field in &required {
+                    let value = properties
+                        .get(*field)
+                        .map_or_else(|| serde_json::json!("probe"), dummy_value);
+                    map.insert((*field).to_owned(), value);
+                }
+                map.insert(property.to_owned(), value);
+                serde_json::Value::Object(map)
+            };
+            // The control first: an advertised property the struct refused
+            // would be caught below, but a struct that refuses nothing
+            // accepts it, so only this seeded field shows the refusal
+            // exists at all.
+            let (text, _) = call_listed_tool(
+                server,
+                &name,
+                arguments("seeded_invented_field", serde_json::json!("x")),
+            )
+            .await;
+            // The control keys on the same wording the property loop does:
+            // a tool whose parse refusal is worded differently must not pass
+            // here while the loop below sits blind to its drifts.
+            if !(text.starts_with("invalid arguments:")
+                && text.contains("unknown field `seeded_invented_field`"))
+            {
+                violations.push(format!("{name} does not refuse an invented field: {text}"));
+            }
+            for property in properties.keys() {
+                // Every advertised member of an enum is sent, not only the
+                // first: a member the Rust enum lacks is otherwise invisible.
+                let members = match properties[property]["enum"].as_array() {
+                    Some(members) => members.clone(),
+                    None => vec![dummy_value(&properties[property])],
+                };
+                for member in members {
+                    let (text, _) =
+                        call_listed_tool(server, &name, arguments(property, member)).await;
+                    if text.starts_with("invalid arguments:") {
+                        violations.push(format!(
+                            "{name} advertises `{property}` but its args struct refuses it: {text}"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        violations
+    }
+
+    /// **The sweep is shown to reject before its clean answer is
+    /// believed.** Five synthetic tools pin its five halves - a property
+    /// its struct refuses, a struct that refuses nothing, a schema enum
+    /// member no Rust variant backs, a parse refusal worded differently
+    /// from the predicate the sweep keys on, and one carrying the predicate
+    /// past its start - so a refactor that quietly drops or loosens any
+    /// half fails here by name.
+    #[tokio::test]
+    async fn the_schema_property_sweep_catches_both_drifts() {
+        struct PhantomProperty;
+
+        #[async_trait::async_trait]
+        impl Tool for PhantomProperty {
+            fn name(&self) -> &'static str {
+                "tasks__phantom_property"
+            }
+
+            fn description(&self) -> &'static str {
+                "a schema advertising a property its args struct refuses"
+            }
+
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "phantom": { "type": "string", "description": "advertised, never accepted" },
+                    },
+                    "additionalProperties": false,
+                })
+            }
+
+            async fn call(&self, input: ToolInput) -> ToolOutput {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {}
+
+                match serde_json::from_value::<Args>(input.value) {
+                    Ok(Args {}) => ToolOutput::text("accepted"),
+                    Err(err) => tool_error(format!("invalid arguments: {err}")),
+                }
+            }
+        }
+
+        struct TolerantFields;
+
+        #[async_trait::async_trait]
+        impl Tool for TolerantFields {
+            fn name(&self) -> &'static str {
+                "tasks__tolerant_fields"
+            }
+
+            fn description(&self) -> &'static str {
+                "an args struct that refuses no field"
+            }
+
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false,
+                })
+            }
+
+            async fn call(&self, input: ToolInput) -> ToolOutput {
+                #[derive(serde::Deserialize)]
+                struct Args {
+                    #[serde(flatten)]
+                    rest: std::collections::BTreeMap<String, serde_json::Value>,
+                }
+
+                match serde_json::from_value::<Args>(input.value) {
+                    Ok(args) => ToolOutput::text(format!("accepted {} fields", args.rest.len())),
+                    Err(err) => tool_error(format!("invalid arguments: {err}")),
+                }
+            }
+        }
+
+        // A schema enum whose second member no Rust variant backs: a
+        // first-member-only sweep would stay green here.
+        struct SecondMemberUnbacked;
+
+        #[async_trait::async_trait]
+        impl Tool for SecondMemberUnbacked {
+            fn name(&self) -> &'static str {
+                "tasks__second_member_unbacked"
+            }
+
+            fn description(&self) -> &'static str {
+                "a schema enum with a member the args struct lacks"
+            }
+
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "mode": { "type": "string", "enum": ["backed", "unbacked"] },
+                    },
+                    "additionalProperties": false,
+                })
+            }
+
+            async fn call(&self, input: ToolInput) -> ToolOutput {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "lowercase")]
+                enum Mode {
+                    Backed,
+                }
+
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {
+                    #[serde(default)]
+                    mode: Option<Mode>,
+                }
+
+                match serde_json::from_value::<Args>(input.value) {
+                    Ok(args) => {
+                        let _ = args.mode;
+                        ToolOutput::text("accepted")
+                    }
+                    Err(err) => tool_error(format!("invalid arguments: {err}")),
+                }
+            }
+        }
+
+        // A parse refusal worded off the sweep's predicate: a substring
+        // control would pass this tool while its property loop sat blind.
+        struct OtherWording;
+
+        #[async_trait::async_trait]
+        impl Tool for OtherWording {
+            fn name(&self) -> &'static str {
+                "tasks__other_wording"
+            }
+
+            fn description(&self) -> &'static str {
+                "a parse refusal worded differently from the sweep's predicate"
+            }
+
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false,
+                })
+            }
+
+            async fn call(&self, input: ToolInput) -> ToolOutput {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {}
+
+                match serde_json::from_value::<Args>(input.value) {
+                    Ok(Args {}) => ToolOutput::text("accepted"),
+                    Err(err) => tool_error(format!("bad arguments: {err}")),
+                }
+            }
+        }
+
+        // A parse refusal carrying the predicate mid-string rather than
+        // leading: a `contains` loosening would pass it while the
+        // prefix-keyed property loop sat blind.
+        struct MidStringWording;
+
+        #[async_trait::async_trait]
+        impl Tool for MidStringWording {
+            fn name(&self) -> &'static str {
+                "tasks__mid_string_wording"
+            }
+
+            fn description(&self) -> &'static str {
+                "a parse refusal carrying the predicate past its start"
+            }
+
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false,
+                })
+            }
+
+            async fn call(&self, input: ToolInput) -> ToolOutput {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Args {}
+
+                match serde_json::from_value::<Args>(input.value) {
+                    Ok(Args {}) => ToolOutput::text("accepted"),
+                    Err(err) => tool_error(format!("note: invalid arguments: {err}")),
+                }
+            }
+        }
+
+        let server = McpServerBuilder::new("forge", "test")
+            .tool(PhantomProperty)
+            .tool(TolerantFields)
+            .tool(SecondMemberUnbacked)
+            .tool(OtherWording)
+            .tool(MidStringWording)
+            .build();
+        let violations = schema_property_violations(&server).await;
+        // The phantom is optional, so the seeded control call is clean and
+        // only the property loop can produce this violation: deleting that
+        // loop would leave the sweep blind to the drift, and this fails.
+        assert!(
+            violations.iter().any(|violation| violation.contains(
+                "tasks__phantom_property advertises `phantom` but its args struct refuses it"
+            )),
+            "the sweep names the advertised-but-refused property: {violations:?}",
+        );
+        assert!(
+            !violations.iter().any(|violation| violation
+                .contains("tasks__phantom_property does not refuse an invented field")),
+            "the phantom's own control call is clean, so the violation above is the property \
+             loop's: {violations:?}",
+        );
+        assert!(
+            violations.iter().any(|violation| violation.contains("tasks__tolerant_fields")
+                && violation.contains("does not refuse an invented field")),
+            "the sweep names the struct without the refusal: {violations:?}",
+        );
+        assert!(
+            violations.iter().any(|violation| violation.contains(
+                "tasks__second_member_unbacked advertises `mode` but its args struct refuses it"
+            )),
+            "the sweep sends enum members past the first: {violations:?}",
+        );
+        assert!(
+            violations.iter().any(|violation| violation.contains("tasks__other_wording")
+                && violation.contains("does not refuse an invented field")),
+            "a differently-worded parse refusal fails the control: {violations:?}",
+        );
+        assert!(
+            violations.iter().any(|violation| violation.contains("tasks__mid_string_wording")
+                && violation.contains("does not refuse an invented field")),
+            "the refusal predicate is anchored to the start: {violations:?}",
+        );
+    }
+
+    /// **The served task catalogues pass the sweep, and the sweep reads all
+    /// of each.** Both surfaces `add_tools` builds are swept, so a verb
+    /// registered in either arm is covered; `tools/list` and the builder's
+    /// own `tool_names` are two reads of the same surface and must agree
+    /// before the verdict is believed; the floor keeps an empty or narrowed
+    /// catalogue from passing as clean.
+    #[tokio::test]
+    async fn every_advertised_task_schema_property_parses_into_its_args_struct() {
+        for (orchestrator, floor) in [(true, 10), (false, 7)] {
+            let server = add_tools(
+                McpServerBuilder::new("forge", "test"),
+                MockTasksFacade::new().into_arc(),
+                orchestrator_slot(),
+                orchestrator,
+            )
+            .build();
+            let listed: Vec<String> = listed_tools(&server)
+                .await
+                .iter()
+                .map(|entry| entry["name"].as_str().expect("a listed tool is named").to_owned())
+                .collect();
+            let registered: Vec<String> =
+                server.tool_names().into_iter().map(str::to_owned).collect();
+            assert_eq!(
+                listed, registered,
+                "the sweep reads the catalogue the builder registered, no subset of it \
+                 (orchestrator={orchestrator})",
+            );
+            assert!(
+                listed.len() >= floor,
+                "the sweep read {} task tools for orchestrator={orchestrator}, fewer than the \
+                 {floor} verbs that exist there",
+                listed.len(),
+            );
+            let violations = schema_property_violations(&server).await;
+            assert!(
+                violations.is_empty(),
+                "a served schema property and its args struct have drifted apart \
+                 (orchestrator={orchestrator}): {violations:?}",
+            );
+        }
+    }
+
     /// **Every movable field parses into the patch it names.** The
     /// reported failure was a call that reached the board as `id` and
     /// `version` alone (2026-12-01), so the parse is pinned one case per
