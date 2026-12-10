@@ -5,15 +5,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type Browser, type Page } from "puppeteer-core";
 
+import { CSP_POLICY } from "../build/csp.ts";
 import { launch, resolveChrome } from "./browser.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..");
 const GALLERY = join(ROOT, "dist", "gallery", "index.html");
 const SHOTS = join(ROOT, "dist", "gallery", "shots");
-
-const CSP =
-  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; font-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'";
 
 interface GalleryRow {
   id: string;
@@ -71,7 +69,7 @@ async function assertCsp(page: Page): Promise<void> {
     'meta[http-equiv="Content-Security-Policy"]',
     (element) => element.getAttribute("content"),
   );
-  assert.equal(content, CSP, "gallery CSP meta is not the exact contract");
+  assert.equal(content, CSP_POLICY, "gallery CSP meta is not the exact contract");
 }
 
 async function rowStats(page: Page, selector: string): Promise<RowStats> {

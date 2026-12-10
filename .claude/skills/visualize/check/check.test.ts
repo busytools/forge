@@ -12,15 +12,19 @@ import type { EvidenceManifest } from "../kit/model/records.ts";
 import { voiceManifest } from "../fixtures/make.ts";
 import { buildPage } from "../build/build.ts";
 import { scanPage } from "../build/artifact.ts";
+import { CSP_POLICY } from "../build/csp.ts";
 import {
+  appliedTargetMatches,
   domTextsMatch,
   framesEqual,
   outsideWindowTime,
+  shotColors,
+  stepDrawingTarget,
   voiceRevertsTo,
   voiceWindowMatches,
   type DomTexts,
 } from "./check.ts";
-import { verifyManifest } from "./manifest.ts";
+import { MIN_CELL_SETTLE_MS, verifyManifest } from "./manifest.ts";
 
 const skillRoot = resolve(import.meta.dirname, "..");
 const artifact = "a".repeat(64);
@@ -62,6 +66,13 @@ function manifest(overrides: Partial<EvidenceManifest> = {}): EvidenceManifest {
     pageUrl,
     artifactSha256: artifact,
     expectedCells: 2,
+    matrix: {
+      widths: [1600],
+      themes: ["light", "dark"],
+      variants: ["quick"],
+      modes: ["2d"],
+      steps: [1],
+    },
     cells: [
       {
         width: 1600,
@@ -72,28 +83,40 @@ function manifest(overrides: Partial<EvidenceManifest> = {}): EvidenceManifest {
         stateSha256: "s",
         shotSha256: "t",
         file: "a.png",
+        settleMs: MIN_CELL_SETTLE_MS + 200,
+        colors: 8,
       },
       {
-        width: 430,
+        width: 1600,
         theme: "dark",
-        variant: "slow",
-        mode: "3d",
-        step: 2,
+        variant: "quick",
+        mode: "2d",
+        step: 1,
         stateSha256: "s",
         shotSha256: "t",
         file: "b.png",
+        settleMs: MIN_CELL_SETTLE_MS + 200,
+        colors: 8,
       },
     ],
     requests: [pageUrl],
     loadFailures: [],
     consoleErrors: [],
     cspViolations: [],
+    csp: { policy: CSP_POLICY, passed: true },
     diagnostics: { compileErrors: [], runtimeIssues: [] },
     axe: { violations: 0 },
     keyboard: { passed: true },
-    reducedMotion: { passed: true },
+    reducedMotion: {
+      passed: true,
+      still: true,
+      stepChanged: true,
+      step: 2,
+      exposed: true,
+    },
     modeSwitch: { passed: true, before: "2d", after: "3d", requested: ["2d", "3d"], reached: ["2d", "3d"] },
-    voiceLed: { passed: true, steps: 2, windows: 4 },
+    stateMatches: { passed: true, cells: 2 },
+    voiceLed: { passed: true, steps: 2, windows: 4, links: 2 },
     domMatches: { passed: true, cells: 2 },
     telemetry: { passed: true },
     challenge: { passed: true, steps: 1, reachable: 1 },
@@ -107,10 +130,63 @@ test("a clean manifest verifies", () => {
   assert.deepEqual(verifyManifest(manifest(), artifact, 2), []);
 });
 
+test("an empty evidence object is named problems, not a TypeError", () => {
+  const problems = verifyManifest({}, artifact, 2);
+  assert.ok(problems.length > 0);
+  assert.ok(
+    problems.every((problem) => problem.startsWith("evidence: ")),
+    problems.join("\n"),
+  );
+});
+
+test("a corrupted evidence object cannot throw through the verifier", () => {
+  const problems = verifyManifest(
+    { sceneId: "clean", cells: [{}], matrix: "nope", diagnostics: {} },
+    artifact,
+    2,
+  );
+  assert.ok(problems.length > 0);
+  assert.ok(problems.every((problem) => problem.startsWith("evidence: ")));
+});
+
 test("a missing cell fails", () => {
   const value = manifest();
   value.cells.pop();
   assert.match(verifyManifest(value, artifact, 2).join("\n"), /captured 1 of 2 cells/);
+});
+
+test("a duplicated cell and a missing cell fail beyond the count", () => {
+  const value = manifest();
+  const first = value.cells[0];
+  const second = value.cells[1];
+  assert.ok(first !== undefined && second !== undefined);
+  value.cells = [first, { ...first, file: "b.png" }];
+  const problems = verifyManifest(value, artifact, 2).join("\n");
+  assert.match(problems, /is duplicated/);
+  assert.match(problems, /is missing/);
+  assert.doesNotMatch(problems, /captured 1 of 2/);
+});
+
+test("a cell outside the matrix fails", () => {
+  const value = manifest();
+  const first = value.cells[0];
+  assert.ok(first !== undefined);
+  value.cells = [first, { ...first, step: 2, file: "c.png" }];
+  const problems = verifyManifest(value, artifact, 2).join("\n");
+  assert.match(problems, /cell .* is outside the matrix/);
+  assert.match(problems, /cell .* is missing/);
+});
+
+test("a matrix that does not cover expectedCells fails", () => {
+  const value = manifest();
+  value.matrix.steps = [1, 2];
+  assert.match(verifyManifest(value, artifact, 2).join("\n"), /matrix covers 4 combinations/);
+});
+
+test("a matrix that repeats an entry fails", () => {
+  const value = manifest();
+  value.matrix.widths = [1600, 1600];
+  assert.match(verifyManifest(value, artifact, 2).join("\n"), /matrix repeats a widths entry/);
 });
 
 test("a request outside the page fails", () => {
@@ -237,6 +313,64 @@ const detectors: DetectorCase[] = [
     expect: /reduced motion failed/,
   },
   {
+    name: "reducedMotion still",
+    edit: (value) => {
+      value.reducedMotion.still = false;
+    },
+    expect: /reduced-motion stills at one step differ/,
+  },
+  {
+    name: "reducedMotion step",
+    edit: (value) => {
+      value.reducedMotion.stepChanged = false;
+    },
+    expect: /did not move the drawing to its target/,
+  },
+  {
+    name: "csp",
+    edit: (value) => {
+      value.csp = { policy: "default-src *", passed: false };
+    },
+    expect: /CSP meta is not the contract policy/,
+  },
+  {
+    name: "stateMatches",
+    edit: (value) => {
+      value.stateMatches = { passed: false, cells: 2 };
+    },
+    expect: /did not reach a requested theme, variant, mode or step/,
+  },
+  {
+    name: "stateMatches read",
+    edit: (value) => {
+      value.stateMatches = { passed: true, cells: 0 };
+    },
+    expect: /no cell read back the page state/,
+  },
+  {
+    name: "voiceLed windows",
+    edit: (value) => {
+      value.voiceLed = { passed: true, steps: 2, windows: 1, links: 2 };
+    },
+    expect: /not every voice link was exercised/,
+  },
+  {
+    name: "cell settle",
+    edit: (value) => {
+      const first = value.cells[0];
+      if (first !== undefined) first.settleMs = 120;
+    },
+    expect: /under the 500 ms settle floor/,
+  },
+  {
+    name: "blank cell",
+    edit: (value) => {
+      const first = value.cells[0];
+      if (first !== undefined) first.colors = 1;
+    },
+    expect: /is blank \(1 colours\)/,
+  },
+  {
     name: "modeSwitch",
     edit: (value) => {
       value.modeSwitch.passed = false;
@@ -274,9 +408,9 @@ const detectors: DetectorCase[] = [
   {
     name: "voiceLed exercised",
     edit: (value) => {
-      value.voiceLed.windows = 0;
+      value.voiceLed = { passed: true, steps: 2, windows: 0, links: 0 };
     },
-    expect: /voice-led focus was never exercised/,
+    expect: /no voice link was exercised/,
   },
   {
     name: "domMatches",
@@ -532,6 +666,116 @@ test("framesEqual tolerates capture noise but not motion", async () => {
   assert.equal(await framesEqual(same, moved), false);
 });
 
+test("shotColors tells a blank shot from a drawn one", async () => {
+  const { default: sharp } = await import("sharp");
+  const width = 8;
+  const height = 8;
+  const encode = async (pixels: Buffer): Promise<Buffer> =>
+    sharp(pixels, { raw: { width, height, channels: 3 } }).png().toBuffer();
+  const blank = Buffer.alloc(width * height * 3, 240);
+  assert.equal(await shotColors(await encode(blank)), 1);
+  const twoTone = Buffer.from(blank);
+  twoTone[0] = 10;
+  assert.equal(await shotColors(await encode(twoTone)), 2);
+  const drawn = Buffer.from(blank);
+  drawn[0] = 10;
+  drawn[2 * 3 + 1] = 20;
+  drawn[4 * 3 + 2] = 30;
+  assert.ok((await shotColors(await encode(drawn))) >= 3);
+});
+
+test("stepDrawingTarget compares drawing targets, not the step label", () => {
+  const step = (reveal: string[] | null, camera: string) => ({
+    step: 1,
+    title: "t",
+    tab: null,
+    callouts: [],
+    focus: null,
+    reveal,
+    camera,
+    hasTryOut: false,
+  });
+  assert.equal(stepDrawingTarget(step(null, "front")), stepDrawingTarget(step(null, "front")));
+  assert.notEqual(stepDrawingTarget(step(null, "front")), stepDrawingTarget(step(null, "top")));
+  assert.notEqual(stepDrawingTarget(step(null, "front")), stepDrawingTarget(step(["a"], "front")));
+  assert.equal(stepDrawingTarget(undefined), null);
+});
+
+test("appliedTargetMatches asserts exposed reveal and camera against the target", () => {
+  const target = { reveal: ["coil"], camera: "coil" };
+  assert.deepEqual(appliedTargetMatches({ reveal: ["coil"], camera: "coil" }, target), {
+    exposed: true,
+    passed: true,
+  });
+  assert.deepEqual(appliedTargetMatches({ reveal: ["coil"], camera: "hero" }, target), {
+    exposed: true,
+    passed: false,
+  });
+  assert.deepEqual(appliedTargetMatches({ reveal: null, camera: "coil" }, target), {
+    exposed: true,
+    passed: false,
+  });
+  // A camera exposed as an object is compared by its preset; one the probe
+  // cannot read against the preset is not exposure.
+  assert.deepEqual(appliedTargetMatches({ camera: { preset: "coil" } }, target), {
+    exposed: true,
+    passed: true,
+  });
+  assert.deepEqual(appliedTargetMatches({ camera: { preset: "hero" } }, target), {
+    exposed: true,
+    passed: false,
+  });
+  assert.deepEqual(appliedTargetMatches({ camera: { zoom: 2 } }, target), {
+    exposed: false,
+    passed: true,
+  });
+  // The capability is optional: no probe means nothing to compare, not a failure.
+  assert.deepEqual(appliedTargetMatches({}, target), { exposed: false, passed: true });
+});
+
+/**
+ * The check's VIZ_FAULT hooks each plant one defect the check must report.
+ * They spawn the real check so the hook lives where production runs it.
+ */
+interface FaultCase {
+  fault: string;
+  expect: RegExp;
+}
+
+const faultCases: FaultCase[] = [
+  { fault: "external-request", expect: /request outside the page: https:\/\/example\.com\/planted\.css|CSP violation|load failure https:/ },
+  { fault: "navigation", expect: /load failure https:\/\/example\.com\/egress|navigated away/ },
+  { fault: "missing-cell", expect: /is missing|captured 1 of 2 cells/ },
+];
+
+for (const faultCase of faultCases) {
+  test(`the check's ${faultCase.fault} fault hook fails the run`, async (t) => {
+    const browser = await browserOrSkip(t);
+    if (browser === null) return;
+    const root = makeFixtureRoot("hook-fault", "hook-fault");
+    try {
+      const result = spawnSync(
+        process.execPath,
+        ["check/check.ts", "fixtures/.gen/hook-fault"],
+        {
+          cwd: skillRoot,
+          encoding: "utf8",
+          env: { ...process.env, VIZ_FAULT: faultCase.fault },
+          timeout: 180000,
+        },
+      );
+      const output = `${result.stdout}\n${result.stderr}`;
+      assert.equal(result.status, 1, output);
+      assert.match(output, faultCase.expect);
+      assert.match(output, /check: FAIL/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(join(skillRoot, "dist", "hook-fault.html"), { force: true });
+      rmSync(join(skillRoot, "dist", "hook-fault.rendered.json"), { force: true });
+    }
+  });
+}
+
 test("the check's console-error fault hook fails the run", async (t) => {
   const browser = await browserOrSkip(t);
   if (browser === null) return;
@@ -544,7 +788,7 @@ test("the check's console-error fault hook fails the run", async (t) => {
         cwd: skillRoot,
         encoding: "utf8",
         env: { ...process.env, VIZ_FAULT: "console-error" },
-        timeout: 120000,
+        timeout: 180000,
       },
     );
     const output = `${result.stdout}\n${result.stderr}`;

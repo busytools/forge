@@ -6,12 +6,18 @@ import type { Page } from "puppeteer-core";
 
 import { assertSceneId, sha256 } from "../build/artifact.ts";
 import { buildPage } from "../build/build.ts";
-import type { Diagnostics, StudioApi, StudioStateView } from "../kit/director/api.ts";
-import type { EvidenceCell, EvidenceManifest } from "../kit/model/records.ts";
+import { CSP_POLICY } from "../build/csp.ts";
+import type { Diagnostics, StepDiagnostic, StudioApi, StudioStateView } from "../kit/director/api.ts";
+import type { EvidenceCell, EvidenceManifest, EvidenceMatrix } from "../kit/model/records.ts";
 import type { Mode, Rendered, VoiceLink } from "../kit/model/types.ts";
-import { verifyManifest } from "./manifest.ts";
+import { EVIDENCE_THEMES, EVIDENCE_WIDTHS, verifyManifest } from "./manifest.ts";
 
-const WIDTHS = [1600, 430] as const;
+/**
+ * How long each cell lets the scene settle after its seek before the shot is
+ * taken. The camera springs run for roughly a second, so the old 120 ms
+ * capture held mid-flight frames and mid-flight callout geometry.
+ */
+const CELL_SETTLE_MS = 700;
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolveWait) => setTimeout(resolveWait, ms));
@@ -42,6 +48,79 @@ export async function framesEqual(left: Uint8Array, right: Uint8Array): Promise<
     if (delta > FRAME_NOISE * 4) return false;
   }
   return true;
+}
+
+/**
+ * How many distinct colours a shot samples, capped at 64. A shot that renders
+ * one colour is a blank frame: the capture saw a page that drew nothing.
+ */
+export async function shotColors(png: Uint8Array): Promise<number> {
+  const { default: sharp } = await import("sharp");
+  const { data } = await sharp(Buffer.from(png)).ensureAlpha().raw().toBuffer({
+    resolveWithObject: true,
+  });
+  const colors = new Set<number>();
+  for (let index = 0; index < data.length; index += 8) {
+    const key =
+      ((data[index] ?? 0) << 16) | ((data[index + 1] ?? 0) << 8) | (data[index + 2] ?? 0);
+    colors.add(key);
+    if (colors.size >= 64) break;
+  }
+  return colors.size;
+}
+
+/**
+ * The drawing target a step resolves to. The reduced-motion check compares
+ * only drawing-relevant targets: two steps that name the same reveal and
+ * camera legitimately draw the same stage.
+ */
+export function stepDrawingTarget(step: StepDiagnostic | undefined): string | null {
+  if (step === undefined) return null;
+  return JSON.stringify({ reveal: step.reveal, camera: step.camera });
+}
+
+/**
+ * Compare the page's own applied reveal/camera with the step's resolved
+ * target when the page exposes either. The capability is optional - the
+ * director's state view carries no scene probe today - so absence is not a
+ * failure, only a reason the screenshot comparison carries the check alone.
+ */
+export function appliedTargetMatches(
+  state: unknown,
+  target: { reveal: string[] | null; camera: string },
+): { exposed: boolean; passed: boolean } {
+  const probe: Record<string, unknown> =
+    typeof state === "object" && state !== null ? (state as Record<string, unknown>) : {};
+  let exposed = false;
+  let passed = true;
+  if (Object.prototype.hasOwnProperty.call(probe, "reveal")) {
+    exposed = true;
+    if (JSON.stringify(probe["reveal"]) !== JSON.stringify(target.reveal)) passed = false;
+  }
+  if (Object.prototype.hasOwnProperty.call(probe, "camera")) {
+    const value = probe["camera"];
+    const preset =
+      typeof value === "string"
+        ? value
+        : typeof value === "object" &&
+            value !== null &&
+            typeof (value as Record<string, unknown>)["preset"] === "string"
+          ? ((value as Record<string, unknown>)["preset"] as string)
+          : null;
+    // A camera the probe cannot read against the preset it resolves is not
+    // comparable; the screenshot comparison still carries the step change.
+    if (preset !== null) {
+      exposed = true;
+      if (preset !== target.camera) passed = false;
+    }
+  }
+  return { exposed, passed };
+}
+
+async function stageShot(page: Page): Promise<Buffer> {
+  const stage = await page.$(".sd-stage");
+  if (stage === null) throw new Error("the page has no .sd-stage");
+  return Buffer.from(await stage.screenshot({ type: "png" }));
 }
 
 function unique(values: string[]): string[] {
@@ -248,35 +327,63 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
     await page.waitForFunction(
       () => (window as unknown as { __studio?: unknown }).__studio !== undefined,
     );
+    const cspContent = await page.evaluate(() => {
+      const meta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+      return meta === null ? "" : (meta.getAttribute("content") ?? "");
+    });
+    const cspPassed = cspContent === CSP_POLICY;
     const diagnostics = await getDiagnostics(page);
     const variants = diagnostics.variants;
     const modes = diagnostics.modes;
     const stepCount = diagnostics.steps.length;
-    const expectedCells = WIDTHS.length * 2 * variants.length * modes.length * stepCount;
+    const matrix: EvidenceMatrix = {
+      widths: [...EVIDENCE_WIDTHS],
+      themes: [...EVIDENCE_THEMES],
+      variants,
+      modes,
+      steps: diagnostics.steps.map((step) => step.step),
+    };
+    const expectedCells =
+      matrix.widths.length *
+      matrix.themes.length *
+      matrix.variants.length *
+      matrix.modes.length *
+      matrix.steps.length;
 
     let domMatches = true;
     let domCells = 0;
+    let stateCells = 0;
+    let stateMatches = true;
     let modeReached = true;
     const reachedModes: Mode[] = [];
-    for (const width of WIDTHS) {
+    for (const width of matrix.widths) {
       await page.setViewport({
         width,
         height: width === 430 ? 900 : 1000,
         hasTouch: width === 430,
         deviceScaleFactor: 1,
       });
-      for (const theme of ["light", "dark"]) {
-        for (const variant of variants) {
-          for (const mode of modes) {
+      for (const theme of matrix.themes) {
+        for (const variant of matrix.variants) {
+          for (const mode of matrix.modes) {
             await call(page, "setTheme", theme);
             await call(page, "setVariant", variant);
             await call(page, "setMode", mode);
             for (let index = 0; index < stepCount; index += 1) {
               await call(page, "seekStep", index);
-              await wait(120);
+              await wait(CELL_SETTLE_MS);
               const state = await getState(page);
               if (state.mode !== mode) modeReached = false;
               else if (!reachedModes.includes(mode)) reachedModes.push(mode);
+              if (
+                state.step !== index ||
+                state.theme !== theme ||
+                state.variant !== variant ||
+                state.mode !== mode
+              ) {
+                stateMatches = false;
+              }
+              stateCells += 1;
               const shot = await page.screenshot({ type: "png" });
               const file = `${width}-${theme}-${variant}-${mode}-step${index + 1}.png`;
               writeFileSync(join(shotsDir, file), shot);
@@ -289,15 +396,17 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
                 stateSha256: sha256(JSON.stringify(state)),
                 shotSha256: sha256(Buffer.from(shot)),
                 file,
+                settleMs: CELL_SETTLE_MS,
+                colors: await shotColors(shot),
               });
               const cell = rendered.steps.find(
                 (entry) => entry.variant === variant && entry.step === index + 1,
               );
               const dom = await getDomTexts(page);
               const domCellMatches = cell !== undefined && domTextsMatch(cell.texts, dom);
-              const stateMatches =
+              const textsMatchState =
                 cell !== undefined && JSON.stringify(cell.texts) === JSON.stringify(state.texts);
-              if (!domCellMatches || !stateMatches) domMatches = false;
+              if (!domCellMatches || !textsMatchState) domMatches = false;
               domCells += 1;
             }
           }
@@ -345,7 +454,10 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
     const calloutProblems: string[] = [];
     for (let index = 0; index < stepCount; index += 1) {
       await call(page, "seekStep", index);
-      await wait(80);
+      // The callout anchors are projections through the camera, so they move
+      // with the springs; measuring them before the settle is what the judge
+      // saw as mid-flight geometry.
+      await wait(CELL_SETTLE_MS);
       const state = await getState(page);
       if (state.callouts.length > 2) {
         calloutProblems.push(`step ${index + 1}: ${state.callouts.length} callouts`);
@@ -405,25 +517,29 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
     let voiceLedPassed = true;
     let voiceSteps = 0;
     let voiceWindows = 0;
+    let voiceLinks = 0;
     for (let index = 0; index < stepCount; index += 1) {
       await call(page, "seekStep", index);
       await wait(60);
       const state = await getState(page);
       const links = state.texts.voiceLinks;
       if (links.length === 0) continue;
-      const link = links[0];
-      if (link === undefined) continue;
       if (state.duration <= 0) {
         voiceLedPassed = false;
         continue;
       }
       voiceSteps += 1;
-      const at = ((link.startFraction + link.endFraction) / 2) * state.duration;
-      await call(page, "seekTime", at);
-      await wait(120);
-      const inside = await getState(page);
-      voiceWindows += 1;
-      if (!voiceWindowMatches(inside.voicePart, inside.focus, link.part)) voiceLedPassed = false;
+      voiceLinks += links.length;
+      // Every link's window is exercised, not just the first: each one is a
+      // claim that the playhead names its part and the focus narrows to it.
+      for (const link of links) {
+        const at = ((link.startFraction + link.endFraction) / 2) * state.duration;
+        await call(page, "seekTime", at);
+        await wait(120);
+        const inside = await getState(page);
+        voiceWindows += 1;
+        if (!voiceWindowMatches(inside.voicePart, inside.focus, link.part)) voiceLedPassed = false;
+      }
       const outside = outsideWindowTime(links, state.duration);
       if (outside !== null) {
         await call(page, "seekTime", outside);
@@ -434,7 +550,7 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
         if (!voiceRevertsTo(after.voicePart, after.focus, stepFocus)) voiceLedPassed = false;
       }
     }
-    if (voiceSteps === 0) voiceLedPassed = false;
+    if (voiceSteps === 0 || voiceLinks === 0) voiceLedPassed = false;
 
     await call(page, "seekStep", 0);
     await call(page, "setTheme", "light");
@@ -510,16 +626,52 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
     await page.waitForFunction(
       () => (window as unknown as StudioWindow).__studio !== undefined,
     );
+    const motionDiagnostics = await getDiagnostics(page);
     // The transport stays paused: the drawing is what reduced motion freezes,
     // and the narration's progress bar and step advance are not part of that
-    // claim, so comparing while playing measures the wrong thing.
+    // claim, so comparing while playing measures the wrong thing. The hash
+    // may have restored a theme and variant from the drive, so pin them.
+    await call(page, "setTheme", "light");
+    await call(page, "setVariant", variants[0]);
+    await call(page, "setMode", modes[0]);
     await call(page, "seekStep", 0);
-    await wait(300);
+    await wait(CELL_SETTLE_MS);
     const stillA = await page.screenshot({ type: "png" });
     await wait(500);
     const stillB = await page.screenshot({ type: "png" });
-    const reducedMotionPassed = await framesEqual(stillA, stillB);
-    const motionDiagnostics = await getDiagnostics(page);
+    const reducedStill = await framesEqual(stillA, stillB);
+    // Under reduce the scene is handed a zero delta every frame, so the only
+    // way a step's reveal or camera can arrive is the shell's settle pass. A
+    // later step whose drawing target differs must therefore move the stage;
+    // the old step-zero-only stillness check passed even when it never did.
+    const baseTarget = stepDrawingTarget(motionDiagnostics.steps[0]);
+    let laterIndex: number | null = null;
+    if (baseTarget !== null) {
+      for (let index = 1; index < motionDiagnostics.steps.length; index += 1) {
+        if (stepDrawingTarget(motionDiagnostics.steps[index]) !== baseTarget) {
+          laterIndex = index;
+          break;
+        }
+      }
+    }
+    let reducedStepChanged = true;
+    let reducedExposed = false;
+    let reducedExposedPassed = true;
+    if (laterIndex !== null) {
+      const stageBefore = await stageShot(page);
+      await call(page, "seekStep", laterIndex);
+      await wait(CELL_SETTLE_MS);
+      const stageAfter = await stageShot(page);
+      reducedStepChanged = !(await framesEqual(stageBefore, stageAfter));
+      const target = motionDiagnostics.steps[laterIndex];
+      if (target !== undefined) {
+        const applied = appliedTargetMatches(await getState(page), target);
+        reducedExposed = applied.exposed;
+        if (!applied.passed) reducedExposedPassed = false;
+      }
+    }
+    const reducedMotionPassed = reducedStill && reducedStepChanged && reducedExposedPassed;
+    const reducedStep = laterIndex === null ? null : laterIndex + 1;
 
     if (process.env["VIZ_FAULT"] === "external-request") {
       await page.evaluate(() => {
@@ -565,15 +717,23 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
       pageUrl,
       artifactSha256: built.artifactSha256,
       expectedCells,
+      matrix,
       cells,
       requests: unique(requests),
       loadFailures: unique(loadFailures),
       consoleErrors: unique(consoleErrors),
       cspViolations,
+      csp: { policy: cspContent, passed: cspPassed },
       diagnostics: { compileErrors, runtimeIssues },
       axe: { violations: axeViolations },
       keyboard: { passed: keyboardPassed },
-      reducedMotion: { passed: reducedMotionPassed },
+      reducedMotion: {
+        passed: reducedMotionPassed,
+        still: reducedStill,
+        stepChanged: reducedStepChanged,
+        step: reducedStep,
+        exposed: reducedExposed,
+      },
       modeSwitch: {
         passed: modeSwitchPassed,
         before: modeBefore,
@@ -581,7 +741,13 @@ export async function runCheck(skillRoot: string, rootArg: string): Promise<Chec
         requested: [...modes],
         reached: reachedModes,
       },
-      voiceLed: { passed: voiceLedPassed, steps: voiceSteps, windows: voiceWindows },
+      stateMatches: { passed: stateMatches, cells: stateCells },
+      voiceLed: {
+        passed: voiceLedPassed,
+        steps: voiceSteps,
+        windows: voiceWindows,
+        links: voiceLinks,
+      },
       domMatches: { passed: domMatches, cells: domCells },
       telemetry: { passed: telemetryPassed },
       challenge: { passed: challengePassed, steps: challengeSteps, reachable: challengeReachable },
