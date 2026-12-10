@@ -13,37 +13,49 @@ return {
 };
 ```
 
-Every fact carries a unit from the `Unit` union and may carry a precision. `t` is the elapsed seconds for a cyclic subject; a static subject ignores it. Write `model.test.ts` against a separately written reference and the relations the story will claim: direction, monotonicity, edge cases, no NaN, and the challenge's reachability.
+Every fact carries a unit from the `Unit` union and may carry a `precision`. `t` is the elapsed seconds for a cyclic subject; a static subject ignores it. Write `model.test.ts` against a separately written reference and the relations the story will claim: direction, monotonicity, edge cases, no NaN, and the challenge's reachability.
+
+`Unit` is a closed union in `kit/model/types.ts`: `%`, `:1`, `x`, `mm`, `m`, `m/s`, `°C`, `s`, `ms`, `Hz`, `kHz`, `frames`, `frames/s`, `calls`, `tokens`, `bytes`, `bits`, `samples`, `count`. Adding one touches `kit/model/types.ts` for the union, `kit/model/units.ts` for `UNIT_SYMBOL` and `UNIT_WORD` (the records make the compiler demand both), and `audit/numbers.ts` for `UNIT_AFTER` and `UNIT_NAME` so a printed number reads it; add it to `UNIT_BODY` in `audit/arithmetic.ts` when equations should read it too.
 
 ## The story (`explanation.ts`)
 
-The default export is `{ simModel, story }`. The story:
+The default export is `{ simModel, story }`. The story's fields, as `kit/model/types.ts` declares them:
 
 - `title`, `about`, `sceneId`, `modes` (`["2d"]`, `["3d"]` or both).
-- `variants`: named parameter presets; their `defaults` are the variant-controlled keys.
-- `controls`: the sliders in the tune drawer (`id`, label, min, max, step, unit).
-- `telemetry`: the quiet readouts, each a `format(sim, params, variant)`.
-- `steps`, numbered from 1 and contiguous. Each step has a tab, a title, a narration, a focus, a camera preset, up to two callouts, and optionally a reveal, accents, `params`, `at` and a tryOut. `step.params` must not name a variant key.
-- `claims`, `coverage`, `sources`, `illustrative`, `allow`.
-- One tryOut, usually on the last step: a prompt, a `check(sim, params, variant)`, a success text and one or more `reachable` parameter sets.
+- `variants`: `{ name, label, defaults }[]`; `defaults` holds the variant-controlled keys.
+- `controls`: `{ id, label, min, max, step?, unit? }[]`, the sliders in the tune drawer.
+- `telemetry`: `{ id, label, format(sim, params, variant) }[]`, the quiet readouts.
+- `steps`: numbered from 1 and contiguous. Each step is `{ step, tab, title, narration, focus, accents?, reveal?, camera, params?, at?, callouts, tryOut? }`: `tab` is a string or null, `focus` is a string array or null, `camera` is `{ preset, zoom? }`, `callouts` is `{ target, label, place? }[]` with `place` one of `top`, `bottom`, `left`, `right`, and `tryOut` is `{ prompt, check(sim, params, variant), success, reachable }`. `step.params` must not name a variant key.
+- `claims`: `{ text, step, test(sim, params, variant) }[]`.
+- `coverage`: `{ source, topics: { topic, core?, where, why? }[] }`. `where` is `step:N`, `challenge` or `deferred`; `core` defaults to true.
+- `sources`: `{ id, label, url?, retrieved?, quote?, value? }[]`.
+- `illustrative`: a string array of phrases; a phrase backs a printed number when it contains the number as written and appears in the same text (case is ignored). The phrase rule is the one way a number with no model, allow or source backing passes.
+- `allow`: `{ value, unit, why }[]`, each a literal a page may print, with its reason.
+
+One tryOut, usually on the last step.
 
 ## Slots and units
 
-Narration, titles, callouts, telemetry and success text use slots: `{sim.frames}`, `{sim.frames:bare}`, `{sim.frames:words}`, `{sim.frames:about}`, `{sim.frames:atleast}`, `{sim.frames:atmost}`. The unit prints from the fact unless the slot is bare. A slot naming a missing path fails the build. Rounding is half-up to the fact's precision. Use slots for every computed number; a literal needs an `allow` entry or a source value.
+Narration, titles, callouts, telemetry and success text use slots: `{frames}`, `{frames:bare}`, `{frames:words}`, `{frames:about}`, `{frames:atleast}`, `{frames:atmost}`. The path is a key of the model's returned record, not a `sim.` prefix; a slot naming a missing path fails the build. The unit prints from the fact unless the slot is `bare`. Rounding is half-up to the fact's precision. Use slots for every computed number; a literal passes only when it matches a fact at its printed precision, an `allow` entry, a source value, or a declared illustrative phrase.
 
 ## Voice markers and the lexicon
 
-`[phrase|partId]` in a narration lights `partId` while the phrase is spoken. The markers are stripped from the captions. `lexicon.json` maps a term to its spoken form (whole-word, case-insensitive, longest first); the spoken text is what Kokoro says and what the clip's text hash covers.
+`[phrase|partId]` in a narration lights `partId` while the phrase is spoken, and the markers are stripped from the captions. At least one narration must carry a marker: the check fails when no voice-led window is exercised. `partId` must be an id the scene can focus. `lexicon.json` maps a term to its spoken form (whole-word, case-insensitive, longest first); the spoken text (the lexicon pass plus the normalizer) is what Kokoro says and what the clip's text hash covers.
 
-## The scenes (`scenes.ts`)
+## The scenes
 
-The default export maps each declared mode to a scene module. Each scene file implements the controller in `references/director.md` with the kit's primitives in `references/engines.md`, registers the callout anchors for the ids the story names, and lists its `PRIMITIVES`. Keep a scene compact: assemble parts, register anchors, drive motion from the sim, call `removeMissing` in dynamic 2D scenes.
+The default export of `scenes.ts` maps each declared mode to a scene module. Each scene file implements the controller in `references/director.md` with the kit's primitives in `references/engines.md`, registers the callout anchors for the ids the story names, and lists its `PRIMITIVES`. `scene-manifest.ts` repeats those primitives as plain data: `{ modes: { [mode]: { primitives: string[] } } }`. The build reads and validates the manifest without loading the drawing engines, so a manifest that disagrees with the scene is not caught; keep the two in step. Keep a scene compact: assemble parts, register anchors, drive motion from the sim, call `removeMissing` in dynamic 2D scenes.
+
+## Deep links
+
+The shell writes `#step=<1-based>&theme=light|dark&variant=<name>&mode=2d|3d` on every state change and reads the same four keys on load and on `hashchange`. See `references/director.md`.
 
 ## Pitfalls
 
 - A number in words counts: "fifty" is audited. Prefer slots.
 - A claim must be the sentence the reader sees, word for word, after slot expansion.
-- A deferred core topic needs a reason the about text names.
+- A deferred topic needs a `why`; a deferred core topic must also be named in the about text. The about text names the topic, not its reason.
+- An illustrative entry is a phrase the text must carry (case is ignored); a phrase that never appears backs nothing.
 - An equation written with `x` as a letter is not read as multiplication; use `x` with spaces or the multiplication sign.
 - A challenge check that is true at the defaults fails the audit.
 - The mode toggle appears only for a dual-mode story; a single-mode page must not show it.

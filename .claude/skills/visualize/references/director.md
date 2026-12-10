@@ -14,7 +14,7 @@ A scene module exports `mount(canvas, ctx)` and `PRIMITIVES`. `ctx` is `{ mode, 
 - `update(dt, sim, params, step)`: called every frame.
 - `dispose()`.
 
-`PRIMITIVES` names the primitives the scene uses; the story validation and the check read it.
+The root's `scene-manifest.ts` is the Node-safe claim about the scenes: `{ modes: { [mode]: { primitives: string[] } } }`, plain data the build reads and validates against the kit's known primitives without loading the drawing engines. The build refuses a root with no `scene-manifest.ts`. A scene module's own `PRIMITIVES` is the list the mounted page reports in `diagnostics()`.
 
 ## The control surface
 
@@ -32,9 +32,9 @@ A lesson declares `modes`. The shell shows a toggle only when there are two. A m
 
 Top bar: title, about, step pills, telemetry, mode toggle, theme, sound, captions. Subtitle bar with progress. Dock: previous, play, next, variants, tune, reset. Callouts are capped at two per step, separated by at least 8px and clear of the chrome by 8px. The challenge card is visible at its step and pauses on arrival.
 
-Keyboard: left and right steps, space plays, T opens the tune drawer, D switches the theme, M mutes, C toggles captions, R resets the camera. Deep links: `#step`, `#theme`, `#variant`, `#mode`.
+Keyboard: left and right steps, space plays, T opens the tune drawer, D switches the theme, M mutes, C toggles captions, R resets the camera. The shell rewrites the hash on every state change as `#step=<1-based>&theme=light|dark&variant=<name>&mode=2d|3d`, and it reads those four keys back on load and on `hashchange`, so a deep link opens the page at that step, theme, variant and mode.
 
-Reduced motion: under `prefers-reduced-motion: reduce` the clock and the model's `t` freeze, so the page is still.
+Reduced motion: under `prefers-reduced-motion: reduce` the shell hands the scene a zero delta, so the drawing stays still; the transport keeps running, so the narration and its progress bar carry on.
 
 Touch: every control takes a 44px target under `pointer: coarse`. The page is checked at 430 wide with touch emulation.
 

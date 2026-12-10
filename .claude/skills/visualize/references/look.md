@@ -27,15 +27,15 @@ A structural mesh carrying an accent is a defect; the palette check proves it fa
 
 ## Themes
 
-Light sits on warm gallery paper `#f6f5f0`; dark sits on obsidian `#111317` with luminous matte-clay solids and matte-ivory tiles. Dark is not an inversion: keep the same top-to-side step and the same accents. Never use a background gradient on the stage.
+Light sits on warm gallery paper `#f6f5f0`; dark sits on obsidian `#111317` with luminous matte-clay solids and matte-ivory tiles. Dark is not an inversion: keep the same top-to-side step and the same accents. The stage background is one soft radial gradient per theme, set by `--canvas-bg` in `chrome.css` and by engine-c's own mat; a page adds no background of its own.
 
 ## Type
 
-One sans family (Studio Sans, Manrope) for UI and labels; one mono (Studio Mono, IBM Plex Mono) for numbers and readouts. Sentence case, plain verbs, one name per action. Titles are short; a step title is one action of twelve words at most.
+One sans family (Studio Sans, Manrope) for UI and labels; one mono (Studio Mono, IBM Plex Mono) for numbers and readouts. Sentence case, plain verbs, one name per action. Titles are short; aim for one action in a dozen words or fewer.
 
 ## Emphasis
 
-One thing is lit per step; everything else recedes by mixing toward the stage color, never by transparency. The cause must be visible at rest: a step's change leaves a visible trace. Callouts are quiet chips with a hairline leader to their part; at most two.
+One thing is lit per step. In 3D the rest dims its colour toward a dim tint and drops its edge opacity; in 2D the rest drops to a dim opacity. Reveal builds and peels the assembly in both. The cause must be visible at rest: a step's change leaves a visible trace. Callouts are quiet chips with a hairline leader to their part; at most two.
 
 ## Chrome
 
