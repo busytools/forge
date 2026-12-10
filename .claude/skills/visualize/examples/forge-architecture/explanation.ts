@@ -60,7 +60,7 @@ const story: Story = {
       tab: "Composer",
       title: "The composer and the socket",
       narration:
-        "[The composer hands the question to the socket|composer]. The socket speaks stream-json to the server " +
+        "[The composer hands the question to the socket|composer]. The socket carries the question to the server " +
         "and carries every answer back. The frame stream starts here.",
       focus: ["composer", "socket"],
       camera: { preset: "composer" },
