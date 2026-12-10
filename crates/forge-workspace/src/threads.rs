@@ -1,7 +1,7 @@
 //! Threads MCP shared types. `ThreadStatus` is re-exported from
 //! `forge-primitives`; this module owns the workspace-internal
-//! `ThreadEntry` which adds routing metadata (session_key) on top
-//! of the wire shape.
+//! `ThreadEntry`, which adds the spawn scratch (`needs_tag`,
+//! `is_git_repo_at_spawn`, `cwd`, `kick`) the wire shape omits.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -145,7 +145,7 @@ pub struct LiveThreadState {
 
 /// In-memory entry stored in `Workspace.live_threads[project_key]`.
 /// `ThreadStatus` is the wire shape `agents__list` carries for a thread;
-/// `session_key` is the workspace-internal routing handle.
+/// `slot` is the routing handle, which the wire shape carries too.
 ///
 /// `needs_tag` is workspace-internal scratch state (not part of the
 /// wire shape) that tracks whether the on-disk `forge:thread:<label>`
