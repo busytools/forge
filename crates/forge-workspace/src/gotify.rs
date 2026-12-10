@@ -739,7 +739,7 @@ mod tests {
         let caller = SessionSlot::thread("TestOrg", "forge", "scratch");
         ws.insert_live_thread(&view_key, live_thread_entry("forge", "scratch"));
 
-        let (name, team_role, durable) = crate::mcp::gotify::facade::resolve_identity(&ws, &caller)
+        let (name, team_role, durable) = crate::mcp::caller_context::resolve_identity(&ws, &caller)
             .expect("the thread caller resolves to its project");
         assert_eq!(
             (name.as_str(), team_role.as_deref(), durable),
