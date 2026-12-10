@@ -27,7 +27,18 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// None of the platform data, cache or home directories resolve.
-    #[error("no resolvable data/cache/home dir for forge app-support path")]
+    ///
+    /// **The rendered sentence is the one every observer already shows for
+    /// this failure**, kept verbatim from the sdk's `Connection` display,
+    /// which wrapped it before the helper moved here: the boot warning, the
+    /// workspace's dictation preflight and the browser's staging errors all
+    /// print it as it stands, and a cut that relocates a helper changes no
+    /// text (rule 16). [`Error::reason`] is the bare sentence for a caller
+    /// that supplies its own context.
+    #[error(
+        "connection to claude subprocess failed: no resolvable data/cache/home dir for forge \
+         app-support path"
+    )]
     NoAppSupportDir,
 }
 
@@ -115,6 +126,24 @@ mod tests {
     fn app_support_dir_has_forge_leaf() {
         let dir = app_support_dir().expect("resolves on a normal dev machine");
         assert_eq!(dir.file_name().and_then(|s| s.to_str()), Some("forge"));
+    }
+
+    /// The failure renders the sentence callers have always shown, and the
+    /// bare reason stays available for a caller that adds its own context.
+    /// **The text is pinned because the helper moved between crates**: a
+    /// relocating cut that shortens a user-visible sentence has changed
+    /// behaviour, and this is the guard that says so.
+    #[test]
+    fn the_app_support_error_renders_the_sentence_callers_have_always_shown() {
+        assert_eq!(
+            Error::NoAppSupportDir.to_string(),
+            "connection to claude subprocess failed: no resolvable data/cache/home dir for forge \
+             app-support path",
+        );
+        assert_eq!(
+            Error::NoAppSupportDir.reason(),
+            "no resolvable data/cache/home dir for forge app-support path",
+        );
     }
 
     #[test]
