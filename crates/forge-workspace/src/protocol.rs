@@ -1450,8 +1450,8 @@ pub enum SpawnRole {
 }
 
 /// Identifies which kind of session the MCP server is being built
-/// for. Drives the tool-surface filter in
-/// [`crate::mcp::build_forge_server`].
+/// for. Drives the tool-surface filter in `crate::mcp::build_forge_server`
+/// (crate-private, so linked by name rather than a rustdoc path).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionKind {
     /// Project orchestrator: the session representing a project. Sees all
