@@ -134,9 +134,9 @@ pub struct WrappedPrompt {
 
 impl WrappedPrompt {
     /// Build the exact prose string that gets injected into the
-    /// recipient's chat as a `Command::Prompt` text. The format MUST
-    /// match the prefix patterns `crate::envelope::detect_inbound`
-    /// looks for.
+    /// recipient's chat as a `Command::PromptUnder` text (dispatched under
+    /// the prompt's uuid). The format MUST match the prefix patterns
+    /// `crate::envelope::detect_inbound` looks for.
     pub fn to_prose(&self) -> String {
         match self.kind {
             WrappedKind::Message => format!(
