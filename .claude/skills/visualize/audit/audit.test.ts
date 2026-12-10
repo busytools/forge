@@ -117,6 +117,25 @@ test("arithmetic: a hyphen inside a word is not a minus and a range is not a sum
   assert.equal(checkArithmetic([{ where: "t", text: "29 - 5 = 24" }]).checked, 1);
 });
 
+test("arithmetic: a signed operand is read at the start and after an operator", () => {
+  assert.deepEqual(checkArithmetic([{ where: "t", text: "-2 x 3 = -6" }]).problems, []);
+  const wrongProduct = checkArithmetic([{ where: "t", text: "-2 x 3 = 6" }]);
+  assert.equal(wrongProduct.checked, 1);
+  assert.equal(wrongProduct.problems.length, 1, wrongProduct.problems.join("\n"));
+  assert.deepEqual(checkArithmetic([{ where: "t", text: "-5 + 10 = 5" }]).problems, []);
+
+  const afterOperator = checkArithmetic([{ where: "t", text: "2 x -3 = 6" }]);
+  assert.equal(afterOperator.checked, 1, "the signed right operand is checked, not skipped");
+  assert.equal(afterOperator.problems.length, 1, afterOperator.problems.join("\n"));
+  assert.deepEqual(checkArithmetic([{ where: "t", text: "2 x -3 = -6" }]).problems, []);
+});
+
+test("arithmetic: a dotted version is a name, not an equation", () => {
+  const version = checkArithmetic([{ where: "t", text: "Claude 2.1.280 + 1 = 2.1.281 ships here" }]);
+  assert.equal(version.checked, 0, "a dotted run is never entered mid-number");
+  assert.deepEqual(version.problems, []);
+});
+
 test("arithmetic: a remainder is checked exactly, thousands separators included", () => {
   assert.deepEqual(checkArithmetic([{ where: "t", text: "27 mod 8 = 3: slots 3, 4 and 5 are taken." }]).problems, []);
   assert.match(

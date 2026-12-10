@@ -47,15 +47,18 @@ const WORD_UNITS = [
   "°C", "m", "g", "°", "N", "s", "V", "A", "W", "bit",
 ].sort((a, b) => b.length - a.length);
 const UNIT_BODY = String.raw`(?:(?:\s?(?:${WORD_UNITS.join("|")})|x|:1|%)(?![\p{L}\d]))?`;
-const OPERAND = `${NUM}${UNIT_BODY}`;
+/** A sign belongs to the number: `-2 x 3` is one negative operand. */
+const OPERAND = `${SIGNED_NUM}${UNIT_BODY}`;
 const OP = String.raw`[+−×÷]|-(?=\s)|x|\/`;
 const MOD = /(?<![\d,.])(\d{1,3}(?:,\d{3})+|\d+) mod (\d+) = (\d+)\b/g;
+// The lookbehind keeps a match from starting inside a dotted version, which
+// is a name: `2.1.280 + 1` is not `1.280 + 1`.
 const EQ = new RegExp(
-  `(${OPERAND}(?:\\s*(?:${OP})\\s*${OPERAND})+)\\s*=\\s*(${SIGNED_NUM})(${UNIT_BODY})`,
+  `(?<![\\d.,])(${OPERAND}(?:\\s*(?:${OP})\\s*${OPERAND})+)\\s*=\\s*(${SIGNED_NUM})(${UNIT_BODY})`,
   "gu",
 );
 
-const AT_NUMBER = new RegExp(`^(${NUM})(${UNIT_BODY})`, "u");
+const AT_NUMBER = new RegExp(`^(${SIGNED_NUM})(${UNIT_BODY})`, "u");
 const AT_OP = /^[+−×÷]|^-|^x|^\//;
 const AT_SPACE = /^\s/;
 
