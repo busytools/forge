@@ -29,7 +29,8 @@
      .mine (a user turn - the orange rule is the attribution, so it
      carries no label - whose words are markdown, like the work's, because the
      terminal folds a prompt as a document too),
-     .attrow (what a turn attached),
+     .attrow (what a turn attached), details.attshot (an attached image's
+     row: the same line, opening onto the picture it was pasted as),
      .code, .dif, .nrow, .ending, .card (an answered question), .mon,
      details.cpoint (the compaction point: the settled form of the in-flight
      line, a hairline carrying the word and the count read before the cut).
@@ -607,6 +608,17 @@
     font-family: var(--mono); font-size: var(--fs-data); color: var(--muted); }
   .attrow .gl { color: var(--dim); }
   .attrow .n { color: var(--dim); }
+  /* An image attachment opens onto the picture it was pasted as, in the same
+     shape a tool result's image draws: the line is the summary, the shot its
+     body. A document, and an image the wire sent no payload for, stay the
+     line alone - there is nothing to open. */
+  details.attshot > summary { list-style: none; cursor: pointer; }
+  details.attshot > summary::-webkit-details-marker { display: none; }
+  details.attshot > summary .arw { margin-left: auto; color: var(--dim); flex: none; }
+  details.attshot > .shot { margin-top: 8px; }
+  details.attshot[open] > summary .arw { color: var(--accent); }
+  .shot img { max-width: 100%; max-height: 320px; display: block;
+    border: 1px solid var(--line); border-radius: 6px; }
   .work { padding: 2px 0; }
   /* Prose draws in both blocks - the work a turn did, and what the reader typed,
      which the terminal folds as a document too - so these read `.prose` alone. */
@@ -3567,14 +3579,19 @@ branch main, nothing to commit</div>
             <pre>just client-preview --port 8790</pre>
           </div>
         </div>
-        <div class="attrow">
-          <svg class="ic gl"><use href="#i-read"/></svg>
-          <span>image/png</span>
-          <span class="n">92 KB</span>
-        </div>
+        <details class="attshot" open>
+          <summary class="attrow">
+            <svg class="ic gl"><use href="#i-read"/></svg>
+            <span>image/png</span>
+            <span class="n">92 KB</span>
+            <svg class="ic arw"><use href="#i-chev"/></svg>
+          </summary>
+          <div class="shot"><img alt="image/png" src="data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='320'%3E%3Crect width='640' height='320' fill='%230d111a'/%3E%3Crect x='24' y='24' width='176' height='272' rx='8' fill='%23141926'/%3E%3Crect x='224' y='40' width='392' height='16' rx='4' fill='%231b2130'/%3E%3Crect x='224' y='72' width='300' height='16' rx='4' fill='%231b2130'/%3E%3Crect x='224' y='120' width='392' height='120' rx='8' fill='%23141926'/%3E%3C/svg%3E"/></div>
+        </details>
       </div>
 
-      <div class="annot"><span class="dim">an image inside a message &#183; the markdown image draws as the same row, naming the picture and printing its source - the page never fetches the host the text named</span></div>
+      <div class="annot"><span class="dim">an image the turn attached &#183; the line names it and opens onto the picture, read from the payload's own data URL - the same shot a tool result's image draws. A document, or an image the wire sent no payload for, is the line alone</span></div>
+      <div class="annot"><span class="dim">an image inside a message &#183; the markdown image draws as the closed line of that same row, naming the picture and printing its source - the page never fetches the host the text named</span></div>
       <div class="mine">
         <div class="prose">
           <p>the empty state I was after

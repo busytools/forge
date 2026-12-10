@@ -1,12 +1,11 @@
 <script lang="ts">
-  import Icon from '../components/Icon.svelte';
+  import Attachment from './Attachment.svelte';
   import Card from './Card.svelte';
   import CompactionPoint from './CompactionPoint.svelte';
   import { inFlight, type Turn as HeldTurn } from './conversation';
   import Leaves from './Leaves.svelte';
   import { arrival, land, lastDrawn, rise } from './motion';
   import Notice from './Notice.svelte';
-  import { bytes } from './numbers';
   import Prose from './Prose.svelte';
   import Report from './Report.svelte';
   import Skill from './Skill.svelte';
@@ -190,11 +189,7 @@
     >
       <Prose text={block.unit.text} preserveLines />
       {#each block.unit.files as file, index (`att-${index}`)}
-        <div class="attrow">
-          <Icon name="read" class="gl" />
-          <span>{file.mime ?? file.kind}</span>
-          {#if file.bytes !== null}<span class="n">{bytes(file.bytes)}</span>{/if}
-        </div>
+        <Attachment {file} />
       {/each}
       {#if block.unit.note !== undefined}
         <!-- The drained prompt's own wait, written where the client released
