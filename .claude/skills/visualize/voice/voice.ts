@@ -295,7 +295,13 @@ export function parseRendered(value: unknown, path: string): Rendered {
     if (typeof entry["variant"] !== "string") throw bad(`step ${index} has no variant name`);
     if (!isRecord(entry["params"])) throw bad(`step ${index} params is not an object`);
     if (!isRecord(entry["sim"])) throw bad(`step ${index} sim is not an object`);
-    if (!isRecord(entry["texts"])) throw bad(`step ${index} texts is not an object`);
+    const texts = entry["texts"];
+    if (!isRecord(texts)) throw bad(`step ${index} texts is not an object`);
+    // The voice reads this field first; a record missing it must fail here
+    // with the step and the field named, not inside the lexicon pass.
+    if (typeof texts["narration"] !== "string") {
+      throw bad(`step ${index} texts has no narration string`);
+    }
     if (typeof entry["slotCount"] !== "number") throw bad(`step ${index} slotCount is not a number`);
   });
   return value as unknown as Rendered;

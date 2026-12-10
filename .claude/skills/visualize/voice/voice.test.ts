@@ -211,6 +211,12 @@ test("rendered: the dist record is narrowed with a named error per missing field
     /voice: fixture\.rendered\.json is not a rendered record: step 0 texts is not an object/,
   );
 
+  const emptyTexts = record.steps.map((entry) => ({ ...entry, texts: {} }));
+  assert.throws(
+    () => parseRendered({ ...record, steps: emptyTexts }, "fixture.rendered.json"),
+    /voice: fixture\.rendered\.json is not a rendered record: step 0 texts has no narration string/,
+  );
+
   const parsed = parseRendered(record, "fixture.rendered.json");
   assert.equal(parsed.steps.length, 4);
   assert.deepEqual(parsed.variants, ["quick", "slow"]);
