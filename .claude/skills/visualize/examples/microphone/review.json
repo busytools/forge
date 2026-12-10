@@ -1,89 +1,245 @@
 {
   "sceneId": "microphone",
-  "modelSha256": "3df12c7145050b999554a1edc0338a2c32a936ecc3add5d9d5c8c3b2e811fd53",
-  "storySha256": "ffa7bfc3a2abfd256e6fd30255c754111d12596d261780439df846f13b039103",
-  "renderedSha256": "6684e9c79d535e5fb31d290bf835256963cad373906013be6f0ef819a6acddca",
-  "artifactSha256": "de2149cb18be00fd0245ff5eb9f2de00c0ffb6032734976fe4d99753ae8ef8eb",
-  "evidenceSha256": "e40ca34fc11c56aed37dd401bdb2d4bd6249e2f3b60e76d3e0e3968ae3953401",
+  "modelSha256": "5d4b88e319c5daaa7a1d348c73b480cb0aa6069fb3ba270355bcc26bed263ae3",
+  "storySha256": "a869d61c18a54ca462615feb45b0175d02bd390b2e49b01199c85cbaf85f9949",
+  "renderedSha256": "593e6fbd5892cf6094b27b91fcbb532bce1b119f5b137238405f6d3e1dc7c941",
+  "artifactSha256": "e17a31d6da2c5f9221f6ce89052429f197719f658e1c2e34cd9cd29fc48c87ec",
+  "evidenceSha256": "5ce87fcfaf429e88e446c2aabffb6ceb100710ad28316973887ace5cee0f875c",
   "shots": [
-    { "file": "1600-light-word-3d-step1.png", "sha256": "01543cc76b8151fc28be3ae947034e33acc49014bf31d2e2f141218e6496cf24" },
-    { "file": "1600-light-word-3d-step2.png", "sha256": "36758fbd01adb1e1c939a34fc71a93e7194687194a02e1d0e33652ddac525c13" },
-    { "file": "1600-light-word-3d-step3.png", "sha256": "318b600fa2422dfeecf29e35500d1eaebf386fea938e8b7d8dc98a9785827e81" },
-    { "file": "1600-light-word-3d-step4.png", "sha256": "7c9541d4097b29f2e33254bcc9ca24f59706d794241a69f4e3aa4b0ffda5289e" },
-    { "file": "1600-light-word-3d-step5.png", "sha256": "40f463af3f754e12696bb6f7e0b8b8d83281d7989bd0551488c8b10cfe5a0767" },
-    { "file": "1600-light-word-3d-step6.png", "sha256": "d33ad50628d73213903cc99d93da97814983657e9491391e5103798e9973e840" },
-    { "file": "1600-light-word-3d-step7.png", "sha256": "4477882e449b0e458a84d220c887e7be4688d7f16c5b4e51fec31f38d362ef46" },
-    { "file": "1600-light-sentence-3d-step1.png", "sha256": "901085763d16f7e97d95f639084071fe47068542c7d62a6fb44c921ecaad4c25" },
-    { "file": "1600-light-sentence-3d-step2.png", "sha256": "6c1fc64c03fa9d3cb26fc4dad09f1ae3ae9a982228eb2f5ea111c41f6ed9ac2b" },
-    { "file": "1600-light-sentence-3d-step3.png", "sha256": "569e892470de6975b2385ca9053ad0217b7da7856c1b9740eb67bfd3e8e028df" },
-    { "file": "1600-light-sentence-3d-step4.png", "sha256": "cfad2a0fce0f734f5a798c83ab77b2413487b41cfec29787f3a2f43f871acb3a" },
-    { "file": "1600-light-sentence-3d-step5.png", "sha256": "5ec1eff94ad335a84af328ba46c8c53dfc19b56ab26b53df287455e829d8e042" },
-    { "file": "1600-light-sentence-3d-step6.png", "sha256": "1223f38fa3b75043bb51a22183737b6cc4b96d2696e723937a807f2ba5b0125a" },
-    { "file": "1600-light-sentence-3d-step7.png", "sha256": "b5e0a84700b4409b8650fa367413f12c1e991e6f5fcbf9025ef839e186580318" },
-    { "file": "1600-dark-word-3d-step1.png", "sha256": "f961fb7632788eb8a63ff89f129d153da67b545a7e63a0fcbe1bdc3adb52fba3" },
-    { "file": "1600-dark-word-3d-step2.png", "sha256": "13f8d939088c261164259061713e8e0489a72b4abf3377aa59edc625d33475b7" },
-    { "file": "1600-dark-word-3d-step3.png", "sha256": "f6b3347a487542e183216da6b7b4306829b12567017c4abad8fce071359da2c1" },
-    { "file": "1600-dark-word-3d-step4.png", "sha256": "4ce3b8fac8775683f1efa6ce920575900dbd832f6429ea389074f158e3581164" },
-    { "file": "1600-dark-word-3d-step5.png", "sha256": "9cff6ca108aa62a10d3b666a69122233ed5a949b10bc84a46a7cfee2a2ae8fcb" },
-    { "file": "1600-dark-word-3d-step6.png", "sha256": "52292801fbef35f2959e46d5ed902400eec9cdc8ce09265cf91a615dacceb8db" },
-    { "file": "1600-dark-word-3d-step7.png", "sha256": "9e810c771fefeae29a1043472bdca1e3045f63c1fcccd30bb6bcd8eed3e43142" },
-    { "file": "1600-dark-sentence-3d-step1.png", "sha256": "2042c911df64b2f3ef570a2792acd6b703ea107fb6fbc876453034b3da74ff04" },
-    { "file": "1600-dark-sentence-3d-step2.png", "sha256": "281c60fd8d2c453506ce40d2fb545b098d246975aa8722b82ad03400b63d2653" },
-    { "file": "1600-dark-sentence-3d-step3.png", "sha256": "731c8c441c74b202352b5b20936aa2cf5b2fe7753d6ba85c4e1bf27c3adc8c46" },
-    { "file": "1600-dark-sentence-3d-step4.png", "sha256": "296d5df6dcd0d71f12c0eda590adb91420dd04b7e38d985b888c5c84754fa46f" },
-    { "file": "1600-dark-sentence-3d-step5.png", "sha256": "4fde094194189d5d3212cc01bcd4afb6dbc5c30bd2949f9cf10049ec320c0f1f" },
-    { "file": "1600-dark-sentence-3d-step6.png", "sha256": "136804ff3492d2c60ce7ae55ec0b4cdefefb03b5ee4a665083fd6d94f6350b74" },
-    { "file": "1600-dark-sentence-3d-step7.png", "sha256": "19289c94efc2f672b434d02cb6c487cc3c9dc2260038ffb773c2038c6d25a444" },
-    { "file": "430-light-word-3d-step1.png", "sha256": "70e2ec3112c0b6e467026c22a1947436e06f4d11b39b00742ffc7103574cae54" },
-    { "file": "430-light-word-3d-step2.png", "sha256": "962a58f1ea1e9acd6d9ba253d9c95e97f0362a0f47b8a66be67f343b53255ff8" },
-    { "file": "430-light-word-3d-step3.png", "sha256": "bec83c630558bf9718cf53bc29ae7b2a0b93c843f19a861e2b53b642c32c305b" },
-    { "file": "430-light-word-3d-step4.png", "sha256": "a339a1da08afc80163dd48e26dd363637e7e94d5e849eb19af4e3099176cb602" },
-    { "file": "430-light-word-3d-step5.png", "sha256": "00b574fe5762e7c1ba316291e2169eeff58e2091c497c4f736bae9da4fbca682" },
-    { "file": "430-light-word-3d-step6.png", "sha256": "80fca23674972d708cf2dd13bc87322cf8d9d99e8a45d1bcc8b1b081f3eea78d" },
-    { "file": "430-light-word-3d-step7.png", "sha256": "f17c481f1d91be89a97d57613f199dd3b5fac8eea67875bbe8bf81a426422427" },
-    { "file": "430-light-sentence-3d-step1.png", "sha256": "629cdc32118449b829794cd165e7f3f1ac7fc0c1892a79c64b475cbaadd8c670" },
-    { "file": "430-light-sentence-3d-step2.png", "sha256": "2afd4e58ea75d5019156af20ac2df1aed9b8fe4966b8e60828ce2e068ed60fe6" },
-    { "file": "430-light-sentence-3d-step3.png", "sha256": "a1a734ed135df4917c6c53cc096346941e8e49226f752b6bb9c1b05800110427" },
-    { "file": "430-light-sentence-3d-step4.png", "sha256": "1f8f66b9e2323292785cb53028634b881ec2803332530472937762f76f7e6ea7" },
-    { "file": "430-light-sentence-3d-step5.png", "sha256": "68d4c8a93849811ff56a5dd51ebd43cce4fc513d4f1c7a85b3b1cdd0ecdb60ef" },
-    { "file": "430-light-sentence-3d-step6.png", "sha256": "f972aaf62edb19e384c2a7d290775a7a02a12a59fdb005b555a98091811f0fa9" },
-    { "file": "430-light-sentence-3d-step7.png", "sha256": "631321dd57f5ec9975cc5bc14e89ae731248e8b58a599e62304e4ca324bb24b6" },
-    { "file": "430-dark-word-3d-step1.png", "sha256": "2b311c2034b2cf655369c9d6871e81649d5567ba161ebb5e44d9460abc65a096" },
-    { "file": "430-dark-word-3d-step2.png", "sha256": "728ea107b44df95e035f99aaf7420daa9486e6b43641ec00d478fe118582f0f4" },
-    { "file": "430-dark-word-3d-step3.png", "sha256": "3dfffc05f0b7d9fca8817bb959f549adb01e258d196c76e1abd4f35c52cfe882" },
-    { "file": "430-dark-word-3d-step4.png", "sha256": "f716cf0ab53ced36d5c6c8ce2d94e458188f82b46e4542edbbe96d02f43dca75" },
-    { "file": "430-dark-word-3d-step5.png", "sha256": "4d872f02cabf06d03afd5c73dc9a33af5cf7e5e30fc269db4afae1db3f1db074" },
-    { "file": "430-dark-word-3d-step6.png", "sha256": "00f0a7846ea75c829a5803e0211ef3f92ee19100f3c7d12b3f2c04b53a5431d7" },
-    { "file": "430-dark-word-3d-step7.png", "sha256": "b3b114f841a125bf3263174033d51f0e6c300c29da93b3b738466b49868a3aed" },
-    { "file": "430-dark-sentence-3d-step1.png", "sha256": "8bee5b16f9503f830897c4c7c858e4f596bafd91de36507485151e143bae3e77" },
-    { "file": "430-dark-sentence-3d-step2.png", "sha256": "960422af520abe8704eb3367f7a1847cec064aecd8b19d34dc050dd9f0bda4a3" },
-    { "file": "430-dark-sentence-3d-step3.png", "sha256": "eb6cbbe6037e4d1204884a2a3d663d5f11fc1b2a0fcc15aca2d78faa30791062" },
-    { "file": "430-dark-sentence-3d-step4.png", "sha256": "452d3fbfcd19c56a64d7f08750fa4ddc3b4880382ed6edadc415ee0573f38278" },
-    { "file": "430-dark-sentence-3d-step5.png", "sha256": "193f3f1e856756a6c3d4c507a3ede973c86d497c4307e41902aa3c1da2fbdfa9" },
-    { "file": "430-dark-sentence-3d-step6.png", "sha256": "fe3cf9591e38ab63bd207630642b7b097b06ab6e123ae0d2e9fa41747d10289a" },
-    { "file": "430-dark-sentence-3d-step7.png", "sha256": "181ccf1a58df497331d0016c8e123b818e0e3e6007069524b9ef47999be2b6a5" }
+    {
+      "file": "1600-dark-sentence-3d-step1.png",
+      "sha256": "5ca153e2b486e72624a2ecdd1bc0c2b6b94036f799da41ee5d492d959e51e80c"
+    },
+    {
+      "file": "1600-dark-sentence-3d-step2.png",
+      "sha256": "2d535ce472b24e2b1ead848979a79d855d249a305657e37c96fd12da88f5babf"
+    },
+    {
+      "file": "1600-dark-sentence-3d-step3.png",
+      "sha256": "610995b0625b5a2a4e248002708dc8cf024b09e5d7971aef94cff6acc523ccb6"
+    },
+    {
+      "file": "1600-dark-sentence-3d-step4.png",
+      "sha256": "51104ec44a4a26c7c6085ba368d84943c4527544d767367251c9630dc31ad112"
+    },
+    {
+      "file": "1600-dark-sentence-3d-step5.png",
+      "sha256": "0bbab6562d5287749b011e783a73e2fda8a7334f3f649a1d057648da4a5f7595"
+    },
+    {
+      "file": "1600-dark-sentence-3d-step6.png",
+      "sha256": "025856558eb9099c95a39032c5741b44a54685d1535b8378529d01234dd10eeb"
+    },
+    {
+      "file": "1600-dark-sentence-3d-step7.png",
+      "sha256": "bd7bd264cbc0831d86a8020fdc8f5fa96374e75c804ba1b883aeef556aa8baed"
+    },
+    {
+      "file": "1600-dark-word-3d-step1.png",
+      "sha256": "7d16d101c545f7580e4119dc5f5580a85dd3f486d6e980a0a2d242d0ef4f3e24"
+    },
+    {
+      "file": "1600-dark-word-3d-step2.png",
+      "sha256": "dc48aa119d69dbf2a5ce348f36dd8890af2d90c632c751d6015c93e1bc2bb029"
+    },
+    {
+      "file": "1600-dark-word-3d-step3.png",
+      "sha256": "a8d2ea3127400a26fbd6493bc7393e8b830a8f97dfb7f26915769588729f426f"
+    },
+    {
+      "file": "1600-dark-word-3d-step4.png",
+      "sha256": "aab38e8c29d2109ea6407688d1d5282c0c12ab2537fbf88d022c27f57176c2c3"
+    },
+    {
+      "file": "1600-dark-word-3d-step5.png",
+      "sha256": "15bac99f08cc7b007741c0a68fa5012cb31082c0dd587f1ad2ffc1aacd4cbc66"
+    },
+    {
+      "file": "1600-dark-word-3d-step6.png",
+      "sha256": "f652d9517675cc0df16bf16c3b27bddb8d835958a71d0d5ed09f3a637a137e17"
+    },
+    {
+      "file": "1600-dark-word-3d-step7.png",
+      "sha256": "cda0f5a9f98bddcd9f2345c4eba358fb2459a84644eb49ba564f9b18ca19263f"
+    },
+    {
+      "file": "1600-light-sentence-3d-step1.png",
+      "sha256": "0995d554e19c819f797fb684249a866070f535fc682ea98db3d12709bb1a6cdc"
+    },
+    {
+      "file": "1600-light-sentence-3d-step2.png",
+      "sha256": "8d8620cb69ba0d2c4fff4764742276968af46b51d77322042c3e229d3cb7b2d7"
+    },
+    {
+      "file": "1600-light-sentence-3d-step3.png",
+      "sha256": "8bde54b71035e61856f4d20a31b267f61a541b80ca968a2c7816a6490e1b47f2"
+    },
+    {
+      "file": "1600-light-sentence-3d-step4.png",
+      "sha256": "09024691a8fd02b5cfa8f5a684fb16e3636af15fd26b0c06f5e771f4265fe939"
+    },
+    {
+      "file": "1600-light-sentence-3d-step5.png",
+      "sha256": "273b8eb733e7b7ea57e8edc3500abbb3718f38c341f33c42053d7c3e9fa06a7e"
+    },
+    {
+      "file": "1600-light-sentence-3d-step6.png",
+      "sha256": "e323b132b180a741d8e6e5a191b2445b4e6ca906249819bebc2f9604e52f61d0"
+    },
+    {
+      "file": "1600-light-sentence-3d-step7.png",
+      "sha256": "39716538ed18076191aa9e3362995cdf33244e7141078c1c4e2d6c7d0084e007"
+    },
+    {
+      "file": "1600-light-word-3d-step1.png",
+      "sha256": "14749f6a6c7b4f577b88c2a81732f7651b433988d5c6ba68caf5897749eac008"
+    },
+    {
+      "file": "1600-light-word-3d-step2.png",
+      "sha256": "304ebead0a95f65392b23a1f7a252308a4758378ae2dce02aac8482348cf6d02"
+    },
+    {
+      "file": "1600-light-word-3d-step3.png",
+      "sha256": "2fa8944505dec3d6bb9f7a1d0ee1098ded8264ff3301fd3d082ec1064ebebb18"
+    },
+    {
+      "file": "1600-light-word-3d-step4.png",
+      "sha256": "b89377ba7c4236a3fa675392280da8deb15b56290becdfd32ecef16df0042590"
+    },
+    {
+      "file": "1600-light-word-3d-step5.png",
+      "sha256": "7a888234d1c044b765bfb9392530816521fa84ed034b3904be7e25c6600c2eef"
+    },
+    {
+      "file": "1600-light-word-3d-step6.png",
+      "sha256": "8475ac2bc7d9e5d98fb3ec8fd975320f80c1c43b2039939a2d500f992630f4b0"
+    },
+    {
+      "file": "1600-light-word-3d-step7.png",
+      "sha256": "1f7dc113d3a4ae95c3e644fd2d943a51df5f3f54273b446448bd2b139573005c"
+    },
+    {
+      "file": "430-dark-sentence-3d-step1.png",
+      "sha256": "83ae3ec6379f04f0e7ea131181d10d8822a1ccc1131dbaa62e7b6ca4db7cdf02"
+    },
+    {
+      "file": "430-dark-sentence-3d-step2.png",
+      "sha256": "ffc4a82b4ae0ec83ae0af8edbc194382eaa0c4223712b2caef0b66d1501d11e5"
+    },
+    {
+      "file": "430-dark-sentence-3d-step3.png",
+      "sha256": "c7a8b70b5bd3bf582ca4b4de0d6276dcef9d89373632562128712c2b0550a064"
+    },
+    {
+      "file": "430-dark-sentence-3d-step4.png",
+      "sha256": "c92785384165b1d33bedb75c5ae17eadeb95fc8e0f8b7622c6c2660783bb2eb5"
+    },
+    {
+      "file": "430-dark-sentence-3d-step5.png",
+      "sha256": "908ecc45a0ac85ea406447af0a903f1d82be2cac7c5f4c50dcded3bf845a3a98"
+    },
+    {
+      "file": "430-dark-sentence-3d-step6.png",
+      "sha256": "bd5261a5926171abcc657e54f9d519928540ab51dd2a57a4e4fb32733baf3ba2"
+    },
+    {
+      "file": "430-dark-sentence-3d-step7.png",
+      "sha256": "3ea8f7d645e5627d7f2cf412bfa41b95ea93a753823c5c031d3c242c4686843b"
+    },
+    {
+      "file": "430-dark-word-3d-step1.png",
+      "sha256": "4ddaa4a511df4be127706a362cf83f7d49f3d9d91aebb9f388906adddc1b1e0c"
+    },
+    {
+      "file": "430-dark-word-3d-step2.png",
+      "sha256": "f103bcc96ada4326c7919726736986e3ab9e69188f4dd8bcd8572a2661859129"
+    },
+    {
+      "file": "430-dark-word-3d-step3.png",
+      "sha256": "d361b824e50933b23b2c95c98eb4e837ba7330f6f97171ededf4d06f0d7499e0"
+    },
+    {
+      "file": "430-dark-word-3d-step4.png",
+      "sha256": "186506c5a957d9f4194acb3e27ae9c7687a3ac1cd2f77ff2903e485a39d399d2"
+    },
+    {
+      "file": "430-dark-word-3d-step5.png",
+      "sha256": "1eb5ef62411e46efce8e47e6bd2eed20d7edf48cd7dbb360351040b24bc7e52e"
+    },
+    {
+      "file": "430-dark-word-3d-step6.png",
+      "sha256": "62b585b309bd916f87c449c22622d404f15b1f62d57d6ae0534e9feb7f559def"
+    },
+    {
+      "file": "430-dark-word-3d-step7.png",
+      "sha256": "fd302f0a139d716a8b7e4f576786555ab4e1173d898aad1a39745a42434344bb"
+    },
+    {
+      "file": "430-light-sentence-3d-step1.png",
+      "sha256": "07291165da024bb871baabf13a441906e94ddd04db2b003b6558a54cdb3cbfc6"
+    },
+    {
+      "file": "430-light-sentence-3d-step2.png",
+      "sha256": "2621f437220f306155a247de2718381b071b54480555835c46b1d2604ab42394"
+    },
+    {
+      "file": "430-light-sentence-3d-step3.png",
+      "sha256": "98bb2920cfdf5af69be729e79fa34c49d485d04256e7308b3b62539c3a9dd04b"
+    },
+    {
+      "file": "430-light-sentence-3d-step4.png",
+      "sha256": "c87d6504c9113b66d35b7ed63a01124235b074449a8435e81bf961c06beb820e"
+    },
+    {
+      "file": "430-light-sentence-3d-step5.png",
+      "sha256": "99f5354b711c15b4577400df36670540a249cd3985c33d2086b6f7e64d47bcef"
+    },
+    {
+      "file": "430-light-sentence-3d-step6.png",
+      "sha256": "55580bd8a547e51e54bc9453681e089164fbf70cb3fa1366a9d75364dc90071a"
+    },
+    {
+      "file": "430-light-sentence-3d-step7.png",
+      "sha256": "d0c41175f5b398121d595f04f32d7b5b76389603db8cb729f7ec35eb1265366f"
+    },
+    {
+      "file": "430-light-word-3d-step1.png",
+      "sha256": "f15399e0f3cf9fb783105d2df25d55c2267b1140bee594acbab42cc4b2d1c4f2"
+    },
+    {
+      "file": "430-light-word-3d-step2.png",
+      "sha256": "0e850a8b64d11877a4949d3287f46f6d426ae6d342230fe7d48f2ea680d678fc"
+    },
+    {
+      "file": "430-light-word-3d-step3.png",
+      "sha256": "260f3ac29982bef1a359a4fea4c1a7ea804798bf4cf39a01701c3d2014c61f85"
+    },
+    {
+      "file": "430-light-word-3d-step4.png",
+      "sha256": "06bed49d81aa4dcf2b8031b019970f60b18656fd49f91aaddffcb1eef87879a4"
+    },
+    {
+      "file": "430-light-word-3d-step5.png",
+      "sha256": "fd4dfe146e5b7e0ee8e36aef665cd73887cfdbdd2e9f00e419c98a5b43921316"
+    },
+    {
+      "file": "430-light-word-3d-step6.png",
+      "sha256": "807bb9f9414eb2d04c5c3877ae458e59f235a7eabb3eb6b93cd4258c17b5c201"
+    },
+    {
+      "file": "430-light-word-3d-step7.png",
+      "sha256": "08cba86e63a0d5a1f8d1d67fb3b89fea2cdf374b2174a93637fc664c714f374a"
+    }
   ],
   "verdict": {
     "status": "pass",
-    "summary": "The lifted narrow frames camera puts the whole step 6 pile, its frame-count label and its callout clear of the clamped caption card at 430: the pile ends at y 570 against the card top at 586 in light and dark, word and sentence, with the label and callout higher still. The earlier confirmations hold: the 25 and 100 frame counts, the 430 step 1 capsule and wave framing, the 430 step 7 clearance, the top-aligned scrollable caption with its first line reachable, Tune above the dock with a hit-testable slider at 430 and 1600, the chain and its three claims, both sources, the color lock, the single 3d mode and the wrapped dock.",
+    "summary": "The previous verifier's open defect is fixed on this artifact: in all four 430 step-7 cells the challenge card clears the \"the text\" billboard, with the chip and every glyph fully visible about 21 px below the card in both themes and both variants. The five record hashes match the files they name, all 56 shots match their evidence cells, the six model tests pass, the three claims appear word for word in their steps in both variants with correct arithmetic, both cited sources are public and were fetched, and the evidence's checks are all green. No new defect found.",
     "findings": [
       {
-        "id": "430-caption-over-model",
-        "text": "The raised subtitle covered the model at the 430 steps, failing the step 7 pile clearance and hiding the step 5 ADC and the step 6 pile.",
+        "id": "430-step7-challenge-over-text-label",
+        "text": "At 430 on step 7 the challenge card's bottom edge cut across the top of the \"the text\" billboard in both themes and both variants, hiding part of the final step's label.",
         "fixed": true,
-        "response": "Still fixed on this artifact: the step 5 ADC ends about y 565, the step 7 pile ends at y 576 and the caption top is 586 at every 430 cell."
-      },
-      {
-        "id": "430-tune-panel-behind-dock",
-        "text": "Tune opened behind the wrapped dock at 430, with its range input under the dock and unreachable by touch.",
-        "fixed": true,
-        "response": "Still fixed: at 430 the panel is y 648 to 714 above the dock top at 722 and elementsFromPoint at the slider centre returns the input; at 1600 the panel is y 888 to 926 above the dock top at 934 and the input is the top hit."
-      },
-      {
-        "id": "430-step6-pile-behind-caption",
-        "text": "At 430x900 the step 6 pile is not wholly above the clamped caption card: the stack's fills ran y 497 to 629 and the card top is y 586, so its bottom two plates sat behind the glass in light and dark, word and sentence.",
-        "fixed": true,
-        "response": "Fixed by lifting the narrow frames camera to position [2.9, 1.75, 10.6], target [3.0, -0.85], zoom 0.95. In the four delivered step 6 cells the pile's fills and edges now end at y 570 (569 to 570 in dark word and dark sentence) against the card top at 586, a 15 to 16 px clearance; the frame-count label bottom is about 441 and the callout box is y 434 to 463. A live capture of the same states reproduces y 570 at the check's 120 ms settle and 571 settled."
+        "response": "Fixed on this artifact: commit ceee8ad8b moved the billboard from y 1.7 to y 1.2 in scene.3d.ts, and the four 430 step-7 cells now show the chip and every glyph fully below the card with about 21 px of clear space."
       }
     ]
   },
@@ -91,9 +247,32 @@
     "agent": "visualize-native"
   },
   "verifier": {
-    "agent": "verifier-microphone-5",
+    "agent": "verifier-microphone-7",
     "report": "review-report.md",
-    "reportSha256": "538c5bb4f1f9ae11dff926557cef3f5cca7ae17b005abc13a2b1de04a4b30cc4",
-    "artifactSha256": "de2149cb18be00fd0245ff5eb9f2de00c0ffb6032734976fe4d99753ae8ef8eb"
+    "reportSha256": "ecdb52fa6e2ad8612153a945c9db7139fc8ee2c9b3b299bcfa8a4304f6349a6a",
+    "artifactSha256": "e17a31d6da2c5f9221f6ce89052429f197719f658e1c2e34cd9cd29fc48c87ec"
+  },
+  "voice": {
+    "voice": "af_heart",
+    "model": "onnx-community/Kokoro-82M-v1.0-ONNX@1939ad2a8e416c0acfeecc08a694d14ef25f2231 (kokoro-js 1.2.1)",
+    "revision": "1939ad2a8e416c0acfeecc08a694d14ef25f2231",
+    "modelFiles": [
+      {
+        "path": "onnx-community/Kokoro-82M-v1.0-ONNX/1939ad2a8e416c0acfeecc08a694d14ef25f2231/config.json",
+        "sha256": "df34b4f930b23447cd4dc410fabfb42eb3f24e803e6c3f97d618fb359380a36f"
+      },
+      {
+        "path": "onnx-community/Kokoro-82M-v1.0-ONNX/1939ad2a8e416c0acfeecc08a694d14ef25f2231/tokenizer_config.json",
+        "sha256": "be1cb066d6ef6b074b3f15e6a6dd21ac88ff3cdaedf325f0aaed686c70f75d20"
+      },
+      {
+        "path": "onnx-community/Kokoro-82M-v1.0-ONNX/1939ad2a8e416c0acfeecc08a694d14ef25f2231/tokenizer.json",
+        "sha256": "77a02c8e164413299b4b4c403b14f8e0e1c1b727db4d46a09d6327b861060a34"
+      },
+      {
+        "path": "onnx-community/Kokoro-82M-v1.0-ONNX/1939ad2a8e416c0acfeecc08a694d14ef25f2231/onnx/model_quantized.onnx",
+        "sha256": "fbae9257e1e05ffc727e951ef9b9c98418e6d79f1c9b6b13bd59f5c9028a1478"
+      }
+    ]
   }
 }
