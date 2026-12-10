@@ -3992,9 +3992,9 @@ mod tests {
         assert_eq!(reads(), 3, "a sidecar that moved takes a fresh read of its own");
     }
 
-    /// **An entry past its window answers nothing.** The window is the only
-    /// bound on a held read's validity, and a read that outlived it must be
-    /// taken again rather than served because its files happen to be still.
+    /// **An entry past its window answers nothing.** The window is the bound
+    /// the key cannot express: a read that outlived it must be taken again
+    /// even when its files happen to be still.
     #[test]
     fn a_backdated_read_past_the_window_is_read_again() {
         let (workspace, _dir) = crate::surface::testing::workspace();
