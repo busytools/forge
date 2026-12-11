@@ -348,8 +348,8 @@ impl Workspace {
 /// client takes a longer read and total bound because an attachment is opaque
 /// ciphertext up to the server's cap.
 ///
-/// This stays with the workspace because the trust setup is forge-agent's,
-/// and the family must not depend on the agent layer to build a client.
+/// This stays with the workspace because the trust setup is `forge-env`'s,
+/// and the family must not depend on it to build a client.
 pub(crate) fn production_client(base: &str) -> Result<VaultClient, VaultError> {
     use forge_tools::vault::client::{
         CONNECT_TIMEOUT, DOWNLOAD_READ_TIMEOUT, DOWNLOAD_TIMEOUT, READ_TIMEOUT, REQUEST_TIMEOUT,

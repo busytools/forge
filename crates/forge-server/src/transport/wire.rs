@@ -551,7 +551,7 @@ pub struct SessionWire {
     /// with the tree, while this is taken once per read that encodes a
     /// record - a cold load, a reconnect, a seat swap - the way a view's
     /// `/diff` scans once on open. Its caps and flags live in
-    /// forge-agent's `git_diff::content`, which is where the read's shape
+    /// `forge-env`'s `git_diff::content`, which is where the read's shape
     /// is decided.
     pub diff: DiffContent,
 }

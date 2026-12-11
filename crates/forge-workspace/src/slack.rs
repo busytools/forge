@@ -653,7 +653,7 @@ impl AskSink for SlackPorts {
 }
 
 /// Assemble the subsystem and its ports. The HTTP factory is the workspace's
-/// because the extra TLS roots are forge-agent's, which the tool crate may
+/// because the extra TLS roots are `forge-env`'s, which the tool crate may
 /// not depend on; every other seam is a field on the ports.
 pub(crate) fn build(
     clients: Arc<SlackWorkspaces>,

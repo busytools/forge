@@ -1,5 +1,5 @@
-//! Live environment - git context, cwd insights, OS-side observations,
-//! and the TLS trust a probe inherits.
+//! Live environment - git context, file and process scanning, OS-side
+//! observations, and the TLS trust a probe inherits.
 //!
 //! Distinct from `forge-userdata` (on-disk Claude state) and the agent's
 //! `cloud` (network-side talk to api.anthropic.com): `env` is

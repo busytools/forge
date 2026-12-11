@@ -110,8 +110,10 @@ Work top-down; the first match wins.
    goes in `forge-env` for machine-local reads (`git_diff`, `worktree`,
    `processes`, `file_index`, `token_usage`, the TLS trust a probe
    inherits) and `forge-userdata` for `~/.claude*` files (`catalog`,
-   `settings`, `memory`, `plugins`, `transcripts`). OAuth and Anthropic
-   API talk stay in `forge-agent::cloud`.
+   `settings`, `memory`, `plugins`, `transcripts`). `forge-env`'s
+   `token_usage` measures that same transcript tree from the reading side
+   rather than owning the records. OAuth and Anthropic API talk stay in
+   `forge-agent::cloud`.
 9. **The browser the sessions drive** (a host process, the driver, a tab, a
    frame, an org profile, the idle clock) goes in `forge-browser`, which the
    server owns as a fleet and the workspace reaches through the `BrowserHost`
