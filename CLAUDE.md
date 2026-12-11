@@ -1241,6 +1241,27 @@ inspected.
     the home ~198 KB at ~1.8 reads/s (~1.3 GB/hour), all on one client
     socket.
 
+33. **Fix the fundamental cause; no temporary fix followed by a permanent
+    one.** The maintainer, 2026-12-11: *"I don't want temporary fixes
+    followed by a permanent fix. If there is a durable fix, fix it right
+    now. If there is any temporary fixes that you're doing, don't do it...
+    We always try to fix the fundamental fix. If it's too big, then you let
+    me know, we can scope it up... we are always going to do fundamental
+    fixes."*
+
+    A cut either removes the cause or does not land. A stop-gap that damps
+    the symptom while the real fix waits is not a smaller first landing; it
+    delays the cause being fixed and is the failure this rule names. When
+    the fundamental fix is bigger than the original ask, surface the size
+    and scope it WITH the maintainer - never ship the dampener in the
+    meantime. A defence that is correct on its own is not a temporary fix:
+    the test is whether it would still be the right behaviour once the
+    cause is gone.
+
+    This does not repeal rule 26: the cut still lands whole. It decides
+    what the cut contains - the cause, plus only those behaviours that
+    stand on their own.
+
 ## Claude Code worktree interop
 
 Non-guessable external conventions, recorded so forge does not reinvent
