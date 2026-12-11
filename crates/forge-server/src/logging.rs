@@ -163,7 +163,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     bridge.lifecycle=debug,\
     sdk.reader=debug,\
     agent.env_git=debug,\
-    forge_env::config_watch=debug,\
+    forge_agent::env::config_watch=debug,\
     forge_server=debug,\
     agent.catalog_scan=debug,\
     forge_userdata::catalog::scan=debug,\
@@ -560,6 +560,19 @@ mod tests {
         assert!(
             DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == scan_module),
             "the scan's module path keeps its directive ({scan_module}): \
+             {DEFAULT_LOG_DIRECTIVES}",
+        );
+        // `config_watch`'s two records emit under an explicit target literal
+        // that predates the crate split and is kept byte for byte, so the
+        // directive must stay on that literal rather than the new module
+        // path: otherwise the `debug` record (`config_watch_rearm_waiting`)
+        // falls out of the default filter and the silence has no explanation.
+        let config_watch_target = "forge_agent::env::config_watch=debug";
+        assert!(
+            DEFAULT_LOG_DIRECTIVES
+                .split(',')
+                .any(|directive| directive.trim() == config_watch_target),
+            "the config watch's preserved target keeps its directive ({config_watch_target}): \
              {DEFAULT_LOG_DIRECTIVES}",
         );
         // `forge_workspace::subagent_cards` carries the tracker's record for a
