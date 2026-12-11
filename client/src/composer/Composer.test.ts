@@ -4253,6 +4253,53 @@ describe('a sent message', () => {
     }
   });
 
+  /**
+   * **A bar prompt that never crossed hands its words on** (row d182ae95):
+   * the ask may leave while the write is failing, so the failure must carry
+   * the still-unsent line into the chat's draft - the bar it was on is gone.
+   */
+  it("carries the bar line when its lost write's ask has left", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      shared.dead = true;
+      try {
+        barAction('send').click();
+        // The hand-off leaves while the write is failing.
+        harness.page.record = record({
+          pending_asks: [],
+          composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+        });
+        flushSync();
+        await crossed();
+      } finally {
+        shared.dead = false;
+      }
+      expect(field().value, 'the unsent line was lost with the bar it was on').toContain(
+        LANDED.text,
+      );
+      expect(localStorage.getItem(key), 'a write that never crossed spent its take').toBe(':1');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   /// **A shell write the connection took and lost takes the mark back**: the
   /// same door answers after the rejection.
   it('takes the mark back when the shell lost the write', async () => {
