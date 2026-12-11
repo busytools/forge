@@ -3,7 +3,7 @@
 //! Distinct from [`crate::usage`] (Anthropic plan/subscription
 //! utilization): these describe per-model and per-project token counts
 //! plus a notional API-equivalent cost, rolled up from the session
-//! JSONL pool. The scanner lives in `forge-agent::env::token_usage`,
+//! JSONL pool. The scanner lives in `forge_env::token_usage`,
 //! the redb cache in `forge-workspace::store::token_usage`.
 
 use serde::{Deserialize, Serialize};
