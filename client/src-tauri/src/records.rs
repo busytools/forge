@@ -298,10 +298,9 @@ pub fn subject_key(subject: &Value) -> String {
         return s.to_owned();
     }
     if let Some(board) = subject.get("board") {
-        let (Some(org), Some(name)) = (
-            board.get("org").and_then(Value::as_str),
-            board.get("name").and_then(Value::as_str),
-        ) else {
+        let (Some(org), Some(name)) =
+            (board.get("org").and_then(Value::as_str), board.get("name").and_then(Value::as_str))
+        else {
             return String::new();
         };
         return format!("board:{}\u{0}{}", org, name);
