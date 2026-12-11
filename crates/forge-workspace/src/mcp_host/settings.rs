@@ -72,18 +72,39 @@ fn created_accounts(
             created.push(name.clone());
         }
     }
+    // **The names this batch leaves**, not the names it found: a rename
+    // applied in the same save moves an account, and the collision below is
+    // about the config the save lands. A rename away frees the old name for
+    // a nested creation; a rename onto one closes it.
+    let mut resulting: std::collections::HashSet<String> =
+        config.accounts.iter().map(|held| held.display_name.clone()).collect();
+    for item in items {
+        let Some(names) =
+            crate::settings_write::match_pattern("accounts[].display_name", &item.key)
+        else {
+            continue;
+        };
+        let Some(from) = names.first() else { continue };
+        if !resulting.contains(from) {
+            continue;
+        }
+        let Some(to) = item.value.as_str().filter(|to| to != from) else { continue };
+        resulting.remove(from);
+        resulting.insert(to.to_owned());
+    }
+    resulting.extend(created.iter().cloned());
+
     // **A new name may not extend another account's.** `accounts.X.env.token`
     // is both a creation key for account `X.env` and an env key on account
     // `X`; the card would show five env-looking rows while the save writes a
     // new account, so a batch that reads either way is refused before it is
-    // shown. A dotted name no declared or same-batch account owns stays
-    // creatable.
+    // shown. A dotted name the batch leaves free stays creatable.
     for name in &created {
         let display = format!("accounts.{name}.display_name");
         if let Some(collision) = crate::settings::account_names(&display)
             .into_iter()
             .filter(|reading| reading != name)
-            .find(|reading| declared(reading) || created.contains(reading))
+            .find(|reading| resulting.contains(reading))
         {
             return Err(SettingsError::Wanted(format!(
                 "`{display}` names a new account `{name}`, but it also reads as a key of \
@@ -1614,6 +1635,86 @@ provider = "anthropic"
         assert!(ws.resolve_settings_write(id, &caller(), false), "the ask was minted");
         let outcome = task.await.expect("no panic").expect("a decline is an outcome");
         assert_eq!(outcome, SettingsWriteOutcome::Declined);
+    }
+
+    /// **A rename away frees the name for a nested creation.** Renaming
+    /// `Stargate` to `Stargate2` and creating `Stargate.env` in one save is
+    /// unambiguous once the save lands, because no account called
+    /// `Stargate` remains to claim the env reading.
+    #[tokio::test]
+    async fn a_creation_whose_nested_reading_a_rename_vacates_is_allowed() {
+        let (ws, _dir) = fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+        // A rename refuses while the account it moves is still loading its
+        // usage; settle the boot probe first, as production does.
+        ws.account_pool().set_loading(
+            &forge_gateway::AccountKey("Stargate".to_owned()),
+            forge_gateway::LoadingState::Ready,
+        );
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move {
+                facade
+                    .set(
+                        &caller(),
+                        vec![
+                            item("accounts.Stargate.display_name", json!("Stargate2")),
+                            item("accounts.Stargate.env.display_name", json!("Stargate.env")),
+                            item("accounts.Stargate.env.provider", json!("anthropic")),
+                            item("accounts.Stargate.env.token", json!("sk-nested")),
+                            item("accounts.Stargate.env.models", json!(["qwen4-35b-a3b"])),
+                            item("orgs.Default.accounts", json!(["Stargate2", "Stargate.env"])),
+                            item("orgs.Other.accounts", json!(["Stargate2"])),
+                        ],
+                    )
+                    .await
+            }
+        });
+        let mut task = task;
+        let id = tokio::select! {
+            id = wait_for_write(&ws) => id,
+            result = &mut task => panic!("the write did not park: {result:?}"),
+        };
+        assert!(ws.resolve_settings_write(id, &caller(), false), "the ask was minted");
+        let outcome = task.await.expect("no panic").expect("a decline is an outcome");
+        assert_eq!(outcome, SettingsWriteOutcome::Declined);
+        assert_eq!(read_config(&ws), CONFIG, "a decline writes nothing");
+    }
+
+    /// **A rename onto a name closes it to a nested creation.** Renaming
+    /// `Stargate` to `Qwen4` while creating `Qwen4.env` would leave a
+    /// declared `Qwen4` beside `Qwen4.env`, and the nested path would read
+    /// two ways; the batch is refused before the ask.
+    #[tokio::test]
+    async fn a_creation_whose_nested_reading_a_rename_claims_is_refused() {
+        let (ws, _dir) = fixture();
+        let facade = facade(&ws);
+
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            facade.set(
+                &caller(),
+                vec![
+                    item("accounts.Stargate.display_name", json!("Qwen4")),
+                    item("accounts.Qwen4.env.display_name", json!("Qwen4.env")),
+                    item("accounts.Qwen4.env.provider", json!("anthropic")),
+                    item("accounts.Qwen4.env.token", json!("sk-nested")),
+                    item("accounts.Qwen4.env.models", json!(["qwen4-35b-a3b"])),
+                    item("orgs.Default.accounts", json!(["Qwen4", "Qwen4.env"])),
+                ],
+            ),
+        )
+        .await
+        .expect("the refusal precedes the ask, so nothing waits on an approval")
+        .expect_err("a nested creation onto a renamed name is refused");
+
+        let message = error.message();
+        assert!(message.contains("Qwen4.env"), "the creation is named: {message}");
+        assert!(message.contains("Qwen4"), "the colliding account is named: {message}");
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+        assert_eq!(read_config(&ws), CONFIG, "nothing was written");
     }
 
     /// **Editing an existing account's token masks the live value too.**
