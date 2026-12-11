@@ -9461,10 +9461,11 @@ provider = "anthropic"
         );
     }
 
-    /// A row the migration wrote carries no gitness until its thread's
-    /// first spawn fills it in, and that is a thread with no known
-    /// worktree rather than no thread. Reading "no gitness" as "no row"
-    /// leaves exactly the class of stranded row #1142 exists to clear.
+    /// A row written before gitness was probed and recorded carries none
+    /// until its thread's first spawn fills it in, and that is a thread
+    /// with no known worktree rather than no thread. Reading "no gitness"
+    /// as "no row" leaves exactly the class of stranded row #1142 exists to
+    /// clear.
     #[tokio::test]
     async fn despawn_reaches_a_row_that_records_no_gitness() {
         let StoreBackedStub { workspace, project, mut rx, .. } = store_backed_stub();
@@ -9482,14 +9483,14 @@ provider = "anthropic"
                     resume_kick: None,
                     interactive: None,
                     seat_state: None,
-                    // The shape `migrate_from_dynamic_workers` writes.
+                    // A row written before gitness was probed and recorded.
                     is_git_repo: None,
                     mcp_families: None,
                     cwd: None,
                     engine: None,
                 },
             )
-            .expect("seed the row the migration writes");
+            .expect("seed a row with no recorded gitness");
         }
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();

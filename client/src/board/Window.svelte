@@ -7,7 +7,7 @@
   import Icon from '../components/Icon.svelte';
   import BoardField from './BoardField.svelte';
   import Picker from './Picker.svelte';
-  import { digestLines, sampleClaim } from './digest';
+  import { digestLines } from './digest';
   import type { BoardVoice } from './voice';
   import { DISPOSITIONS } from './view';
   import type { NeedCard, WindowView } from './window';
@@ -108,8 +108,7 @@
     const attention = view.attention;
     if (attention === null) return 'nothing is waiting on you';
     const at = clockOf(attention.checkedAt ?? Math.floor(Date.now() / 1_000));
-    const agents = `${attention.agents} ${attention.agents === 1 ? 'agent' : 'agents'} ran`;
-    return `nothing needs you - checked ${at} · ${agents} · ${sampleClaim(attention)}`;
+    return `nothing needs you - checked ${at}`;
   }
 
   /** Measure whether an evidence line is clipped, re-checked on resize and
@@ -234,8 +233,8 @@
     </h2>
     {#if view.needs.length === 0}
       <!-- **The empty state is a claim with its evidence**, not an absence:
-           when it was checked, how many agents acted, what was sampled, and
-           what changed since the person last looked. -->
+           when it was checked and what changed since the person last
+           looked. -->
       {#if view.attention !== null}
         <p class="w-claim">{claimLine(view)}</p>
       {:else}

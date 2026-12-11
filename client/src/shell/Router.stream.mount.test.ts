@@ -29,6 +29,7 @@ import RouteHost from '../testing/RouteHost.svelte';
 
 const FIRST: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 const SECOND: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'thread' };
+const OTHER: SessionSlot = { org: 'TestOrg', project: 'other', label: 'orchestrator' };
 
 let app: Record<string, unknown> | null = null;
 
@@ -130,7 +131,8 @@ function recording() {
   };
 }
 
-const BOARD: Subject = 'board';
+const BOARD: Subject = { board: { org: 'TestOrg', name: 'proj' } };
+const OTHER_BOARD: Subject = { board: { org: 'TestOrg', name: 'other' } };
 
 describe('the board stream across a seat', () => {
   it('keeps one subscription across a seat move, not one per seat', () => {
@@ -153,6 +155,35 @@ describe('the board stream across a seat', () => {
       forge.asked.filter((entry) => entry.kind === 'unsubscribe'),
       'a seat move released the board',
     ).toEqual([]);
+  });
+
+  /**
+   * **A route whose PROJECT changes subscribes that project's board and
+   * releases the one it left.** The subject names one project, so a move
+   * across projects cannot keep the old read; the same key rule that keeps a
+   * seat move from re-subscribing is what makes this one re-subscribe.
+   */
+  it("re-subscribes the board when the route's project changes", () => {
+    const forge = recording();
+    goTo({ name: 'session', slot: FIRST });
+    app = mount(RouteHost, {
+      target: document.body,
+      props: {
+        connection: forge.connection,
+        home: { wire: homeWire, refused: null, failed: null, report: null },
+      },
+    });
+    flushSync();
+    expect(forge.reads(BOARD), 'the seat route did not open its project board').toBe(1);
+
+    goTo({ name: 'session', slot: OTHER });
+    flushSync();
+    expect(forge.reads(OTHER_BOARD), 'the new project did not open its board').toBe(1);
+    expect(forge.reads(BOARD), 'the old project re-read its board').toBe(1);
+    expect(
+      forge.asked.filter((entry) => entry.kind === 'unsubscribe'),
+      'the project the route left was not released',
+    ).toEqual([{ kind: 'unsubscribe', subject: BOARD }]);
   });
 
   /**

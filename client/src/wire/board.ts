@@ -1,11 +1,13 @@
 /**
  * The board's snapshot, as `crates/forge-server/src/transport/wire.rs` writes
- * it: every project's rows, schedules and connector sets (#2517).
+ * it: ONE project's rows, schedules and connector sets (#2517, scoped per
+ * project by #3384).
  *
  * **Its own subject, not the home's.** These three fields were most of a
  * ~708 KB home read, and a home read runs on every update that covers the
  * fleet; a page that draws none of them should not pay for them. The page and
- * the rail that do draw them subscribe here.
+ * the rail that do draw them subscribe to their own project's board, and the
+ * snapshot carries exactly that project's entry.
  */
 
 import type { SessionUpdate } from '../protocol';
@@ -25,14 +27,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 interface ProjectBoardIdentity {
   org: string;
   name: string;
-}
-
-/** One sampled agent action: the seat, the tool and the action's own words. */
-interface SampleRowWire {
-  seat: string;
-  tool: string;
-  detail: string;
-  at: { secs_since_epoch: number; nanos_since_epoch: number };
 }
 
 /** One row behind a digest count, so its line opens onto what it counts. */
@@ -61,15 +55,13 @@ interface BoardDeltaWire {
 
 /**
  * The window's attention facts: when the board was last looked at and what
- * changed since, how many seats acted in that window, and a rotating sample
- * of the agent actions nobody escalated.
+ * changed since. **No seat count and no action sample**: the window reads
+ * changed work, not who acted.
  */
 export interface AttentionWire {
   last_look: { secs_since_epoch: number; nanos_since_epoch: number } | null;
   checked_at: { secs_since_epoch: number; nanos_since_epoch: number } | null;
-  agents: number;
   delta: BoardDeltaWire;
-  sample: { rows: SampleRowWire[]; sampled: number; total: number };
 }
 
 /** One project's board detail. */
@@ -77,6 +69,13 @@ export interface ProjectBoardWire {
   project: ProjectBoardIdentity;
   /** The project's live rows, with the board's own facts on each. */
   rows: BoardRow[];
+  /**
+   * How many live rows the project holds, before the server's 100-row cap.
+   *
+   * `rows.length` may be smaller than this; the counts line draws the
+   * difference so a truncated board says so rather than reading as complete.
+   */
+  rows_total: number;
   /**
    * Rows read whole on demand for the drawer, kept apart from the lanes.
    * **A closed row's detail answer lands here**: the bulk read and the lanes

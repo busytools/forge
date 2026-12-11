@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
 
   import Chat from '../chat/Chat.svelte';
@@ -21,6 +22,7 @@
   import type { BoardRead } from '../wire/board';
   import Models from '../models/Models.svelte';
   import { notePerfSurface, perfSurface } from '../perf';
+  import { subjectKey } from '../protocol';
   import { watchReturn } from '../connect/resync';
   import Review from '../review/Review.svelte';
   import { lastSeat, shownSeat, titleFor, type Route } from '../routes';
@@ -96,18 +98,39 @@
 
   /**
    * The board's own read (#2517): the session rail and the board page draw
-   * its rows, schedules and connector sets. **Only those routes hold it** -
-   * the home is the fleet glance, and a page that draws no board must not pay
-   * for one.
+   * its rows, schedules and connector sets, for ONE project. **Only those
+   * routes hold it** - the home is the fleet glance, and a page that draws no
+   * board must not pay for one.
    */
   let board = $state.raw<BoardRead>({ wire: null, refused: null });
-  // A boolean rather than the route: session and board are the same reader,
-  // and a move between them must not close and re-open a 640 KB subscription.
-  const needsBoard = $derived(route.name === 'session' || route.name === 'board');
+
+  /** The project whose board a route draws, `null` for a route that draws none. */
+  function boardProjectOf(at: Route): { org: string; name: string } | null {
+    if (at.name === 'session') return { org: at.slot.org, name: at.slot.project };
+    if (at.name === 'board') return { org: at.org, name: at.project };
+    return null;
+  }
+
+  /**
+   * The route's board subject as its key. **Session and board are one
+   * reader**: a move between them, or a seat move inside one project, keeps
+   * the key and must not close and re-open a 640 KB subscription. A route
+   * that draws no board has none.
+   */
+  const boardScope = $derived.by(() => {
+    const project = boardProjectOf(route);
+    return project === null ? null : subjectKey({ board: project });
+  });
   $effect(() => {
+    const scope = boardScope;
     const open = connection;
-    if (open === null || !needsBoard) return;
-    return watchBoard(open).subscribe(($next) => {
+    if (scope === null || open === null) return;
+    // **The route is read untracked**: this effect depends on the subject
+    // key above, so the current project is read without making every route
+    // move a dependency. The scope already changes when the project does.
+    const project = untrack(() => boardProjectOf(route));
+    if (project === null) return;
+    return watchBoard(open, project).subscribe(($next) => {
       board = $next;
     });
   });

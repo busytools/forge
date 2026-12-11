@@ -322,9 +322,21 @@ fn seat_key_of(update: &Value) -> Option<String> {
 }
 
 /// A subject as the TS side keys it, mirroring `protocol.ts`'s `subjectKey`.
+///
+/// **A project's board is an object subject too**, and not a seat: its key
+/// carries the org and name the wire sends, so two projects on one connection
+/// hold two subscriptions.
 pub fn subject_key(subject: &Value) -> String {
     if let Some(s) = subject.as_str() {
         return s.to_owned();
+    }
+    if let Some(board) = subject.get("board") {
+        let (Some(org), Some(name)) =
+            (board.get("org").and_then(Value::as_str), board.get("name").and_then(Value::as_str))
+        else {
+            return String::new();
+        };
+        return format!("board:{org}\u{0}{name}");
     }
     let Some(session) = subject.get("session") else { return String::new() };
     let (Some(org), Some(project), Some(label)) = (
@@ -1119,6 +1131,15 @@ mod tests {
 
     fn key() -> &'static str {
         "session:Busytools\u{0}forge\u{0}orchestrator"
+    }
+
+    /// **The board's key mirrors the page's**, NUL-joined org and name, so
+    /// the shell holds one watch per project rather than one for them all.
+    #[test]
+    fn a_board_subject_has_its_own_key() {
+        let board = json!({ "board": { "org": "Busytools", "name": "forge" } });
+        assert_eq!(subject_key(&board), "board:Busytools\u{0}forge");
+        assert_ne!(subject_key(&board), subject_key(&seat()));
     }
 
     fn held(records: &Records) -> Value {

@@ -46,7 +46,10 @@ The header has its own rhythm: the breadcrumb (`back` and the project's
 name) shares one line and one baseline with the seat chips and `done`, the
 counts (`N waiting on you`, `N rows`, `N running`) are a quiet line of their
 own under it, and the window/full board/archived tabs sit below with clear
-space between.
+space between. **A capped read says so**: the server carries at most 100 of
+a project's live rows, waiting and running work first, and a page drawing
+fewer than the project holds reads `N of M rows` rather than understating
+the board.
 
 The page hears the updates that move what it draws: a task write, a
 schedule set, a connector set, a drawer's row, and the seat events a row's
@@ -66,16 +69,13 @@ and count.
 ### Since your last look
 
 The digest strip summarizes what changed while the reader was away: **one
-line per count** - merged, moved, landed, expired - and the rotating sample
-of agent actions nobody escalated, each line opening onto the rows it
-counts. A moved item names what happened to the row (`answered: ship it`),
-a landed one names how it ended, and an expired ask keeps its record on the
-expired line, drawn as expired rather than as a bare cancel. The sample is
-drawn from the sessions record: a few unasked tool calls with their own
-words, so it names commands and paths, and it says what it drew (`sampled 3
-of 41 agent actions`). Board reads are left out of it; a board write - an
-approve, an answer - samples like any other judgement call. The rotation
-moves every five minutes, so a reader who comes back sees a different few.
+line per count** - merged, moved, landed, expired - each line opening onto
+the rows it counts. A moved item names what happened to the row (`answered:
+ship it`), a landed one names how it ended, and an expired ask keeps its
+record on the expired line, drawn as expired rather than as a bare cancel.
+The facts are the task store's, read as metadata: the board read carries no
+conversation content and no per-seat scan, so the strip is bounded by the
+rows that moved rather than by the fleet's history.
 
 **The last look is the server's stamp**, recorded when the reader leaves
 the window rather than when it opens - a stamp on open would erase the
@@ -383,12 +383,14 @@ refused edit says so on the service line rather than silently reverting.
   create line - a row filed there would name a project `forge.toml` has no
   entry for.
 - **Empty**: a project with no live rows draws the window's all-clear as a
-  claim with its evidence - when the board was checked, how many agents
-  ran, what was sampled and the delta since the last look - and its four
-  regions say what they hold none of; the full board draws its three empty
-  lanes and the create line. A payload from a server older than the
-  attention fields says `nothing is waiting on you` plainly rather than
-  inventing evidence.
+  claim with its evidence - when the board was checked and the delta since
+  the last look - and its four regions say what they hold none of; the full
+  board draws its three empty lanes and the create line. A payload from a
+  server older than the attention fields says `nothing is waiting on you`
+  plainly rather than inventing evidence.
+- **A capped read**: a project whose live rows exceed the server's 100-row
+  window draws what it holds and says `N of M rows` in the header, never a
+  plain count that reads as the whole project.
 - **The archive reading, refused, or empty**: the toggle says which.
 - **A set of seats**: the seat chips draw only when the project holds one; a
   project with nothing running draws none.
