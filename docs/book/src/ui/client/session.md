@@ -603,12 +603,16 @@ used to hold. **The row is in the composer's own card**, not a lane above it:
 [the composer page](./composer.md) draws its shape and what the body below it
 holds, and its [drawing](./web-composer.html) shows every state.
 
-**The browser segment opens the surface, not a window** (see
-[browser.md](./browser.md)): its panel lists the tabs of the profile this
-seat's project resolves to, show raises one of them as the full-window
-takeover, hide lowers it, and the sessions keep driving the same tabs
-underneath while it is closed. **It draws only while that profile has a
-tab**, so a page that has never used the browser carries no browser row.
+**The browser segment is the slot's door, not a picker** (see
+[browser.md](./browser.md)): the badge is drawn for every seat and names the
+slot's own tab alone - no page count, no list of the profile's tabs; the
+person's windows are never listed or counted; a window born while a live
+takeover shows its opener follows in there, and a followed window can be
+reopened from the badge as the remembered page. Its go word is
+**start** on a listing with no tab and **show** otherwise; a press raises the
+full-window takeover on the page the surface last showed while the listing
+still carries that page (a followed window included), and on the slot's own
+tab otherwise, while the sessions keep driving the same tabs underneath.
 
 **The terminal segment raises the seat's terminal** (see
 [terminal.md](./terminal.md)): show opens the full-window surface, hide lowers

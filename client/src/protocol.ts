@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 49;
+export const PROTOCOL_VERSION = 50;
 
 /**
  * The protocol that added `vault_enrolment_claim`.
@@ -305,8 +305,13 @@ export interface BrowserTabRow {
   number: number;
   title: string;
   url: string;
-  /** The session whose calls drive it. */
+  /** The session the row belongs to: the one whose calls drive it, or - for
+   *  a person window - the one whose page opened it. */
   owner: SessionSlot;
+  /** **A person's window**: a popup or new top-level target the host opened.
+   *  The tab tools never name or drive it; the person views and drives it,
+   *  and it is never an agent tab. */
+  person: boolean;
   /** The tab whose page opened this one, when this is a popup: the surface
    *  follows a popup in and hands back to the tab that opened it. */
   opener: number | null;

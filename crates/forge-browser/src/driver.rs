@@ -176,10 +176,17 @@ impl Driver {
     /// BROWSER the endpoint belongs to**: one browser per profile means one
     /// Chromium profile per name, no `--isolated` contexts and no storage
     /// files.
+    ///
+    /// **`scoped_target` is the one page the driver may attach to** (the
+    /// patched bundle detaches every other target). **An empty value means
+    /// unscoped**: upstream's attach-every-target, for the live test seams
+    /// only - a production start always names its tab's page, and the two
+    /// `&str` arguments must stay in this order.
     pub async fn start(
         node: &Path,
         cli: &Path,
         cdp_endpoint: &str,
+        scoped_target: &str,
         output_dir: &Path,
         chooser_socket: &Path,
         supervisor: Option<Arc<forge_supervise::Supervisor>>,
@@ -189,6 +196,7 @@ impl Driver {
             node,
             cli,
             cdp_endpoint,
+            scoped_target,
             output_dir,
             chooser_socket,
             supervisor,
@@ -205,6 +213,7 @@ impl Driver {
         node: &Path,
         cli: &Path,
         cdp_endpoint: &str,
+        scoped_target: &str,
         output_dir: &Path,
         chooser_socket: &Path,
         supervisor: Option<Arc<forge_supervise::Supervisor>>,
@@ -240,12 +249,15 @@ impl Driver {
                     cmd.arg(arg);
                 }
                 cmd.current_dir(output_dir);
-                cmd.env("FORGE_FILE_CHOOSER_SOCKET", chooser_socket);
-                // **The same socket, a second shape**: the host owns a page
-                // dialog's CEF callback, so the agent's answer comes back
-                // through here rather than through the page's CDP session,
-                // which CEF does not route to it (#2732).
-                cmd.env("FORGE_DIALOG_SOCKET", chooser_socket);
+                // **The chooser socket and, for a slot-scoped driver, the
+                // one page target it may attach to.** The dialog answer
+                // rides the same socket as a second shape: the host owns a
+                // page dialog's CEF callback, so the agent's answer comes
+                // back through here rather than through the page's CDP
+                // session, which CEF does not route to it (#2732).
+                for (key, value) in child_env(chooser_socket, scoped_target) {
+                    cmd.env(key, value);
+                }
             }))
             .map_err(|why| format!("the driver would not start: {why}"))?;
 
@@ -653,6 +665,22 @@ impl Drop for Driver {
     }
 }
 
+/// The child's environment: the socket the patched MCP surfaces a chooser or
+/// a dialog answer on, and - for a slot-scoped driver - the one page target
+/// the bundle may attach to (`FORGE_BROWSER_TARGET`; the bundle's guard is
+/// marked `FORGE_SLOT_TARGET`). **An empty target sets nothing**, so a test
+/// seam's driver keeps upstream's attach-every-target.
+fn child_env(chooser_socket: &Path, scoped_target: &str) -> Vec<(&'static str, String)> {
+    let mut env = vec![
+        ("FORGE_FILE_CHOOSER_SOCKET", chooser_socket.display().to_string()),
+        ("FORGE_DIALOG_SOCKET", chooser_socket.display().to_string()),
+    ];
+    if !scoped_target.is_empty() {
+        env.push(("FORGE_BROWSER_TARGET", scoped_target.to_owned()));
+    }
+    env
+}
+
 /// The command line one driver start runs: the vendored CLI, the browser's
 /// own endpoint, the output directory. No mask rides along - every launch is
 /// the person's own real browser, which presents its own UA, its own client
@@ -678,6 +706,33 @@ pub fn cli_path(stack: &Path) -> PathBuf {
 /// The vendored node.
 pub fn node_path(stack: &Path) -> PathBuf {
     stack.join("node/bin/node")
+}
+
+/// The patched Playwright bundle a vendored stack runs.
+pub fn bundle_path(stack: &Path) -> PathBuf {
+    stack.join("playwright-mcp/node_modules/playwright-core/lib/coreBundle.js")
+}
+
+/// **Refuse a stack whose bundle does not carry the slot-target guard.** The
+/// guard is what scopes a driver to one page; a server built from this cut
+/// over a stack vendored before it would still mute on a foreign popup, and
+/// nothing would say why. The check runs once per driver start (a start is
+/// rare) and names the script that fixes it.
+pub fn check_slot_guard(stack: &Path) -> Result<(), String> {
+    let bundle = bundle_path(stack);
+    match std::fs::read_to_string(&bundle) {
+        Ok(source) if source.contains("FORGE_SLOT_TARGET start") => Ok(()),
+        Ok(_) => Err(format!(
+            "the browser driver stack at {} predates this build's per-slot scope; run \
+             scripts/vendor_browser_stack.sh so a driver attaches to one page",
+            stack.display()
+        )),
+        Err(why) => Err(format!(
+            "the browser driver stack at {} could not be read ({why}); run \
+             scripts/vendor_browser_stack.sh",
+            stack.display()
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -927,6 +982,53 @@ mod tests {
         assert!(!args.contains(&"--init-script".to_owned()), "no mask rides the driver: {args:?}");
         assert!(args.contains(&"--no-webmcp".to_owned()), "{args:?}");
         assert!(args.contains(&"--allow-unrestricted-file-access".to_owned()), "{args:?}");
+    }
+
+    /// **A slot's driver carries the one page it may attach to.** The patched
+    /// coreBundle detaches every other target (`FORGE_BROWSER_TARGET`, the
+    /// patch's `FORGE_SLOT_TARGET` guard; row 0b2fdf19); an unscoped driver -
+    /// the live test seams - leaves the patch's default alone, which is
+    /// upstream's attach-every-target.
+    #[test]
+    fn the_child_carries_its_slot_target_and_an_unscoped_driver_does_not() {
+        let scoped = child_env(Path::new("/tmp/chooser.sock"), "T1");
+        assert!(
+            scoped.iter().any(|(key, value)| *key == "FORGE_BROWSER_TARGET" && value == "T1"),
+            "the slot's page target rides the child env: {scoped:?}"
+        );
+        assert!(
+            scoped.iter().any(|(key, _)| *key == "FORGE_FILE_CHOOSER_SOCKET"),
+            "the chooser socket still rides along: {scoped:?}"
+        );
+        let unscoped = child_env(Path::new("/tmp/chooser.sock"), "");
+        assert!(
+            !unscoped.iter().any(|(key, _)| *key == "FORGE_BROWSER_TARGET"),
+            "an unscoped driver leaves the patch's default alone: {unscoped:?}"
+        );
+    }
+
+    /// **A stack without the slot guard is refused by name.** The guard is
+    /// the only thing that scopes a driver to one page; a stack vendored
+    /// before this build would still mute on a foreign popup, so the start
+    /// names the script that rebuilds it.
+    #[test]
+    fn a_stack_without_the_slot_guard_is_refused_by_name() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let stack = dir.path();
+        let bundle = super::bundle_path(stack);
+        std::fs::create_dir_all(bundle.parent().expect("the bundle's parent")).expect("the tree");
+        std::fs::write(&bundle, "// upstream coreBundle\n").expect("the bundle");
+        let refused = super::check_slot_guard(stack).expect_err("an unpatched stack is refused");
+        assert!(refused.contains("vendor_browser_stack.sh"), "{refused}");
+
+        std::fs::write(&bundle, "// FORGE_SLOT_TARGET start\n// FORGE_SLOT_TARGET end\n")
+            .expect("the patched bundle");
+        super::check_slot_guard(stack).expect("a patched stack passes");
+
+        let missing = tempfile::tempdir().expect("a temp dir");
+        let refused =
+            super::check_slot_guard(missing.path()).expect_err("a missing stack is refused");
+        assert!(refused.contains("vendor_browser_stack.sh"), "{refused}");
     }
 
     /// **The patched MCP surfaces a chooser and a dialog answer on the same

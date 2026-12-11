@@ -48,6 +48,7 @@ import {
   closeSurface,
   installSurfaceEvents,
   openSurface,
+  rememberedRow,
   selectTab,
   setRegion,
   surface,
@@ -127,14 +128,18 @@ async function pushes(): Promise<Pushes> {
   return seen;
 }
 
-/** One tab row a pushed list can carry. */
+/** One tab row a pushed list can carry. **A row that names an opener is a
+ *  person window** unless the test says otherwise: that is the v49 shape, and
+ *  the follow and hand-back paths should run on it. */
 function row(over: Partial<BrowserTabRow> & { number: number }): BrowserTabRow {
+  const opener = over.opener ?? null;
   return {
     number: over.number,
     title: over.title ?? `tab ${over.number}`,
     url: over.url ?? `https://tab-${over.number}.test/`,
     owner: over.owner ?? { org: 'Busytools', project: 'forge', label: 'orchestrator' },
-    opener: over.opener ?? null,
+    person: over.person ?? opener !== null,
+    opener,
     state: over.state ?? 'idle',
     dialog: over.dialog ?? null,
   };
@@ -918,5 +923,84 @@ describe('the browser surface', () => {
     seen.failed({ id: 1, tab: 5, reason: 'the browser driver stopped answering' });
     expect(surface.phase).toBe('failed');
     expect(surface.reason).toBe('the browser driver stopped answering');
+  });
+});
+
+describe('the remembered page', () => {
+  /// **The page a successful open lands on is remembered from the listing
+  /// that names it**, and lowering the surface does not forget it: the badge
+  /// reopens it when the listing still carries the row.
+  it('remembers the page an open lands on, and keeps it after a lower', async () => {
+    const seat = { org: 'Busytools', project: 'forge', label: 'memory-one' };
+    tabs.mockResolvedValue(list([row({ number: 2, title: 'portal' })]));
+    show.mockResolvedValueOnce({ profile: 'hunt', tab: 2 });
+    expect(await openSurface('hunt', seat, 2)).toBeNull();
+    await vi.waitFor(() =>
+      expect(rememberedRow(seat)).toEqual({
+        number: 2,
+        person: false,
+      }),
+    );
+    hide.mockResolvedValue(true);
+    expect(await closeSurface()).toBeNull();
+    expect(rememberedRow(seat), 'the memory outlives the lowered surface').toEqual({
+      number: 2,
+      person: false,
+    });
+  });
+
+  /// **A person window is remembered as the person window it is**, so the
+  /// badge can tell it from a session tab that takes its number later.
+  it('remembers a person window the surface shows, by number and kind', async () => {
+    const seat = { org: 'Busytools', project: 'forge', label: 'memory-two' };
+    tabs.mockResolvedValue(
+      list([row({ number: 2 }), row({ number: 5, opener: 2, title: 'Sign in' })]),
+    );
+    show.mockResolvedValueOnce({ profile: 'hunt', tab: 5 });
+    expect(await openSurface('hunt', seat, 5)).toBeNull();
+    await vi.waitFor(() =>
+      expect(rememberedRow(seat)).toEqual({
+        number: 5,
+        person: true,
+      }),
+    );
+  });
+
+  /// **A pick moves the memory with the surface**: the landing names the new
+  /// page, and the list already in hand names its row.
+  it('follows the surface when a pick lands on another page', async () => {
+    const seat = { org: 'Busytools', project: 'forge', label: 'memory-three' };
+    tabs.mockResolvedValue(
+      list([row({ number: 2 }), row({ number: 5, opener: 2, title: 'Sign in' })]),
+    );
+    show.mockResolvedValueOnce({ profile: 'hunt', tab: 2 });
+    expect(await openSurface('hunt', seat, 2)).toBeNull();
+    await vi.waitFor(() => expect(rememberedRow(seat)?.number).toBe(2));
+    show.mockResolvedValueOnce({ profile: 'hunt', tab: 5 });
+    expect(await selectTab(5)).toBeNull();
+    expect(rememberedRow(seat), 'the pick moved the memory with the surface').toEqual({
+      number: 5,
+      person: true,
+    });
+  });
+
+  /// **A page's title changes as it loads**, so it is not the identity the
+  /// memory keeps: a listing that renames the shown page rewrites the same
+  /// number and kind, and a rename after the lower cannot orphan the window
+  /// the badge reopens.
+  it('keeps the remembered page when its title changes', async () => {
+    const seat = { org: 'Busytools', project: 'forge', label: 'memory-rename' };
+    const seen = await pushes();
+    tabs.mockResolvedValue(list([row({ number: 2, title: 'loading' })]));
+    show.mockResolvedValueOnce({ profile: 'hunt', tab: 2 });
+    expect(await openSurface('hunt', seat, 2)).toBeNull();
+    await vi.waitFor(() => expect(rememberedRow(seat)?.number).toBe(2));
+    // **The birth title becomes the real one**: the listing republishes with
+    // the rename and the memory is rewritten from it without a title.
+    seen.tabs(list([row({ number: 2, title: 'portal' })]));
+    expect(rememberedRow(seat), 'a rename is not part of the identity').toEqual({
+      number: 2,
+      person: false,
+    });
   });
 });

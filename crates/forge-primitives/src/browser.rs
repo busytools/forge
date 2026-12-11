@@ -190,8 +190,14 @@ pub struct BrowserTabRow {
     pub number: u16,
     pub title: String,
     pub url: String,
-    /// The session whose calls drive it.
+    /// The session the row belongs to: the one whose calls drive it, or -
+    /// for a person window - the one whose page opened it.
     pub owner: crate::SessionSlot,
+    /// **A person's window**: a popup or new top-level target the host
+    /// opened. The tab tools never list or drive it; the person views it and
+    /// drives it through the viewer path.
+    #[serde(default)]
+    pub person: bool,
     /// The tab whose page opened this one, when this is a popup. **The
     /// opener is a tab number, not a page id**: the surface follows a popup
     /// in and hands back on the tab that opened it.
@@ -213,7 +219,7 @@ pub struct BrowserTabDialog {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserTabState {
-    /// A call is driving it now.
+    /// A call is driving it, or a person has taken control of it.
     InUse,
     Idle,
     /// A parked hand-off is waiting on the person in it.
@@ -475,7 +481,9 @@ mod tests {
     /// doing, so a strip can mark a held tab without a second read. **The
     /// opener crosses too**: a client follows a popup in and hands back on
     /// the tab that opened it, and a row that dropped the field would leave
-    /// the surface on a closed tab.
+    /// the surface on a closed tab. **The person flag crosses**: a window no
+    /// session's calls drive must say so, and a v48 row that carries no
+    /// field is a session's tab.
     #[test]
     fn a_tab_row_crosses_with_its_owner_and_state() {
         let row = BrowserTabRow {
@@ -483,6 +491,7 @@ mod tests {
             title: "portal".to_owned(),
             url: "https://x/".to_owned(),
             owner: SessionSlot::thread("O", "p", "w"),
+            person: false,
             opener: Some(1),
             state: BrowserTabState::Held,
             dialog: Some(BrowserTabDialog {
@@ -492,10 +501,31 @@ mod tests {
         };
         let encoded = serde_json::to_value(&row).expect("a row encodes");
         assert_eq!(encoded["number"], 2);
+        assert_eq!(encoded["person"], false);
         assert_eq!(encoded["opener"], 1);
         assert_eq!(encoded["state"], "held");
         assert_eq!(encoded["dialog"]["kind"], "confirm");
         assert_eq!(serde_json::from_value::<BrowserTabRow>(encoded).expect("decodes"), row);
+
+        let window = BrowserTabRow { person: true, ..row.clone() };
+        let encoded = serde_json::to_value(&window).expect("a window row encodes");
+        assert_eq!(encoded["person"], true, "a person window says so on the wire");
+        assert_eq!(serde_json::from_value::<BrowserTabRow>(encoded).expect("decodes"), window);
+
+        // **A v48 row carries no field and reads as a session's tab**: the
+        // additive default is the older meaning, the way every row read
+        // before v49.
+        let older: BrowserTabRow = serde_json::from_value(serde_json::json!({
+            "number": 2,
+            "title": "portal",
+            "url": "https://x/",
+            "owner": { "org": "O", "project": "p", "label": "w" },
+            "opener": 1,
+            "state": "held",
+            "dialog": null,
+        }))
+        .expect("a v48 row decodes");
+        assert!(!older.person, "an absent flag is not a person window");
     }
 
     /// An ending crosses as its tag: the resolved update carries it, and the

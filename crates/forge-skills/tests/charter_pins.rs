@@ -1078,9 +1078,9 @@ fn orchestrator_charter_carries_the_attention_rule() {
 fn orchestrator_charter_keeps_a_threads_own_question_in_its_own_chat() {
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
-            "your lane is intake, dispatch, answering your threads, and the merge or \
-             finalization gate; a thread's work - its cut's design asks, its reviews, its \
-             approval asks, its outward writes - stays with the thread, and it asks its own \
+            "your lane is intake, dispatch, answering your threads, read-only triage, and the \
+             merge or finalization gate; a thread's work - its cut's design asks, its reviews, \
+             its approval asks, its outward writes - stays with the thread, and it asks its own \
              questions in its own chat, so never re-ask or relay one in yours"
         ),
         "the lanes and the thread's own chat are pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
@@ -1461,4 +1461,114 @@ fn the_charter_checks_a_respawned_worktrees_lineage() {
         "the recovery from a stale tree preserves both lineages without a PR branch: \
          {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
+}
+
+/// #3395: the two delegation seams the Boundaries under-specified. An
+/// orchestrator's own work is intake, dispatch, the board, read-only
+/// triage, the anchor and the prepared merge; any live service mutation
+/// is implementation and goes to a thread with its evidence, however
+/// small, and any substantive research, evaluation or planning is a cut
+/// like any other work. The one inline licence, a quick bounded lookup,
+/// is bounded so it cannot widen back over a live service mutation or an
+/// evaluation, and the orchestrator's own local bookkeeping - board rows,
+/// crons, plan and handoff files - stays its own. Every surface that
+/// restates the rule carries the same scope and the live-mutation
+/// thread's shape, so the old unqualified reading cannot return silently.
+#[test]
+fn the_charter_delegates_live_mutations_and_substantive_evaluation() {
+    for (clause, why) in [
+        (
+            "you OWN intake, dispatch, the board, read-only triage - a quick bounded lookup - \
+             the anchor and the prepared merge",
+            "the bounded lane of the orchestrator's own work",
+        ),
+        (
+            "NO live service mutation - a change to a service the project runs: its live \
+             config, a write through its API, a database mutation, a deploy beyond your push \
+             of the reviewed SHA",
+            "the live-service class is defined by what it covers",
+        ),
+        (
+            "The thread does those, including every fix you send it, and a live service \
+             mutation goes to it with its evidence - the target, its current state and the \
+             intended change - even when it is a single line",
+            "a live mutation is delegated with its evidence, however small",
+        ),
+        (
+            "A live-mutation thread is report-shaped: no branch, no review round and no \
+             merge; it applies the change, verifies the result, and hands back what changed \
+             and its evidence, and you close its row on that report",
+            "the live-mutation thread has a stated shape and ending",
+        ),
+        (
+            "A QUICK bounded lookup - one page, one command - may stay inline as read-only \
+             triage",
+            "the quick bounded lookup is the one inline exception",
+        ),
+        (
+            "any substantive research, evaluation or planning - reading a corpus, sustained \
+             hardware measurement, sizing capacity, producing a plan beyond the brief - is a \
+             cut for a thread like any other work",
+            "substantive research, evaluation or planning is a cut, and the brief is not \
+             swept in",
+        ),
+        (
+            "Trivial work - read-only or purely local: your own board rows, crons, plan and \
+             handoff files - stays yours, and is never a live service mutation or a \
+             substantive evaluation",
+            "the trivial licence is defined, owned and bounded",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter does not delegate live mutations and substantive \
+             evaluation ({why}): {clause}",
+        );
+    }
+    // The CORE PRINCIPLE, the default-loop opener, the anti-pattern and
+    // the spawn instruction carry the same scoped rule and the
+    // live-mutation thread's shape, so a reword that drops one fails here.
+    for (clause, why) in [
+        (
+            "Less is more: own intake, dispatch, the board, read-only triage - a quick bounded \
+             lookup - the anchor and the prepared merge",
+            "the core principle carries the same bounded lane",
+        ),
+        (
+            "a live service mutation, however small, is implementation too",
+            "the core principle scopes the mutation seam",
+        ),
+        (
+            "leave any substantive research, evaluation or planning to a thread",
+            "the core principle names the evaluation seam",
+        ),
+        (
+            "and for ANY live service mutation, however small, or any substantive research, \
+             evaluation or planning",
+            "the default loop opens a thread for both seams",
+        ),
+        (
+            "a live service mutation or a substantive evaluation counts as the work",
+            "the anti-pattern names both delegated classes",
+        ),
+        (
+            "Over-spawning for a 30-second thing the Boundaries keep inline - a quick bounded \
+             lookup",
+            "the 30-second anti-pattern defers to the one inline licence",
+        ),
+        (
+            "A live-mutation thread's charter instead names the operation, its target, the \
+             evidence it hands back and the approval the change needs, in place of the \
+             implement-a-plan mission's build and review chain, its local commit and head, \
+             and its reviewer subagents - it has no cut and no stage skill",
+            "the spawn instruction names the live-mutation thread's charter shape and what \
+             it replaces",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter states the delegation seams inconsistently ({why}): \
+             {clause}",
+        );
+    }
 }

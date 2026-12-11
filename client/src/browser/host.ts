@@ -61,31 +61,38 @@ export type HideAnswer = true | string;
 /**
  * One tab as the strip draws it.
  *
- * `state` is the server's own word, and `stateText` is how a row spells it -
- * a state this page has never seen is drawn as itself rather than as a
- * neighbour it does not mean.
+ * `state` is the server's own word, kept whole: a state this page has never
+ * seen is drawn as itself rather than as a neighbour it does not mean.
  */
 export interface TabRow {
   number: number;
+  /**
+   * **The row's own name, kind included**: `window 4` for a person window,
+   * `tab 4` otherwise. The strips and the title fallback read this one
+   * value, and the picker names a window by it and a tab by its bare number.
+   */
+  name: string;
+  /**
+   * The title as the row draws it: the page's own, else its URL, else the
+   * name. **`titleFallback` marks the third case**, so a page genuinely
+   * titled `tab 4` is not mistaken for an untitled one.
+   */
   title: string;
+  titleFallback: boolean;
   url: string;
   /** The owning session as `org/project/label`. */
   owner: string;
+  /**
+   * **A person's window**: a popup or new top-level target the host opened.
+   * No session's tab tools drive it, so the row is the person's - the strip
+   * names it a window, never a session's tab.
+   */
+  person: boolean;
   /** The server's own word, kept whole for a state this page has not seen. */
   state: string;
-  stateText: string;
   /** The page dialog holding this tab, when one is open. */
   dialog: { kind: string; message: string } | null;
 }
-
-/** How one tab state reads in a row. **A plain object with an own-property
- *  check**: a wire word like `constructor` must read as itself, not as
- *  something inherited from `Object.prototype`. */
-const STATE_TEXT: Record<string, string> = {
-  in_use: 'in use',
-  idle: 'idle',
-  held: 'held',
-};
 
 /**
  * The strip's rows, from one tab list.
@@ -101,15 +108,20 @@ export function tabRows(list: BrowserTabList): TabRow[] {
       throw new Error(`tab ${row.number} names no owner`);
     }
     const state = row.state;
+    const name = row.person ? `window ${row.number}` : `tab ${row.number}`;
+    const titleFallback = row.title === '' && row.url === '';
     return {
       number: row.number,
+      name,
       // **A tab with no title reads as its address**: `about:blank` is the
-      // honest name for a blank page, where an empty cell says nothing.
-      title: row.title !== '' ? row.title : row.url !== '' ? row.url : `tab ${row.number}`,
+      // honest name for a blank page, where an empty cell says nothing. A
+      // window with neither is named by the row's own name, never a tab.
+      title: titleFallback ? name : row.title !== '' ? row.title : row.url,
+      titleFallback,
       url: row.url,
       owner,
+      person: row.person,
       state,
-      stateText: (Object.hasOwn(STATE_TEXT, state) ? STATE_TEXT[state] : undefined) ?? state,
       dialog: row.dialog,
     };
   });
@@ -200,11 +212,21 @@ function tabRowOf(value: unknown): BrowserTabList['rows'][number] {
     }
     dialog = { kind: mark['kind'], message: mark['message'] };
   }
+  // **A person window says so**; an older server's rows carry no field, which
+  // reads as a session's tab, the way every row did before v49. A field that
+  // is present but not a boolean is a malformed frame, refused like any
+  // other unreadable field rather than silently read as a session's tab.
+  const personField = row['person'];
+  if (personField !== undefined && typeof personField !== 'boolean') {
+    throw new Error(`tab ${number} carries no readable person flag`);
+  }
+  const person = personField === true;
   return {
     number,
     title,
     url,
     owner: { org: slot['org'], project: slot['project'], label: slot['label'] },
+    person,
     opener: opener ?? null,
     state,
     dialog,

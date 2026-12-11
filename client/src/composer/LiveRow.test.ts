@@ -344,9 +344,11 @@ describe('the live row', () => {
     ]);
     draw(null);
 
-    // The row's fixed order, every segment the stores state. The terminal is
-    // first because its row is the person's door on every seat.
+    // The row's fixed order, every segment the stores state. The browser and
+    // terminal lead because their badges are the person's doors on every
+    // seat, drawn even before any store says anything.
     expect(drawn()).toEqual([
+      'browser',
       'terminal',
       'subagents',
       'processes',
@@ -371,8 +373,9 @@ describe('the live row', () => {
     tasks.sync(null);
     git.sync(null);
     flushSync();
-    // The terminal's row is not a store's: it stands for every seat.
-    expect(drawn(), 'the chips a store no longer states').toEqual(['terminal']);
+    // The browser and terminal badges are not a store's: they stand for every
+    // seat.
+    expect(drawn(), 'the chips a store no longer states').toEqual(['browser', 'terminal']);
   });
 
   it('takes the attention tone on the segments that hold something waiting', () => {
@@ -402,7 +405,15 @@ describe('the live row', () => {
     reviewWaiting(false);
     boardTask();
     draw(null);
-    expect(drawn()).toEqual(['terminal', 'subagents', 'processes', 'git', 'review', 'tasks']);
+    expect(drawn()).toEqual([
+      'browser',
+      'terminal',
+      'subagents',
+      'processes',
+      'git',
+      'review',
+      'tasks',
+    ]);
 
     measured(
       355,
@@ -456,7 +467,7 @@ describe('the live row', () => {
     boardTask();
     tree();
     draw(null);
-    expect(drawn()).toEqual(['terminal', 'git', 'review', 'tasks']);
+    expect(drawn()).toEqual(['browser', 'terminal', 'git', 'review', 'tasks']);
     measured(250, { terminal: 60, git: 90, review: 200, tasks: 50 }, 30);
 
     const more = document.querySelector<HTMLButtonElement>('.live-row .live-more');
@@ -655,7 +666,15 @@ describe('the live row', () => {
     for (const item of document.querySelectorAll('[data-chip]')) {
       if (item.firstElementChild === null) continue;
       const button = item.querySelector('button');
-      expect(button, 'a chip with no button').not.toBeNull();
+      if (button === null) {
+        // **The browser badge's note is the one doorless chip**: a page with no
+        // browser link says so instead of offering a door that cannot open
+        // (BrowserSegment.test.ts pins that state).
+        expect(item.textContent, 'a doorless chip is the browser note').toContain(
+          'cannot show the browser',
+        );
+        continue;
+      }
       const name = (button?.getAttribute('aria-label') ?? button?.textContent ?? '').trim();
       expect(name, 'a chip with no readable name').not.toBe('');
     }

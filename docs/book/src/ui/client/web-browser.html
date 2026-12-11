@@ -141,34 +141,27 @@
   .btn.p { background: var(--accent); border-color: var(--accent); color: #140b03; }
   .btn.d { color: var(--muted); }
 
-  /* The strip row and the panel it opens: the profile's tabs. */
-  .strip { display: flex; align-items: center; gap: 9px; padding: 8px 13px;
+  /* The slot's browser badge in the strip: the terminal pill's own shape -
+     glyph, mark, word, state and go word - with no count and no panel. */
+  .strip { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 13px;
     border: 1px solid var(--line); border-radius: 12px;
     font-family: var(--mono); font-size: var(--fs-data); color: var(--dim); background: var(--s2); }
-  .strip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
-  .strip .dot.idle { background: var(--muted); }
-  .strip .n { color: var(--text); }
-  .strip .engine { margin-left: auto; color: var(--muted); }
-  .bz { margin-top: 8px; border: 1px solid var(--line); border-radius: 12px;
-    background: var(--s2); padding: 8px 11px; font-family: var(--mono);
-    font-size: var(--fs-data); display: flex; flex-direction: column; gap: 7px; }
-  .bz-state { display: flex; justify-content: space-between; gap: 10px; color: var(--muted);
-    font-size: var(--fs-label); border-bottom: 1px solid var(--line); padding-bottom: 7px; }
-  .bz-it { display: flex; align-items: center; gap: 8px; }
-  .bz-it .ring { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--accent); flex: none; }
-  .bz-it .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-  .bz-it .dot.idle { background: var(--muted); }
-  .bz-it .dot.warn { background: var(--warn); }
-  .bz-it .nm { color: var(--text); }
-  .bz-it .tx { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .bz-it .tx.bz-dialog { color: var(--warn); flex: none; }
-  .bz-it .owner { color: var(--dim); font-size: var(--fs-label); margin-left: auto; white-space: nowrap; }
-  .bz-it .show { border: 1px solid color-mix(in srgb, var(--ctl) 90%, var(--text));
-    border-radius: 7px; padding: 2px 8px;
-    color: var(--text); background: var(--s3); font-size: var(--fs-label); }
-  /* The bar's tab picker: the profile's tabs, one row per tab. */
-  .bpick { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
-  .bpick .car { color: var(--dim); font-size: var(--fs-label); }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
+    border: 1px solid transparent; border-radius: 999px; background: none; color: var(--dim);
+    font-family: var(--mono); font-size: var(--fs-label); white-space: nowrap; }
+  .badge .ic { width: 15px; height: 15px; flex: none; }
+  .badge .st { color: var(--dim); }
+  .badge .go { color: var(--muted); }
+  .badge .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .badge .dot.idle { background: var(--accent); }
+  .badge .dot.warn { width: 9px; height: 9px; background: var(--warn);
+    clip-path: polygon(50% 3%, 97% 95%, 3% 95%); }
+  .badge .ring { width: 8px; height: 8px; border: 2px solid var(--accent); border-radius: 50%; flex: none; }
+  .badge .bad { color: var(--bad); font-size: 13px; line-height: 1; flex: none; }
+  .bhover { flex-basis: 100%; color: var(--dim); font-size: var(--fs-label); }
+  /* The bar's page label: the one page this surface shows, never a picker. */
+  .bpage { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   @media (pointer: coarse) { button, input, select, textarea { min-height: 44px; } }
 </style>
 </head>
@@ -177,10 +170,10 @@
 
   <h1>The browser surface</h1>
   <p class="sub">The server's Chromium as a full-window takeover: the page fills the window
-  under a slim client bar, and the bar carries the hand-off's actions and the profile's tab
-  picker. No window, no browser tab strip and no browser chrome - the page is the surface. A
-  hand-off's <b>Open</b> and the strip's browser row both open it; the sessions drive the same
-  tabs while it is closed.</p>
+  under a slim client bar, and the bar carries the hand-off's actions and the page it shows. No
+  window, no browser tab strip and no browser chrome - the page is the surface. A hand-off's
+  <b>Open</b> and the slot's browser badge both open it; the sessions drive their tabs while it is
+  closed.</p>
   <div class="legend">
     <span>engine: the server's CEF host</span>
     <span>one host per org profile</span>
@@ -200,8 +193,7 @@
         </span>
         <span class="btitle">browser hand-off &middot; tab 2</span>
         <span class="bhint"><kbd>Cmd</kbd> <kbd>Opt</kbd> <kbd>Down</kbd> to focus the bar</span>
-        <span class="bt bpick" title="the profile's tabs">2 &middot; Senior Rust engineer &middot; Busytools/forge/orchestrator
-          <span class="car">&#9662;</span></span>
+        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
         <span class="bacts">
           <span class="bt">take control</span>
           <span class="bt">Done</span>
@@ -227,8 +219,15 @@
         <div class="cursor" aria-hidden="true"></div>
       </div>
     </div>
-    <div class="tnote">the picker moves this surface to another tab of the same profile; a tab
-    is created by the session whose calls drive it and closes with that session, never from here.
+    <div class="tnote">the bar names what it is answering and the page it shows. With a hand-off
+    parked the title is <b>browser hand-off &middot; tab 2</b>; the bare <b>browser hand-off</b>
+    appears only when a delivered frame's tab is one this page cannot read, and the bar's page
+    label then names no page until a tab is known. With no ask riding it is <b>the browser
+    &middot; Busytools/work</b>, the profile.
+    The label is the one page - <b>tab N &middot; title</b>, or <b>window N &middot; title</b> when a popup
+    followed the surface in - and on the ask's own tab it drops the number the title already
+    gives, reading <b>&middot; Senior Rust engineer</b>. There is no picker: the surface never lists the
+    profile's other tabs or the person's windows.
     take control makes this surface the one viewer whose clicks, keys, wheel
     and history arrows reach the page; a watcher's arrows are drawn disabled, and the server
     refuses a move from anyone but the holder. The server pushes who holds the role, so another
@@ -236,9 +235,50 @@
     drawn by the page, not by the client. The two arrows are the page's own history: back was
     enabled by the link that reached this page, forward has nowhere to go yet, and Cmd+[ and
     Cmd+] are their keys. The ask's own words sit under the bar because the hand-off's card is
-    drawn in the chat behind this page; a page moved to another tab keeps the ask's name in the
-    bar and offers none of its answers, and a page raised for another seat is lowered when that
-    seat is left, so it never covers the seat whose ask is waiting.</div>
+    drawn in the chat behind this page. A window that follows the surface in is the ask's too
+    while its opener chain reaches the ask's tab, so the answers stay on the bar; a page raised
+    for another seat is lowered when that seat is left, so it never covers the seat whose ask is
+    waiting.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap"><b>a window followed in</b> - the surface shows the popup the page opened</div>
+    <div class="takeover" style="min-height: 0;">
+      <div class="bar">
+        <span class="bt d">back to chat</span>
+        <span class="bnav">
+          <span class="bt arrow" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
+          <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
+        </span>
+        <span class="btitle">browser hand-off &middot; tab 2</span>
+        <span class="bpage" title="the page this surface shows">window 5 &middot; Vault popup</span>
+        <span class="bacts">
+          <span class="bt">take control</span>
+          <span class="bt">Done</span>
+          <span class="bt d">Not now</span>
+        </span>
+      </div>
+      <div class="bask">The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</div>
+      <div class="feedback">
+        <input class="fld" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+        <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
+      </div>
+      <div class="stage" style="min-height: 240px;">
+        <div class="pagetop">
+          <div class="kicker">vault</div>
+          <h3>Sign in</h3>
+          <p>This popup was opened by the page. No session's calls drive it, and the hand-off it
+          was opened for is answered here, as it would be on the tab that opened it.</p>
+        </div>
+      </div>
+    </div>
+    <div class="tnote">a popup or any new target the page opens is the person's window: no session's
+    calls drive it, and it is not a page of the slot's badge. Only a window born while a takeover
+    is showing its opener follows in, the bar's label names it <b>window 5 &middot; Vault popup</b>, and
+    closing it hands the surface back to the tab that opened it. The ask stays parked on that tab,
+    which the bar's title names; the window carries the ask's words and its answers too, because
+    its opener chain reaches the ask's tab. With no takeover up nothing lists or counts the window, and
+    a takeover opened later does not follow one that was already open.</div>
   </div>
 
   <h2>The phone</h2>
@@ -253,7 +293,7 @@
             <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
           </span>
           <span class="btitle" style="flex:1 1 auto;">browser hand-off &middot; tab 2</span>
-          <span class="bt bpick" title="the profile's tabs">2 <span class="car">&#9662;</span></span>
+          <span class="bpage" title="the page this surface shows" style="flex-basis:100%;">&middot; Senior Rust engineer</span>
           <span class="bacts" style="margin-left:0; flex-basis:100%; flex-wrap:wrap; justify-content:flex-end;">
             <span class="bt">take control</span>
             <span class="bt">Done</span>
@@ -278,9 +318,9 @@
     <div class="tnote">the phone's shell has no native overlay, so each relayed frame is a WebP still
     the page draws on a canvas. The picture keeps its own shape - a wide page in a portrait phone is
     letterboxed, and taking control lays it out at the phone's shape. The bar over it is the same
-    bar, and a hand-off's row is wider than the phone in portrait: its actions wrap to a line of
-    their own, so <b>Done</b>, <b>send feedback</b> once the note has words and <b>Not now</b> stay on screen
-    and under the finger at the narrowest width. take control makes the phone the one viewer whose
+    bar, and a hand-off's row is wider than the phone in portrait: the page label takes a line of
+    its own and the actions wrap onto another, so <b>Done</b>, <b>send feedback</b> once the note has
+    words and <b>Not now</b> stay on screen and under the finger at the narrowest width. take control makes the phone the one viewer whose
     taps, keys and swipes reach the page, the phone's keyboard rises only while the page's focused
     node is editable - a tap on a button raises nothing unless a field still holds focus, when it
     rises for the beat before the page's report drops it - the bar clears the status band with its
@@ -307,7 +347,7 @@
             <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
           </span>
           <span class="btitle">browser hand-off &middot; tab 2</span>
-          <span class="bt bpick" title="the profile's tabs">2 <span class="car">&#9662;</span></span>
+          <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
           <span class="bacts">
             <span class="bt">take control</span>
             <span class="bt">Done</span>
@@ -330,9 +370,11 @@
       </div>
     </div>
     <div class="tnote">a plain browser tab has no shell, so the page draws the whole takeover itself:
-    a fixed overlay over the viewport, the bar at its top and a canvas under it. Attaching, listing
-    the tabs, lowering, taking control, moving through history and laying the page out are the
-    socket's own messages rather than the shell's invokes, and there is no rect to report - the
+    a fixed overlay over the viewport, the bar at its top and a canvas under it. Attaching,
+    reading the tab list, lowering, taking control, moving through history and laying the page
+    out are the socket's own messages rather than the shell's invokes - the list is still read on
+    both halves, for the bar's page label and the popup follow (the check for a row newly pushed
+    under the page on screen) - and there is no rect to report: the
     overlay's own box is the surface. Back to chat lowers it and leaves the hand-off parked, and
     the chat is still under it, so the tab never leaves the app.</div>
   </div>
@@ -348,8 +390,7 @@
           <span class="bt arrow" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </span>
         <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bt bpick" title="the profile's tabs">2 &middot; Senior Rust engineer &middot; Busytools/forge/orchestrator
-          <span class="car">&#9662;</span></span>
+        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
         <span class="bacts">
           <span class="bt">Done</span>
           <span class="bt d">send feedback</span>
@@ -380,8 +421,7 @@
           <span class="bt arrow" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </span>
         <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bt bpick" title="the profile's tabs">2 &middot; Senior Rust engineer &middot; Busytools/forge/orchestrator
-          <span class="car">&#9662;</span></span>
+        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
       </div>
       <div class="feedback">
         <span class="tc">
@@ -412,8 +452,7 @@
           <span class="bt arrow" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </span>
         <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bt bpick" title="the profile's tabs">2 &middot; Senior Rust engineer &middot; Busytools/forge/orchestrator
-          <span class="car">&#9662;</span></span>
+        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
       </div>
       <div class="tb-line opening"><span class="ring" aria-hidden="true"></span>opening the microphone&hellip;</div>
       <div class="feedback">
@@ -437,8 +476,7 @@
           <span class="bt arrow" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </span>
         <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bt bpick" title="the profile's tabs">2 &middot; Senior Rust engineer &middot; Busytools/forge/orchestrator
-          <span class="car">&#9662;</span></span>
+        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
         <span class="bacts">
           <span class="bt">Done</span>
           <span class="bt d">send feedback</span>
@@ -458,7 +496,7 @@
     here and ends the park.</div>
   </div>
 
-  <h2>Before Open, and the strip</h2>
+  <h2>Before Open, and the slot's badge</h2>
   <div class="tile">
     <div class="tcap"><b>the hand-off's card</b></div>
     <div class="dock">
@@ -473,51 +511,58 @@
     </div>
     <div class="tnote">once the takeover is up the card leaves the actions to the bar.</div>
     <div class="strip" style="margin-top:12px">
-      <svg style="width:14px;height:14px;flex:none;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
-      <span class="dot" aria-hidden="true"></span>
-      <span>browser</span><span class="n">3 tabs</span>
-      <span class="engine">Busytools/work &middot; connected &middot; closing in 27m</span>
+      <span class="badge" title="Busytools/work &middot; connected &middot; closing in 27m">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
+        <span class="dot idle" aria-hidden="true"></span>browser <span class="st">off</span><span class="go">start</span>
+      </span>
+      <span class="badge">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
+        <span class="dot idle" aria-hidden="true"></span>browser <span class="st">reading</span><span class="go">show</span>
+      </span>
+      <span class="badge">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
+        <span class="bad" aria-hidden="true">&#10005;</span>browser <span class="st">the browser could not be read</span><span class="go">show</span>
+      </span>
+      <span class="badge">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
+        <span class="dot idle" aria-hidden="true"></span>browser <span class="st">idle</span><span class="go">show</span>
+      </span>
+      <span class="badge">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
+        <span class="ring" aria-hidden="true"></span>browser <span class="st">in use</span><span class="go">show</span>
+      </span>
+      <span class="badge">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
+        <span class="dot warn" aria-hidden="true"></span>browser <span class="st">waiting for you</span><span class="go">show</span>
+      </span>
+      <span class="badge">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
+        <span class="dot warn" aria-hidden="true"></span>browser <span class="st">a dialog is waiting</span><span class="go">show</span>
+      </span>
+      <span class="badge">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
+        <span class="dot idle" aria-hidden="true"></span>browser <span class="st">paused</span><span class="go">show</span>
+      </span>
+      <span class="bhover">hover: Busytools/work &middot; connected &middot; closing in 27m</span>
     </div>
-    <div class="bz">
-      <div class="bz-state">
-        <span>Busytools/work &middot; connected</span>
-        <span>closing in 27m</span>
-      </div>
-      <div class="bz-it">
-        <span class="ring" title="a call is driving this tab"></span>
-        <span class="nm">tab 1</span>
-        <span class="tx">Senior Rust engineer</span>
-        <span class="owner">Busytools/example/orchestrator &middot; in use</span>
-        <span class="show">show</span>
-      </div>
-      <div class="bz-it">
-        <span class="dot idle" title="this tab is idle"></span>
-        <span class="nm">tab 2</span>
-        <span class="tx">portal</span>
-        <span class="owner">Busytools/example/w1 &middot; idle</span>
-        <span class="show">hide</span>
-      </div>
-      <div class="bz-it">
-        <span class="dot warn" title="a hand-off is waiting here"></span>
-        <span class="nm">tab 3</span>
-        <span class="tx">sign in</span>
-        <span class="owner">Busytools/example/w2 &middot; held</span>
-        <span class="show">show</span>
-      </div>
-      <div class="bz-it">
-        <span class="dot idle" title="a page dialog is holding this tab"></span>
-        <span class="nm">tab 4</span>
-        <span class="tx">checkout</span>
-        <span class="owner">Busytools/example/orchestrator &middot; idle</span>
-        <span class="tx bz-dialog" title="Leave this page?">confirm waiting</span>
-        <span class="show">show</span>
-      </div>
-    </div>
-    <div class="tnote">the strip's row opens the same takeover outside a hand-off; its panel lists
-    the profile's tabs with each one's owner and state, and show raises that tab. Hide returns to
-    the chat and the sessions keep driving the tabs. <b>The row only exists while the profile has
-    a tab</b>: with none, the segment draws nothing at all rather than an empty "0 tabs"
-    row.</div>
+    <div class="tnote">the strip's browser badge is the slot's own door, drawn for every seat and
+    closed by default. <b>start</b> begins the slot's one tab and opens it - or reopens the page
+    the slot's surface last showed, when that page is a window of the slot's still carried while
+    its tab has closed; <b>show</b> reopens the page the slot's surface last showed while the
+    listing still carries that page - a followed window included - and the slot's own tab
+    otherwise. <b>There is no hide</b>: the takeover covers the row, and
+    <b>back to chat</b> lowers it. The slot's first page-driving call - a page tool or <b>browser_tabs
+    new</b> - starts the tab without the person; <b>browser_tabs list</b> and <b>browser_close</b>
+    never do. <b>The badge names one tab and nothing else</b>: no page count, no list of the
+    profile's tabs, and no other session's tab - and the person's popup windows are not pages of
+    the slot, so nothing lists or counts them. Only a window born while a takeover is showing its
+    opener follows in on that surface, the bar's label naming it <b>window N &middot; title</b>, and
+    the hand-off's Open raises the ask's tab, never the window. The mark is an idle dot for off,
+    reading, idle and an unknown word; an accent ring in use; a warn dot while it waits (held, or a
+    dialog waiting), and the bad cross when the tab list could not be read;
+    <b>reading</b> says the list has not answered yet, and a state word the page does not know, like
+    the <b>paused</b> above, is kept as the server's own. The accessible name carries the state too:
+    <b>show the browser, waiting for you</b>, or <b>start the browser</b> on a listing with no tab.</div>
   </div>
 
   <h2>The states before a frame</h2>
@@ -531,6 +576,7 @@
           <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </span>
         <span class="btitle">browser hand-off &middot; tab 2</span>
+        <span class="bpage" title="the page this surface shows">tab 2</span>
       </div>
       <div class="feedback">
         <input class="fld" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
@@ -540,6 +586,10 @@
         <span class="mono" style="color:var(--muted)">opening the browser&hellip;</span>
       </div>
     </div>
+    <div class="tnote">the bar does name the page while the surface opens: the bare <b>tab 2</b>,
+    because the pushed list has not supplied its title yet. The label takes the title the moment
+    the list lands, and with the bar's title already naming that tab it reads <b>&middot; Senior Rust
+    engineer</b>. The note line waits with its words held, and the answers wait for the page.</div>
   </div>
   <div class="tile">
     <div class="tcap"><b>failed</b> - the shell's sentence, the hand-off still parked</div>
@@ -551,8 +601,7 @@
           <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
         </span>
         <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bt bpick" title="the profile's tabs">2 &middot; Senior Rust engineer &middot; Busytools/forge/orchestrator
-          <span class="car">&#9662;</span></span>
+        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
         <span class="bacts">
           <span class="bt">try again</span>
           <span class="bt">Done</span>
@@ -570,8 +619,7 @@
     <div class="tnote">a failure draws the shell's own sentence - the port, the profile, the
     framework, or a page area that could not be placed - and the hand-off stays parked until
     Done, Not now or send feedback once the note has words; <b>try again</b> asks the shell for
-    the surface once more. The tab picker is drawn only when the last list it read or was pushed
-    still has tabs.</div>
+    the surface once more, and the bar's label still names the page the hand-off raised.</div>
   </div>
 </div>
 </body>

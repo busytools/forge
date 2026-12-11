@@ -976,10 +976,10 @@ impl PopupGate {
         });
     }
 
-    /// **A popup adopted while a tab is being created waits its turn.** The
-    /// create's browser is made inside a nested CEF loop, so this birth would
-    /// otherwise reach the server before the tab the create is making, and
-    /// the service counts births against pages in that order.
+    /// **Every birth adopted while a tab is being created waits its turn.**
+    /// The create's browser is made inside a nested CEF loop, so a popup
+    /// adopted during it made its page first; the queue keeps the adoption
+    /// order, which is the page-creation order the service counts on.
     fn hold_births(&self) -> BirthHold<'_> {
         self.holding_births.fetch_add(1, Ordering::AcqRel);
         BirthHold { popups: self }
@@ -994,10 +994,10 @@ impl PopupGate {
         crate::control::emit(&event);
     }
 
-    /// **The held births go after the create's own**, in the order they were
-    /// adopted, which is the order the engine made them. Answers what it
-    /// sent, so a test can hold it to sending rather than only to emptying
-    /// the buffer.
+    /// **The held births flush in the order they were adopted**, which is
+    /// the order the engine made their pages; the requested tab's own is the
+    /// queue's last entry. Answers what it sent, so a test can hold it to
+    /// sending rather than only to emptying the buffer.
     ///
     /// **Only the outermost hold flushes.** A bridged popup's create can run
     /// inside another create's nested loop, and its own hold must not send
@@ -1328,10 +1328,10 @@ impl PopupGate {
     /// both come through it.
     ///
     /// The number is reserved before the create (CEF runs a nested loop
-    /// inside it), and births are held for its duration so a popup adopted in
-    /// that loop reports after the tab the create is making. `emit_now` is
-    /// the requested tab's: its birth goes out ahead of the held popups, so
-    /// it is sent directly; a bridged popup's birth rides the hold.
+    /// inside it), and births are held for its duration. **The flush keeps
+    /// the adoption order**: a popup adopted in the loop made its page
+    /// before the requested tab, so its birth goes out before the requested
+    /// tab's, which is the creation order the service pairs pages by.
     fn create_browser(
         self: &Arc<Self>,
         opener: Option<u16>,
@@ -1339,7 +1339,6 @@ impl PopupGate {
         request: Option<u64>,
         place: Option<Arc<Place>>,
         bridged: Option<&(u64, String)>,
-        emit_now: bool,
     ) -> Option<u16> {
         let births = self.hold_births();
         // **A host whose numbers are spent refuses the tab** rather than
@@ -1470,13 +1469,14 @@ impl PopupGate {
             Arc::clone(&self.paused),
             parts.key,
         );
+        // **This birth rides the hold too, and is the queue's last entry**:
+        // a popup adopted in this create's nested loop made its page before
+        // this one, so its birth must reach the server before this one - the
+        // service counts births against pages in creation order and picks
+        // this tab's page by that count.
         let event =
             crate::control::HostEvent::TabCreated { tab, opener, url: url.to_owned(), request };
-        if emit_now {
-            crate::control::emit(&event);
-        } else {
-            self.emit_birth(event);
-        }
+        self.emit_birth(event);
         drop(births);
         Some(tab)
     }
@@ -1492,7 +1492,7 @@ impl PopupGate {
     ) -> Result<u16, String> {
         let opener_url = self
             .tab_url(opener)
-            .ok_or_else(|| format!("the popup's opener tab {opener} is not open"))?;
+            .ok_or_else(|| format!("the popup's opener {opener} is not open"))?;
         if !bridge::is_cross_origin(url, &opener_url) {
             return Err("not a cross-origin web target".to_owned());
         }
@@ -1518,14 +1518,9 @@ impl PopupGate {
         }
         let place = Arc::new(Place { opener, released: AtomicBool::new(false) });
         let extra = if noopener { None } else { Some((id, handle.to_owned())) };
-        let Some(tab) = self.create_browser(
-            Some(opener),
-            url,
-            None,
-            Some(Arc::clone(&place)),
-            extra.as_ref(),
-            false,
-        ) else {
+        let Some(tab) =
+            self.create_browser(Some(opener), url, None, Some(Arc::clone(&place)), extra.as_ref())
+        else {
             self.release(&place);
             return Err("the popup's browser could not be created".to_owned());
         };
@@ -1847,7 +1842,7 @@ impl HostRuntime {
     /// popup can be admitted and take a number while this call is still
     /// running; reserving first is what keeps the two apart.
     fn create_tab(&self, url: &str, request: Option<u64>) -> bool {
-        self.popups.create_browser(None, url, request, None, None, true).is_some()
+        self.popups.create_browser(None, url, request, None, None).is_some()
     }
 
     /// Close one tab and end its frame worker; a page target CEF has already
@@ -3338,12 +3333,13 @@ mod tests {
         );
     }
 
-    /// **A popup born inside a create waits for the create's own birth.** The
+    /// **Births adopted inside a create flush in adoption order.** The
     /// create's browser is made in a nested CEF loop, so a popup adopted
-    /// during it would report before the tab being created, and the service
-    /// pairs births to pages in that order.
+    /// during it made its page before the requested tab; its birth must
+    /// reach the server before the requested tab's, which is the creation
+    /// order the service pairs pages by.
     #[test]
-    fn a_popup_birth_inside_a_create_waits_its_turn() {
+    fn births_inside_a_create_flush_in_adoption_order() {
         use std::sync::atomic::Ordering;
         let name = format!("/forge-cef-test-holds-{}", std::process::id());
         let ring = std::sync::Arc::new(crate::osr::Ring::create(&name, 4, 4).expect("a test ring"));
@@ -3369,11 +3365,12 @@ mod tests {
         );
         assert!(
             popups.held_births.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty(),
-            "the kept birth is flushed after the create's own",
+            "the kept birth is flushed at the close of the create",
         );
-        // **The flush hands the births to the sender**, not merely empties
-        // the buffer: a flush that took them and dropped them would leave the
-        // buffer empty and the popup unreported.
+        // **The flush hands the births to the sender in adoption order**,
+        // not merely empties the buffer: a flush that took them and dropped
+        // them would leave the popup unreported, and one that reversed them
+        // would pair the create with the popup's page.
         let held = popups.hold_births();
         popups.emit_birth(crate::control::HostEvent::TabCreated {
             tab: 3,
@@ -3381,12 +3378,21 @@ mod tests {
             url: "u".to_owned(),
             request: None,
         });
+        popups.emit_birth(crate::control::HostEvent::TabCreated {
+            tab: 4,
+            opener: None,
+            url: "v".to_owned(),
+            request: Some(7),
+        });
         let flushed = popups.flush_births();
-        assert_eq!(flushed.len(), 1, "the flush hands the held birth on: {flushed:?}");
-        assert!(
-            matches!(flushed.first(), Some(crate::control::HostEvent::TabCreated { tab: 3, .. })),
-            "the birth it hands on is the one that was held: {flushed:?}",
-        );
+        let tabs: Vec<Option<u16>> = flushed
+            .iter()
+            .map(|event| match event {
+                crate::control::HostEvent::TabCreated { tab, .. } => Some(*tab),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tabs, [Some(3), Some(4)], "the adopted birth goes first: {flushed:?}");
         drop(held);
         crate::osr::Ring::unlink(&name);
     }

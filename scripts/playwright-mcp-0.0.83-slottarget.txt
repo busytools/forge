@@ -1,0 +1,5 @@
+      _onAttachedToTarget({ targetInfo, sessionId, waitingForDebugger }) {
+        if (targetInfo.type === "browser")
+          return;
+        const session2 = this._session.createChildSession(sessionId);
+        assert(targetInfo.browserContextId, "targetInfo: " + JSON.stringify(targetInfo, null, 2));

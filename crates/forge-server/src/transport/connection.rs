@@ -6775,9 +6775,46 @@ async fn more_page(
             }
             Ask::Held | Ask::Newest => Vec::new(),
         };
-        for anchor in anchors {
+        // **The transcript's own end is every walk's last stop.** A window's
+        // frames can pass every rule and still name no row the file carries -
+        // the ids its producer minted apart from the row ids, or a transcript
+        // rewritten under a live window - and answering the ask empty carries
+        // `cursor: null`, which a client reads as the end of the history: it
+        // keeps its cursor and retries it forever, and everything above stays
+        // unreachable. The no-anchor read is the file's own newest rows, the
+        // overlap answer this walk already trusts (`Ask::BelowWindow` with no
+        // candidate): the rows the client holds repeat and reconcile, the
+        // ones it never saw land, and the page's cursor is a row the
+        // transcript minted, so the next ask resolves and the walk crosses.
+        let mut stops = anchors;
+        let falls_back = !stops.iter().any(Option::is_none);
+        if falls_back {
+            stops.push(None);
+        }
+        for anchor in stops {
+            let at_the_end = anchor.is_none();
             match rows_below_floor(state, &seat, &cwd, anchor, turns).await {
                 BelowFloor::Page(page) => {
+                    // **An empty page is a real answer** - most often the
+                    // floor, where the anchor is the file's first row and
+                    // nothing sits above it - but it is also what an
+                    // undecodable file answers. Either way it is the page;
+                    // only the log must not claim rows the read did not serve.
+                    if page.turns.is_empty() {
+                        tracing::debug!(
+                            event_name = "below_floor_read_empty",
+                            slot = %seat.display(),
+                            "the read answered no rows; this page ends the walk"
+                        );
+                    } else if falls_back && at_the_end {
+                        tracing::debug!(
+                            event_name = "below_floor_walk_overlapped",
+                            slot = %seat.display(),
+                            "no boundary this walk could try is a row the transcript \
+                             carries; the page is the transcript's newest rows, \
+                             overlapping the window rather than leaving a gap"
+                        );
+                    }
                     return ServerMessage::Page {
                         conversation,
                         turns: page.turns,
@@ -6800,12 +6837,21 @@ async fn more_page(
                     tracing::debug!(
                         event_name = "page_boundary_unresolved",
                         slot = %seat.display(),
-                        "a boundary row the transcript does not carry; the walk steps to the \
-                         next stop the window names"
+                        "a stop the transcript does not carry; the walk tries the next stop \
+                         it holds, if any"
                     );
                 }
             }
         }
+        // **Nothing the file carries at all** - no session, no file, or an
+        // empty one - is the honest end of the history. Said once here, with
+        // the seat named, so a walk that stopped short is not silent.
+        tracing::debug!(
+            event_name = "below_floor_walk_unanswered",
+            slot = %seat.display(),
+            "the transcript's own newest read answered nothing; this ask is the \
+             empty page"
+        );
         return ServerMessage::Page { conversation, turns: Vec::new(), cursor: None };
     }
     let opening = before.clone();
@@ -12241,6 +12287,199 @@ mod tests {
         assert!(
             matches!(rows_below_floor(&state, &seat, &cwd, None, 4).await, BelowFloor::Empty),
             "a session whose file is gone is the empty page too",
+        );
+    }
+
+    /// **A walk whose boundaries all miss is served the transcript's newest
+    /// page, not the end of the history.** The held window can name rows the
+    /// file never wrote - a producer whose wire ids diverge from its row ids,
+    /// or a transcript rewritten under a live window - so every boundary
+    /// candidate misses. Answering that ask `Page { turns: [], cursor: None }`
+    /// reads to a client as the history's end: it keeps its cursor and retries
+    /// forever, and everything above the window stays unreachable. The walk
+    /// falls back to the no-anchor read - the file's own newest rows, which
+    /// overlap the window rather than leaving a gap - and the next ask, on a
+    /// cursor the transcript minted, resolves and pages back to the file's
+    /// start.
+    #[tokio::test]
+    async fn a_below_floor_walk_whose_boundaries_all_miss_serves_the_newest_page() {
+        const TURNS: usize = 12;
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(TURNS);
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+            .expect("the session's transcript");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        // The window's rows carry ids the file never wrote, which is the
+        // divergence this walk must cross rather than stop at.
+        let wire_rows: Vec<forge_primitives::Message> = (0..TURNS)
+            .map(|at| {
+                serde_json::from_value(serde_json::json!({
+                    "type": "user",
+                    "uuid": format!("w{at}"),
+                    "message": {"role": "user", "content": format!("gone {at}")},
+                    "session_id": "s1",
+                }))
+                .expect("a user frame")
+            })
+            .collect();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(wire_rows, 0, 0));
+        // Precondition: the window DOES name candidates, and every one of
+        // them is a row the file does not carry - the all-miss branch, not
+        // the rowless one.
+        let held = state.conversations.get(&seat).expect("the seat is held");
+        {
+            let window = held.lock();
+            let named = super::boundary_candidates(&window);
+            assert!(!named.is_empty(), "precondition: the window names rows to try");
+            assert!(
+                named.iter().all(|row| row.row.starts_with('w')),
+                "precondition: every named row is one the file never wrote: {named:?}",
+            );
+        }
+
+        // A frame cursor at a window whose floor is zero: every candidate the
+        // window names is a row the file does not carry.
+        let answered = more_page(&state, seat.clone(), Some("0".to_owned()), 4).await;
+        let ServerMessage::Page { turns, cursor, .. } = answered else {
+            panic!("a walk whose candidates all miss is still answered with a page")
+        };
+        assert_eq!(
+            turn_texts(&crate::transport::wire::Page {
+                turns: turns.clone(),
+                cursor: cursor.clone()
+            }),
+            vec!["turn 8", "turn 9", "turn 10", "turn 11"],
+            "the no-anchor read overlaps the window instead of a gap",
+        );
+        let mut cursor = cursor.expect("a page served below the floor names its own oldest row");
+
+        // The page's cursor is a row the transcript minted, so the walk
+        // resolves from it and pages back; the file's start is the one stop.
+        // The walk is bounded so an echoed cursor fails here rather than
+        // stalling a mutant: the file's twelve turns take two pages.
+        let mut walked = Vec::new();
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            assert!(pages <= 4, "the walk reaches the file's first row in a page or two");
+            let answered = more_page(&state, seat.clone(), Some(cursor.clone()), 4).await;
+            let ServerMessage::Page { turns, cursor: next, .. } = answered else {
+                panic!("the walk below a served page is answered with a page")
+            };
+            walked.push(turn_texts(&crate::transport::wire::Page {
+                turns: turns.clone(),
+                cursor: next.clone(),
+            }));
+            match next {
+                Some(next) => cursor = next,
+                None => break,
+            }
+        }
+        assert_eq!(
+            walked,
+            vec![
+                vec!["turn 4", "turn 5", "turn 6", "turn 7"],
+                vec!["turn 0", "turn 1", "turn 2", "turn 3"],
+            ],
+            "the walk crosses the overlap and stops at the transcript's first row",
+        );
+
+        // A row cursor whose row the file does not carry - a transcript
+        // rewritten under a live window - takes the same fallback.
+        let answered = more_page(&state, seat.clone(), Some("r:0:nowhere".to_owned()), 4).await;
+        let ServerMessage::Page { turns, cursor, .. } = answered else {
+            panic!("a row cursor the file cannot place is answered with a page")
+        };
+        assert_eq!(
+            turn_texts(&crate::transport::wire::Page { turns, cursor }),
+            vec!["turn 8", "turn 9", "turn 10", "turn 11"],
+            "the newest page rather than the end of the history",
+        );
+
+        // A seat whose transcript is gone is the one honest empty page: the
+        // fallback reads nothing, and `cursor: null` says the history truly
+        // ends rather than that a walk gave up.
+        let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
+        let key = forge_workspace::userdata::catalog::scan::project_key_for_directory(cwd.to_str());
+        let transcript = std::fs::read_dir(dir.path().join("projects").join(key))
+            .expect("the project's transcript dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .expect("the session's transcript");
+        std::fs::remove_file(transcript).expect("the file goes");
+        let answered = more_page(&state, seat.clone(), Some("0".to_owned()), 4).await;
+        let ServerMessage::Page { turns, cursor, .. } = answered else {
+            panic!("a seat whose transcript is gone is answered with the empty page")
+        };
+        assert!(
+            turns.is_empty() && cursor.is_none(),
+            "the honest end of the history, not an error and not a repeat",
+        );
+    }
+
+    /// **A window holding no row the file can be named by is not the end of
+    /// the history either.** `boundary_candidates` naming nothing seeds the
+    /// walk with the no-anchor read alone; a seed that treated "no stops" as
+    /// "nothing to ask" would answer `cursor: null` for a window of
+    /// sub-agent frames - the same class this cut repairs, one branch over.
+    #[tokio::test]
+    async fn a_rowless_below_floor_window_serves_the_transcript_end() {
+        const TURNS: usize = 12;
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(TURNS);
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+            .expect("the session's transcript");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        // A window whose count cut landed inside a sub-agent run: no row the
+        // file can be asked by is left turning, so nothing is named.
+        let mut frames = live_frames(2_600);
+        frames.extend((0..5_400).map(subagent_frame));
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(frames, 0, 0));
+        // Precondition: the window names nothing the file could be asked by,
+        // so the walk's stop list is the no-anchor read alone.
+        let held = state.conversations.get(&seat).expect("the seat is held");
+        {
+            let window = held.lock();
+            assert!(
+                boundary_of(&window).is_none(),
+                "precondition: a window of sub-agent frames names no row: {:?}",
+                boundary_of(&window),
+            );
+        }
+
+        let answered = more_page(&state, seat.clone(), Some("0".to_owned()), 4).await;
+        let ServerMessage::Page { turns, cursor, .. } = answered else {
+            panic!("a rowless below-floor window is answered with a page")
+        };
+        assert_eq!(
+            turn_texts(&crate::transport::wire::Page { turns, cursor }),
+            vec!["turn 8", "turn 9", "turn 10", "turn 11"],
+            "the transcript's own newest rows rather than the end of the history",
         );
     }
 

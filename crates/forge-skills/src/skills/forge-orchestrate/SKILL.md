@@ -1,11 +1,11 @@
 ---
 name: forge-orchestrate
-description: "Runs a project as its own seat - takes the user's ask, writes the brief and the cut row, keeps the team and board moving, routes notifications, rules a reviewer disagreement a thread escalates, does the smaller final look at the reviewed SHA, prepares the merge the user presses, and keeps the project handoff. Use when a new ask arrives, when the board is swept, when a thread hands over, when a PR is ready to land, or when the user asks for status, a merge, a release or a handoff. Not for doing the work: a feature, fix or refactor runs in forge-thread; code is built in forge-build and verified in forge-review."
+description: "Runs a project as its own seat - takes the user's ask, writes the brief and the cut row, keeps the team and board moving, routes notifications, rules a reviewer disagreement a thread escalates, does the smaller final look at the reviewed SHA, prepares the merge the user presses, and keeps the project handoff. Use when a new ask arrives, when the board is swept, when a thread hands over, when a PR is ready to land, or when the user asks for status, a merge, a release or a handoff. Not for doing the work: a feature, fix or refactor runs in forge-thread; code is built in forge-build and verified in forge-review; a live service mutation, however small, or any substantive research, evaluation or planning is thread work too - a quick bounded lookup, the anchor, a reviewer ruling, and this seat's own board, cron, plan and handoff writes stay with it."
 ---
 
 # forge-orchestrate
 
-Not for doing the work: a feature, fix or refactor runs in forge-thread; code is built in forge-build and verified in forge-review.
+Not for doing the work: a feature, fix or refactor runs in forge-thread; code is built in forge-build and verified in forge-review; a live service mutation, however small, or any substantive research, evaluation or planning is thread work too - a quick bounded lookup, the anchor, a reviewer ruling, and this seat's own board, cron, plan and handoff writes stay with it.
 
 Board: the root row, the drive and crons.
 
@@ -23,7 +23,7 @@ writes: the thread row and its kick.
 
 ## Step 3
 
-Supervise with forge-board-sweep: settle waits, close epics, act on crons, route each inbound connector event to the thread whose work it touches or to the user, and triage incidents with forge-incident-triage; for a scheduled codebase sweep invoke forge-tiered-audit; when a thread or run failed and the cause is not a code defect invoke forge-session-diagnosis; run forge-skill-portfolio-review on its monthly cron.
+Supervise with forge-board-sweep: settle waits, close epics, act on crons, route each inbound connector event to the thread whose work it touches or to the user, and triage incidents with forge-incident-triage while the triage stays quick - anything bigger becomes a debug thread in the same turn; for a scheduled codebase sweep open a thread that runs forge-tiered-audit; when a thread or run failed and the cause is not a code defect open a diagnosis thread that runs forge-session-diagnosis; when forge-skill-portfolio-review's monthly cron fires, open a thread that runs forge-skill-portfolio-review.
 
 writes: the sweep line, the routing note and the row states.
 
@@ -35,7 +35,7 @@ writes: the ruling on the cut's row.
 
 ## Step 5
 
-Anchor with forge-anchor: set the push order from the project's push-and-merge override, do the bounded look and write the anchor findings; where there is no override, take the user's word and then push and read CI. On a UI cut, run forge-design-review on the rendered surface and carry its findings beside the anchor findings.
+Anchor with forge-anchor: set the push order from the project's push-and-merge override, do the bounded look and write the anchor findings; where there is no override, take the user's word and then push and read CI. On a UI cut, the cut's thread runs forge-design-review on the rendered surface; carry its findings beside the anchor findings.
 
 writes: the pushed SHA, the PR body, the CI verdict and the anchor findings on the row.
 

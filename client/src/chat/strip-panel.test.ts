@@ -97,7 +97,9 @@ describe('the room a strip panel may take', () => {
     // real engine - the floor lives in the sheet, so it is pinned in the
     // sheet, EVERY arm of it: the compact one under 560px beat the measured
     // width where a single top-level match could not see it.
-    for (const selector of ['.sg-list', '.bz-list']) {
+    // The browser panel is gone with the badge rewrite: the slot's badge
+    // opens its one tab and lists nothing, so `.sg-list` is the one panel.
+    for (const selector of ['.sg-list']) {
       const blocks = rules(selector);
       expect(blocks.length, `${selector} rules found`).toBeGreaterThan(0);
       for (const block of blocks) {

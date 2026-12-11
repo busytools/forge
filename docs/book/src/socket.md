@@ -126,7 +126,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 49,
+  "version": 50,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -449,9 +449,10 @@ scope" - so a reconnect after it re-asks an ordinary record.
 
 **`browser_view {seat, tab, reply_to}`** and **`browser_view_page {seat,
 target, reply_to}`** - attach this connection to one of a seat's browser
-tabs as a viewer. `seat` names the seat whose browser to view; `tab` is a
-tab's number from the `browser_tabs` list, and omitting it takes the asking
-seat's current tab, else the profile's first. **`browser_view_page` names
+rows (a tab or a person window) as a viewer. `seat` names the seat whose
+browser to view; `tab` is a row's number from the `browser_tabs` list,
+window rows included, and omitting it takes the asking seat's current tab,
+else the profile's first. **`browser_view_page` names
 the page instead** - the CDP target id a hand-off carries - and is what a
 hand-off's Open and its Retry send, because a tab number names a different
 tab after a host replacement. Both answer identically; a page that is gone
@@ -566,16 +567,24 @@ reply**, so a client that draws the rows sends `reply_to`:
 `{"ok": true, "tabs": {...}}`, where the list is
 `{profile, id, up, connected, closing_at_ms, rows}`. `profile` is the key,
 `<org>/<name>`; `id` is the wire id the binary frames carry; `up` is whether
-the profile's host is running; `connected` is whether a driver is attached
-to it; `closing_at_ms` is the idle clock's deadline as Unix epoch
+the profile's host is running; `connected` is whether any session's driver is
+attached; `closing_at_ms` is the idle clock's deadline as Unix epoch
 milliseconds, or `null` when no host is up; and each row is
-`{number, title, url, owner, opener, state, dialog}`. `number` is the host's
-own tab number, which frames and input already speak; `owner` is the session
-whose calls drive it, as `{org, project, label}`; `opener` is the tab whose
-page opened this one, or `null` for a tab a session owns outright; `state` is
-`in_use` (a call is driving it), `idle`, or `held` (a parked hand-off is
-waiting on the person in it); and `dialog` is the page dialog holding the
-tab, as `{kind, message}`, or `null` when none is open. **The ask is the subscription**: the connection follows the same row
+`{number, title, url, owner, person, opener, state, dialog}`. `number` is the
+host's own tab number, which frames and input already speak; `owner` is the
+session the row belongs to - the one whose calls drive it, or for a person
+window the one whose page opened it - as `{org, project, label}`; `person`
+(v50) is whether the row is a person window, a popup or new top-level target
+the tab tools cannot name or drive, absent from a v49 row and read as
+`false`;
+`opener` is the row whose page opened this one, or `null` when there is no
+live opener - a tab a session owns outright, or a window whose closed opener
+was a session's own tab. **A window opened by a window re-points at that
+opener's opener**, the page still open, so a closed middle window is never a
+number nobody holds; `state` is `in_use` (a call is driving it, or a person has
+taken control of it), `idle`, or `held` (a parked hand-off is waiting
+on the person in it); and `dialog` is the page dialog holding the tab, as
+`{kind, message}`, or `null` when none is open. **The ask is the subscription**: the connection follows the same row
 list from then on, and every change is pushed as a `browser_tabs` frame. A
 refusal answers `{"ok": false, "why": ...}`; with no `reply_to`, a refusal is
 an `error` frame and a success is silent.
@@ -614,7 +623,10 @@ process group is killed and the seat's next open starts a fresh shell.
 its org's `browser_profile`, or the project's override - so no client names,
 closes or deletes one, and a tab is the calls' rather than the strip's: it
 opens with a session's first page call - or the host's own boot tab, which
-that call adopts - and closes with its session or its host.
+that call adopts - and closes with its session or its host. **A person
+window is the page's**: the host opens one under a page's popup, no call
+drives it, it outlives the tab that opened it, and it ends with its owner
+seat or the host.
 
 **`unsubscribe {what}`** - nothing comes back, because the client asked to
 stop hearing. Note that a second plain `subscribe` to one subject adds a
@@ -1213,7 +1225,7 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   that could not run. There is no `error` arm.
 - **`reply {reply_to, body}`** - in answer to a command that asked for one.
 - **`browser_view {id, profile, tab, controller, viewers, viewer, editable}`**
-  - one tab's viewer state: the wire id the binary frames carry, the
+  - one row's viewer state (a tab or a person window): the wire id the binary frames carry, the
   profile's key, the tab's number, the controller's viewer id when one holds
   the role on that tab, how many clients are attached, **this connection's
   own viewer id** - the number `controller` names when the bar is this

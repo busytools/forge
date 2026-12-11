@@ -10214,6 +10214,81 @@ describe('the dock', () => {
     expect(barButtons(), 'with the answers beside them').toContain('Done');
   });
 
+  /**
+   * **A window the ask's page opened keeps the answers.** The surface follows
+   * a popup in front of its opener, and the ask stays parked on that opener -
+   * so Done, Not now and the note line must stay available without the person
+   * closing the window first. The bar still names the ask's tab, and its
+   * label moves to the followed window.
+   */
+  it("keeps the answers on a window the ask's page opened", async () => {
+    await surfaceOn(SLOT, 2);
+    open({ record: record({ pending_asks: [browserHandOffAsk()] }) });
+    surface.tabs = {
+      profile: 'example',
+      id: 1,
+      up: true,
+      connected: true,
+      closing_at_ms: null,
+      rows: [
+        {
+          number: 2,
+          title: 'Vault sign-in',
+          url: 'https://vault/',
+          owner: SLOT,
+          person: false,
+          opener: null,
+          state: 'idle',
+          dialog: null,
+        },
+        {
+          number: 5,
+          title: 'Vault popup',
+          url: 'https://vault/popup',
+          owner: SLOT,
+          person: true,
+          opener: 2,
+          state: 'idle',
+          dialog: null,
+        },
+      ],
+    };
+    flushSync();
+
+    const shown = (): string =>
+      document.querySelector('.takeover-bar .tb-shown')?.textContent?.trim() ?? '';
+    expect(shown(), "the ask's own tab follows the title's `tab 2` alone").toBe('· Vault sign-in');
+    expect(barButtons(), 'the ask tab itself answers').toContain('Done');
+
+    // The person opens a popup under the ask's page: the surface follows it.
+    surface.tab = 5;
+    flushSync();
+    expect(shown(), 'the label moves to the followed window').toBe('window 5 · Vault popup');
+    expect(barText(), 'and the title still names the ask tab').toContain(
+      'browser hand-off · tab 2',
+    );
+    expect(barButtons(), 'the followed window answers for the ask').toContain('Done');
+    expect(barButtons(), 'and the deferral is offered').toContain('Not now');
+
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    field.value = 'the popup opened after I signed in';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(
+      document.querySelector('.takeover-bar .sendb'),
+      'the note can be sent from the followed window',
+    ).not.toBeNull();
+    expect(barButtons(), 'and the bar offers the feedback door').toContain('send feedback');
+
+    // A page unrelated to the ask's tab answers nothing.
+    surface.tab = 9;
+    flushSync();
+    expect(barButtons(), 'an unrelated page refuses the answers').not.toContain('Done');
+    expect(barButtons(), 'and offers no send either').not.toContain('send feedback');
+    expect(document.querySelector('.takeover-bar .sendb'), 'nor the line send').toBeNull();
+  });
+
   /** **A page that failed is still the ask's page.** The host dying under a
    *  parked hand-off is the one case the person most needs to report - "the
    *  browser exited" is a message to the session, not a decline - so the ask

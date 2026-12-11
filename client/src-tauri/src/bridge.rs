@@ -103,6 +103,30 @@ const PARKED_RING: usize = 1024;
 /// cost, stated rather than hidden.
 const CATCH_UP_BOUND_BYTES: usize = 1024 * 1024;
 
+/// The least time between two over-bound catch-up reads of one seat.
+///
+/// **A returning page is not a reason to re-read a whole session.** Measured
+/// 2026-12-11: 39 unsolicited whole-session reads of one seat in 6 minutes,
+/// each cutting the giant turn at 512 KB and holding that seat's update frames
+/// behind it (send confirmations starved). Thirty seconds bounds that storm
+/// and still lets a page that missed frames catch up while the reader looks;
+/// a return with nothing landed since the last read skips the read whatever
+/// the clock says.
+const CATCH_UP_READ_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The stamp a seat's last whole-read answer left: when it landed, and how
+/// many frames the record had folded by then.
+///
+/// **Taken at the answer, never at an ask.** Every whole read - the shell's
+/// catch-up, the page's own subscribe or relist, a reconnect's re-subscribe,
+/// a replacement read - answers as a seat snapshot, so stamping there is
+/// what lets the beat see all of them; an ask-site stamp would miss the
+/// reads the shell did not issue.
+struct CatchUpRead {
+    at: Instant,
+    folds: u64,
+}
+
 /// The record's conversation as the bytes the server's page caps, counted
 /// without building the serialized copy the bound exists to avoid.
 fn conversation_bytes(record: &Value) -> usize {
@@ -286,17 +310,33 @@ struct State {
     /// made on the dead wire; asks made while it is down are held by the
     /// socket and re-asked by the dial that opens, so their counts survive.
     page_asks: HashMap<String, usize>,
-    /// Seats whose catch-up read was refused (or released) and never
-    /// answered.
+    /// Seats whose catch-up read is owed and not in flight: one refused or
+    /// released, or news that landed inside the interval beat.
     ///
-    /// **A failed read is retried on the next visible beat**, so the page
-    /// does not keep the pre-park conversation until the seat is left and
-    /// re-shown. The mark goes with any snapshot that lands for the seat, the
-    /// hand-off that replaces it, or the seat's release; the released-before-
-    /// answer sentence sets it only while a catch-up is pending (the read
-    /// went with the release, so a re-ask is owed), never for a seat with no
-    /// read of its own out.
+    /// **An owed read is retried on the next visible beat**, so the page does
+    /// not keep the pre-park conversation until the seat is left and
+    /// re-shown, and a frame that landed inside the beat is read once the
+    /// interval elapses rather than being dropped until some unrelated event
+    /// asks again. The mark goes with any snapshot that lands for the seat,
+    /// the hand-off that replaces it, or the seat's release; the released-
+    /// before-answer sentence sets it only while a catch-up is pending (the
+    /// read went with the release, so a re-ask is owed), never for a seat
+    /// with no read of its own out.
     catch_up_failed: HashSet<String>,
+    /// When each over-bound seat's record was last rewritten by a whole-read
+    /// answer, and how far it had folded by then.
+    ///
+    /// **The beat that keeps a return from becoming a poll.** An over-bound
+    /// seat is read rather than handed its record over, and a page that keeps
+    /// going away and coming back would otherwise re-read the whole session on
+    /// every return. One read a [`CATCH_UP_READ_INTERVAL`], and none when the
+    /// record has not moved since the last one (see [`Bridge::catch_up`]).
+    catch_up_reads: HashMap<String, CatchUpRead>,
+    /// The interval [`State::catch_up_reads`] enforces.
+    ///
+    /// A field rather than the constant alone so a test drives the beat by
+    /// hand instead of waiting thirty seconds for the next read.
+    catch_up_interval: Duration,
     /// The occupant a seat's in-flight replacement read was asked for.
     ///
     /// `Some(None)` is a read asked for a frame that named no occupant
@@ -471,6 +511,8 @@ impl Bridge {
                 refreshing: HashSet::new(),
                 page_asks: HashMap::new(),
                 catch_up_failed: HashSet::new(),
+                catch_up_reads: HashMap::new(),
+                catch_up_interval: CATCH_UP_READ_INTERVAL,
                 replace_for: HashMap::new(),
                 deferred_replace: HashMap::new(),
                 behind: HashSet::new(),
@@ -957,6 +999,9 @@ impl Bridge {
             state.refreshing.clear();
             state.page_asks.clear();
             state.catch_up_failed.clear();
+            // A new socket's reads are the page's own, so the beat starts
+            // over with it.
+            state.catch_up_reads.clear();
             // A new socket re-subscribes every held subject, so no
             // replacement mark survives it: the record it reads is current.
             state.replace_for.clear();
@@ -999,6 +1044,7 @@ impl Bridge {
                 state.order.retain(|held| *held != key);
                 state.records.release(&key);
                 state.behind.remove(&key);
+                state.catch_up_reads.remove(&key);
             }
             wanted
         };
@@ -1141,6 +1187,7 @@ impl Bridge {
             // subscribe answers a whole one of its own.
             state.behind.remove(&key);
             state.catch_up_failed.remove(&key);
+            state.catch_up_reads.remove(&key);
         }
         if let Some(socket) = &state.socket {
             socket.unsubscribe(what.clone());
@@ -1331,6 +1378,7 @@ impl Bridge {
         state.records.release(&key);
         state.behind.remove(&key);
         state.catch_up_failed.remove(&key);
+        state.catch_up_reads.remove(&key);
         // **The socket gives back the wire's count.** A relist raises it
         // above this side's readers, so looping the readers would leave a
         // subscription and its work-watch hold standing.
@@ -1811,6 +1859,8 @@ impl Bridge {
                 if let Some(watch) = state.held.get_mut(key) {
                     watch.catch_up = false;
                 }
+                // The page's own read answers through the snapshot arm, and
+                // that answer stamps the beat (see it there): no stamp here.
                 return;
             }
             if let Some(watch) = state.held.get_mut(key) {
@@ -1825,6 +1875,37 @@ impl Bridge {
             if !state.refreshing.insert(key.to_owned()) {
                 return;
             }
+            // **A return does not buy a whole read per beat** (the 39-reads-
+            // in-6-minutes storm, this bound's own why). One read per seat
+            // per [`CATCH_UP_READ_INTERVAL`], and none at all while the record
+            // has not moved since the last one - the page's copy is current
+            // and the encode would say what it already holds.
+            let moved = state.records.moved(key);
+            let due = state.catch_up_reads.get(key).is_none_or(|last| {
+                moved > last.folds && last.at.elapsed() >= state.catch_up_interval
+            });
+            if !due {
+                // No read goes, so nothing answers: the coalescing mark and
+                // the catch-up flag go with it rather than marking a later
+                // answer as a read the page never asked for.
+                state.refreshing.remove(key);
+                if let Some(watch) = state.held.get_mut(key) {
+                    watch.catch_up = false;
+                }
+                // **News inside the beat is deferred, not dropped.** Something
+                // landed and this return is too soon to read for it; without a
+                // mark nothing asks again, and the missed tail waits for the
+                // seat to be left and re-shown. The retry channel re-enters on
+                // each visible beat and the interval itself holds the read
+                // back until it elapses, so a record that did not move still
+                // costs nothing: no mark is set for it.
+                if state.catch_up_reads.get(key).is_some_and(|last| moved > last.folds) {
+                    state.catch_up_failed.insert(key.to_owned());
+                }
+                return;
+            }
+            // The answer stamps the beat (the snapshot arm), so a read in
+            // flight and one that answered are the same to a later return.
             // **This read predates any REPLACES frame that arrives now.** A
             // stale `replace_for` from an earlier replacement read would let a
             // same-occupant seal join this one, and this answer was encoded
@@ -1918,9 +1999,11 @@ impl Bridge {
                 if released {
                     // **A pending catch-up's read went with the release**, so
                     // the answer is not coming: the beat re-asks, and the flag
-                    // itself stays for whichever answer does land.
+                    // itself stays for whichever answer does land. The read
+                    // stamp goes with the dead read - a retry is owed one.
                     if state.held.get(&key).is_some_and(|watch| watch.catch_up) {
                         state.catch_up_failed.insert(key.clone());
+                        state.catch_up_reads.remove(&key);
                     }
                     drop(state);
                     tauri_plugin_log::log::debug!(
@@ -1932,8 +2015,11 @@ impl Bridge {
                 if catch_up {
                     // **A refused read is owed a retry.** The answer never
                     // landed, so the page still draws the pre-park
-                    // conversation; the next visible beat asks again.
+                    // conversation; the next visible beat asks again. The
+                    // stamp goes with the failed read, so the beat's interval
+                    // does not hold the retry back.
                     state.catch_up_failed.insert(key.clone());
+                    state.catch_up_reads.remove(&key);
                 } else {
                     state.records.refuse(&key, &why);
                 }
@@ -2019,6 +2105,9 @@ impl Bridge {
                 state.suppressed = 0;
                 state.refreshing.clear();
                 state.catch_up_failed.clear();
+                // The reopen's reads are the page's own again, so the
+                // catch-up beat starts over with them.
+                state.catch_up_reads.clear();
                 // The reopen re-subscribed every held subject, so a
                 // replacement mark from before it is spent.
                 state.replace_for.clear();
@@ -2136,7 +2225,19 @@ impl Bridge {
                 // **Any answer ends the retry**: the seat has spoken, whether
                 // this snapshot is the catch-up's or a live read's.
                 state.catch_up_failed.remove(&key);
-                state.records.snapshot(subject, data);
+                let seat_written = state.records.snapshot(subject, data);
+                // **Every whole read's answer is that beat's read.** The
+                // page's own ask, a reconnect's re-subscribe and a
+                // replacement read all answer here, never through
+                // `catch_up`; stamping at the answer is what carries the
+                // beat to reads the shell did not issue, so a return right
+                // after one does not buy the same encode again.
+                if seat_written {
+                    let folds = state.records.moved(&key);
+                    state
+                        .catch_up_reads
+                        .insert(key.clone(), CatchUpRead { at: Instant::now(), folds });
+                }
                 if catch_up {
                     state.behind.remove(&key);
                 }
@@ -3602,6 +3703,12 @@ mod tests {
         // The subscribe and showing this seat already sent are not this
         // catch-up's: read the wire quiet first.
         let _ = heard_quiet(&mut server).await;
+        // A frame lands, so the return below is owed a read: the page's own
+        // subscribe answer stamped the beat, and a return with nothing since
+        // is correctly skipped.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
         // The page goes away and comes back: the catch-up finds the record
         // over the bound and asks the server for the seat instead of emitting
         // it.
@@ -3701,6 +3808,306 @@ mod tests {
         assert_eq!(caught["data"]["conversation"]["cursor"], json!("7"), "the record rides it");
     }
 
+    /// **A returning over-bound seat is read once a beat, and skipped when
+    /// nothing has landed.** Measured 2026-12-11: 39 unsolicited whole-session
+    /// reads of one seat in 6 minutes, each a multi-MB encode that held that
+    /// seat's update frames behind it (send confirmations starved). The
+    /// over-bound path reads the seat rather than handing its record over, so
+    /// its returns must not become a poll: one whole read per seat per beat,
+    /// and none at all when the record has not moved since the last one - the
+    /// page's copy is current and the read would say what it already holds.
+    #[tokio::test]
+    async fn an_over_bound_catch_up_is_read_once_a_beat_and_skipped_when_nothing_moved() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        // The beat is driven by this script, never by waiting: the interval
+        // is a field so a test needs no thirty-second sleep.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        // A frame lands, so the return is owed a read: the page's own
+        // subscribe answer stamped the beat, and nothing had landed since.
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            1,
+            "the first return of an over-bound seat reads it: {heard:?}",
+        );
+
+        // The answer lands and no frame has moved the record since: the next
+        // return asks for nothing.
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            0,
+            "a return with nothing landed since the last read costs no encode: {heard:?}",
+        );
+
+        // A frame lands: the record moved, so the next return reads again.
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            1,
+            "a return that missed a frame reads the seat: {heard:?}",
+        );
+    }
+
+    /// **The beat bounds a seat whose record keeps moving.** A busy seat's
+    /// returns can arrive every few seconds while frames keep landing; the
+    /// interval is what stops each return from becoming a whole read.
+    #[tokio::test]
+    async fn an_over_bound_catch_up_is_not_read_twice_inside_the_beat() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        // The first return reads only when a frame has landed, so the beat is
+        // driven by this script: a frame, then the return.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "precondition: the return read the seat");
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        // An hour, not the 30 s default: the "no read" below must be the beat's
+        // own doing, not the wall clock's - a descheduled runner must not turn
+        // this red. A frame lands, and the page returns inside the beat: no read.
+        bridge.lock().catch_up_interval = Duration::from_secs(3600);
+        sent(&bridge, context_usage(0.3));
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            0,
+            "a second read inside the beat is the storm the interval bounds: {heard:?}",
+        );
+    }
+
+    /// **The beat is per seat.** A switch to a second over-bound seat must
+    /// read it even when the first seat's answer stamped a fold count above
+    /// that seat's own: one map keyed by anything shared would compare the
+    /// counts across seats and leave the second seat's missed tail unread.
+    #[tokio::test]
+    async fn the_catch_up_beat_is_per_seat() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let other =
+            json!({ "session": { "org": "Busytools", "project": "forge", "label": "other" } });
+        bridge.lock().catch_up_interval = Duration::ZERO;
+
+        // The first seat: an answer, then two frames, so its stamp can stand
+        // at two folds.
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.3));
+        drain(&mut rx);
+
+        // The second seat: an answer and one frame, its own stamp at zero.
+        bridge.subscribe(other.clone(), true, false);
+        let mut b_snapshot = snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024));
+        b_snapshot["subject"] = other.clone();
+        sent(&bridge, b_snapshot);
+        drain(&mut rx);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.7, "key": other["session"].clone() },
+                },
+            }),
+        );
+        drain(&mut rx);
+
+        // The first seat answers again, last: its stamp now stands above the
+        // second seat's one fold. A shared key would compare against it.
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        // The setup's own subscribes are not the switch's: read the wire quiet.
+        let _ = heard_quiet(&mut server).await;
+
+        bridge.showing(Some(other["session"].clone()));
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &other),
+            1,
+            "the second seat is read inside the first seat's beat: {heard:?}",
+        );
+    }
+
+    /// **The page's own whole read is its beat's whole read.** A seat the
+    /// page just re-read is current; a return after that answer must not buy
+    /// a second encode of the same bytes. The stamp is taken where every
+    /// whole read's answer lands, so dropping it there is what a client pays
+    /// for on every relist.
+    #[tokio::test]
+    async fn an_over_bound_page_read_counts_as_the_beat() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        // The page relists, and the return inside the answer's flight joins
+        // the page's ask instead of issuing one of its own.
+        bridge.subscribe(seat(), true, false);
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "precondition: the page's ask crossed the wire");
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 0, "the catch-up joins the page's ask: {heard:?}");
+
+        // The answer lands; the seat is current, so the next return buys nothing.
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            0,
+            "the page's own read counted for the beat: {heard:?}",
+        );
+    }
+
+    /// **News inside the beat is deferred, not dropped.** A frame that landed
+    /// while the interval held must still be read once it elapses; a skip
+    /// that forgets it leaves the missed tail undrawn until the seat is left
+    /// and re-shown.
+    #[tokio::test]
+    async fn an_over_bound_frame_inside_the_beat_is_read_once_it_elapses() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        // The answer above stamps the beat; a frame lands and the beat is
+        // driven by this script, so the next return reads.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "precondition: the return read the seat");
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        // News lands inside the beat: no read, and the debt is kept.
+        bridge.lock().catch_up_interval = Duration::from_secs(3600);
+        sent(&bridge, context_usage(0.3));
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 0, "inside the beat nothing reads: {heard:?}");
+
+        // The beat elapses and the kept debt is read on the next plain beat -
+        // no park, so no spell: the retry channel is what has to carry it.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            1,
+            "the frame that landed inside the beat is read once it elapses: {heard:?}",
+        );
+    }
+
+    /// **A frame the fold ignored does not buy a whole read.** Unknown
+    /// variants reach the shell addressed to a seat and fold nothing; counting
+    /// them as news makes every return re-read a record the read would return
+    /// unchanged.
+    #[tokio::test]
+    async fn an_ignored_frame_is_not_news() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        // The answer above stamps the beat; a frame lands and the beat is
+        // driven by this script, so this return reads.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "precondition: the return read the seat");
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        // A frame addressed to the seat that the fold takes no action on.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": { "an_unknown_variant": { "key": seat()["session"] } },
+            }),
+        );
+        drain(&mut rx);
+
+        // Nothing real landed, so the return buys no read even past the beat.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 0, "a frame the fold ignored is not news: {heard:?}");
+    }
+
     /// **A catch-up read already in flight is not issued twice.** A refresh's
     /// unsubscribe releases the ask already outstanding, and the server's
     /// released sentence lands where the answer was owed - the answer then
@@ -3737,6 +4144,11 @@ mod tests {
         );
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
+        // The answer above stamped the beat; a frame lands and the beat is
+        // driven by this script, so the next return reads.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let first = heard_quiet(&mut server).await;
@@ -3798,6 +4210,12 @@ mod tests {
         );
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
+        // The answer above stamped the beat; a frame lands and the beat is
+        // driven by this script, so the next return is a read the sentence
+        // below can answer.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
@@ -3870,9 +4288,18 @@ mod tests {
         );
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
+        // The answer above stamped the beat; a frame lands and the beat is
+        // driven by this script, so the next return is a read the refusal
+        // below can answer.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
+        // Wide from here on: the retry below must prove the failed read's
+        // stamp was removed, not that the beat had already elapsed.
+        bridge.lock().catch_up_interval = Duration::from_secs(3600);
         let key = records::subject_key(&seat());
         let id = bridge.lock().socket_id;
         bridge.socket_event(
@@ -3909,9 +4336,18 @@ mod tests {
         sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
+        // The answer above stamped the beat; a frame lands and the beat is
+        // driven by this script, so the next return is a read the sentence
+        // below can answer.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
+        // Wide from here on: the retry below must prove the released read's
+        // stamp was removed, not that the beat had already elapsed.
+        bridge.lock().catch_up_interval = Duration::from_secs(3600);
         let key = records::subject_key(&seat());
         let id = bridge.lock().socket_id;
         bridge
@@ -4073,8 +4509,14 @@ mod tests {
             "the refusal did not spend the page's ask"
         );
 
-        // The seat answers again, and the showing owes it the catch-up.
+        // The seat answers again, reviving the refused record; a frame then
+        // lands and the beat is driven by this script, so the showing owes
+        // the seat a catch-up and the refused ask must not disarm it.
         sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 2048)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         bridge.showing(Some(slot()));
@@ -4214,6 +4656,19 @@ mod tests {
         assert_eq!(CATCH_UP_BOUND_BYTES, 1024 * 1024, "the catch-up bound is 1 MiB");
     }
 
+    /// **The catch-up beat sits in the 30-60 s the read storm was fixed at.**
+    /// Thirty seconds bounds 39 whole-session reads in 6 minutes; a beat that
+    /// quietly shrinks to a second or five lets the storm back in while every
+    /// behavioural test still passes.
+    #[test]
+    fn the_catch_up_read_interval_bounds_the_storm() {
+        assert!(
+            CATCH_UP_READ_INTERVAL >= Duration::from_secs(30)
+                && CATCH_UP_READ_INTERVAL <= Duration::from_secs(60),
+            "the beat sits in 30-60 s, not {CATCH_UP_READ_INTERVAL:?}",
+        );
+    }
+
     /// **A REPLACES frame during a catch-up read defers.** The read predates
     /// it (the catch-up clears the seat's replacement mark), so the frame
     /// cannot join it; it is asked once the catch-up's answer lands.
@@ -4228,6 +4683,11 @@ mod tests {
         sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
+        // The answer above stamps the beat; a frame lands and the beat is
+        // driven by this script, so this return reads.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let first = heard_quiet(&mut server).await;
@@ -4273,6 +4733,11 @@ mod tests {
         sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
+        // A frame lands and the beat is driven by this script, so the park
+        // below buys a catch-up read the refusal can answer.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
@@ -4289,6 +4754,10 @@ mod tests {
         bridge.heartbeat(Some(true));
         let again = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&again, &seat()), 0, "the answered seat is not re-asked: {again:?}");
+        assert!(
+            replayed(&mut rx).is_empty(),
+            "and the answered seat is not handed its record again: the retry is ended",
+        );
     }
 
     /// **The bound measures the conversation, not the record.** A record over
@@ -4340,10 +4809,14 @@ mod tests {
         let heard = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&heard, &seat()), 0, "and no read is spent: {heard:?}");
 
-        // One byte over the bound: the same seat, read instead.
+        // One byte over the bound: the same seat, read instead - once a frame
+        // has landed, since the answer stamped the beat.
         sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         assert!(replayed(&mut rx).is_empty(), "over the bound nothing is handed over");
@@ -4364,6 +4837,11 @@ mod tests {
         sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
+        // A frame lands, so the return is owed a read: the answer stamped the
+        // beat.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let heard = heard_quiet(&mut server).await;
@@ -4387,6 +4865,11 @@ mod tests {
         sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
+        // A frame lands, so the park below buys a read whose answer can spend
+        // the mark: the answer stamped the beat.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;

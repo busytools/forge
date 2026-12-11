@@ -1193,14 +1193,6 @@
   /* The strip's rows share one right-hand fill, the sheet's own rule. */
   .sg-fill { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
     row-gap: 2px; }
-  /* The browser row, beside the agents row (the sheet's own `.bz-seg` rules,
-     drawn here as the specimen). */
-  .bz-seg { position: relative; display: inline-flex; }
-  .bz-seg .bz-tog { display: flex; align-items: center; gap: 8px; background: none;
-    border: 1px solid transparent; border-radius: 8px; padding: 1px 8px; cursor: pointer;
-    font: inherit; color: var(--muted); }
-  .bz-seg .bz-tog:hover, .bz-seg.open .bz-tog { border-color: var(--line); color: var(--text); }
-  .bz-seg .bz-tog .n { font-family: var(--mono); font-size: var(--fs-data); color: var(--dim); }
   /* The agents row: the count at the strip's right, and the way into each
      instance (the sheet's own `.sg-seg` rules, drawn here as the specimen). */
   .sg-seg { position: relative; display: inline-flex; margin-left: auto; }
@@ -1340,6 +1332,12 @@
   .live-chip { flex: none; display: inline-flex; align-items: center; gap: 6px;
     color: var(--dim); padding: 3px 8px; white-space: nowrap; }
   .live-chip .n { color: var(--text); }
+  /* The browser badge in the live row: the slot's own door, one tab and no
+     count - its idle mark, state word and go word, as the strip draws it. */
+  .live-chip .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .live-chip .dot.idle { background: var(--accent); }
+  .live-chip .tx { color: var(--dim); }
+  .live-chip .go { color: var(--muted); }
   .live-more { flex: none; margin-left: 2px; padding: 2px 8px; color: var(--muted);
     border: 1px solid var(--line); border-radius: 999px; }
   .mtxt { flex: 1; min-width: 0; font-size: var(--fs-prose); line-height: 1.5;
@@ -3721,8 +3719,8 @@ branch main, nothing to commit</div>
           <span id="lv-cost" style="display:none">$4.82 cumulative</span></span>
         <span class="div"></span>
         <span class="live-segs">
-          <span class="live-chip"><svg class="ic"><use href="#i-web"/></svg>browser
-            <span class="n">3 tabs</span></span>
+          <span class="live-chip"><svg class="ic"><use href="#i-web"/></svg><span class="dot idle"></span>browser
+            <span class="tx">idle</span><span class="go">show</span></span>
           <span class="live-chip"><svg class="ic"><use href="#i-subagents"/></svg>subagents
             <span class="n">2 running</span></span>
           <span class="live-chip"><svg class="ic"><use href="#i-processes"/></svg>processes

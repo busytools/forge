@@ -1,8 +1,8 @@
 # The browser surface
 
 The server's Chromium, as a full-window takeover under a slim client bar.
-A browser hand-off's **Open** and the strip's browser row both open it; the
-sessions drive the same tabs while it is closed, and opening one shows the
+A browser hand-off's **Open** and the slot's browser badge both open it; the
+sessions drive their own tabs while it is closed, and opening one shows the
 tab as they left it. **A hand-off opens by its page's id, not its tab
 number**: a parked ask can outlive the host that minted the number, and the
 successor's first tab takes number 1 again, so a page id is what makes Open
@@ -11,8 +11,14 @@ raise the page the session prepared. The drawing it is held against is
 
 **The browser is the server's.** The server ships its own CEF host - a signed
 `Forge Browser.app` beside forge's machine-local state, not in the client's
-bundle - and runs one windowless host process per org profile, with a
-vendored Playwright driver speaking MCP to that host's DevTools endpoint.
+bundle - and runs one windowless host process per org profile. **Each session
+that has a tab gets its own vendored Playwright driver**, speaking MCP to the
+server and CDP to that host's DevTools endpoint, scoped to that session's own
+page target
+(the page id a `browser_tabs` listing prints): **the patched Playwright
+bundle it runs** - the driver stack `install.md`'s vendoring step patches with
+`scripts/patch_browser_stack.mjs` - detaches every other target before it can
+become a page, so a foreign window can never mute another session's calls.
 **A profile comes from `forge.toml`**: the org's `browser_profile` (default
 `default`) with the project's own override, so a session's calls drive
 `<org>/<name>` and no client names or picks one. The host owns the profile's
@@ -37,35 +43,37 @@ holds focus raises the keyboard for the beat the page's report takes to
 arrive**, which is the only thing that can tell the field from the button.
 Its named keys, inserted text and IME compositions cross as the same key and
 text events the desktop overlay sends. **The bar wraps on a finger's screen**: a hand-off's row is wider than
-a portrait phone, so its actions take a line of their own and **Done**,
-**send feedback** and **Not now** stay reachable at 393 and 430 points.
+a portrait phone, so the page label takes a line of its own and the actions
+take another, and **Done**, **send feedback** and **Not now** stay reachable
+at 393 and 430 points.
 **The web page is the same client with no shell at all**: its takeover is a
 fixed overlay the page owns, its canvas is the picture, and every call the
 desktop makes to the shell - attach, list, detach, control, navigate, resize -
-is the socket's own message instead. No client has a WebView engine or an
-in-process node any more.
+is the socket's own message instead. **The tab list is one of them and is
+still made on both halves**: the bar's page label and the popup follow (the check for a row
+newly pushed under the page on screen) read it, so
+the desktop's shell answers that invoke and the web page asks the socket. No
+client has a WebView engine or an in-process node any more.
 
 ## What it draws
 
 | Region | Shows | Read from |
 |---|---|---|
 | The hand-off's card | `browser hand-off · tab N`; **Open browser**, **Done** and **Not now** before the takeover; while it is up, the card says the browser is open over the window and leaves the actions to the bar. **Words a lowered takeover handed to the chat are named here**, since the composer is behind this card until the ask is answered | the `browser_hand_off` ask, and the page's own surface state |
-| The takeover's bar | **back to chat**, the page's **back** and **forward** arrows, the tab picker, the title (`the browser · <org>/<name>`, or `browser hand-off · tab N`), **the pane chord's hint** while the page holds the keyboard, **take control** / **release control**, **Done**, **send feedback** once the note has words, and **Not now**; **try again** while the surface is in its failed state | the page's surface state, the parked hand-off, and the pushed `browser_view` and `browser_tabs` frames |
-| The ask on the bar | this seat's parked hand-off: its own words under the bar row, with the tab its title names. Shown whenever the page is this seat's; **Done and Not now are offered only while that page is up on the tab the hand-off named** (live, or failed with its host gone), **send feedback joins them once the note has words**, and the note line is drawn in every phase; **a page raised for another seat is lowered when that seat is left** | the `browser_hand_off` ask, and the page's own surface state |
-| The note line | a text field and the dock's own **mic**, open whenever the ask is parked: the note is optional for **Done** and **Not now**, and **send feedback** is offered once it has words, the words going to the agent as a prompt and the hand-off ending as *feedback* - they spoke, so nothing is recorded as a decline. A take begun at the bar's mic, or by the push-to-talk key wherever the caret is, lands in this line, and a take already running ends on that same key. **The line holds those words in every phase the takeover stands** - opening, failed, or showing another tab - and showing them is not answering, so only the answers wait for the page. **Lowering the takeover hands them to the chat's draft**, and the hand-off's card says so; **an answer does not** - the words left for the agent, so the line clears and the draft gets nothing. **A take replaces the field with the dock's own card**, and the card takes the line: it grows to everything the mic leaves, so its graph is the row's meter rather than a pill in an empty row. **A slow open says so in a line above the row**: one brief enough to be the press itself draws no line, and a longer one says the microphone is opening. **An answer whose note the connection never took says so in that same line**, in the refusal tone - `Not sent - the connection is down.` - and the words stay in the field: the bar does not clear what did not leave, and the hand-off stays parked for the retry. The card draws from this page's own take, which exists only once the capture has opened, and the composer's own band is behind the picture | the page's own state, and the take it is opening; the prompt rides the socket |
+| The takeover's bar | **back to chat**, the page's **back** and **forward** arrows, the title - `the browser · <org>/<name>` while no ask rides, `browser hand-off · tab N` with a parked hand-off (the bare `browser hand-off` appears only when a delivered frame's tab is one this page cannot read, and the bar's page label then names no page until a tab is known) - the **page it shows** as a static label: `tab N · title`, or `window N · title` when a popup followed the surface in, and `· title` alone while the bar's title already names that tab (a row with no title keeps `tab N · owner`); while the surface is opening - and whenever the surface has no list that carries the row, a failed or unread one included - the label is the bare `tab N` until the pushed list supplies its title - **the pane chord's hint** while the page holds the keyboard, **take control** / **release control**, **Done**, **send feedback** once the note has words, and **Not now**; **try again** while the surface is in its failed state. **No picker**: it never lists the profile's other pages | the page's surface state, and the parked hand-off |
+| The ask on the bar | this seat's parked hand-off: its own words under the bar row; the bar's title names the tab the ask parked on, while its page label names whatever page is in front, a followed window included. Shown whenever the page is this seat's; **Done and Not now are offered only while that page is up on the tab the hand-off named, or on a person window that page opened** (live, or failed with its host gone), **send feedback joins them once the note has words**, and the note line is drawn in every phase; **a page raised for another seat is lowered when that seat is left** | the `browser_hand_off` ask, and the page's own surface state |
+| The note line | a text field and the dock's own **mic**, open whenever the ask is parked: the note is optional for **Done** and **Not now**, and **send feedback** is offered once it has words, the words going to the agent as a prompt and the hand-off ending as *feedback* - they spoke, so nothing is recorded as a decline. A take begun at the bar's mic, or by the push-to-talk key wherever the caret is, lands in this line, and a take already running ends on that same key. **The line holds those words in every phase the takeover stands** - opening, failed, or showing a window the surface followed in - and showing them is not answering, so only the answers wait for the page. **Lowering the takeover hands them to the chat's draft**, and the hand-off's card says so; **an answer does not** - the words left for the agent, so the line clears and the draft gets nothing. **A take replaces the field with the dock's own card**, and the card takes the line: it grows to everything the mic leaves, so its graph is the row's meter rather than a pill in an empty row. **A slow open says so in a line above the row**: one brief enough to be the press itself draws no line, and a longer one says the microphone is opening. **An answer whose note the connection never took says so in that same line**, in the refusal tone - `Not sent - the connection is down.` - and the words stay in the field: the bar does not clear what did not leave, and the hand-off stays parked for the retry. The card draws from this page's own take, which exists only once the capture has opened, and the composer's own band is behind the picture | the page's own state, and the take it is opening; the prompt rides the socket |
 | The surface | the viewed tab's page, filling the window under the bar: no window, no browser tab strip and no browser chrome | the server's relayed frames for that tab - drawn by the desktop's native overlay, or by the phone's and the web page's canvas |
-| The strip's row | `browser` with its tab count, a dot when the host is connected (an idle dot when only the host is up, a cross when nothing runs), and a hover naming the profile, the connection and `closing in Nm`; its panel lists the tabs with **show** / **hide**. **The row is drawn only while the profile has a tab**: a browser nothing has invoked is no row at all | the `browser_tabs` ask and its pushed frame |
-| A tab row | the host's number, the title (else its URL), the owner as `org/project/label`, and its state - **in use**, **idle** or **held** - with the mark that says which; a tab holding a page dialog adds `<kind> waiting` beside it, with the dialog's message on hover | the tab list's rows |
-| The engine line | the panel's own line when no close is scheduled: `the server's own Chromium`, on every client, or `nothing to run a page` | the tab list |
+| The slot's badge | the strip pill for this seat, drawn even with no tab: the person's door, and only a door - the browser icon, a mark, a state word and a go word. States are **off** / **start** (the read landed and found no tab), **reading** / **show** while the tab list has not answered, **the browser could not be read** / **show** with the bad cross when the read was refused, **idle** / **show**, **in use** / **show**, **waiting for you** / **show** (a hand-off waits), **a dialog is waiting** / **show**, and an unknown state drawn as the server's own word / **show**. **There is no hide**: the takeover covers the row, and **back to chat** lowers it. The mark is an idle dot for off, reading, idle and an unknown word; an accent ring in use; a warn dot while it waits (held, or a dialog waiting); and the bad cross for a refused read; the hover names the profile and the connection once the first list answers, adding `closing in Nm` while the host is up (a zero deadline reads `closing now`) - before that it is `the server's browser`, and a refused read's hover carries the shell's sentence - and the accessible name carries the state too - `show the browser, waiting for you`, or `start the browser` on a listing with no tab; a press on **start** begins the slot's tab, or reopens the remembered page while the listing still carries it. **No page count, no list**: another session's tab and the person's windows are not pages of the slot | the slot's own status, and the profile's connection |
 | The states | `opening the browser…`, the server's sentence when it failed, the host's own death sentence - `the browser host exited (signal 9; pid 1234); the next call brings it back` - when a host dies under the surface (the cause is a signal or an exit code), and the page's own error page when a load fails | the page's surface state, and the server's failure frame |
-| A refusal | the server's own words: `tab N is not open`, the profile has no tab to show yet, the host is not answering, a page area that could not be placed, or - for a hand-off - `the page the hand-off named (X) is gone from profile ...` with the tabs open now, which its **try again** reaches too. **A take the bar's mic pressed and could not open says why above the note row**: the composer's own notice row is behind the picture while the takeover is up | the attach's answer, the surface's failure frame, and the take's own line |
+| A refusal | the server's own words: `the tab or window N is not open`, the host is not answering, a page area that could not be placed, or - for a hand-off - `the page the hand-off named (X) is gone from profile ...` with the tabs open now, which its **try again** reaches too. **A take the bar's mic pressed and could not open says why above the note row**: the composer's own notice row is behind the picture while the takeover is up | the attach's answer, the surface's failure frame, and the take's own line |
 
 ## The rules
 
 **One host per org profile, and the host outlives the surface.** A profile's
 browser is a server process of its own, started on its first real need - the
 first seat spawned under the profile, a session call, a hand-off's Open, the
-strip's show. Closing the surface ends nothing: the sessions keep driving the same
+slot's badge. Closing the surface ends nothing: the sessions keep driving the same
 tabs, and the next Open shows one as it stands. An idle close ends the host
 and its tabs and keeps the profile's cache and logins; the next call starts a
 fresh host. Every page call logs its seat, tool, profile, host pid, port and cache
@@ -74,45 +82,73 @@ root, so a call's browser is answerable after the fact.
 **A profile is `forge.toml`'s, not a seat's.** Its key is `<org>/<name>`: the
 org's `browser_profile` (default `default`), or the project's own override.
 A session's calls drive that profile and land on its own tabs. **There is no
-profile verb**: no client names, closes, deletes or creates one, and the
-segment's list is tabs rather than profiles.
+profile verb**: no client names, closes, deletes or creates one, and no client
+offers a profile to choose from.
 
-**The host owns the tabs, and a tab belongs to the session that drives it.**
-A tab carries the host's number, and the registry keeps its owner, its title
-and URL, and the session's current tab. A session's first page call creates
-its tab - or adopts the host's own boot tab - and every later call drives
-that tab, unless a page's own dialog holds it (see the rule below); another
-session's calls never land on it. **A page's `window.open` opens a
-tab of its own**, owned by the opener's session and made that session's current
-tab, so a sign-in popup is driven like any other page; a popup that closes
-itself hands the session back to the tab that opened it. Three things close a tab
-with its session: the sweep of dead seats, a `/new` or `/resume` on the slot,
-and the host ending - except a tab a parked hand-off still holds. Nothing
-outlives the host.
+**One session gets one tab and one driver.** A tab carries the host's number,
+and the registry keeps its owner, its title and URL. **The first page-driving
+call creates the tab** - a page tool, or `browser_tabs new` - or adopts the
+host's own boot tab; `browser_tabs list` and `browser_close` never create
+one. That call starts a driver scoped to the tab's page target;
+every later call drives that tab through that driver, unless a page's own
+dialog holds it (see the rule below). **A session's tools see only its own
+tab**: another session's calls never land on it, another session's page id is
+not selectable or closable, and its `browser_tabs` listing names its own row
+alone - and no client enumerates the profile's others: the slot's badge draws
+its own tab alone, with no count and no list. A second tab
+for the same session is refused by name; `browser_close` releases the tab
+with its driver, and the next page call opens a fresh one. Three things close
+a tab with its session: the sweep of dead seats, a `/new` or `/resume` on the
+slot, and the host ending - except a tab a parked hand-off still holds.
+Nothing outlives the host.
 
-**A cross-origin popup is the same kind of tab, opened by the host.** A
-top-level page's first sign-in open on another origin gets a working window
-back: the host starts that address in a browser of its own, so the engine has
-no popup target to share the opener's renderer with, and the attached driver
-keeps working. `window.opener` in the popup is a matching proxy and
-`postMessage` is relayed in both directions with each side's own origin
-checked at delivery, so an OAuth flow's result reaches the app as a JSON
-payload. A `noopener` or `noreferrer` open answers null and its tab has no
-opener unless the page sets the shim's `window.name` marker itself. A second
-cross-site popup from the same page does not commit while the first is live
-(#2869), a bridged refused open answers a live proxy and the refusal arrives
-later as a `refused` event (#2898), and one page may hold sixteen popups at
-once. **A subframe is never given the bridge of its own**: its `window.open`
-answers null for every web address but the top frame's own origin, and a
-cross-origin subframe answers null for every web address. A same-origin
-subframe can still reach the top window's bridge, and the engine reports that
-call as the top frame's, so it acts as the page does. A same-origin popup
-keeps the engine's own popup path and its real, scriptable `window.opener`. **The takeover
-follows a popup in**: a surface showing the opener moves to the popup when it
-appears, and hands back to the opener when the popup closes, so a sign-in is
-seen without hunting the strip. The hand-off ask stays parked on the page it
-named, and Done and Not now come back with the surface when it returns to
-that page.
+**A popup or any new target the host opens under a page is the person's
+window, never a session's tab.** The host opens it, and the registry lists it
+as a person row under the page that raised it. No driver keeps it - the
+session's own driver detaches every foreign target at once, before any page
+object exists - so nothing waits on its runtime: a cross-site popup cannot
+mute the session that raised it or any other. **Only a window born while a
+takeover is showing its opener follows in**: the bar's label names it (`window
+N · title`), closing it hands the surface back to that tab, and an ask parked
+on the opener is answered from the window too. **With no takeover up, nothing
+lists or counts the window, and a takeover opened later does not follow one
+that was already open**; a followed window is reachable from the badge as the
+remembered page, and the hand-off's **Open** raises the ask's tab, never the
+window. The person drives it like any page. **The tab tools can neither name nor drive it**: a page id that names a
+window is refused as the person's, the listing never prints it, and the
+session stays on its own tab, where it was all along. (The unsafe-code tool
+is the explicit escape hatch: it runs in the session's own driver but can
+open a browser-level CDP session, and is not part of this promise.) A popup
+closing changes nothing about the session's
+place. **A window ends with its owner seat**: the sweep of dead seats, a
+`/new` or `/resume` on the slot, and the host ending close it; closing the
+tab that opened it leaves the window open, its `opener` reading the page
+still there - `null` when that tab was a session's own, and a closed
+window's opener chain re-pointed at the ancestor still open.
+**A dialog raised in a window has no agent door**: `browser_handle_dialog`
+drives only the session's own tab, so a `confirm()` there is held and the
+window waits until it ends with its owner seat or the host.
+
+**A cross-origin popup's bridge is the host's.** A top-level page's first
+sign-in open on another origin gets a working window back: the host starts
+that address in a browser of its own, so the engine has no popup target to
+share the opener's renderer with. `window.opener` in the popup is a matching
+proxy and `postMessage` is relayed in both directions with each side's own
+origin checked at delivery, so an OAuth flow's result reaches the app as a
+JSON payload. A `noopener` or `noreferrer` open answers null and its window
+has no opener unless the page sets the shim's `window.name` marker itself. A
+second cross-site popup from the same page does not commit while the first is
+live (#2869), a bridged refused open answers a live proxy and the refusal
+arrives later as a `refused` event (#2898), and one page may hold sixteen
+popups at once. **A subframe is never given the bridge of its own**: its
+`window.open` answers null for every web address but the top frame's own
+origin, and a cross-origin subframe answers null for every web address. A
+same-origin subframe can still reach the top window's bridge, and the engine
+reports that call as the top frame's, so it acts as the page does. A
+same-origin popup keeps the engine's own popup path and its real, scriptable
+`window.opener`. The hand-off ask stays parked on the page it named: a window
+that followed it in answers it too, because its opener chain reaches that
+page, and Done and Not now are offered on the window as well.
 
 **A same-origin popup's own document is the one the host starts.** Its target
 answers no page-domain command until it has a document, so the passkey veto -
@@ -141,17 +177,22 @@ file under `profiles/` is not a profile.
 the session's own tabs, as `browser_tabs` prints it, and **Open** raises that
 tab. A page id no tab carries is refused with the tabs as they stand. The tab
 is held while the ask is parked: the idle clock and the dead-seat sweep both
-leave it alone, the strip marks it **held**, and the hand-off's card names
-it. Any answer releases it - Done, Not now or feedback - and a session that
-went while the tab was held takes it with it when the ask resolves.
+leave it alone, the slot's badge reads **waiting for you**, and the hand-off's
+card names it. Any answer releases it - Done, Not now or feedback - and a session that
+went while the tab was held takes it with it when the ask resolves: a
+`/new` or `/resume` that replaced the occupant counts as gone, so the tab
+closes at the answer and the successor keeps only its own.
 
 **A page context that dies is rebuilt and answered in the client's words**,
 never handed back as the driver's `_page` TypeError. A driver that cannot
 attach within its 30 s bound is replaced; a host no fresh driver can list is
 named and ended, except that a host another session's page is open on is left
-running and the holder is named back instead; when its endpoint has stopped
-answering, the idle clock releases it, or the project orchestrator's `browser_end_host`
-does when the profile is shared.
+running and the holder is named back instead, and a host the caller's own
+person window is inside its keep window for - five minutes from the window's
+birth, or while its birth still waits to be listed - is kept too, because
+ending it would close a page the person may be mid sign-in on; when its
+endpoint has stopped answering, the idle clock releases it, or the project
+orchestrator's `browser_end_host` does when the profile is shared.
 
 **Every viewer is a watcher until it takes the role on that tab.** A surface
 attaches to one tab and receives every frame that tab paints; **exactly one
@@ -166,11 +207,15 @@ holding it. A watcher's
 arrows are drawn disabled: the move is the controller's, and the server
 refuses one from anyone else. The server pushes who holds it to every viewer
 of the tab, so two surfaces draw the same truth, and each knows its own viewer
-id - the bar reads whose role it is rather than guessing. **The bar also names
-the browser it is over** - the profile's own key - so two devices driving two
-profiles cannot read as one browser with a role held twice. **The bar's picker
-moves this surface to another tab of the same profile**: a re-attach on that
-tab, which replaces what this connection was watching.
+id - the bar reads whose role it is rather than guessing. **The bar also names what it is
+answering**: with no ask riding it is the browser it is over - the profile's
+own key - so two devices driving two profiles cannot read as one browser with
+a role held twice; with a hand-off parked it is `browser hand-off · tab N`,
+the tab the ask named. **The bar moves this surface nowhere**: its page label
+names the one page it shows (`tab N · title`, or `window N · title` for a
+followed popup, and `· title` alone while the bar's title already names that
+tab - a row with no title keeps its name and owner); the surface changes page
+only when a popup follows the opener in, handing back when it closes.
 
 **The picture is the server's own frame.** The host paints windowless and
 encodes a WebP still; the server relays the newest frame for the viewed tab
@@ -186,24 +231,37 @@ of this surface.
 **A page with no shell draws its own takeover.** On the web the overlay is a
 fixed box the page owns - the bar at the top, the canvas under it - and every
 call the desktop makes to its shell is a socket message instead: an attach
-names the seat and tab and its reply says which profile and tab it took, the
-tab list's ask subscribes the push that follows, a lower is a detach, the role
-is a control message, the arrows are a navigation, and the surface's size is a
+names the seat and tab and its reply says which profile and tab it took, a
+list is a read of the profile's tabs, a lower is a detach, the role is a
+control message, the arrows are a navigation, and the surface's size is a
 resize. There is no rect to report, because the page's own box is the surface;
 the canvas still draws only the viewed tab, and a key or a click rides the same
 input messages the desktop and the phone send.
 
-**The row exists only while there is something behind it.** A profile with no
-tab is a browser nothing has invoked: the segment draws nothing at all rather
-than an empty row saying `0 tabs`, and the list's own pushes bring it in with
-the first tab and take it away when the last one closes.
+**The badge is the slot's door, so it is always drawn.** A listing with no
+tab reads **off** with **start** as its go word; every other state reads
+**show**, and a click opens the browser - at the page the slot's surface last
+showed while the listing still carries that page (one remembered page, a
+followed window included), else at the slot's own tab. **There is no hide in it**: the
+takeover covers the row while it is up, so leaving is **back to chat**. **The
+slot's first page-driving call starts the tab without the person too** - a
+page tool or `browser_tabs new`; `browser_tabs list` and `browser_close` never
+do. **It enumerates nothing**: no page count, no list of the profile's tabs, no
+other session's tab. **A person's popup window is not a page of the slot**:
+nothing lists or counts it while no takeover is up; only a window born while a
+takeover is showing its opener follows in there, and the hand-off's **Open**
+raises the ask's tab, never the window.
 
-**Show and hide are this client's own.** The marks come from the server's tab
-list - the row's dot means the profile's host is connected (an idle dot means
-the host is up with no driver), and a tab's own mark says in use, idle or
-held - but each row's button reads this page's own surface: a phone or a web
-page shows **show** while the desktop holds the picture on that tab, and
-lowering here gives only this client's viewer back.
+**The server names a tab's state and an unknown word is drawn as itself; this
+page adds the states of its own read (`reading`, `the browser could not be
+read`) and off, and the door is this client's.** The mark is an idle dot for
+off, reading, idle and an unknown word; an accent ring in use; a warn dot
+while it waits (held, or a dialog waiting); and the bad cross for a refused
+read. **A read that has not answered says `reading`, not `off`**, because silence is not evidence that
+the slot has no tab; a refused read says **the browser could not be read** and
+keeps the shell's sentence on its hover. A state the page does not know is the
+server's own word, never an idle tab. Every state's go word is **show**, save a
+listing whose read found no tab, whose door reads **start**.
 
 **A windowless page must stay a visible page.** The host asks CEF for a
 visible, focused page (`WasHidden(0)`, `SetFocus(1)`) and drives its frames
@@ -281,11 +339,12 @@ history is the page's own, and the arrows are its only map.
 no window of its own, so the page's chooser - captured by the driver's
 Playwright when one is attached, or CEF's own dialog when none is - goes to
 the controlling client as a `browser_file_dialog`, and that shell opens the
-platform's own picker: the desktop's panel, the phone's file browser. Only
-the page's current tab is asked; a chooser on a background tab is left alone,
-because the upload answers the current tab. The chosen files' bytes travel
-back to the server, which writes them beside the profile and hands them to
-the captured chooser. A dismissed picker cancels it, so a page never blocks
+platform's own picker: the desktop's panel, the phone's file browser. **Each
+driver is scoped to its session's one page**, so the chooser it captures is
+that page's and there is no background tab to leave alone; a person window
+has no driver, and its ask is CEF's own dialog, raised by the window's tab.
+The chosen files' bytes travel back to the server, which writes them beside
+the profile and hands them to the captured chooser. A dismissed picker cancels it, so a page never blocks
 on a panel nobody can see; **only the controller is asked**, and a watcher is
 not cancelled by anyone - it simply ignores the ask. **Past sixteen files or
 8 MiB the whole answer is a dismiss**, and the cap is 8 rather than 32
@@ -343,8 +402,8 @@ not an automation tell), and its frames are software-rendered (measured at 60
 frames per second at the surface's size; CPU was not profiled).
 
 **A failure is drawn where the person is looking.** The takeover's page area
-carries the server's sentence and the hand-off stays parked; the strip says
-what a refused show or hide said. The bar's note line is always open. **Done**
+carries the server's sentence and the hand-off stays parked. The bar's note
+line is always open. **Done**
 is the only approval, and it takes the note with it when it has words; **Not
 now** defers the ask and takes the note too - the browser is as it was, and
 the agent asks again later if it still needs the person on the page. **send
@@ -357,9 +416,10 @@ nothing**: the words stay in the field, and the park waits for the retry.
 **An answer belongs to the page it answers.** The takeover is one seat's page:
 leaving that seat lowers it, so it never sits over a seat whose ask is waiting.
 The bar carries the ask while the page is the asking seat's, and offers Done
-and Not now only while that page is up on the tab the hand-off named, with
-send feedback once the note has words; a page moved to another tab names the
-ask and answers nothing. The note line is drawn in every phase, with the
+and Not now only while that page is up on the tab the hand-off named, or on a
+person window that tab opened (its opener chain reaches it), with send
+feedback once the note has words; a window followed in from a tab the ask did
+not name answers nothing. The note line is drawn in every phase, with the
 words held. **A failed page stays answerable**: a host that died under a
 parked ask is what the note line is for.
 
@@ -371,21 +431,21 @@ to a paused renderer. `browser_handle_dialog` answers or dismisses it,
 `browser_tabs close` and `browser_close` dispose of it by closing the tab, and
 the listing is unaffected. **A tab with a pending dialog is unusable until it
 is answered**, which is the price of never answering a person's modal behind
-their back. The tab's row carries the dialog's kind beside its state, so the
-person can see why the page ignores input.
+their back. The slot's badge reads **a dialog is waiting**, so the person can
+see why the page ignores input.
 
 ## The widths
 
 The takeover is the whole window, under a bar that is one row at a mouse's
-width. **A narrow window or a finger's screen wraps the actions onto a line of
-their own** - a hand-off's row is wider than a 393-point phone - so **Done**,
-**send feedback** and **Not now** keep their 44px targets and stay on
-screen; the page area is the rest.
+width. **A narrow window or a finger's screen gives the page label a line of
+its own and wraps the actions onto another** - a hand-off's row is wider than
+a 393-point phone - so **Done**, **send feedback** and **Not now** keep their
+44px targets and stay on screen; the page area is the rest.
 
 **The takeover is a layer in the window the person already has**, so the
 title bar and its traffic lights stay where they are and leaving is the
-ordinary window. Back to chat, the strip's hide and the phone's hardware Back
-all lower the layer the same way, whatever opened it, and the strip and the
-dock return with it. **On the web it is a layer over the tab's page**, fixed to
+ordinary window. Back to chat and the phone's hardware Back both lower the
+layer the same way, whatever opened it, and the strip and the dock return with
+it. **On the web it is a layer over the tab's page**, fixed to
 the viewport, so the chat is still under it and Back to chat returns to it
 without leaving the app.

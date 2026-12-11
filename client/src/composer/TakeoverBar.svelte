@@ -22,7 +22,7 @@
   import TakeCard from './TakeCard.svelte';
   import { tabRows } from '../browser/host';
   import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
-  import { holdsControl, selectTab, surface, takeControl } from '../browser/surface.svelte';
+  import { holdsControl, surface, takeControl } from '../browser/surface.svelte';
   import type { NavState } from '../browser/surface.svelte';
   import type { Dictation, RowPhase } from './dictate.svelte';
   import type { Take } from './wire';
@@ -30,6 +30,7 @@
   let {
     title,
     reason = null,
+    namedTab = null,
     notes = $bindable(''),
     take = null,
     phase = null,
@@ -55,6 +56,12 @@
     title: string;
     /** The parked ask's own words; null when no ask rides this seat's page. */
     reason?: string | null;
+    /**
+     * The tab the parked ask named, when one rides this bar: the title above
+     * already says `tab N`, so the shown row's own name is deduped against it
+     * rather than printed twice.
+     */
+    namedTab?: number | null;
     notes?: string;
     take?: Take | null;
     /**
@@ -126,13 +133,6 @@
 
   /** The ask's words, or `null` when there are none: an empty reason draws no row. */
   const askWords = $derived(reason === null || reason.trim() === '' ? null : reason);
-  /** The tab picker's own select: **its value is set here rather than by the
-   *  select's binding**, which does not take when the options arrive after
-   *  the viewed tab does. */
-  let picker = $state<HTMLSelectElement | null>(null);
-  $effect(() => {
-    if (picker !== null && surface.tab !== null) picker.value = String(surface.tab);
-  });
   let barEl = $state<HTMLDivElement | null>(null);
 
   /** The element that had the keyboard before the bar took it. */
@@ -149,7 +149,7 @@
     if (bar === null) return [];
     return [
       ...bar.querySelectorAll<HTMLElement>(
-        'a[href], button, select, textarea, input, [tabindex]:not([tabindex="-1"])',
+        'a[href], button, textarea, input, [tabindex]:not([tabindex="-1"])',
       ),
     ].filter((el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true');
   }
@@ -345,30 +345,45 @@
    */
   const holding = $derived(holdsControl());
 
-  /** The viewed profile's tabs, as the server last pushed them: the same
-   *  rows the strip draws, so the owner is the session's name and not the
-   *  wire object. */
+  /** The viewed profile's tab and window rows, as the server last pushed
+   *  them: the same rows the strip draws, so the owner is the session's name
+   *  and not the wire object. */
   const tabs = $derived.by(() => {
     if (surface.tabs === null) return [];
     try {
       return tabRows(surface.tabs);
     } catch {
-      // The strip reports the unreadable list; the picker has nothing to
-      // offer from it.
+      // The strip reports the unreadable list; the label names the tab alone.
       return [];
     }
   });
 
+  /** The row the surface is showing, when the pushed list carries it. */
+  const shownRow = $derived.by(() => {
+    if (surface.tab === null) return null;
+    return tabs.find((row) => row.number === surface.tab) ?? null;
+  });
+
   /**
-   * One tab picked from the bar: a re-attach on that tab, which replaces what
-   * this connection was watching. **A tab is never created or closed here** -
-   * it belongs to the calls that drive it.
+   * **The bar names the one page it is showing, never a list**: the row's
+   * own name and title, its owner where the title falls back to the name
+   * (so a fallback reads `window 5 · owner`, never `window 5 · window 5`),
+   * and the bare tab number while the list does not carry the row.
+   *
+   * **The ask's own tab is not named twice.** The bar's title already reads
+   * `browser hand-off · tab N`, so when the shown row is that same session
+   * tab its title follows the divider alone - `· the page's title`. A person
+   * window the ask's page opened, or any other tab, keeps the row's name.
    */
-  function pick(event: Event): void {
-    const chosen = Number((event.currentTarget as HTMLSelectElement).value);
-    if (!Number.isInteger(chosen) || chosen < 1) return;
-    void selectTab(chosen);
-  }
+  const pageLabel = $derived.by(() => {
+    if (surface.tab === null) return null;
+    const row = shownRow;
+    if (row === null) return `tab ${surface.tab}`;
+    if (namedTab !== null && surface.tab === namedTab && !row.person && !row.titleFallback) {
+      return `· ${row.title}`;
+    }
+    return row.titleFallback ? `${row.name} · ${row.owner}` : `${row.name} · ${row.title}`;
+  });
 </script>
 
 <div
@@ -410,26 +425,17 @@
            mouse-only, which is the defect the pane routing fixed. -->
       <span class="tb-hint"><kbd>Cmd</kbd> <kbd>Opt</kbd> <kbd>Down</kbd> to focus the bar</span>
     {/if}
-    {#if tabs.length > 0}
-      <select
-        class="tb-pick"
-        aria-label="the tab to view"
-        title="the profile's tabs"
-        disabled={surface.phase !== 'live' && surface.phase !== 'failed'}
-        bind:this={picker}
-        value={surface.tab === null ? '' : String(surface.tab)}
-        onchange={pick}
+    {#if pageLabel !== null}
+      <!-- **The one page this bar shows, named where the picker stood**: one
+           browser instance per slot, so there is no list to switch and a
+           window the person opened follows the surface in. The visible text
+           is the name, so the span carries none of its own. -->
+      <span
+        class="tb-title tb-shown"
+        title={shownRow !== null && shownRow.url !== '' ? shownRow.url : undefined}
       >
-        {#each tabs as row (row.number)}
-          <option value={row.number} selected={surface.tab === row.number}>
-            {row.number} · {row.title !== ''
-              ? row.title
-              : row.url !== ''
-                ? row.url
-                : `tab ${row.number}`} · {row.owner}
-          </option>
-        {/each}
-      </select>
+        {pageLabel}
+      </span>
     {/if}
     <span class="tb-acts">
       {#if surface.phase === 'live'}
