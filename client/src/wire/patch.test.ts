@@ -6,7 +6,7 @@ import type { HomeWire } from './home';
 import { applyPatchFor } from './patch';
 
 const HOME: Subject = 'home';
-const BOARD: Subject = 'board';
+const BOARD: Subject = { board: { org: 'TestOrg', name: 'proj' } };
 const SEAT: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'orchestrator' } };
 
 function aHome(): HomeWire {
@@ -46,6 +46,7 @@ function aBoard(): BoardWire {
       {
         project: { org: 'TestOrg', name: 'proj' },
         rows: [{ task: { id: 't1', project_name: 'proj', status: 'pending' } }],
+        rows_total: 1,
         crons: [],
         connectors: { gotify: [], slack: [] },
       },

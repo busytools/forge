@@ -28,6 +28,27 @@ describe('the stores one connection holds', () => {
   });
 
   /**
+   * **A board subject is an object too, and it is not a seat.** Its record
+   * has no occupant to replace and no `runningAt` reader: treating it as a
+   * seat would blank it on a seat's spawn and would keep only chat frames
+   * after its page left.
+   */
+  it('does not treat a board subject as a seat', () => {
+    const stores = new Stores();
+    const store = stores.open({ board: { org: 'TestOrg', name: 'proj' } });
+    store.set({ projects: [] });
+    store.compact();
+    store.push({ session_replaced: { key: ORCHESTRATOR } });
+    expect(store.snapshot(), 'a seat event blanked the board store').toEqual({ projects: [] });
+    expect(store.state().kind, 'the board store went back to loading').toBe('ready');
+    store.push({ tasks_changed: { key: ORCHESTRATOR, tasks: [] } });
+    expect(
+      store.updates().some((update) => typeof update === 'object' && 'tasks_changed' in update),
+      'the compacted board tail dropped a frame it draws',
+    ).toBe(true);
+  });
+
+  /**
    * A seat's tail has one reader, `runningAt`, and it folds only the frames
    * that move the in-flight answer. Once no page holds the seat, a frame that
    * moves nothing can be dropped without changing that answer - and a busy

@@ -205,8 +205,12 @@ function terminal(status: TaskStatus): boolean {
 export interface BoardView {
   name: string;
   org: string;
-  /** The header's own read of the board. */
-  read: { onYou: number; rows: number; running: number };
+  /**
+   * The header's own read of the board. `rows` is what this read drew and
+   * `rowsTotal` is the server's live count before its row cap, so the two
+   * differ only on a truncated board.
+   */
+  read: { onYou: number; rows: number; rowsTotal: number; running: number };
   lanes: LaneView[];
   waiting: WaitingView[];
   /** Whether the snapshot carries this project at all. */
@@ -476,7 +480,7 @@ export function boardView(
     return {
       name: project,
       org,
-      read: { onYou: 0, rows: 0, running: 0 },
+      read: { onYou: 0, rows: 0, rowsTotal: 0, running: 0 },
       lanes,
       waiting: [],
       known: false,
@@ -558,6 +562,9 @@ export function boardView(
     read: {
       onYou: fleet?.waiting_on_user ?? 0,
       rows: row.rows.length,
+      // The server's own live count, before its row cap: a payload older
+      // than the field (or one that never had it) draws the rows it sent.
+      rowsTotal: typeof row.rows_total === 'number' ? row.rows_total : row.rows.length,
       running: lanes.find((lane) => lane.key === 'in_progress')?.count ?? 0,
     },
     lanes,

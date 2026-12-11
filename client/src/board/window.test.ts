@@ -65,6 +65,7 @@ function wires(rows: BoardRow[], agents: unknown[] = [], fleet: unknown[] = []) 
         {
           project: { org: ORG, name: PROJECT },
           rows,
+          rows_total: rows.length,
           crons: [],
           connectors: { gotify: [], slack: [] },
         },
@@ -509,7 +510,7 @@ describe('the window', () => {
     expect(card?.dueDefault).toBe('escalate');
   });
 
-  it('reads the attention facts, the delta and the sample off the board read', () => {
+  it('reads the attention facts and the delta off the board read', () => {
     const held = wires([]);
     const project = held.board.projects[0];
     if (project === undefined) throw new Error('the fixture holds no project');
@@ -520,30 +521,16 @@ describe('the window', () => {
           attention: {
             last_look: { secs_since_epoch: NOW - 3_600, nanos_since_epoch: 0 },
             checked_at: { secs_since_epoch: NOW, nanos_since_epoch: 0 },
-            agents: 2,
             delta: { moved: 3, landed: 1, expired: 0, merged: 2 },
-            sample: {
-              rows: [
-                {
-                  seat: 'w-1',
-                  tool: 'Bash',
-                  detail: 'cargo nextest run',
-                  at: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
-                },
-              ],
-              sampled: 1,
-              total: 7,
-            },
           },
         },
       ],
     };
     const view = windowView(held.home, held.board, ORG, PROJECT, NOW);
     expect(view.attention?.lastLook).toBe(NOW - 3_600);
+    expect(view.attention?.checkedAt).toBe(NOW);
     expect(view.attention?.merged).toBe(2);
-    expect(view.attention?.sample.rows[0]?.detail).toBe('cargo nextest run');
-    expect(view.attention?.sample.sampled).toBe(1);
-    expect(view.attention?.sample.total).toBe(7);
+    expect(view.attention?.moved).toBe(3);
     // A payload older than the field says so rather than guessing.
     expect(viewOf([]).attention).toBeNull();
   });

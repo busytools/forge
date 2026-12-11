@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use anyhow::Result;
 use forge_primitives::git_diff::LayerState;
@@ -68,6 +68,13 @@ fn boot_id() -> &'static str {
 /// seat would pin the same shape twice.
 pub fn fixture_seat() -> SessionSlot {
     SessionSlot::orchestrator("TestOrg", "proj")
+}
+
+/// The fixture fleet's own board subscription: one project, `proj` in
+/// `TestOrg`, which is what the fixture fleet declares.
+#[cfg(test)]
+fn board_subject() -> Subject {
+    Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() }
 }
 
 /// One of the surface's two independent review reads: the records, or why
@@ -229,13 +236,17 @@ pub struct ProjectWire {
     pub chip: Option<forge_workspace::SessionChipInfo>,
 }
 
-/// The board's own read: every project's live detail, for the page and the
-/// rail that draw it (#2517).
+/// The board's own read: ONE project's live detail, for the page and the
+/// rail that draw it (#2517, #3384).
 ///
 /// **Its own subject and its own snapshot.** The rows, schedules and
 /// connector sets are most of what a ~708 KB home read used to carry, and a
 /// home read happens on every update that covers the fleet; a page that draws
 /// none of them should not pay for them.
+///
+/// **The list stays and carries exactly one entry.** The wire kept its shape
+/// when the subject became project-scoped, so a client reads a project list
+/// as it always did; the entry is the project the subscription named.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct BoardWire {
@@ -293,6 +304,12 @@ pub struct ProjectBoardWire {
     /// read's own instant (`client/src/board/clock.ts`) - a watched board
     /// ticks with no read.
     pub rows: Vec<Value>,
+    /// How many live rows the project holds before the bulk read's bound.
+    ///
+    /// **`rows` is capped, this is not.** The board draws a header total and
+    /// truncates what it draws to [`MAX_BOARD_ROWS`]; a client given only the
+    /// truncated list would state that number as the project's row count.
+    pub rows_total: usize,
     /// The schedules this project holds.
     ///
     /// A view draws its SCHEDULES section from these, and nothing on
@@ -306,9 +323,9 @@ pub struct ProjectBoardWire {
     /// [`ConnectorsWire`] - which carries the liveness facts, which belong to
     /// the server and the workspace rather than to a project.
     pub connectors: ProjectConnectorsWire,
-    /// The window's attention facts: `last_look`, `checked_at`, `agents`,
-    /// the `delta` the digest strip counts, and the rotating `sample` of
-    /// unasked agent actions with its `sampled`/`total` pair.
+    /// The window's attention facts: when this board was last looked at, the
+    /// instant of the read (`checked_at`), and the `delta` the digest strip
+    /// counts.
     pub attention: Value,
 }
 
@@ -2395,7 +2412,9 @@ pub(crate) async fn encode_subject_timed(
     let mut timings = OpenTimings::default();
     match subject {
         Subject::Home => Ok((serde_json::to_value(home(state, surface).await)?, timings)),
-        Subject::Board => Ok((serde_json::to_value(board(state).await?)?, timings)),
+        Subject::Board { org, name } => {
+            Ok((serde_json::to_value(board(state, org, name)?)?, timings))
+        }
         Subject::Archived => Ok((serde_json::to_value(archived(surface))?, timings)),
         Subject::Session(slot) => {
             let at = std::time::Instant::now();
@@ -2612,15 +2631,23 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
 const BOARD_UNAVAILABLE: &str =
     "the board could not be read at boot: its durable table is unavailable";
 
-/// The board's record, from the reads a board-scoped view makes.
+/// The most live rows one board read carries.
 ///
-/// No filesystem read: the rows, schedules and connector sets are the
-/// workspace's own state, which is what makes a board read cheap next to the
-/// home read it left (#2517). Its one seat-scoped read is the attention
-/// sample, which walks every held seat's conversation under that seat's fold
-/// lock; it runs on the blocking pool ([`attention`]) so a loaded store's
-/// walk cannot park the runtime's workers inside a lock (#3391).
-async fn board(state: &TransportState) -> anyhow::Result<BoardWire> {
+/// **The board's page draws a bounded window, and the read is what bounds
+/// it.** Waiting rows come first, then in-progress, then the rest, so the
+/// truncation drops rows nobody is blocked on before it drops a row that
+/// needs a look; `rows_total` states how many were there before the cut.
+pub const MAX_BOARD_ROWS: usize = 100;
+
+/// The board's record for ONE project, from the reads a board-scoped view
+/// makes.
+///
+/// No filesystem read, no seat hold and no conversation scan: the rows,
+/// schedules and connector sets are the workspace's own state, which is what
+/// makes a board read cheap next to the home read it left (#2517). The scan
+/// the attention block used to run walked every held seat of every project
+/// on each read (#3384); the block is now the workspace's own counters.
+fn board(state: &TransportState, org: &str, name: &str) -> anyhow::Result<BoardWire> {
     let surface = &state.surface;
     // **A failed boot load is not an empty board.** The in-memory set is
     // missing every on-disk row, so this read would draw a healthy empty
@@ -2632,120 +2659,50 @@ async fn board(state: &TransportState) -> anyhow::Result<BoardWire> {
         );
     }
     let roster = surface.roster();
+    let Some(project) =
+        roster.projects.iter().find(|project| project.org == org && project.name == name)
+    else {
+        anyhow::bail!("forge holds no project {org}/{name}");
+    };
     let now = SystemTime::now();
-    let mut projects = Vec::with_capacity(roster.projects.len());
-    for project in &roster.projects {
-        let subscribed = surface.connectors(Some(&project.name));
-        projects.push(ProjectBoardWire {
+    let held = surface.board_rows(&project.name);
+    let rows_total = held.len();
+    let mut ordered: Vec<&forge_workspace::board::BoardRow> = held.iter().collect();
+    ordered.sort_by_key(|row| match row.task.status {
+        forge_primitives::tasks::TaskStatus::Waiting => 0,
+        forge_primitives::tasks::TaskStatus::InProgress => 1,
+        _ => 2,
+    });
+    ordered.truncate(MAX_BOARD_ROWS);
+    let subscribed = surface.connectors(Some(&project.name));
+    Ok(BoardWire {
+        projects: vec![ProjectBoardWire {
             project: ProjectIdentity { org: project.org.clone(), name: project.name.clone() },
-            rows: surface.board_rows(&project.name).iter().map(window_row).collect(),
+            rows: ordered.into_iter().map(window_row).collect(),
+            rows_total,
             crons: roster.crons_for_project(&project.name),
             connectors: ProjectConnectorsWire {
                 gotify: subscribed.gotify.subscriptions,
                 slack: subscribed.slack.subscriptions,
             },
-            attention: attention(state, &project.name, now).await?,
-        });
-    }
-    Ok(BoardWire { projects })
+            attention: attention(state, &project.name, now),
+        }],
+    })
 }
 
-/// How many of the window's unasked agent actions the audit sample draws.
-const SAMPLE_SIZE: usize = 3;
-/// How often the sample's window moves on, so a returning reader sees a
-/// different few.
-const SAMPLE_ROTATE_SECS: u64 = 300;
-
-/// The window a board never looked at samples over.
-const SAMPLE_WINDOW_SECS: u64 = 24 * 3_600;
-
-/// When a never-looked-at project's sample starts, floored to the hour.
+/// **The window's attention facts**: when the board was last looked at and
+/// what changed since, as the digest strip counts it.
 ///
-/// **A cache keyed on a moving window never hits**: `now - 24h` differs on
-/// every read, so the sample's walk would lock every held seat on every
-/// board read for a project nobody has looked at. Floored to the hour, the
-/// window moves in steps a cache can answer from.
-fn sample_since(now: SystemTime) -> SystemTime {
-    let since = now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |age| age.as_secs());
-    let start = since.saturating_sub(SAMPLE_WINDOW_SECS);
-    SystemTime::UNIX_EPOCH + Duration::from_secs(start - start % 3_600)
-}
-
-/// **The window's attention facts.** When the board was last looked at and
-/// what changed since (the digest strip), how many seats acted inside that
-/// window, and a rotating sample of a few agent actions the orchestrators did not
-/// escalate - tool calls and judgement-bearing acts, named with their
-/// commands and paths, because that is what supervision reads.
-async fn attention(
-    state: &TransportState,
-    project: &str,
-    now: SystemTime,
-) -> anyhow::Result<Value> {
-    let surface = &state.surface;
-    let (last_look, delta) = surface.board_attention(project);
-    let since = last_look.unwrap_or_else(|| sample_since(now));
-    // The held copies' walk is the expensive part, and it is the
-    // conversation set's to answer: it caches by the copies' version, so a
-    // board read with nothing new touches no seat.
-    //
-    // **The walk runs on the blocking pool.** It takes each held seat's fold
-    // lock and scans that seat's messages inside one poll; enough of those
-    // polls on runtime workers - and blocked workers are not replaced - stop
-    // the runtime scheduling anything else (#3391).
-    let conversations = Arc::clone(&state.conversations);
-    let name = project.to_owned();
-    let actions =
-        tokio::task::spawn_blocking(move || conversations.attention_actions(&name, since))
-            .await
-            .map_err(|error| {
-                // A join failure is a panic or a shutdown cancellation: the
-                // panic hook records a panic on its own, and nobody can act
-                // on a shutdown, so this site only says the walk could not
-                // answer (hard rule 20).
-                tracing::debug!(
-                    event_name = "board_attention_join_failed",
-                    project = %project,
-                    %error,
-                    "the board's attention walk did not complete; the read is refused",
-                );
-                anyhow::anyhow!("the board's attention walk did not complete: {error}")
-            })?;
-    let total = actions.len();
-    let sampled = total.min(SAMPLE_SIZE);
-    // **Rotating, not a fixed head**: a sample pinned to the newest three
-    // would show the same calls every look. The offset walks with the
-    // clock so the window's list changes underneath a reader who keeps
-    // coming back.
-    let offset = if total == 0 {
-        0
-    } else {
-        let slots = u64::try_from(total).unwrap_or(1);
-        let passed = now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs());
-        usize::try_from((passed / SAMPLE_ROTATE_SECS) % slots).unwrap_or(0)
-    };
-    let rows: Vec<Value> = (0..sampled)
-        .map(|index| {
-            let action = &actions[(offset + index) % total];
-            serde_json::json!({
-                "seat": action.seat,
-                "tool": action.tool,
-                "detail": action.detail,
-                "at": rfc3339(action.at),
-            })
-        })
-        .collect();
-    let agents = actions
-        .iter()
-        .map(|action| action.seat.as_str())
-        .collect::<std::collections::HashSet<_>>()
-        .len();
-    Ok(serde_json::json!({
+/// One workspace read and no conversation walk: the seats' actions are not
+/// this block's business, and sampling them was the scan a board read paid
+/// on every subscribe (#3384).
+fn attention(state: &TransportState, project: &str, now: SystemTime) -> Value {
+    let (last_look, delta) = state.surface.board_attention(project);
+    serde_json::json!({
         "last_look": last_look.map(rfc3339),
         "checked_at": rfc3339(now),
-        "agents": agents,
         "delta": delta,
-        "sample": { "rows": rows, "sampled": sampled, "total": total },
-    }))
+    })
 }
 
 fn rfc3339(at: SystemTime) -> String {
@@ -3746,7 +3703,7 @@ pub struct ExtensionsPatch {
 pub(crate) fn patch_for_record(subject: &Subject, old: &Value, new: &Value) -> Option<Value> {
     match subject {
         Subject::Home => home_patch(old, new),
-        Subject::Board => board_patch(old, new),
+        Subject::Board { .. } => board_patch(old, new),
         Subject::Session(_) | Subject::DictateModels | Subject::Extensions => {
             whole_fields(old, new)
         }
@@ -4326,7 +4283,7 @@ mod patches {
         fn carries(subject: &Subject) -> &'static str {
             match subject {
                 Subject::Home => "home patch",
-                Subject::Board => "board patch",
+                Subject::Board { .. } => "board patch",
                 Subject::Session(_) => "session patch",
                 Subject::Usage => "no push: one scan on the ask, and its version never moves",
                 Subject::DictateModels => "dictate models patch",
@@ -4440,6 +4397,7 @@ mod patches {
                     "task": { "id": "t1", "subject": "a row" },
                     "worked_secs": 1,
                 }],
+                "rows_total": 1,
                 "crons": [],
                 "connectors": { "gotify": [], "slack": [] },
             }],
@@ -4478,7 +4436,7 @@ mod patches {
     fn an_unchanged_record_makes_no_patch() {
         for (subject, record) in [
             (Subject::Home, a_home()),
-            (Subject::Board, a_board()),
+            (board_subject(), a_board()),
             (Subject::Session(fixture_seat()), a_session()),
             (Subject::Extensions, an_extensions()),
             (Subject::DictateModels, dictate_models()),
@@ -4536,7 +4494,7 @@ mod patches {
         let old = a_board();
         let mut new = old.clone();
         new["projects"][0]["rows"][0]["task"]["subject"] = serde_json::json!("a renamed row");
-        let patch = patch_for_record(&Subject::Board, &old, &new).expect("a patch");
+        let patch = patch_for_record(&board_subject(), &old, &new).expect("a patch");
         assert_eq!(
             patch,
             serde_json::json!({
@@ -4557,7 +4515,7 @@ mod patches {
 
         let mut new = old.clone();
         new["projects"] = serde_json::json!([]);
-        let patch = patch_for_record(&Subject::Board, &old, &new).expect("a patch");
+        let patch = patch_for_record(&board_subject(), &old, &new).expect("a patch");
         assert_eq!(
             patch,
             serde_json::json!({
@@ -4583,7 +4541,7 @@ mod patches {
         new["projects"][0]["rows"][0]["updated_secs_ago"] = serde_json::json!(700);
         new["projects"][0]["rows"][0]["wait_secs"] = serde_json::json!(700);
         assert_eq!(
-            patch_for_record(&Subject::Board, &old, &new),
+            patch_for_record(&board_subject(), &old, &new),
             None,
             "a row whose only movement is its clock is not news",
         );
@@ -4598,17 +4556,15 @@ mod patches {
         old["projects"][0]["attention"] = serde_json::json!({
             "last_look": null,
             "checked_at": "2026-12-02T03:50:29.870513Z",
-            "agents": 3,
             "delta": { "moved": 1, "landed": 0, "expired": 0, "merged": 0 },
-            "sample": { "rows": [], "sampled": 0, "total": 0 },
         });
         let mut new = old.clone();
         new["projects"][0]["attention"]["checked_at"] =
             serde_json::json!("2026-12-02T03:50:32.931056Z");
-        assert_eq!(patch_for_record(&Subject::Board, &old, &new), None);
+        assert_eq!(patch_for_record(&board_subject(), &old, &new), None);
 
         new["projects"][0]["attention"]["delta"]["moved"] = serde_json::json!(2);
-        let patch = patch_for_record(&Subject::Board, &old, &new).expect("a patch");
+        let patch = patch_for_record(&board_subject(), &old, &new).expect("a patch");
         let projects = patch["projects"].as_array().expect("the entry list");
         assert_eq!(
             projects[0]["board"]["attention"], new["projects"][0]["attention"],
@@ -6378,8 +6334,8 @@ mod tests {
     /// The in-memory set is empty while the rows are on disk; drawing a
     /// healthy empty board would tell the page there is no work when there
     /// is.
-    #[tokio::test]
-    async fn a_board_that_could_not_load_refuses_its_read() {
+    #[test]
+    fn a_board_that_could_not_load_refuses_its_read() {
         let dir = tempfile::tempdir().expect("tempdir");
         let forge = dir.path().join("forge");
         std::fs::create_dir_all(&forge).expect("forge/");
@@ -6425,7 +6381,7 @@ provider = "anthropic"
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let read = board(&state).await;
+        let read = board(&state, "TestOrg", "proj");
         assert!(read.is_err(), "a board that could not load must refuse its read");
 
         // **The clearing half.** A guard that never clears would refuse a
@@ -6473,7 +6429,7 @@ provider = "anthropic"
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let readable = board(&readable_state).await;
+        let readable = board(&readable_state, "TestOrg", "proj");
         assert!(
             readable.is_ok(),
             "a board that loaded must read, not refuse: {:?}",
@@ -6792,152 +6748,13 @@ provider = "anthropic"
         );
     }
 
-    /// **The audit sample names the agent actions nobody escalated**, with
-    /// the seat, the tool and its own words, counts the seats that acted,
-    /// and leaves the board's own tools out - they are the asks
-    /// themselves.
-    #[tokio::test]
-    async fn the_board_sample_names_unasked_agent_actions() {
-        use forge_primitives::Message;
-
-        let dir = fixture_dir();
-        let state = fixture_state(dir.path()).await;
-        let at = rfc3339(SystemTime::now());
-        let message = |tool: &str, input: Value| {
-            serde_json::from_value::<Message>(serde_json::json!({
-                "type": "assistant",
-                "message": {
-                    "id": "m",
-                    "type": "message",
-                    "role": "assistant",
-                    "model": "a-model",
-                    "content": [{
-                        "type": "tool_use",
-                        "id": format!("call-{tool}"),
-                        "name": tool,
-                        "input": input,
-                    }],
-                    "stop_reason": "tool_use",
-                },
-                "session_id": "s",
-                "timestamp": at,
-            }))
-            .expect("a well-formed assistant turn")
-        };
-        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
-        state.conversations.insert(
-            &seat,
-            crate::transport::conversation::Conversation::new(
-                vec![
-                    message("Bash", serde_json::json!({ "command": "just check" })),
-                    message("Write", serde_json::json!({ "file_path": "src/lib.rs" })),
-                    message("mcp__forge__tasks__list", serde_json::json!({})),
-                    message("mcp__forge__tasks__update", serde_json::json!({ "id": "t-1" })),
-                ],
-                0,
-                0,
-            ),
-        );
-
-        let encoded = encode_subject(&state, &Subject::Board).await.expect("encode");
-        let attention = &encoded["projects"][0]["attention"];
-        assert_eq!(attention["agents"], 1, "one seat acted: {attention}");
-        assert_eq!(
-            attention["sample"]["total"], 3,
-            "the board's read is left out; its write is a judgement call and samples"
-        );
-        assert_eq!(attention["sample"]["sampled"], 3, "all of them, under the sample size");
-        let rows = attention["sample"]["rows"].as_array().expect("rows");
-        assert!(rows.iter().any(|row| row["tool"] == "Bash" && row["detail"] == "just check"));
-        assert!(
-            rows.iter().any(|row| row["tool"] == "Write" && row["detail"] == "src/lib.rs"),
-            "a path names the action: {attention}",
-        );
-        assert!(
-            rows.iter().all(|row| row["tool"] != "mcp__forge__tasks__list"),
-            "the board's reads are the orchestrator polling itself: {attention}",
-        );
-        assert!(
-            rows.iter().any(|row| row["tool"] == "mcp__forge__tasks__update"),
-            "the board's writes are judgement calls and sample: {attention}",
-        );
-    }
-
-    /// **The board's attention walk takes no seat lock on a runtime worker.**
-    ///
-    /// The walk is synchronous, takes every held seat's fold lock and happens
-    /// inside the subscribe encode's own poll; under load those parked polls
-    /// are what stops the runtime scheduling anything (#3391). The walk is
-    /// handed to the blocking pool, and this pins that: the probe records the
-    /// threads that took a seat lock during the read, and none is the
-    /// runtime's - the single thread the pinned current_thread runtime polls
-    /// on.
-    #[tokio::test(flavor = "current_thread")]
-    async fn the_board_walk_locks_no_seat_on_a_runtime_worker() {
-        use forge_primitives::Message;
-
-        let dir = fixture_dir();
-        let state = fixture_state(dir.path()).await;
-        let at = rfc3339(SystemTime::now());
-        let message = serde_json::from_value::<Message>(serde_json::json!({
-            "type": "assistant",
-            "message": {
-                "id": "m",
-                "type": "message",
-                "role": "assistant",
-                "model": "a-model",
-                "content": [{
-                    "type": "tool_use",
-                    "id": "call-bash",
-                    "name": "Bash",
-                    "input": { "command": "just check" },
-                }],
-                "stop_reason": "tool_use",
-            },
-            "session_id": "s",
-            "timestamp": at,
-        }))
-        .expect("a well-formed assistant turn");
-        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(vec![message], 0, 0));
-        let held = state.conversations.get(&seat).expect("the held seat");
-        let covered = std::ptr::from_ref(Arc::as_ref(&held)).addr();
-
-        let worker = std::thread::current().id();
-        let probe_window = crate::transport::conversation::lock_probe::arm();
-        let encoded = encode_subject(&state, &Subject::Board).await.expect("encode");
-        let locks = crate::transport::conversation::lock_probe::take(&probe_window);
-
-        assert_eq!(
-            encoded["projects"][0]["attention"]["sample"]["total"], 1,
-            "the walk read the held seat's action: {encoded}",
-        );
-        let recorded: Vec<std::thread::ThreadId> =
-            locks.iter().filter(|(seat, _)| *seat == covered).map(|(_, thread)| *thread).collect();
-        assert!(
-            !recorded.is_empty(),
-            "the walk took the held seat's lock, so the probe saw the path run",
-        );
-        assert!(
-            recorded.iter().all(|thread| *thread != worker),
-            "the held seat's lock belongs to the blocking pool, never the runtime worker: \
-             {recorded:?}",
-        );
-        assert!(
-            locks.iter().all(|(_, thread)| *thread != worker),
-            "no seat lock in the window landed on the runtime worker: {locks:?}",
-        );
-    }
-
     /// Every subject a client can watch, with the fixture that pins its wire
     /// shape.
     fn fixtures() -> Vec<(Subject, PathBuf)> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/wire_fixtures");
         vec![
             (Subject::Home, dir.join("home.json")),
-            (Subject::Board, dir.join("board.json")),
+            (board_subject(), dir.join("board.json")),
             (Subject::Session(fixture_seat()), dir.join("session.json")),
             (Subject::Usage, dir.join("usage.json")),
         ]
@@ -7113,7 +6930,7 @@ provider = "anthropic"
             );
         }
 
-        let board = encode_subject(&state, &Subject::Board).await.expect("the board encodes");
+        let board = encode_subject(&state, &board_subject()).await.expect("the board encodes");
         let board_project = &board["projects"][0];
         for field in ["rows", "crons", "connectors"] {
             assert!(
@@ -7153,13 +6970,288 @@ provider = "anthropic"
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let board = encode_subject(&state, &Subject::Board).await.expect("encode");
+        let board = encode_subject(&state, &board_subject()).await.expect("encode");
         let row = &board["projects"][0]["rows"][0];
         assert!(row.get("history").is_none(), "the history loads on demand: {row}");
         assert!(row.get("history_total").is_none(), "and so does its count: {row}");
         assert!(row["task"].get("detail").is_none(), "the brief loads on demand: {row}");
         assert!(row["task"]["subject"].is_string(), "the row itself is there: {row}");
         assert!(row["marks"].is_object(), "with the server's own marks: {row}");
+    }
+
+    /// **A board read carries ONE project** (#3384): the subscription names a
+    /// project, and another project's rows are neither read nor drawn - the
+    /// split that keeps a fleet-wide scan off every board subscribe.
+    #[tokio::test]
+    async fn a_board_read_carries_one_project_only() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj", "other"])]).expect("the fleet");
+        fleet.add_task("TestOrg", "proj", "proj's row", "w1", None).expect("the task is seeded");
+        fleet.add_task("TestOrg", "other", "other's row", "w2", None).expect("the task is seeded");
+        let state = TransportState::for_workspace(&fleet.workspace());
+
+        let encoded = encode_subject(&state, &board_subject()).await.expect("encode");
+        let projects = encoded["projects"].as_array().expect("the project list");
+        assert_eq!(projects.len(), 1, "the read carries exactly its own project: {encoded}");
+        assert_eq!(projects[0]["project"]["org"], "TestOrg");
+        assert_eq!(projects[0]["project"]["name"], "proj");
+        let rows = projects[0]["rows"].as_array().expect("the project's rows");
+        assert_eq!(rows.len(), 1, "only this project's row: {encoded}");
+        assert_eq!(rows[0]["task"]["subject"], "proj's row");
+        assert_eq!(projects[0]["rows_total"], 1, "the pre-truncation count is this project's");
+
+        // **The attention block is the window's counters and nothing else**:
+        // the agent sample that walked every held seat is gone with the scan.
+        let attention = projects[0]["attention"].as_object().expect("the attention block");
+        let mut keys: Vec<&str> = attention.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["checked_at", "delta", "last_look"],
+            "the attention block carries no agents and no sample: {attention:?}",
+        );
+    }
+
+    /// **A board read names a project the roster must hold**: an unknown one is
+    /// a refusal in the envelope's own words, not an empty board a client
+    /// would draw as a broken page.
+    #[tokio::test]
+    async fn a_board_read_refuses_a_project_the_roster_lacks() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet");
+        let state = TransportState::for_workspace(&fleet.workspace());
+        let refused = encode_subject(
+            &state,
+            &Subject::Board { org: "TestOrg".to_owned(), name: "missing".to_owned() },
+        )
+        .await
+        .expect_err("a project the roster lacks must refuse");
+        assert_eq!(
+            refused.to_string(),
+            "forge holds no project TestOrg/missing",
+            "the refusal names the project the client asked for",
+        );
+    }
+
+    /// **The board read is bounded, and the bound keeps what is blocked
+    /// on someone.** `MAX_BOARD_ROWS` rows cross, ordered Waiting first then
+    /// InProgress, and `rows_total` still states the project's full count.
+    #[tokio::test]
+    async fn a_board_read_bounds_its_rows() {
+        fn task(
+            id: &str,
+            status: forge_primitives::tasks::TaskStatus,
+        ) -> forge_primitives::tasks::Task {
+            forge_primitives::tasks::Task {
+                id: forge_primitives::tasks::TaskId::from(id),
+                project_name: "proj".to_owned(),
+                subject: id.to_owned(),
+                active_form: None,
+                detail: None,
+                status,
+                kind: forge_primitives::tasks::TaskKind::Finite,
+                owner: None,
+                parent: None,
+                waiting_on: None,
+                request: None,
+                estimate: None,
+                cadence: None,
+                rank: None,
+                verify: None,
+                attested: None,
+                reserved: None,
+                links: Vec::new(),
+                evidence: None,
+                version: 0,
+                archived_at: None,
+                created_at: std::time::SystemTime::UNIX_EPOCH,
+                updated_at: std::time::SystemTime::UNIX_EPOCH,
+            }
+        }
+
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet");
+        // **The backlog is seeded FIRST**, so a ranking that tied it with
+        // in-progress would keep it and drop running work - which is what the
+        // assertions below would catch.
+        for index in 0..3 {
+            fleet.seed_task(task(
+                &format!("backlog-{index}"),
+                forge_primitives::tasks::TaskStatus::Pending,
+            ));
+        }
+        for index in 0..MAX_BOARD_ROWS + 5 {
+            fleet.seed_task(task(
+                &format!("row-{index}"),
+                forge_primitives::tasks::TaskStatus::InProgress,
+            ));
+        }
+        fleet.seed_task(task("a-waiting-row", forge_primitives::tasks::TaskStatus::Waiting));
+
+        let state = TransportState::for_workspace(&fleet.workspace());
+        let encoded = encode_subject(&state, &board_subject()).await.expect("encode");
+        let project = &encoded["projects"][0];
+        let rows = project["rows"].as_array().expect("the project's rows");
+        assert_eq!(rows.len(), MAX_BOARD_ROWS, "the read is bounded: {project}");
+        assert_eq!(
+            project["rows_total"],
+            MAX_BOARD_ROWS + 9,
+            "the count is the pre-truncation one: {project}",
+        );
+        assert_eq!(
+            rows[0]["task"]["id"], "a-waiting-row",
+            "the waiting row is first and survives the truncation: {project}",
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row["task"]["status"] != "waiting"
+                    || row["task"]["id"] == "a-waiting-row"),
+            "every waiting row survives: {project}",
+        );
+        assert!(
+            rows.iter().any(|row| row["task"]["id"] == "row-0"),
+            "the in-progress rows keep their order behind the waiting ones: {project}",
+        );
+        assert!(
+            rows.iter().all(|row| row["task"]["status"] != "pending"),
+            "the backlog is what the cap drops first: {project}",
+        );
+        assert_eq!(
+            rows.iter().filter(|row| row["task"]["status"] == "in_progress").count(),
+            MAX_BOARD_ROWS - 1,
+            "every kept row behind the wait is in-progress work: {project}",
+        );
+    }
+
+    /// **The board read takes no conversation lock at all** (#3384). The old
+    /// attention sample locked every held seat of the read's own project; the
+    /// block is the workspace's counters now, so even its own project's copy
+    /// stays untouched. The counter makes the absence assertable - a timing
+    /// check cannot.
+    #[tokio::test]
+    async fn the_board_read_takes_no_conversation_lock() {
+        use forge_primitives::Message;
+
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj", "other"])]).expect("the fleet");
+        fleet.add_task("TestOrg", "proj", "a live row", "w1", None).expect("the task is seeded");
+        let state = TransportState::for_workspace(&fleet.workspace());
+        // A copy with real content, so a scan that skipped only empty
+        // conversations is still caught.
+        let conversation = || {
+            let message: Message = serde_json::from_value(serde_json::json!({
+                "type": "assistant",
+                "message": {
+                    "id": "m",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "a-model",
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "call",
+                        "name": "Bash",
+                        "input": { "command": "echo held" },
+                    }],
+                    "stop_reason": "tool_use",
+                },
+                "session_id": "s",
+                "timestamp": "2026-01-01T00:00:00Z",
+            }))
+            .expect("a well-formed assistant turn");
+            crate::transport::conversation::Conversation::new(vec![message], 0, 0)
+        };
+        let own = state
+            .conversations
+            .insert(&SessionSlot::thread("TestOrg", "proj", "w-1"), conversation());
+        let other = state
+            .conversations
+            .insert(&SessionSlot::thread("TestOrg", "other", "w-2"), conversation());
+        let before_own = own.locks_taken();
+        let before_other = other.locks_taken();
+
+        encode_subject(&state, &board_subject()).await.expect("encode");
+
+        assert_eq!(
+            own.locks_taken(),
+            before_own,
+            "the board read locked its own project's held conversation",
+        );
+        assert_eq!(
+            other.locks_taken(),
+            before_other,
+            "the board read locked another project's held conversation",
+        );
+    }
+
+    /// A board read's cost does not follow held conversation size: the old
+    /// sample walked the held seats of every project whenever a copy's
+    /// content moved; with the walk deleted it is the workspace's own
+    /// counters, however large the read's own project and another project
+    /// are. Ignored because it seeds
+    /// 20k messages; run deliberately:
+    /// `cargo nextest run -p forge-server --run-ignored ignored-only \
+    ///  the_board_read_does_not_scan_held_conversations --no-capture`.
+    #[tokio::test]
+    #[ignore = "bench: seeds large held conversations and prints the read's ms"]
+    async fn the_board_read_does_not_scan_held_conversations() {
+        use forge_primitives::Message;
+
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj", "other"])]).expect("the fleet");
+        fleet.add_task("TestOrg", "proj", "a live row", "w1", None).expect("the task is seeded");
+        let state = TransportState::for_workspace(&fleet.workspace());
+
+        let history = |count: usize| -> Vec<Message> {
+            (0..count)
+                .map(|index| {
+                    serde_json::from_value(serde_json::json!({
+                        "type": "assistant",
+                        "message": {
+                            "id": format!("m-{index}"),
+                            "type": "message",
+                            "role": "assistant",
+                            "model": "a-model",
+                            "content": [{
+                                "type": "tool_use",
+                                "id": format!("call-{index}"),
+                                "name": "Bash",
+                                "input": { "command": "echo held" },
+                            }],
+                            "stop_reason": "tool_use",
+                        },
+                        "session_id": "s",
+                        "timestamp": "2026-01-01T00:00:00Z",
+                    }))
+                    .expect("a well-formed assistant turn")
+                })
+                .collect()
+        };
+        let own = state.conversations.insert(
+            &SessionSlot::thread("TestOrg", "proj", "w-1"),
+            crate::transport::conversation::Conversation::new(history(10_000), 0, 0),
+        );
+        let other = state.conversations.insert(
+            &SessionSlot::thread("TestOrg", "other", "w-2"),
+            crate::transport::conversation::Conversation::new(history(10_000), 0, 0),
+        );
+        let before_own = own.locks_taken();
+        let before_other = other.locks_taken();
+
+        let at = std::time::Instant::now();
+        let encoded = encode_subject(&state, &board_subject()).await.expect("encode");
+        let elapsed_ms = at.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "board read with 10000 own + 10000 foreign assistant messages held: {elapsed_ms:.1} ms"
+        );
+        assert_eq!(
+            encoded["projects"][0]["rows"].as_array().map(Vec::len),
+            Some(1),
+            "the board itself still read: {encoded}",
+        );
+        assert_eq!(own.locks_taken(), before_own, "the read locked its own project's conversation");
+        assert_eq!(other.locks_taken(), before_other, "the read locked a foreign conversation");
+        assert!(
+            elapsed_ms < 5_000.0,
+            "a board read scaled with held conversation content: {elapsed_ms:.1} ms",
+        );
     }
 
     /// The closed view is its own subject: the bulk board drops a terminal
@@ -7207,7 +7299,7 @@ provider = "anthropic"
             browser_host: None,
             heartbeat: Heartbeat::default(),
         };
-        let board = encode_subject(&state, &Subject::Board).await.expect("encode");
+        let board = encode_subject(&state, &board_subject()).await.expect("encode");
         assert_eq!(board["projects"][0]["rows"].as_array().map(Vec::len), Some(1), "{board}");
 
         let archived = encode_subject(&state, &Subject::Archived).await.expect("encode");
@@ -7238,7 +7330,7 @@ provider = "anthropic"
             heartbeat: Heartbeat::default(),
         };
 
-        let board = encode_subject(&state, &Subject::Board).await.expect("encode");
+        let board = encode_subject(&state, &board_subject()).await.expect("encode");
         let gone_chip = |board: &Value| board["projects"][0]["rows"][0]["marks"]["stale"].clone();
         let owner_live = |board: &Value| board["projects"][0]["rows"][0]["owner_live"].clone();
         assert_eq!(owner_live(&board), Value::Bool(false), "the seat is not live: {board}");
@@ -7250,7 +7342,7 @@ provider = "anthropic"
 
         // The seat comes up: the next read clears the chip.
         let _commands = fleet.install_agent("TestOrg", "proj", "w1");
-        let board = encode_subject(&state, &Subject::Board).await.expect("encode");
+        let board = encode_subject(&state, &board_subject()).await.expect("encode");
         assert_eq!(owner_live(&board), Value::Bool(true), "the seat is live now: {board}");
         assert_eq!(
             gone_chip(&board),
@@ -9327,7 +9419,7 @@ mode = \"toggle\"
             heartbeat: Heartbeat::default(),
         };
 
-        let encoded = encode_subject(&state, &Subject::Board).await.expect("encode");
+        let encoded = encode_subject(&state, &board_subject()).await.expect("encode");
         let rows = encoded["projects"].as_array().expect("the board carries project rows");
         let crons = rows[0]["crons"].as_array().expect("and each row carries its schedules");
 
@@ -9358,7 +9450,12 @@ mode = \"toggle\"
             heartbeat: Heartbeat::default(),
         };
 
-        let encoded = encode_subject(&state, &Subject::Board).await.expect("encode");
+        let encoded = encode_subject(
+            &state,
+            &Subject::Board { org: "TestOrg".to_owned(), name: "forge".to_owned() },
+        )
+        .await
+        .expect("encode");
         let rows = encoded["projects"].as_array().expect("the board carries project rows");
         let row = rows
             .iter()
@@ -9862,9 +9959,9 @@ mode = \"toggle\"
     /// The fill rebuilds a seat's copy under its fill lock and applies the
     /// window's frames, each taking the seat's fold lock; inside the encode's
     /// poll that is one parked runtime worker per frame (#3391). The fill runs
-    /// on the blocking pool now, and the same probe the board's walk pins
-    /// records where its applies landed. The runtime is pinned to one thread,
-    /// so the sampled `worker` is the runtime's only one.
+    /// on the blocking pool now, and a test-only probe records where its
+    /// applies landed. The runtime is pinned to one thread, so the sampled
+    /// `worker` is the runtime's only one.
     #[tokio::test(flavor = "current_thread")]
     async fn the_catch_up_fill_locks_no_seat_on_a_runtime_worker() {
         let (fleet, _dir, state, seat, other, filler) = an_evictable_seat();

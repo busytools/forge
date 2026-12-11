@@ -17,14 +17,15 @@
  * leaves no surplus watch behind; and a DEFER is a check that re-arms
  * without asking.
  *
- * **A NAMED subject is the string arm of `Subject`** (`protocol.ts`):
- * `home`, `board`, `archived`, `dictate`, `dictate_models`,
- * `extensions`. A SEAT is the object arm, `{ session: SessionSlot }`. The
- * deferral below belongs to the named arm alone.
+ * **A RECORD subject is the string arm of `Subject`** (`protocol.ts`) -
+ * `home`, `archived`, `dictate`, `dictate_models`, `extensions` - **or the
+ * board's project object**, `{ board: { org, name } }`. A SEAT is the object
+ * that carries a `session`. The deferral below belongs to the record arm
+ * alone.
  *
  * **A check re-asks for a LOST answer, and a link that is still delivering
- * has not lost one - for a NAMED subject.** While bytes keep crossing on the
- * connection, a named subject's whole read is queued behind them; a re-ask
+ * has not lost one - for a RECORD subject.** While bytes keep crossing on the
+ * connection, a record's whole read is queued behind them; a re-ask
  * stacks a second whole record behind its own answer and makes the slow link
  * slower. Measured on the phone: five ~364 KB board whole reads in seven
  * minutes on one connection, the second one bound after the first, while the
@@ -80,6 +81,12 @@
 import type { Subject } from './protocol';
 import { subjectKey } from './protocol';
 import type { Stores } from './stores';
+
+/** Whether a subject is a seat's, which is the one arm whose read never
+ *  defers: its wait is the composer's input gate rather than a record. */
+function isSeat(what: Subject): boolean {
+  return typeof what === 'object' && 'session' in what;
+}
 
 /**
  * How long a read may go unanswered before it is asked again.
@@ -298,14 +305,13 @@ export class ReadBounds {
     if (store === undefined) return;
     if (store.state().kind !== 'loading') return;
     // **A link still delivering has not lost THIS answer** - but only a
-    // named subject defers on that evidence. Its read feeds a loading line,
+    // record subject defers on that evidence. Its read feeds a loading line,
     // and one whole read queued behind a crossing frame is the storm the
     // phone measured. A seat's read is the composer's input gate, and #2561
     // already traded exactly one retry for a lost first answer; holding that
     // input for a beat is a different change, and not this one.
     const heard = this.lastHeard();
-    const delivering =
-      typeof what === 'string' && heard !== null && Date.now() - heard < this.boundMs;
+    const delivering = !isSeat(what) && heard !== null && Date.now() - heard < this.boundMs;
     const deferred = this.late.get(key) ?? 0;
     const onBeat = this.spent.has(key);
     const since = this.spanStart.get(key);
