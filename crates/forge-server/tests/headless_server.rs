@@ -27,7 +27,7 @@ const WEDGE: Duration = Duration::from_secs(100);
 /// forge-workspace's `spawn_wait` uses: a wait shorter than the budget under
 /// it fails a machine that is merely slow.
 fn spawn_wait() -> Duration {
-    forge_sdk::INIT_HANDSHAKE_TIMEOUT + Duration::from_secs(5)
+    forge_workspace::INIT_HANDSHAKE_TIMEOUT + Duration::from_secs(5)
 }
 
 /// A marker the mock writes once its spawn has run: the boot wave may hold
@@ -43,7 +43,7 @@ fn marker_wait() -> Duration {
 /// is `CLOSE_WAIT_TIMEOUT` plus 5 s, and the process then exits; this adds
 /// the exit's own 5 s on top of that sum.
 fn stop_wait() -> Duration {
-    forge_sdk::CLOSE_WAIT_TIMEOUT + Duration::from_secs(10)
+    forge_workspace::CLOSE_WAIT_TIMEOUT + Duration::from_secs(10)
 }
 
 /// **The kill and the waits it has to clear live in two files and nothing

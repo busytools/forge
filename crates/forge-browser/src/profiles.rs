@@ -55,7 +55,7 @@ impl Store {
     /// server derives outside its own app-support**, and only to delete the
     /// client's dead caches.
     pub fn client_root() -> Option<PathBuf> {
-        let support = forge_sdk::app_support_dir().ok()?.parent()?.to_owned();
+        let support = forge_paths::app_support_dir().ok()?.parent()?.to_owned();
         Some(client_root_at(&support))
     }
 
@@ -163,7 +163,7 @@ mod tests {
     /// client's in-process caches really lived.
     #[test]
     fn the_client_root_is_derived_from_app_supports_parent() {
-        let support = forge_sdk::app_support_dir().expect("this machine has an app-support dir");
+        let support = forge_paths::app_support_dir().expect("this machine has an app-support dir");
         assert_eq!(
             Store::client_root(),
             support.parent().map(|parent| parent.join("dev.vedhavyas.forge/browser")),

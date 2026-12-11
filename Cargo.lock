@@ -1772,8 +1772,8 @@ dependencies = [
  "block2",
  "cef",
  "chrono",
+ "forge-paths",
  "forge-primitives",
- "forge-sdk",
  "forge-supervise",
  "futures-util",
  "libc",
@@ -1866,6 +1866,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-paths"
+version = "1.2.30"
+dependencies = [
+ "dirs",
+ "hex",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "forge-primitives"
 version = "1.2.30"
 dependencies = [
@@ -1884,8 +1894,8 @@ version = "1.2.30"
 dependencies = [
  "anyhow",
  "async-trait",
- "dirs",
  "forge-mcp",
+ "forge-paths",
  "forge-primitives",
  "getrandom 0.4.3",
  "hex",
@@ -1893,7 +1903,6 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1913,11 +1922,9 @@ dependencies = [
  "clap_complete",
  "dirs",
  "flate2",
- "forge-agent",
  "forge-browser",
  "forge-dictate",
  "forge-primitives",
- "forge-sdk",
  "forge-server",
  "forge-supervise",
  "forge-tools",

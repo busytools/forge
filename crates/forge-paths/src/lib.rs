@@ -1,16 +1,21 @@
-//! Path helpers around the `claude` CLI's on-disk config layout.
+//! Machine-local path helpers shared by forge's crates.
 //!
-//! forge-sdk does not fall back to `~/.claude` on its own.
-//! Resolution lives in `forge-agent` / `forge-workspace` - those
-//! layers resolve each account's `config_dir` from `forge.toml` and
-//! thread the resulting
-//! `PathBuf` into every accessor that needs it. forge-sdk only
-//! exposes a `<config_dir> + "projects"` join helper for callers that
-//! already hold a config_dir.
+//! Two families:
 //!
-//! Separately, [`app_support_dir`] resolves forge's own machine-local
-//! data directory (`forge/` under the platform app-support base),
-//! shared by the logs and the single-instance lock.
+//! - [`app_support_dir`] resolves forge's own machine-local data directory
+//!   (`forge/` under the platform app-support base), shared by the logs, the
+//!   single-instance lock and the state store.
+//! - The `claude` CLI layout's joins and digests: [`projects_dir_for`] and
+//!   the two config-dir keys. None of them fall back to `~/.claude` on its
+//!   own: resolution lives in `forge-agent` / `forge-workspace`, which
+//!   resolve each account's `config_dir` from `forge.toml` and thread the
+//!   resulting `PathBuf` into every accessor that needs it, so these
+//!   helpers only perform the join or the digest for a caller that already
+//!   holds a `config_dir`.
+//!
+//! A leaf: it depends on no forge-* crate, and per the project's Hard Rule
+//! 14 nothing here reads the launch directory - a path must not vary with
+//! where forge started.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -18,7 +23,35 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::Error;
+/// Why a machine-local path could not be resolved.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// None of the platform data, cache or home directories resolve.
+    ///
+    /// **The rendered sentence is the one every observer already shows for
+    /// this failure**, kept verbatim from the sdk's `Connection` display,
+    /// which wrapped it before the helper moved here: the boot warning, the
+    /// workspace's dictation preflight and the browser's staging errors all
+    /// print it as it stands, and a cut that relocates a helper changes no
+    /// text (rule 16). [`Error::reason`] is the bare sentence for a caller
+    /// that supplies its own context.
+    #[error(
+        "connection to claude subprocess failed: no resolvable data/cache/home dir for forge \
+         app-support path"
+    )]
+    NoAppSupportDir,
+}
+
+impl Error {
+    /// The failure's own sentence, without any display context a caller puts
+    /// around it. `forge-sdk` maps this into its connection error, whose
+    /// display supplies the context the sdk has always rendered.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::NoAppSupportDir => "no resolvable data/cache/home dir for forge app-support path",
+        }
+    }
+}
 
 /// Resolve forge's machine-local application-support directory
 /// (`~/Library/Application Support/forge` on macOS,
@@ -29,7 +62,7 @@ use crate::Error;
 ///
 /// # Errors
 ///
-/// [`Error::Connection`] when none of `dirs::data_local_dir()`,
+/// [`Error::NoAppSupportDir`] when none of `dirs::data_local_dir()`,
 /// `dirs::cache_dir()`, or `dirs::home_dir()` resolve. Per the
 /// project's Hard Rule #14 there is no `current_dir()` fallback - the
 /// path must not vary with the launch directory.
@@ -43,9 +76,7 @@ pub fn app_support_dir() -> Result<PathBuf, Error> {
     if let Some(home) = dirs::home_dir() {
         return Ok(home.join(".forge"));
     }
-    Err(Error::Connection {
-        reason: "no resolvable data/cache/home dir for forge app-support path".into(),
-    })
+    Err(Error::NoAppSupportDir)
 }
 
 /// Stable hex digest of `config_dir` that keys forge's machine-local
@@ -95,6 +126,24 @@ mod tests {
     fn app_support_dir_has_forge_leaf() {
         let dir = app_support_dir().expect("resolves on a normal dev machine");
         assert_eq!(dir.file_name().and_then(|s| s.to_str()), Some("forge"));
+    }
+
+    /// The failure renders the sentence callers have always shown, and the
+    /// bare reason stays available for a caller that adds its own context.
+    /// **The text is pinned because the helper moved between crates**: a
+    /// relocating cut that shortens a user-visible sentence has changed
+    /// behaviour, and this is the guard that says so.
+    #[test]
+    fn the_app_support_error_renders_the_sentence_callers_have_always_shown() {
+        assert_eq!(
+            Error::NoAppSupportDir.to_string(),
+            "connection to claude subprocess failed: no resolvable data/cache/home dir for forge \
+             app-support path",
+        );
+        assert_eq!(
+            Error::NoAppSupportDir.reason(),
+            "no resolvable data/cache/home dir for forge app-support path",
+        );
     }
 
     #[test]

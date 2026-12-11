@@ -84,6 +84,12 @@ impl CronStore for CronPorts {
         };
         crate::store::cron_names::for_uuids(db, prompts).map_err(|error| error.to_string())
     }
+
+    fn prune_names(&self, now: SystemTime) -> Result<usize, String> {
+        let db = self.db.lock();
+        let Some(db) = db.as_ref() else { return Ok(0) };
+        crate::store::cron_names::prune_expired(db, now).map_err(|error| error.to_string())
+    }
 }
 
 impl CronEmit for CronPorts {
@@ -271,41 +277,15 @@ impl Workspace {
         self.cron.remember_cron_name(slot, uuid, cron_id, description);
     }
 
-    /// The schedules the given fired prompts came from, keyed by the prompt's
-    /// own id.
-    pub fn cron_names(
-        &self,
-        slot: &SessionSlot,
-        uuids: &[&str],
-    ) -> std::collections::BTreeMap<String, CronName> {
-        self.cron.cron_names(slot, uuids)
-    }
-
     /// Attach each fired prompt's schedule block to the user row that prompt
-    /// drew, for a read that serves the rows from a transcript.
-    ///
-    /// **One lookup for the whole read.** The ids are the prompt ids the rows
-    /// name - a queued row's `source_uuid` first, its uuid otherwise, the
-    /// same rule the read's attach looks each row up by - so a row no fire
-    /// produced is absent from the answer and stays untouched. The live frame
-    /// carries the same block, filled from the same record.
+    /// drew, for a read that serves the rows from a transcript. The pairing's
+    /// policy lives with the family; this is the workspace's pass-through.
     pub fn attach_cron_blocks(
         &self,
         slot: &SessionSlot,
         messages: &mut [forge_primitives::Message],
     ) {
-        let mut uuids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for message in messages.iter() {
-            if let Some(id) = crate::store::cron_names::row_prompt_id(message) {
-                uuids.insert(id.to_owned());
-            }
-        }
-        if uuids.is_empty() {
-            return;
-        }
-        let asked: Vec<&str> = uuids.iter().map(String::as_str).collect();
-        let names = self.cron_names(slot, &asked);
-        crate::store::cron_names::attach(messages, &names);
+        self.cron.attach_cron_blocks(slot, messages);
     }
 
     /// Advance a fired cron and persist: a recurring cron records
