@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /**
  * The popover as it is drawn: what a heading above a source does to the rows
- * underneath it, and what a mark move - or a list rebuilt under one - does to
- * the window they scroll in.
+ * underneath it, what a mark move - or a list rebuilt under one - asks the
+ * virtualised window to do, and that every candidate the header counts is a
+ * row the list can reach.
  *
  * **Named around `Autocomplete.svelte`'s own module test rather than after the
  * component.** `Autocomplete.test.ts` and `autocomplete.test.ts` are one file
@@ -10,12 +11,25 @@
  * the second name silently overwrites the first.
  */
 import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { clearObservers, installResizeObserver, resized } from '../chat/testing/viewport';
 import Autocomplete from './Autocomplete.svelte';
 import AutocompleteHarness from './AutocompleteHarness.svelte';
 import { offer, rowId, type Offer, type Sources } from './autocomplete';
+import { keptMounted, resetScrollMoves, scrollMoves, setMeasured } from './virtualizer-stub';
 import type { FileEntry } from './wire';
+
+/**
+ * The virtualiser is a stub: it measures through APIs jsdom does not
+ * implement, and what these cases assert is what the popover HANDS the list -
+ * every row, and the index a mark move asks it to bring into view - rather
+ * than virtua's own rendering.
+ */
+vi.mock('virtua/svelte', async () => {
+  const { default: Virtualizer } = await import('./VirtualizerStub.svelte');
+  return { Virtualizer };
+});
 
 /** A `/` list with both sources, which is the list that draws a heading. */
 const sources = (): Sources => ({
@@ -77,22 +91,15 @@ function window_(): HTMLElement {
 }
 
 /**
- * Give an element the box jsdom cannot: jsdom performs no layout, so every
- * rectangle is zero and every window is nothing tall.
- *
- * The numbers the scroll tests feed it are the ones measured on the real page
- * at 800x620, so the arithmetic is checked against a box a browser drew rather
- * than one this file invented.
+ * Where a row sits in the drawn list, counting the group headings it shares
+ * the list with: the index the popover has to hand the virtualiser, since the
+ * headings are items of that list too.
  */
-function place(element: Element, top: number, bottom: number, options: { window?: number } = {}) {
-  Object.defineProperty(element, 'getBoundingClientRect', {
-    configurable: true,
-    value: () => ({ top, bottom, height: bottom - top, left: 0, right: 0, width: 0, x: 0, y: top }),
-  });
-  if (options.window !== undefined) {
-    Object.defineProperty(element, 'clientHeight', { configurable: true, value: options.window });
-    Object.defineProperty(element, 'scrollTop', { configurable: true, writable: true, value: 0 });
-  }
+function displayIndexOf(list: Offer, at: number): number {
+  const drawnRows = [...document.querySelectorAll('.ac .grp, .ac .it')];
+  const index = drawnRows.findIndex((node) => node.id === rowId(list, at));
+  if (index < 0) throw new Error(`row ${at} is not drawn`);
+  return index;
 }
 
 /** The harness's own mark and list, which a test sets the way the composer does. */
@@ -105,6 +112,10 @@ let drawn: Record<string, unknown> | null = null;
 afterEach(() => {
   if (drawn !== null) void unmount(drawn);
   drawn = null;
+  resetScrollMoves();
+  // The ResizeObserver double keeps every observer it ever made; a case's
+  // scroller must not outlive it.
+  clearObservers();
   document.body.innerHTML = '';
 });
 
@@ -120,6 +131,14 @@ describe('what the popover draws', () => {
       [...window_().querySelectorAll('.grp')].map((label) => label.textContent),
       'each source carries its heading once',
     ).toEqual(['forge', 'cli']);
+    const firstHeading = window_().querySelector('.grp');
+    const firstRow = document.getElementById(rowId(list, 0));
+    expect(
+      firstHeading !== null &&
+        firstRow !== null &&
+        (firstHeading.compareDocumentPosition(firstRow) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      'a heading draws above the rows it groups',
+    ).toBe(true);
     expect(
       window_().querySelectorAll('[role="option"]').length,
       'a heading is not a candidate, so the mark still counts rows alone',
@@ -132,40 +151,131 @@ describe('what the popover draws', () => {
       rowId(list, 2),
     );
   });
+
+  it('states in the header exactly the rows the offer holds', () => {
+    // A tautology by construction - both sides read `offer.rows.length` - and
+    // that is the point: there is no second number the header could state.
+    // The no-cut pin is the 289-row case below, which builds a catalogue the
+    // offer could not hold under a cap.
+    const list = held();
+    drawn = mount(Autocomplete, {
+      target: document.body,
+      props: { offer: list, marked: 0, onpick: () => {} },
+    });
+
+    expect(
+      document.querySelector('.ac .h .n')?.textContent,
+      'the header reads the same row count the list holds',
+    ).toBe(String(list.rows.length));
+  });
+
+  it('announces each row with its own place in the whole list, not the window', () => {
+    const list = held();
+    drawn = mount(Autocomplete, {
+      target: document.body,
+      props: { offer: list, marked: 0, onpick: () => {} },
+    });
+
+    const rows = [...window_().querySelectorAll('[role="option"]')];
+    expect(
+      rows.map((row) => row.getAttribute('aria-setsize')),
+      'every option carries the list size the header states',
+    ).toEqual(rows.map(() => String(list.rows.length)));
+    expect(
+      rows.map((row) => row.getAttribute('aria-posinset')),
+      'and its own one-based position in the ranked list',
+    ).toEqual(rows.map((_, at) => String(at + 1)));
+    expect(
+      document.getElementById(rowId(list, 0))?.textContent,
+      'and the source heading rides the option name, since the flat list has no group',
+    ).toContain('forge');
+  });
 });
 
 /**
  * The list follows the mark, which the mouse never needed: a wheel scrolls the
- * window under it, and a mark nothing scrolled to walks off the edge it
+ * window under it, and a mark nothing scrolled to can walk off the edge it
  * crossed - by a key, and by a query that rebuilds the rows under a mark whose
- * own index never moved. The picker in the view this client replaced keeps the
- * mark on screen by windowing its list around it and re-clamping on every
- * update, and this is that rule on a scrolling element.
+ * own index never moved.
+ *
+ * **`nearest` is the alignment that keeps that rule.** virtua scrolls only
+ * when the index sits above or below the window and leaves the offset alone
+ * when the row is already inside, so a wheel scroll stands while the mark is
+ * in view. The tests here assert the index and alignment the popover asks for,
+ * since virtua owns the arithmetic.
  */
 describe('the window a mark moves in', () => {
-  it('follows the mark to the edge it crossed, and no further', () => {
+  it('asks for the row a mark moved onto, so the list brings it into view', () => {
     const list = held();
-    const last = list.rows.length - 1;
     drawn = mount(AutocompleteHarness, {
       target: document.body,
       props: { offer: list, onpick: () => {} },
     });
+    flushSync();
+    resetScrollMoves();
 
-    const box = window_();
-    // What the page measured: a 248px window over a 499px list, with the last
-    // row's box 465.5px down it - 217px past the bottom edge.
-    place(box, 0, 248, { window: 248 });
-    const marked = document.getElementById(rowId(list, last));
-    if (marked === null) throw new Error('the popover is not drawing its last row');
-    place(marked, 465.5, 498.8);
-
+    const last = list.rows.length - 1;
     pageOf(drawn).at = last;
     flushSync();
 
     expect(
-      box.scrollTop,
-      'the offset that lands the marked row on the bottom edge it crossed',
-    ).toBeCloseTo(498.8 - 248, 1);
+      scrollMoves,
+      'the mark is handed to the list with the alignment that keeps it in view',
+    ).toEqual([{ at: displayIndexOf(list, last), align: 'nearest' }]);
+    expect(
+      keptMounted.at(-1),
+      'and the popover asks the list to keep that row mounted, so the active descendant is in the document (the stub draws every row; the rendered window is checked on the page)',
+    ).toEqual([displayIndexOf(list, last)]);
+  });
+
+  it('restores a marked row on a popover that mounts before the list measures', () => {
+    // The remount case: the composer's blocker unmounts the popover and it
+    // comes back with `box.marked` where the reader left it. Virtua's window
+    // reads 0 until its observer reports, so the mount itself can ask nothing;
+    // the restore follows the scroller's first measured report.
+    installResizeObserver();
+    setMeasured(false);
+    const list = held();
+    const last = list.rows.length - 1;
+    drawn = mount(Autocomplete, {
+      target: document.body,
+      props: { offer: list, marked: last, onpick: () => {} },
+    });
+    flushSync();
+    expect(scrollMoves, 'a window that has not measured is asked for nothing yet').toEqual([]);
+
+    setMeasured(true);
+    // The size report, as the browser delivers it: virtua writes its window
+    // from the same delivery, so this is the first moment a restore can land.
+    resized(248);
+    expect(scrollMoves.at(-1), 'and the first measured report restores the mark').toEqual({
+      at: displayIndexOf(list, last),
+      align: 'nearest',
+    });
+  });
+
+  it('keeps a frame backstop for a report that lands before the size is written', async () => {
+    // The observer can deliver before virtua's own has written the window
+    // (that order is not this component's to fix); the frame backstop is what
+    // restores the mark on that ordering, so it needs its own pin.
+    installResizeObserver();
+    setMeasured(false);
+    const list = held();
+    const last = list.rows.length - 1;
+    drawn = mount(Autocomplete, {
+      target: document.body,
+      props: { offer: list, marked: last, onpick: () => {} },
+    });
+    flushSync();
+    resized(248);
+    expect(scrollMoves, 'a report that lands before the size writes nothing').toEqual([]);
+
+    setMeasured(true);
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    expect(scrollMoves.at(-1), 'the next frame restores the mark').toEqual({
+      at: displayIndexOf(list, last),
+      align: 'nearest',
+    });
   });
 
   it('brings the mark back when a query rebuilds the list under it', () => {
@@ -174,27 +284,19 @@ describe('the window a mark moves in', () => {
       target: document.body,
       props: { offer: list, onpick: () => {} },
     });
-    // Settle the mount first: the effect is queued until a flush, so a test that
-    // skips this passes on that first run whatever the list does afterwards.
+    // Settle the mount first: the effect is queued until a flush, so a test
+    // that skips this passes on that first run whatever the list does afterwards.
     flushSync();
-
-    const box = window_();
-    place(box, 0, 248, { window: 248 });
-    const row = document.getElementById(rowId(list, 0));
-    if (row === null) throw new Error('the popover is not drawing its first row');
-    // The measured state after typing into a list wheeled to its bottom: the
-    // list shrank, the browser clamped the offset, and the mark - which never
-    // moved - was left well above the window.
-    place(row, -251, -217.7);
-    box.scrollTop = 251;
-    expect(box.scrollTop, 'the wheel left the list where the browser clamped it').toBe(251);
+    resetScrollMoves();
 
     const narrowed = offer('/c', sources);
     if (narrowed === null) throw new Error('the narrowed query offers nothing');
     pageOf(drawn).offer = narrowed;
     flushSync();
 
-    expect(box.scrollTop, 'a rebuilt list puts its mark back on the top edge').toBe(0);
+    expect(scrollMoves, 'a rebuilt list puts its mark back in the window').toEqual([
+      { at: displayIndexOf(narrowed, 0), align: 'nearest' },
+    ]);
   });
 
   it('brings the mark back when a rebuild changes how many rows matched', () => {
@@ -207,67 +309,128 @@ describe('the window a mark moves in', () => {
       props: { offer: thin, onpick: () => {} },
     });
     flushSync();
-
-    const box = window_();
-    place(box, 0, 248, { window: 248 });
-    const row = document.getElementById(rowId(thin, 0));
-    if (row === null) throw new Error('the popover is not drawing its first row');
-    place(row, -251, -217.7);
-    box.scrollTop = 251;
+    resetScrollMoves();
 
     const grown = opened('@sz', files(['a/sz.rs', 'new/sz.rs', 'b/sz.rs', 'c/sz.rs']));
     pageOf(drawn).offer = grown;
     flushSync();
 
-    expect(box.scrollTop, 'a list that grew under the mark brings it back').toBe(0);
+    expect(scrollMoves, 'a list that grew under the mark brings it back').toEqual([
+      { at: displayIndexOf(grown, 0), align: 'nearest' },
+    ]);
   });
 
   it('leaves the reader where they are when a frame changes nothing about the list', () => {
+    // A frame arrives as a fresh offer object carrying the same kind, query and
+    // count - the composer can hand one over with nothing about the list moved -
+    // and none of the three changed, so no scroll is asked for and the reader's
+    // own offset stands.
     const list = held();
     drawn = mount(AutocompleteHarness, {
       target: document.body,
       props: { offer: list, onpick: () => {} },
     });
     flushSync();
+    resetScrollMoves();
 
-    const box = window_();
-    place(box, 0, 248, { window: 248 });
-    const row = document.getElementById(rowId(list, 0));
-    if (row === null) throw new Error('the popover is not drawing its first row');
-    place(row, -251, -217.7);
-    box.scrollTop = 251;
-
-    // A frame arrives as a fresh offer object carrying the same kind, query and
-    // count - the composer can hand one over with nothing about the list moved -
-    // and none of the three changed, so the reader's scroll stands.
     pageOf(drawn).offer = held();
     flushSync();
 
     expect(
-      box.scrollTop,
+      scrollMoves,
       'a frame that moves neither kind, query nor count leaves the scroll alone',
-    ).toBe(251);
+    ).toEqual([]);
+  });
+});
+
+/**
+ * The defect this cut fixes: the offer was cut at 200 rows while the header
+ * kept stating the true count, so 89 late-ranked rows on the live seat (every
+ * row ranked 201 through 289) were unreachable from a bare "/" - /visualize
+ * among them, and every row past the cut a silent drop.
+ *
+ * **These cases assert the hand-off**, which is what this component owns: the
+ * virtualiser stub draws every item it is given, so "289 options in the DOM"
+ * means the popover handed the list all 289, not that the shipped window
+ * mounts all of them at once. The window's own drawing is virtua's, measured
+ * on the rendered page.
+ */
+describe('every candidate is reachable', () => {
+  /** A source whose rows all match a bare trigger equally well, as commands do. */
+  const catalogue = (count: number, last: string): (() => Sources) => {
+    return () => ({
+      ...sources(),
+      forgeCommands: [],
+      advertised: [
+        ...Array.from({ length: count - 1 }, (_, n) => ({
+          name: `/aaa-${String(n).padStart(3, '0')}`,
+          description: '',
+        })),
+        { name: last, description: 'a self-contained visual explainer' },
+      ],
+    });
+  };
+
+  it('hands the list all 289 rows, and the mark reaches and picks the last one', () => {
+    const list = opened('/', catalogue(289, '/zzz'));
+    let picked: number | null = null;
+    drawn = mount(AutocompleteHarness, {
+      target: document.body,
+      props: { offer: list, onpick: (at: number) => (picked = at) },
+    });
+    flushSync();
+
+    expect(list.rows.length, 'the offer holds every match').toBe(289);
+    expect(
+      document.querySelector('.ac .h .n')?.textContent,
+      'the header counts every row the offer holds',
+    ).toBe('289');
+    expect(
+      window_().querySelectorAll('[role="option"]').length,
+      'and every match is handed over as an option (the stub draws them all)',
+    ).toBe(289);
+
+    resetScrollMoves();
+    pageOf(drawn).at = 288;
+    flushSync();
+
+    const last = document.getElementById(rowId(list, 288));
+    if (last === null) throw new Error('the last row is not drawn');
+    expect(document.querySelector('.it.sel')?.id, 'the mark can stand on the last row').toBe(
+      rowId(list, 288),
+    );
+    expect(
+      window_().getAttribute('aria-activedescendant'),
+      'and the listbox names the row the mark reached (the field that points at it is the Composer case)',
+    ).toBe(rowId(list, 288));
+    expect(
+      scrollMoves.at(-1)?.at,
+      "and the list is asked for the last row's display index, headings counted",
+    ).toBe(displayIndexOf(list, 288));
+
+    last.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    expect(picked, 'a key on the last row selects it').toBe(288);
   });
 
-  it('leaves the offset alone while the mark is inside, so a wheel scroll stands', () => {
-    const list = held();
+  it('offers /visualize from a bare slash, where the old cut dropped it at index 285', () => {
+    // The live repro's shape: 289 offered rows with /visualize at index 285
+    // (285 advertised + forge's 8 own - 4 shadowed). The fixture holds 285
+    // synthetic commands plus /visualize, so the row sits at the same index
+    // 285 in 286 rows.
+    const list = opened('/', catalogue(286, '/visualize'));
+    expect(list.rows.at(-1)?.insert, 'the last-ranked command is not cut off').toBe('/visualize');
+
     drawn = mount(AutocompleteHarness, {
       target: document.body,
       props: { offer: list, onpick: () => {} },
     });
-
-    const box = window_();
-    place(box, 0, 248, { window: 248 });
-    const row = document.getElementById(rowId(list, 1));
-    if (row === null) throw new Error('the popover is not drawing the row');
-    place(row, 100, 133.3);
-    // The reader has wheeled the list 150px down, and the mark moves to a row
-    // that scroll left in the window.
-    box.scrollTop = 150;
-
-    pageOf(drawn).at = 1;
     flushSync();
 
-    expect(box.scrollTop, 'a row already in the window is not a reason to move it').toBe(150);
+    expect(
+      document.getElementById(rowId(list, list.rows.length - 1))?.textContent,
+      'and a bare slash hands it to the list for the reader to reach',
+    ).toContain('/visualize');
   });
 });

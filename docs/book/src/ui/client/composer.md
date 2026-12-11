@@ -188,9 +188,10 @@ A pick writes the id alone, so the send is the ordinary `/resume <id>`.
 A query drops the headings and leaves the order; a list with no rows opens
 nothing, because a popover holding only a header reads as a list that lost
 its rows rather than as a query that matched nothing. The header states
-the number of matches and a list is cut at a bound on ranking work, so a
-truncated list never reads as the whole list. Forge's table shadows the
-CLI's row of the same name - one name, one row.
+the number of matches, and the whole ranked list is held behind the window,
+which draws only the rows it scrolls over, so every match is a row a reader
+can scroll to and a pick can reach. Forge's table shadows the CLI's row of
+the same name - one name, one row.
 
 ## Voice
 

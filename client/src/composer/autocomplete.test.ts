@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { keptInView, offer, type Sources } from './autocomplete';
+import { offer, type Sources } from './autocomplete';
 import type { FileEntry } from './wire';
 
 /** A file index with the shapes the ranking turns on: a basename, a path, a depth. */
@@ -146,30 +146,6 @@ describe("forge's commands and the CLI's", () => {
 });
 
 /**
- * The offset a mark move leaves behind, the same clamp the view this client
- * replaced applied: the picker windows its list around the mark, so the mark is
- * never off screen. The numbers are the ones the page measured at 800x620,
- * where a key walked the mark 217px past the bottom of a 248px window and the
- * window never moved.
- */
-describe('the window a mark moves in', () => {
-  it('brings a row past an edge back onto it, and leaves one inside alone', () => {
-    expect(
-      keptInView({ top: 465.5, bottom: 498.8 }, 248, 0),
-      'a row below the window lands on its bottom edge',
-    ).toBeCloseTo(250.8, 1);
-    expect(
-      keptInView({ top: -150, bottom: -116.8 }, 248, 150),
-      'and a row above it - the wrap from the last row to the first - lands on the top',
-    ).toBe(0);
-    expect(
-      keptInView({ top: 100, bottom: 133.3 }, 248, 0),
-      'a row already in the window is not a reason to move it, so a wheel scroll stands',
-    ).toBe(0);
-  });
-});
-
-/**
  * `/resume`'s argument: the sessions the seat can jump back to.
  *
  * The list is the one trigger whose value is a word rather than a glyph or a
@@ -257,7 +233,7 @@ describe('the sessions a /resume argument offers', () => {
   });
 });
 
-describe('what a list is ranked and cut by', () => {
+describe('what a list is ranked and grouped by', () => {
   it('ranks a file by where the match is, then by how deep it sits, then by path', () => {
     expect(
       offer('@for', sources)?.rows.map((row) => row.text),
@@ -277,13 +253,40 @@ describe('what a list is ranked and cut by', () => {
     expect(offer(':cl', sources)?.rows[0]?.insert, 'the prefix match leads').toBe('\u{1F44F}');
   });
 
-  it('counts every match in the header, not the window it draws', () => {
+  it('offers every match, so the header count is exactly what the offer holds', () => {
     const many = (): Sources => ({
       ...sources(),
       files: [...Array(300).keys()].map((n) => file(`src/home${n}.rs`)),
     });
     const held = offer('@home', many);
-    expect(held?.total, 'the header states how many matched').toBe(300);
-    expect(held?.rows.length, 'the window scrolls over a bounded set').toBe(200);
+    expect(
+      held?.rows.length,
+      'every match is a row of the offer; a window bounds what is drawn, not what exists',
+    ).toBe(300);
+  });
+
+  it('reaches a command the alphabet puts last, which a bare slash must surface', () => {
+    // The live shape this reproduces: 289 offered rows with /visualize at
+    // index 285 (285 advertised + forge's 8 own - 4 shadowed), where a 200-row
+    // cut dropped it for a bare "/". The fixture holds 285 synthetic commands
+    // plus /visualize, so the row sits at the same index 285 in 286 rows.
+    // Rows are ranked on the name without its slash, so every command matches
+    // a bare trigger equally well and the alphabet settles the order.
+    const crowded = (): Sources => ({
+      ...sources(),
+      forgeCommands: [],
+      advertised: [
+        ...Array.from({ length: 285 }, (_, n) => ({
+          name: `/aaa-${String(n).padStart(3, '0')}`,
+          description: '',
+        })),
+        { name: '/visualize', description: 'a self-contained visual explainer' },
+      ],
+    });
+    const held = offer('/', crowded);
+    expect(held?.rows.length, 'the offer holds every match').toBe(286);
+    expect(held?.rows.at(-1)?.insert, 'the last-ranked command is a row like any other').toBe(
+      '/visualize',
+    );
   });
 });

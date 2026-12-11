@@ -21,16 +21,6 @@ import { MIN_QUERY_CHARS, matches as emojiMatches, shortcodeQuery } from './emoj
 import { isForgeCommand } from './forge-commands';
 import type { Advisory, AgentType, FileEntry, ResumeSession } from './wire';
 
-/**
- * How many candidates a list is ranked down to before it is drawn.
- *
- * A bound on WORK rather than a number of rows: what that many rows cost to
- * rank is the thing being capped, and the list itself scrolls in a window the
- * popover's own height sets. The header states the number of matches, so a list
- * cut here never reads as the whole list.
- */
-const CANDIDATES = 200;
-
 /** The two sources the `/` list draws from, which is also the order it offers them in. */
 const SOURCES = ['forge', 'cli'] as const;
 
@@ -71,9 +61,9 @@ export interface Row {
   group: string | null;
 }
 
-/** A run of rows under one heading, which is how a listbox draws its groups. */
+/** A run of rows under one heading, which is how the offer groups its rows. */
 export interface Group {
-  /** What the list draws above these rows, or `null` when it heads none. */
+  /** What the popover draws above these rows, or `null` when it heads none. */
   title: string | null;
   /** The index of `rows[0]` in the offer's flat list, which is what a mark counts in. */
   from: number;
@@ -86,11 +76,14 @@ export interface Offer {
   /** Where the token starts in the draft, which a pick replaces from. */
   from: number;
   query: string;
-  /** How many rows matched, which is what the header states. */
-  total: number;
-  /** Every row in the order it is offered, which is the list a mark indexes into. */
+  /**
+   * Every row in the order it is offered, which is the list a mark indexes
+   * into. **Every match is here**, so the header's count is exactly the set
+   * the list can reach: a candidate is unreachable only when it did not
+   * match, never because the list stopped early.
+   */
   rows: Row[];
-  /** The same rows cut where a heading goes. */
+  /** The same rows, grouped where a heading goes. */
   groups: Group[];
 }
 
@@ -251,11 +244,13 @@ function of(
 ): Offer | null {
   const found = ranked(query);
   if (found.length === 0) return null;
-  const rows = found.slice(0, CANDIDATES);
-  return { kind, from, query, total: found.length, rows, groups: grouped(rows) };
+  return { kind, from, query, rows: found, groups: grouped(found) };
 }
 
-/** The rows cut where a heading goes, which is the shape a listbox carries its groups in. */
+/**
+ * The rows partitioned where a heading goes: the popover flattens these runs
+ * back into one list of items, with a heading drawn above its own run.
+ */
 function grouped(rows: Row[]): Group[] {
   const found: Group[] = [];
   for (const [at, row] of rows.entries()) {
@@ -275,7 +270,7 @@ function emojiOffer(draft: string): Offer | null {
   if (query === null || query.length < MIN_QUERY_CHARS) return null;
   const found = emojiMatches(query);
   if (found.length === 0) return null;
-  const rows = found.slice(0, CANDIDATES).map((emoji) => ({
+  const rows = found.map((emoji) => ({
     insert: emoji.glyph,
     text: `:${emoji.name}:`,
     detail: '',
@@ -286,7 +281,6 @@ function emojiOffer(draft: string): Offer | null {
     kind: 'emoji',
     from: draft.length - query.length - 1,
     query,
-    total: found.length,
     rows,
     groups: grouped(rows),
   };
@@ -425,22 +419,4 @@ export function mark(text: string, query: string): { before: string; hit: string
   if (at < 0) return { before: text, hit: '', after: '' };
   const end = at + query.length;
   return { before: text.slice(0, at), hit: text.slice(at, end), after: text.slice(end) };
-}
-
-/**
- * The offset that keeps a marked row inside its window and moves it no further:
- * the same rule the view this client replaced applied, windowing the list
- * around the mark.
- *
- * `row` is where the row sits in the window: the rectangle's own edges less the
- * window's top.
- */
-export function keptInView(
-  row: { top: number; bottom: number },
-  height: number,
-  scrollTop: number,
-): number {
-  if (row.top < 0) return scrollTop + row.top;
-  if (row.bottom > height) return scrollTop + row.bottom - height;
-  return scrollTop;
 }
