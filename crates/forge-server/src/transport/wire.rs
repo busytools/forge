@@ -44,7 +44,7 @@ use crate::file_index::FileIndex;
 use crate::surface::{AgentRow, PendingAsk, ViewSurface};
 use crate::transcript::{Rendered, TaskEnding, TurnSpan};
 use crate::transport::TransportState;
-use crate::transport::conversation::{Conversation, Held};
+use crate::transport::conversation::{Conversation, Conversations, Held};
 use crate::transport::envelope::Subject;
 use crate::work::{WorkState, git_work_view, work_from_scan};
 
@@ -2790,6 +2790,9 @@ enum NotReady {
     Behind,
     /// The epoch's seal rows are unapplied, so its history cannot be reached.
     AwaitsSeal,
+    /// The fill's blocking task did not run to completion, so nothing is
+    /// marked either way.
+    Failed,
 }
 
 /// Bring `slot`'s held conversation up to `want`, or report that it cannot.
@@ -2831,13 +2834,63 @@ async fn catch_up(state: &TransportState, slot: &SessionSlot, want: u64) -> Resu
     {
         return Ok(());
     }
-    // **The fill runs under the seat's lock, and re-reads the watermark.**
-    // The fold may have caught up while the wait ran, and it applies the same
-    // frames if it did: the check, the applies and the mark are one step, so
-    // a frame crosses exactly once whichever path got there first.
-    let fill = state.conversations.fill_lock(slot);
+    // **The fill runs under the seat's lock, on the blocking pool, and
+    // re-reads the watermark.** The fold may have caught up while the wait
+    // ran, and it applies the same frames if it did: the check, the applies
+    // and the mark are one step, so a frame crosses exactly once whichever
+    // path got there first. **The whole step is one blocking task**: every
+    // frame's apply takes the seat's fold lock, and inline in the encode's
+    // poll a reconnect's fill parks a runtime worker per frame - blocked
+    // workers are not replaced (#3391).
+    let conversations = Arc::clone(&state.conversations);
+    let surface = Arc::clone(&state.surface);
+    let seat = slot.clone();
+    let filled =
+        tokio::task::spawn_blocking(move || fill_seat(&conversations, &surface, &seat, want)).await;
+    match filled {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            // **A panic is forge's own problem; a cancellation is shutdown.**
+            // The panic hook records the panic itself, so the refusal's own
+            // site takes the level its consequence earns (hard rule 20).
+            if error.is_panic() {
+                tracing::error!(
+                    event_name = "seat_fill_panicked",
+                    slot = %slot.display(),
+                    %error,
+                    "the seat's fill panicked; the read is refused rather than answered with a \
+                     copy it cannot vouch for",
+                );
+            } else {
+                tracing::debug!(
+                    event_name = "seat_fill_cancelled",
+                    slot = %slot.display(),
+                    %error,
+                    "the seat's fill was cancelled, so the read is refused rather than answered \
+                     with a copy it cannot vouch for",
+                );
+            }
+            Err(NotReady::Failed)
+        }
+    }
+}
+
+/// A catch-up's fill, on a blocking thread.
+///
+/// **One step under the seat's fill lock**: the watermark recheck, the
+/// rebuild from the window, the applies and the mark, so a frame crosses
+/// exactly once whichever of the fold and the fill gets there first. Every
+/// apply takes the seat's fold lock, which is why the caller hands this whole
+/// section to the blocking pool (#3391).
+fn fill_seat(
+    conversations: &Conversations,
+    surface: &ViewSurface,
+    slot: &SessionSlot,
+    want: u64,
+) -> Result<(), NotReady> {
+    let fill = conversations.fill_lock(slot);
     let _filling = fill.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.conversations.consumed_for(slot) >= want {
+    if conversations.consumed_for(slot) >= want {
         return Ok(());
     }
     // **A copy that exists is behind by the stretch above its watermark; a
@@ -2846,24 +2899,23 @@ async fn catch_up(state: &TransportState, slot: &SessionSlot, want: u64) -> Resu
     // client's range repair follows - so a front past the epoch's start is not
     // a hole. With nothing in the window there is nothing to rebuild from and
     // the read seeds from the transcript instead.
-    let occupant = state.surface.header(slot).session_id;
-    let existing =
-        state.conversations.get(slot).filter(|held| held.holds_occupant(occupant.as_ref()));
-    let from = match (&existing, state.conversations.was_evicted(slot)) {
+    let occupant = surface.header(slot).session_id;
+    let existing = conversations.get(slot).filter(|held| held.holds_occupant(occupant.as_ref()));
+    let from = match (&existing, conversations.was_evicted(slot)) {
         // **A dropped seat rebuilds from its window's own front.** The rows
         // below it are old, and the transcript answers for them; the front is
         // a window cut, not a hole. With nothing left in the window there is
         // nothing to rebuild from, and the read seeds from the transcript.
-        (None, true) => match state.surface.seat_oldest_kept_seq(slot) {
+        (None, true) => match surface.seat_oldest_kept_seq(slot) {
             Some(front) if front <= want => front,
             _ => return Ok(()),
         },
         // A copy that exists is behind by the stretch above its watermark, and
         // a seat nothing has folded and with no drop behind it must reach back
         // to its first frame: the window check below refuses it otherwise.
-        _ => state.conversations.consumed_for(slot).saturating_add(1),
+        _ => conversations.consumed_for(slot).saturating_add(1),
     };
-    let frames = state.surface.seat_frames_between(slot, from, want);
+    let frames = surface.seat_frames_between(slot, from, want);
     // **A stretch holding only a seal is not a stretch the copy is behind on.**
     // The frames that close an epoch are numbered but never ringed, so no
     // window can serve them however far back it reaches - and counting them as
@@ -2872,7 +2924,7 @@ async fn catch_up(state: &TransportState, slot: &SessionSlot, want: u64) -> Resu
     let needed = want
         .saturating_sub(from)
         .saturating_add(1)
-        .saturating_sub(state.surface.seat_unringed_between(slot, from, want));
+        .saturating_sub(surface.seat_unringed_between(slot, from, want));
     if u64::try_from(frames.len()).unwrap_or(u64::MAX) < needed {
         tracing::error!(
             event_name = "seat_copy_behind",
@@ -2900,7 +2952,7 @@ async fn catch_up(state: &TransportState, slot: &SessionSlot, want: u64) -> Resu
     // rather than synthesised; the fold's apply of the seal is what makes the
     // read answer.
     if existing.is_none() {
-        if state.surface.seat_epoch_opened_with_rows(slot) {
+        if surface.seat_epoch_opened_with_rows(slot) {
             tracing::error!(
                 event_name = "seat_copy_awaits_seal",
                 slot = %slot.display(),
@@ -2911,18 +2963,18 @@ async fn catch_up(state: &TransportState, slot: &SessionSlot, want: u64) -> Resu
             );
             return Err(NotReady::AwaitsSeal);
         }
-        let mut conversation = crate::transport::conversation::Conversation::empty();
+        let mut conversation = Conversation::empty();
         conversation.set_occupant(occupant);
         // **The count BEFORE the window's front.** The applies below count the
         // window's own boundaries through `Conversation::push`, so seeding
         // with the running total would count them twice.
-        conversation.set_compaction_count(state.surface.seat_compaction_count_before(slot, from));
-        state.conversations.replace(slot, conversation);
+        conversation.set_compaction_count(surface.seat_compaction_count_before(slot, from));
+        conversations.replace(slot, conversation);
     }
     for frame in &frames {
-        state.conversations.apply(&frame.update, frame.seq);
+        conversations.apply(&frame.update, frame.seq);
     }
-    state.conversations.consumed(slot, want);
+    conversations.consumed(slot, want);
     Ok(())
 }
 
@@ -3015,6 +3067,7 @@ async fn session(
                 "the fold has not applied its epoch's seal, whose history an answer would be \
                  missing"
             }
+            NotReady::Failed => "its fill did not run to completion",
         };
         anyhow::bail!("the seat's stream has not settled for {}; {why}", slot.display());
     }
@@ -9898,6 +9951,67 @@ mode = \"toggle\"
             held.lock().compaction_count(),
             fleet.workspace().seat_compaction_count(&seat),
             "the copy reports the stream's count, not one per applied boundary too many",
+        );
+    }
+
+    /// **The catch-up fill's applies take no seat lock on a runtime worker.**
+    ///
+    /// The fill rebuilds a seat's copy under its fill lock and applies the
+    /// window's frames, each taking the seat's fold lock; inside the encode's
+    /// poll that is one parked runtime worker per frame (#3391). The fill runs
+    /// on the blocking pool now, and a test-only probe records where its
+    /// applies landed. The runtime is pinned to one thread, so the sampled
+    /// `worker` is the runtime's only one.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_catch_up_fill_locks_no_seat_on_a_runtime_worker() {
+        let (fleet, _dir, state, seat, other, filler) = an_evictable_seat();
+        // The orchestrator's copy goes with the budget, and the frame minted
+        // afterwards only rings, so the fill is what takes the seat's lock.
+        mint(&state, &fleet, &a_chat(&seat, opens_turn_at(1)));
+        drive(&state, &fleet, &a_connect_for(&other, filler));
+        assert!(state.conversations.get(&seat).is_none(), "the seat was evicted");
+        drive(
+            &state,
+            &fleet,
+            &a_chat(
+                &seat,
+                a_frame(
+                    "{\"type\":\"user\",\"uuid\":\"after\",\"session_id\":\"s\",\
+                     \"message\":{\"role\":\"user\",\"content\":\
+                     [{\"type\":\"text\",\"text\":\"after the eviction\"}]}}",
+                ),
+            ),
+        );
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+
+        let worker = std::thread::current().id();
+        let probe_window = crate::transport::conversation::lock_probe::arm();
+        super::catch_up(&state, &seat, want).await.expect("the read settles");
+        let locks = crate::transport::conversation::lock_probe::take(&probe_window);
+        // The fill materialises the seat's copy, so the seat is looked up
+        // after it runs: this is the Held whose lock the applies took.
+        let held = state.conversations.get(&seat).expect("the fill rebuilt the seat's copy");
+        let covered = std::ptr::from_ref(Arc::as_ref(&held)).addr();
+
+        assert_eq!(
+            state.conversations.consumed_for(&seat),
+            want,
+            "the fill applied the window's frame and marked it",
+        );
+        let recorded: Vec<std::thread::ThreadId> =
+            locks.iter().filter(|(seat, _)| *seat == covered).map(|(_, thread)| *thread).collect();
+        assert!(
+            !recorded.is_empty(),
+            "the fill applied the frame through the seat's lock, so the probe saw the path run",
+        );
+        assert!(
+            recorded.iter().all(|thread| *thread != worker),
+            "the held seat's lock belongs to the blocking pool, never the runtime worker: \
+             {recorded:?}",
+        );
+        assert!(
+            locks.iter().all(|(_, thread)| *thread != worker),
+            "no seat lock in the window landed on the runtime worker: {locks:?}",
         );
     }
 
