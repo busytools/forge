@@ -49,6 +49,16 @@ vi.mock('./autocomplete', async (importOriginal) => {
   return { ...real, offer: counting('offer', real.offer) };
 });
 
+/**
+ * The popover's virtualiser is a stub, as in `AutocompletePopover.test.ts`:
+ * `virtua` observes through APIs jsdom lacks, and this file counts work
+ * rather than drawing the window.
+ */
+vi.mock('virtua/svelte', async () => {
+  const { default: Virtualizer } = await import('./VirtualizerStub.svelte');
+  return { Virtualizer };
+});
+
 const { default: Harness } = await import('./Harness.svelte');
 const counts = await import('../session/testing/counts');
 
