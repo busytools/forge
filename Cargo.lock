@@ -1824,6 +1824,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-dictate-bench"
+version = "1.2.30"
+dependencies = [
+ "dirs",
+ "forge-dictate",
+ "forge-sdk",
+ "forge-workspace",
+ "hex",
+ "hound",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "toml",
+ "transcribe-cpp",
+]
+
+[[package]]
 name = "forge-env"
 version = "1.2.30"
 dependencies = [
@@ -2126,7 +2146,6 @@ dependencies = [
  "forge-userdata",
  "forge-workspace",
  "hex",
- "hound",
  "parking_lot",
  "redb",
  "reqwest",
@@ -2144,7 +2163,6 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
- "transcribe-cpp",
  "uuid",
  "zeroize",
 ]

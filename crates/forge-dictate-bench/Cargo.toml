@@ -1,0 +1,36 @@
+[package]
+name = "forge-dictate-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Offline dictation tooling: live-role resolution, the weekly exploration sweep, and the committed fixture bench. Dev-only, not in the runtime path."
+publish = false
+
+# This crate IS test infrastructure. Unit tests here are covered by
+# clippy.toml's in-tests allowances, and each integration test carries its
+# own file-level allow; nothing in the library body needs `panic` /
+# `expect` / `unwrap` outside tests.
+[lints]
+workspace = true
+
+[dependencies]
+forge-dictate = { workspace = true }
+forge-workspace = { workspace = true, features = ["testing", "test-helpers"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# The sweep's opt-in direct-Hub fallback (`search_hugging_face`).
+reqwest = { workspace = true, features = ["blocking"] }
+
+[dev-dependencies]
+dirs = { workspace = true }
+forge-sdk = { workspace = true }
+hex = { workspace = true }
+hound = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+time = { workspace = true }
+toml = { workspace = true }
+transcribe-cpp = { workspace = true }

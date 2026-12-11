@@ -116,8 +116,8 @@ fn spec_from_record(installed: &InstalledModel) -> ModelSpec {
 }
 
 /// What resolving one role answers: a model, or the feed lookup a config key
-/// needs.
-pub(crate) enum RoleResolution {
+/// needs. Public so the offline bench in `forge-dictate-bench` can match it.
+pub enum RoleResolution {
     Chosen(ActiveModel),
     /// A config key names a variant no install on this machine recorded, so
     /// only the feed can turn it into a spec.
@@ -132,8 +132,10 @@ pub(crate) enum RoleResolution {
 ///
 /// The rows are passed in rather than read here, because the boot reads them
 /// from the store this process owns and a bench reads a copy of one it does
-/// not; both then answer the role the same way.
-pub(crate) fn resolve_role(
+/// not; both then answer the role the same way. The offline bench in
+/// `forge-dictate-bench` resolves through this function, so a bench measures
+/// what the boot would run.
+pub fn resolve_role(
     role: DictateRole,
     pin: ModelSpec,
     configured: Option<&str>,

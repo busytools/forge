@@ -45,8 +45,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use forge_dictate::{Engine, ModelSpec, Normalizer, Outcome, SAMPLE_RATE, Samples, Stages};
+use forge_dictate_bench::live::{LiveRoles, resolved_live_roles};
 use forge_workspace::DictateRole;
-use forge_workspace::bench::{LiveRoles, resolved_live_roles};
 use forge_workspace::install::{ActiveChoice, ActiveFrom, InstalledModel};
 use forge_workspace::store::{self, Db, dictate_models};
 use serde::Deserialize;
@@ -898,7 +898,7 @@ fn bench_corpus() {
 /// Run it as `just bench` never does, in a process of its own:
 ///
 /// ```text
-/// cargo nextest run -p forge-workspace --test bench --run-ignored all \
+/// cargo nextest run -p forge-dictate-bench --test bench --run-ignored all \
 ///   --no-capture -E 'test(model_load_cold_warm)'
 /// ```
 #[test]
