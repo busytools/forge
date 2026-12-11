@@ -888,10 +888,6 @@ pub async fn serve_socket(workspace: &Arc<Workspace>) -> anyhow::Result<SocketSe
         return Ok(SocketServing::Disabled);
     }
     let addr = std::net::SocketAddr::new(server.bind, server.port);
-    // Built from the workspace so every piece the socket needs is derived
-    // where the workspace is in hand - the browser fleet above all, which
-    // must be the one the sessions' own tools drive.
-    let state = Arc::new(crate::transport::TransportState::for_workspace(workspace));
     match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => {
             let bound = listener.local_addr().unwrap_or(addr);
@@ -904,19 +900,33 @@ pub async fn serve_socket(workspace: &Arc<Workspace>) -> anyhow::Result<SocketSe
             // **Taken before the serve task is spawned**, so the fold is
             // attached before this returns and the boot wave can spawn a
             // session whose first `Connected` finds a copy to land on.
-            let updates = state.surface.subscribe_mirror();
+            let updates = workspace.subscribe_mirror();
             // The listener and the fold's receiver are not `Clone`, and a
             // `Never` member is started once, so the factory takes them from
             // their slots.
+            //
+            // **The factory holds a `Weak`, and the run builds its transport
+            // state on its first poll.** The supervisor lives inside the
+            // `Workspace` and keeps this factory for its own life, so
+            // anything the factory closes over lives as long as the process.
+            // A factory that held the state - and through it the view surface
+            // and the read cache, each an `Arc<Workspace>` - was a strong
+            // cycle, so a stopped forge never dropped its workspace and the
+            // dictation engine's native weights outlived it, aborting ggml's
+            // static Metal teardown on every clean exit (#3080, #2936).
+            // Holding a `Weak` is what makes the registry harmless by
+            // construction: a run that never starts holds nothing, and a run
+            // aborted before its first poll drops state it alone owns.
+            let weak = Arc::downgrade(workspace);
             let listener = Arc::new(std::sync::Mutex::new(Some(listener)));
             let updates = Arc::new(std::sync::Mutex::new(Some(updates)));
             workspace.supervisor().spawn(
                 "socket_serve",
                 forge_supervise::Policy::Never,
                 move || {
+                    let weak = weak.clone();
                     let listener = Arc::clone(&listener);
                     let updates = Arc::clone(&updates);
-                    let state = Arc::clone(&state);
                     async move {
                         let Some(listener) = listener
                             .lock()
@@ -932,6 +942,14 @@ pub async fn serve_socket(workspace: &Arc<Workspace>) -> anyhow::Result<SocketSe
                         else {
                             return;
                         };
+                        let Some(workspace) = weak.upgrade() else { return };
+                        // Built from the workspace so every piece the socket
+                        // needs is derived where the workspace is in hand -
+                        // the browser fleet above all, which must be the one
+                        // the sessions' own tools drive.
+                        let state =
+                            Arc::new(crate::transport::TransportState::for_workspace(&workspace));
+                        drop(workspace);
                         if let Err(error) = crate::transport::serve(state, listener, updates).await
                         {
                             tracing::error!(
@@ -1840,6 +1858,103 @@ port = {port}
             "the fold's own stream takes the frame the boot wave would emit",
         );
         workspace.supervisor().stop("socket_serve");
+    }
+
+    /// Serve the socket on a fresh fixture, binding at most three times: the
+    /// fixture hands out its port by binding and closing one, so a parallel
+    /// test can take it before `serve_socket` re-binds.
+    fn served_socket_fixture(
+        runtime: &tokio::runtime::Runtime,
+    ) -> Option<(Arc<Workspace>, tempfile::TempDir)> {
+        for _ in 0..3 {
+            let (workspace, dir) = runtime.block_on(async { socket_fixture() });
+            let bound = runtime.block_on(async {
+                matches!(
+                    super::serve_socket(&workspace).await.expect("the socket serves"),
+                    super::SocketServing::Bound,
+                )
+            });
+            if bound {
+                return Some((workspace, dir));
+            }
+            drop(workspace);
+        }
+        None
+    }
+
+    /// **A stopped socket leaves no strong path back to the workspace.**
+    ///
+    /// The supervisor lives inside the `Workspace` and keeps each member's
+    /// factory for its own life. The socket's factory used to close over the
+    /// transport state, which holds the view surface and the read cache -
+    /// each an `Arc<Workspace>` - so the registry held a strong cycle and a
+    /// stopped forge never dropped its workspace, whatever the interleaving
+    /// of start and stop. The dictation engine then outlived the process:
+    /// ggml's static Metal teardown found live residency sets and aborted
+    /// every clean exit (`GGML_ASSERT([rsets->data count] == 0)`, #3080 and
+    /// #2936). The factory now holds a `Weak` and the run builds the state,
+    /// so no interleaving can strand it in the registry. The runtime is torn
+    /// down through the binary's own [`super::close_runtime`], so the count
+    /// this reads is the leak's falsifier rather than a scheduler artefact;
+    /// the stop's abort of a running member is the supervisor's own case, so
+    /// release through the runtime's end is what this test pins.
+    #[test]
+    fn a_stopped_socket_releases_the_workspace_when_the_runtime_ends() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let (workspace, _dir) =
+            served_socket_fixture(&runtime).expect("the socket binds on a free port");
+        let weak = Arc::downgrade(&workspace);
+        runtime.block_on(async {
+            let registered = workspace.supervisor().snapshot().iter().any(|member| {
+                member.name == "socket_serve"
+                    && matches!(member.state, forge_supervise::MemberState::Running { .. })
+            });
+            assert!(registered, "the socket is a registered, running supervisor member");
+            workspace.supervisor().stop("socket_serve");
+            let _ = workspace.shutdown().await;
+        });
+        drop(workspace);
+        super::close_runtime(runtime);
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "a stopped socket must not keep the workspace alive through the supervisor's \
+             registry, or the dictation engine's weights outlive the process",
+        );
+    }
+
+    /// **A stop that lands before the socket's first run still releases the
+    /// core.** On a current-thread runtime nothing runs between
+    /// `serve_socket`'s registration and this test's stop, so the member's
+    /// token is cancelled before the supervisor's driver samples the queued
+    /// `Start`; the yield after the stop is where the driver reaches
+    /// `start_run`, takes the cancelled-token branch, and never calls the
+    /// factory. That is the interleaving a stop during boot produces, and the
+    /// factory must hold nothing that outlives the skip: otherwise a forge
+    /// stopped mid-boot exits with the dictation engine's weights still
+    /// resident and ggml's static Metal teardown aborts (#3080, #2936).
+    #[test]
+    fn a_socket_stopped_before_its_first_run_still_releases_the_workspace() {
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let (workspace, _dir) =
+            served_socket_fixture(&runtime).expect("the socket binds on a free port");
+        let weak = Arc::downgrade(&workspace);
+        runtime.block_on(async {
+            workspace.supervisor().stop("socket_serve");
+            let _ = workspace.shutdown().await;
+            // The driver samples the queued start here, after the cancel, so
+            // the skip `start_run` owns is the one exercised.
+            tokio::task::yield_now().await;
+        });
+        drop(workspace);
+        super::close_runtime(runtime);
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "a socket stopped before its first run must not strand the workspace in the \
+             supervisor's registry, or the dictation engine's weights outlive the process",
+        );
     }
 
     /// The wait ends when the watch reports, so this bound is reached when no
