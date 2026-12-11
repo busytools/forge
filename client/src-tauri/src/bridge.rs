@@ -2454,6 +2454,21 @@ impl Bridge {
                 }
                 self.forward(&message, None);
             }
+            // **A history page is a whole read of its own** (row 193d9eac):
+            // a trimmed seat's `more` answer is ~1 MB parsed here, and it was
+            // invisible - no framed facts, no record. The message names its
+            // seat by `conversation` rather than `subject`; the subject is
+            // filled for the facts so the log can name it beside the bytes
+            // and the parse.
+            "page" => {
+                let mut frame = message;
+                if let Some(seat) = frame.get("conversation").cloned()
+                    && let Some(object) = frame.as_object_mut()
+                {
+                    object.insert("subject".to_owned(), seat);
+                }
+                self.forward(&frame, Some((bytes, parse_ms)));
+            }
             _ => self.forward(&message, None),
         }
     }
@@ -3508,37 +3523,33 @@ mod tests {
         assert_eq!(bridge.lock().suppressed, 0, "the spell is spent");
     }
 
-    /// **Only a record and a patch carry framed facts** (row 193d9eac): the
-    /// page's perf log called every framed message a `snapshot`, so a `patch`
-    /// (a whole-field delta, often the branch diff) read as a whole read and
-    /// a `page` answer could not be told from either. A page answer reaches
-    /// the page as itself with no facts beside it; a patch carries its kind.
+    /// **A frame says what it is, and a page answer is not silent** (row
+    /// 193d9eac): the page's perf log called every framed message a
+    /// `snapshot`, so a `patch` (a whole-field delta, often the branch diff)
+    /// read as a whole read - and a trimmed seat's `page` answer carried no
+    /// facts at all, so its ~1 MB parse was invisible. Both now carry their
+    /// kind beside the bytes and the parse.
     #[tokio::test]
     async fn a_forwarded_frame_carries_its_kind() {
         let (bridge, mut rx) = bridge();
         let server = stub().await;
         bridge.connect(server.url.clone());
-        sent(&bridge, json!({ "kind": "page", "subject": seat(), "turns": [], "cursor": null }));
+        // A page names its seat by `conversation`, not `subject`.
+        sent(
+            &bridge,
+            json!({ "kind": "page", "conversation": seat(), "turns": [], "cursor": null }),
+        );
         let ClientEvent::Inbound(seen) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
         };
         assert_eq!(seen["kind"], "page", "the frame reaches the page as itself");
-        // **No framed facts for a page answer**: drain whatever else the
-        // connection says (its own status is not this test's business) and
-        // refuse any Framed event in the window.
-        let framed = tokio::time::timeout(Duration::from_millis(100), async {
-            while let Some(event) = rx.recv().await {
-                if matches!(event, ClientEvent::Framed { .. }) {
-                    return true;
-                }
-            }
-            false
-        })
-        .await;
-        assert!(
-            !matches!(framed, Ok(true)),
-            "a page answer carried framed facts and read as a whole record",
-        );
+        let ClientEvent::Framed { subject, kind, .. } =
+            event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await
+        else {
+            unreachable!("filtered to framed");
+        };
+        assert_eq!(subject, seat(), "a page's facts are keyed by its conversation");
+        assert_eq!(kind, "page", "and the frame says it is a page answer");
 
         sent(&bridge, json!({ "kind": "patch", "subject": seat(), "data": { "diff": {} } }));
         let _ = event(&mut rx, is_inbound()).await;
