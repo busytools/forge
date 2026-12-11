@@ -115,7 +115,9 @@ impl Tool for Index {
         "Read forge's configuration shape: every catalogue key with its type, whether this \
          config sets it, and when an edit takes effect (`live`, `next session`, `restart`). \
          No values cross, so this is the shape of the file without its \
-         contents. A key with instances lists the ones this config declares; \
+         contents. A key with instances lists the ones this config declares; the \
+         `accounts[]` instances are the declared accounts, and a new account is created \
+         through settings__set by writing its required keys in one batch. \
          settings__get takes one of those concrete paths (for example \
          `accounts.<display_name>.token`). forge's configuration is read and edited through \
          these settings tools, not by opening or editing a file: a direct filesystem read or \
@@ -239,7 +241,19 @@ impl Tool for Set {
          objects, each key a concrete catalogue path as settings__index lists it and each \
          value in the key's own type. One call is one validated save, so a section whose keys \
          are mutually required - the vault's `url` and `email`, say - is created by sending \
-         both in the same call. The whole batch is validated by the catalogue and the loader \
+         both in the same call. A new account is created the same way, in one batch: send \
+         `accounts.<name>.display_name` with the value exactly equal to `<name>`, plus \
+         `accounts.<name>.provider`, `accounts.<name>.token` and `accounts.<name>.models` in \
+         that one call (`base_url` too for `codex`, `openrouter` and `zai`, which require \
+         it); an `anthropic` account may carry a `base_url` to reach an \
+         Anthropic-compatible endpoint, and the gateway forwards that account's child \
+         traffic there. Optional per-account keys - `accounts.<name>.model_slugs.<model>`, \
+         `accounts.<name>.model_aliases.<model>` and `accounts.<name>.env.<KEY>` - ride the \
+         same write. Adding `<name>` to `orgs.<org>.accounts` (or `fallback_accounts`) in \
+         that write makes the account usable, so creation and its org attach are one save \
+         and one approval. The approval card shows the account token masked, and approving \
+         still writes the value you sent. The whole batch is validated by the catalogue and \
+         the loader \
          first - an unknown key, a wrong type, a save that changes nothing, or a result the \
          loader would refuse is refused naming what failed before anything is asked - and \
          then ALWAYS held for the reader's approval: the write parks in the dock with every \
@@ -657,6 +671,67 @@ mod tests {
         let description = set.description();
         assert!(description.contains("one validated save"), "{description}");
         assert!(description.contains("mutually required"), "{description}");
+    }
+
+    /// **The account-creation route is shipped text**: a caller reads the
+    /// concrete paths, the one-batch form, the org attach, the masked token
+    /// and the anthropic base_url rule before it acts.
+    #[test]
+    fn set_states_the_account_creation_route() {
+        let set = Set { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
+        let description = set.description();
+        for needed in [
+            "`accounts.<name>.display_name` with the value exactly equal to `<name>`",
+            "`accounts.<name>.provider`",
+            "`accounts.<name>.token`",
+            "`accounts.<name>.models`",
+            "in that one call",
+            "`base_url` too for `codex`, `openrouter` and `zai`, which require it",
+        ] {
+            assert!(description.contains(needed), "the description states {needed}: {description}");
+        }
+        assert!(
+            description.contains("`accounts.<name>.model_slugs.<model>`"),
+            "the optional slug key is named: {description}",
+        );
+        assert!(
+            description.contains("`accounts.<name>.model_aliases.<model>`"),
+            "the optional alias key is named: {description}",
+        );
+        assert!(
+            description.contains("`accounts.<name>.env.<KEY>`"),
+            "the optional env key is named: {description}",
+        );
+        assert!(
+            description.contains("`orgs.<org>.accounts` (or `fallback_accounts`)"),
+            "the org attach is named: {description}",
+        );
+        assert!(
+            description.contains("one save and one approval"),
+            "the one-save form is stated: {description}",
+        );
+        assert!(
+            description.contains("The approval card shows the account token masked"),
+            "the masking is stated: {description}",
+        );
+        assert!(
+            description.contains(
+                "an `anthropic` account may carry a `base_url` to reach an \
+                 Anthropic-compatible endpoint, and the gateway forwards that account's \
+                 child traffic there"
+            ),
+            "the anthropic base_url rule is stated: {description}",
+        );
+
+        let index = Index { facade: MockSettingsFacade::new().into_arc(), slot: slot() };
+        assert!(
+            index.description().contains(
+                "the `accounts[]` instances are the declared accounts, and a new account is \
+                 created through settings__set by writing its required keys in one batch"
+            ),
+            "the index names the creation route: {}",
+            index.description(),
+        );
     }
 
     /// #3024: the `value` property names the types it accepts, a number

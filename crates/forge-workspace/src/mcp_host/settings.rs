@@ -36,6 +36,94 @@ impl Drop for ResolveOnDrop {
     }
 }
 
+/// The accounts a set batch creates, or the refusal naming what the write is
+/// missing.
+///
+/// An account path the config does not declare is addressable only when the
+/// same batch declares it: `accounts.<name>.display_name` with the value
+/// exactly equal to the path's name segment, plus `provider`, `token` and
+/// `models` together. The checks run before any key is resolved, so the
+/// caller gets one precise sentence and no prompt is minted for a write the
+/// loader would refuse.
+fn created_accounts(
+    config: &crate::config::LoadedConfig,
+    items: &[SettingsSetItem],
+) -> Result<Vec<String>, SettingsError> {
+    let declared = |name: &str| config.accounts.iter().any(|held| held.display_name == name);
+    let mut created: Vec<String> = Vec::new();
+    for item in items {
+        let Some(names) =
+            crate::settings_write::match_pattern("accounts[].display_name", &item.key)
+        else {
+            continue;
+        };
+        let Some(name) = names.first() else { continue };
+        if declared(name) {
+            continue;
+        }
+        if item.value.as_str() != Some(name.as_str()) {
+            return Err(SettingsError::Wanted(format!(
+                "`{}` names a new account; its display_name must be a string equal to the \
+                 account's name segment (`{name}`)",
+                item.key,
+            )));
+        }
+        if !created.contains(name) {
+            created.push(name.clone());
+        }
+    }
+    for item in items {
+        let names = crate::settings::account_names(&item.key);
+        if names.iter().any(|name| declared(name) || created.contains(name)) {
+            continue;
+        }
+        let Some(name) = names.first() else { continue };
+        return Err(SettingsError::Wanted(format!(
+            "`{}` names account `{name}`, which this config does not declare; to create it, \
+             send `accounts.{name}.display_name` (the value `{name}`), `provider`, `token` and \
+             `models` together in this one write",
+            item.key,
+        )));
+    }
+    for name in &created {
+        let missing: Vec<String> = ["provider", "token", "models"]
+            .into_iter()
+            .filter(|field| {
+                !items.iter().any(|item| item.key == format!("accounts.{name}.{field}"))
+            })
+            .map(|field| format!("`{field}`"))
+            .collect();
+        if !missing.is_empty() {
+            return Err(SettingsError::Wanted(format!(
+                "`accounts.{name}` is a new account; a creation write carries its \
+                 `display_name`, `provider`, `token` and `models` in one call, and this one is \
+                 missing {}",
+                missing.join(", "),
+            )));
+        }
+    }
+    Ok(created)
+}
+
+/// The change as the approval card may carry it. **An account token never
+/// reaches the reader's dock**: both values are replaced with a placeholder,
+/// and the save still writes the raw value from the edits built earlier.
+fn masked_change(change: &SettingsWriteChange) -> SettingsWriteChange {
+    let token = change
+        .key
+        .rsplit_once('.')
+        .is_some_and(|(head, leaf)| head.starts_with("accounts.") && leaf == "token");
+    let hide = |value: &Value| {
+        if value.is_null() { Value::Null } else { Value::String("<masked>".to_owned()) }
+    };
+    SettingsWriteChange {
+        key: change.key.clone(),
+        current: if token { hide(&change.current) } else { change.current.clone() },
+        proposed: if token { hide(&change.proposed) } else { change.proposed.clone() },
+        unset: change.unset,
+    }
+}
+
 pub(crate) struct ProdSettingsFacade {
     workspace: Weak<Workspace>,
 }
@@ -80,12 +168,18 @@ impl ProdSettingsFacade {
         let document = crate::Workspace::settings_document_for(&config);
         let presence = crate::settings::FilePresence::new(&config);
 
+        // **An account is created by the same held write.** A set batch that
+        // declares a new account resolves its paths; an unset never creates,
+        // so it resolves only the accounts the config already declares.
+        let new_accounts = if unset { Vec::new() } else { created_accounts(&config, &items)? };
+
         let mut edits = Vec::with_capacity(items.len());
         let mut changes = Vec::with_capacity(items.len());
         let mut effects: Vec<EffectClass> = Vec::new();
         for item in &items {
-            let target = crate::settings::resolve_target(&config, &document, &item.key)
-                .ok_or_else(|| SettingsError::UnknownKey(item.key.clone()))?;
+            let target =
+                crate::settings::resolve_target(&config, &document, &item.key, &new_accounts)
+                    .ok_or_else(|| SettingsError::UnknownKey(item.key.clone()))?;
             let proposed = if unset { Value::Null } else { item.value.clone() };
             if unset {
                 if target.edit.required {
@@ -168,7 +262,12 @@ impl ProdSettingsFacade {
             )),
         })?;
 
-        let ask = SettingsWriteAsk { id: Uuid::new_v4(), edits: changes };
+        // The card draws both values verbatim, so it gets the masked copy;
+        // the save above writes the raw value the caller sent.
+        let ask = SettingsWriteAsk {
+            id: Uuid::new_v4(),
+            edits: changes.iter().map(masked_change).collect(),
+        };
         let (id, decision) = ws.register_settings_write(caller, ask);
         // The guard outlives the await: dropping the future (a cancelled
         // tool call, a session that died) settles the registry as abandoned
@@ -242,7 +341,7 @@ impl SettingsFacade for ProdSettingsFacade {
             });
         }
         let document = crate::Workspace::settings_document_for(&config);
-        let target = crate::settings::resolve_target(&config, &document, key)
+        let target = crate::settings::resolve_target(&config, &document, key, &[])
             .ok_or_else(|| SettingsError::UnknownKey(key.to_owned()))?;
         // An engine key answers the engine its scope actually runs: the
         // built-in is what an unset org or project runs, and a null would
@@ -1078,5 +1177,253 @@ provider = "anthropic"
         assert_eq!(outcome, SettingsWriteOutcome::Declined);
         assert_eq!(read_config(&ws), CONFIG, "a decline writes nothing");
         assert!(ws.config_arc().vault.is_none(), "the section stayed absent");
+    }
+
+    /// The batch that creates an account: its required keys and the org
+    /// attach, in one call.
+    fn creation_batch() -> Vec<SettingsSetItem> {
+        vec![
+            item("accounts.Qwen4.display_name", json!("Qwen4")),
+            item("accounts.Qwen4.provider", json!("anthropic")),
+            item("accounts.Qwen4.token", json!("sk-local-qwen4")),
+            item("accounts.Qwen4.models", json!(["qwen4-35b-a3b"])),
+            item("accounts.Qwen4.base_url", json!("http://127.0.0.1:4010")),
+            item("orgs.Default.accounts", json!(["Stargate", "Qwen4"])),
+        ]
+    }
+
+    /// **A new account is created in one held write.** The card carries
+    /// every key with the token masked; approval writes the real token,
+    /// appends the `[[accounts]]` block and attaches the account to its org,
+    /// and a reload gives the account to the config.
+    #[tokio::test]
+    async fn an_account_is_created_in_one_held_write() {
+        let (ws, _dir) = fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.set(&caller(), creation_batch()).await }
+        });
+        let id = wait_for_write(&ws).await;
+
+        assert_eq!(read_config(&ws), CONFIG, "nothing is written while the write waits");
+        let held = ws.pending_asks(&caller());
+        let ask = held
+            .iter()
+            .find_map(|ask| match ask {
+                crate::protocol::PendingAsk::SettingsWrite(held) if held.id == id => {
+                    Some(held.clone())
+                }
+                _ => None,
+            })
+            .expect("the creation parked one write");
+        assert_eq!(ask.edits.len(), 6, "one card carries the whole creation");
+        let token_rows: Vec<_> =
+            ask.edits.iter().filter(|edit| edit.key.rsplit('.').next() == Some("token")).collect();
+        assert_eq!(token_rows.len(), 1, "the account's token row is on the card");
+        assert_eq!(token_rows[0].current, json!(null));
+        assert_eq!(token_rows[0].proposed, json!("<masked>"), "the token is masked on the card");
+        assert!(
+            !format!("{ask:?}").contains("sk-local-qwen4"),
+            "the raw token never rides the ask",
+        );
+        assert!(
+            ask.edits
+                .iter()
+                .any(|edit| edit.key == "accounts.Qwen4.display_name"
+                    && edit.proposed == json!("Qwen4")),
+            "the name row is on the card",
+        );
+        assert!(
+            ask.edits.iter().any(|edit| edit.key == "orgs.Default.accounts"
+                && edit.proposed == json!(["Stargate", "Qwen4"])),
+            "the org attach is on the same card",
+        );
+
+        assert!(ws.resolve_settings_write(id, &caller(), true));
+        let outcome = task.await.expect("no panic").expect("the creation lands");
+        assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }), "{outcome:?}");
+
+        let written = read_config(&ws);
+        assert!(
+            written.contains("[[accounts]]\ndisplay_name = \"Qwen4\"\nprovider = \"anthropic\""),
+            "the account block landed: {written}",
+        );
+        assert!(
+            written.contains("token = \"sk-local-qwen4\""),
+            "the real token was written: {written}"
+        );
+        assert!(written.contains("base_url = \"http://127.0.0.1:4010\""), "{written}");
+        assert!(
+            written.contains("accounts = [\"Stargate\", \"Qwen4\"]"),
+            "the org attach landed: {written}",
+        );
+
+        ws.reload_config().expect("the written file loads");
+        let loaded = ws.config_arc();
+        let account = loaded
+            .accounts
+            .iter()
+            .find(|account| account.display_name == "Qwen4")
+            .expect("the account is live");
+        assert_eq!(account.models, vec!["qwen4-35b-a3b".to_owned()]);
+        assert_eq!(account.base_url.as_deref(), Some("http://127.0.0.1:4010"));
+        assert!(
+            loaded.projects.iter().any(|project| project.org == "Default"
+                && project.accounts.iter().any(|name| name == "Qwen4")),
+            "the org lists the created account",
+        );
+    }
+
+    /// **An account path naming an account the config does not declare is
+    /// refused with the creation form**, before anything is asked.
+    #[tokio::test]
+    async fn an_undeclared_account_refuses_with_the_creation_form() {
+        let (ws, _dir) = fixture();
+        let facade = facade(&ws);
+
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            facade.set(&caller(), vec![item("accounts.Qwen4.token", json!("sk-qwen4"))]),
+        )
+        .await
+        .expect("the refusal precedes the ask, so nothing waits on an approval")
+        .expect_err("an undeclared account is refused");
+
+        let message = error.message();
+        assert!(message.contains("accounts.Qwen4.token"), "{message}");
+        assert!(
+            message.contains("accounts.Qwen4.display_name"),
+            "the creation form is named: {message}",
+        );
+        assert!(message.contains("provider"), "{message}");
+        assert!(message.contains("models"), "{message}");
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+        assert_eq!(read_config(&ws), CONFIG, "nothing was written");
+    }
+
+    /// **A declared account's env key is never mistaken for a new account.**
+    /// `accounts.Stargate.env.token` reads as Stargate's env key under the
+    /// env pattern, so it parks rather than refusing an account called
+    /// `Stargate.env`.
+    #[tokio::test]
+    async fn an_env_key_named_like_an_account_field_is_not_a_creation() {
+        let (ws, _dir) = fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+        let key = "accounts.Stargate.env.token";
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.set(&caller(), vec![item(key, json!("v"))]).await }
+        });
+        let id = wait_for_write(&ws).await;
+        assert!(ws.resolve_settings_write(id, &caller(), true));
+        let outcome = task.await.expect("no panic").expect("the env key is written");
+        assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }), "{outcome:?}");
+        assert!(read_config(&ws).contains("[accounts.env]"), "the env table landed");
+    }
+
+    /// A creation write's display_name must equal the name segment in its
+    /// path, because that segment is how the other keys locate the account.
+    #[tokio::test]
+    async fn a_creation_display_name_must_equal_the_name_segment() {
+        let (ws, _dir) = fixture();
+        let facade = facade(&ws);
+        let mut batch = creation_batch();
+        batch[0] = item("accounts.Qwen4.display_name", json!("Qwen5"));
+
+        let error =
+            tokio::time::timeout(std::time::Duration::from_secs(10), facade.set(&caller(), batch))
+                .await
+                .expect("the refusal precedes the ask, so nothing waits on an approval")
+                .expect_err("a mismatched display_name is refused");
+
+        let message = error.message();
+        assert!(message.contains("accounts.Qwen4.display_name"), "{message}");
+        assert!(message.contains("Qwen4"), "the path's name segment is named: {message}");
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+        assert_eq!(read_config(&ws), CONFIG, "nothing was written");
+    }
+
+    /// A creation write names every required key it is missing, in one
+    /// sentence, before the loader or a reader is reached.
+    #[tokio::test]
+    async fn a_creation_missing_a_required_key_is_refused_before_the_ask() {
+        let (ws, _dir) = fixture();
+        let facade = facade(&ws);
+
+        let mut no_provider = creation_batch();
+        no_provider.retain(|item| item.key != "accounts.Qwen4.provider");
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            facade.set(&caller(), no_provider),
+        )
+        .await
+        .expect("the refusal precedes the ask, so nothing waits on an approval")
+        .expect_err("a new account without a provider is refused");
+        assert!(error.message().contains("`provider`"), "{}", error.message());
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+
+        let mut no_models = creation_batch();
+        no_models.retain(|item| item.key != "accounts.Qwen4.models");
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            facade.set(&caller(), no_models),
+        )
+        .await
+        .expect("the refusal precedes the ask, so nothing waits on an approval")
+        .expect_err("a new account without models is refused");
+        assert!(error.message().contains("`models`"), "{}", error.message());
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+        assert_eq!(read_config(&ws), CONFIG, "nothing was written");
+    }
+
+    /// A base-url provider's account needs its base_url; the loader's own
+    /// refusal reaches the caller before anything is asked.
+    #[tokio::test]
+    async fn a_base_url_provider_creation_without_a_base_url_is_refused_before_the_ask() {
+        let (ws, _dir) = fixture();
+        let facade = facade(&ws);
+        let mut batch = creation_batch();
+        batch[1] = item("accounts.Qwen4.provider", json!("codex"));
+        batch.retain(|item| item.key != "accounts.Qwen4.base_url");
+
+        let error =
+            tokio::time::timeout(std::time::Duration::from_secs(10), facade.set(&caller(), batch))
+                .await
+                .expect("the refusal precedes the ask, so nothing waits on an approval")
+                .expect_err("a codex account without a base_url is refused");
+
+        let message = error.message();
+        assert!(message.contains("Qwen4"), "the account is named: {message}");
+        assert!(message.contains("forge.toml"), "the loader's own words carry: {message}");
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+        assert_eq!(read_config(&ws), CONFIG, "nothing was written");
+    }
+
+    /// A declined creation writes nothing: no account block, no org attach.
+    #[tokio::test]
+    async fn a_declined_creation_writes_nothing() {
+        let (ws, _dir) = fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move { facade.set(&caller(), creation_batch()).await }
+        });
+        let id = wait_for_write(&ws).await;
+        assert!(ws.resolve_settings_write(id, &caller(), false));
+
+        let outcome = task.await.expect("no panic").expect("a decline is an outcome");
+        assert_eq!(outcome, SettingsWriteOutcome::Declined);
+        assert_eq!(read_config(&ws), CONFIG, "a decline writes nothing");
+        assert!(
+            !ws.config_arc().accounts.iter().any(|account| account.display_name == "Qwen4"),
+            "the account stayed absent",
+        );
     }
 }
