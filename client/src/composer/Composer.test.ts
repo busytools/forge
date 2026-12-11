@@ -20,6 +20,17 @@ const { pluginWrite } = vi.hoisted(() => ({ pluginWrite: vi.fn() }));
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: pluginWrite }));
 
 /**
+ * The popover's virtualiser is a stub here, as it is in
+ * `AutocompletePopover.test.ts`: `virtua` measures through APIs jsdom does not
+ * implement, and these cases are about the box and the keys rather than the
+ * window the list scrolls in.
+ */
+vi.mock('virtua/svelte', async () => {
+  const { default: Virtualizer } = await import('./VirtualizerStub.svelte');
+  return { Virtualizer };
+});
+
+/**
  * The shell's own door, mock-able so both halves of Open's claim are testable
  * here: outside the shell the real one answers a reason, which only ever
  * proved the could-not line.
@@ -12608,6 +12619,44 @@ describe('the autocomplete', () => {
 
     expect(document.querySelector('.ac'), 'the list goes').toBeNull();
     expect(field().value, 'and what the reader typed stays').toBe('@hom');
+  });
+
+  it('wraps the mark to the last row of a long list from the field, and picks it', () => {
+    // The acceptance case end to end through the keys a reader presses: more
+    // than 200 candidates, ArrowUp from the first row wraps the mark over
+    // `list.rows.length`, the popover points the field at the last row, and
+    // Enter in the field writes it into the draft. The popover cases set the
+    // mark as state; this one never reaches past the field.
+    const catalogue = [
+      ...Array.from({ length: 285 }, (_, n) => ({
+        name: `/aaa-${String(n).padStart(3, '0')}`,
+        description: '',
+      })),
+      { name: '/visualize', description: 'a self-contained visual explainer' },
+    ];
+    open({ record: record({ slash_commands: catalogue }) });
+    type('/');
+
+    // Forge's own eight rows lead; the catalogue's 286 follow, /visualize last.
+    expect(
+      document.querySelector('.ac .h .n')?.textContent,
+      'the header counts the whole list, not a window',
+    ).toBe('294');
+    press('ArrowUp');
+
+    const selected = document.querySelector('.ac .it.sel');
+    expect(selected?.textContent, 'one key wraps the mark to the last-ranked row').toContain(
+      '/visualize',
+    );
+    expect(
+      field().getAttribute('aria-activedescendant'),
+      'and the field itself names the row the key reached',
+    ).toBe(selected?.id ?? 'none');
+
+    press('Enter');
+    expect(field().value, 'Enter in the field takes the last row into the draft').toBe(
+      '/visualize ',
+    );
   });
 });
 
