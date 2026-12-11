@@ -87,6 +87,16 @@ pub enum Held {
 /// frames, and holding a second copy here was surplus.
 pub struct Records {
     subjects: HashMap<String, Held>,
+    /// How many frames have really moved each subject's record since this
+    /// process held it - the changes a whole re-read would find, not the
+    /// frames the fold ignored.
+    ///
+    /// **What says a whole re-read would find something new.** A returning
+    /// page's over-bound seat is read rather than handed over, and the read
+    /// is worth its encode only when the record moved since the last one: a
+    /// snapshot - a whole read's own answer - is not news, so only the
+    /// frames folded by `apply` count here (see `Bridge::catch_up`).
+    moved: HashMap<String, u64>,
 }
 
 impl Default for Records {
@@ -97,18 +107,34 @@ impl Default for Records {
 
 impl Records {
     pub fn new() -> Self {
-        Self { subjects: HashMap::new() }
+        Self { subjects: HashMap::new(), moved: HashMap::new() }
+    }
+
+    /// How many `update` frames `apply` has really folded into this subject's
+    /// record, which `Bridge::catch_up` weighs a whole re-read against.
+    ///
+    /// A `patch` frame is not counted: it updates the record it names when it
+    /// arrives, and the fields it carries never include the conversation the
+    /// re-read is about.
+    pub fn moved(&self, key: &str) -> u64 {
+        self.moved.get(key).copied().unwrap_or(0)
     }
 
     /// A snapshot for a subject this side reads: a seat's record, or the home
     /// roster the ask rule folds. Any other subject is dropped - the page's
     /// own store holds it, and this half never reads it back out.
-    pub fn snapshot(&mut self, subject: &Value, data: Value) {
+    ///
+    /// Answers `true` when a seat's record was written: a whole read's own
+    /// answer, which the shell's catch-up beat counts as that seat's read
+    /// (see `Bridge`'s snapshot arm).
+    pub fn snapshot(&mut self, subject: &Value, data: Value) -> bool {
         let key = subject_key(subject);
         if key.is_empty() || (subject.get("session").is_none() && key != "home") {
-            return;
+            return false;
         }
+        let seat = subject.get("session").is_some();
         self.subjects.insert(key, Held::Ready(data));
+        seat
     }
 
     /// A subscribe the core refused: the seat answers "refused" so a page
@@ -167,6 +193,7 @@ impl Records {
     /// back, and a later subscribe reads afresh.
     pub fn release(&mut self, key: &str) {
         self.subjects.remove(key);
+        self.moved.remove(key);
     }
 
     /// Fold one `update` frame's variant into its seat's record. Answers the
@@ -197,7 +224,13 @@ impl Records {
             // older than what is already held.
             return vec![key];
         }
-        seat_update(record, name, payload);
+        // **A frame the fold ignored is not news.** `seat_update` answers
+        // whether the record really moved; what it ignores - a re-delivered
+        // frame, an unknown variant, one restating what is already held -
+        // must not make a whole re-read look worth its encode.
+        if seat_update(record, name, payload) {
+            *self.moved.entry(key).or_insert(0) += 1;
+        }
         Vec::new()
     }
 
