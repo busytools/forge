@@ -85,9 +85,14 @@ mod commands {
                     ClientEvent::Alive => app.emit("client://alive", ()),
                     ClientEvent::Progress => app.emit("client://progress", ()),
                     ClientEvent::Inbound(message) => app.emit("client://inbound", message),
-                    ClientEvent::Framed { subject, bytes, parse_ms } => app.emit(
+                    ClientEvent::Framed { subject, bytes, parse_ms, kind } => app.emit(
                         "client://framed",
-                        serde_json::json!({ "subject": subject, "bytes": bytes, "parse_ms": parse_ms }),
+                        serde_json::json!({
+                            "subject": subject,
+                            "bytes": bytes,
+                            "parse_ms": parse_ms,
+                            "kind": kind,
+                        }),
                     ),
                     ClientEvent::Written { key, declared, waited_ms } => app.emit(
                         "client://written",

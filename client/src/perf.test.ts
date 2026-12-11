@@ -2156,6 +2156,13 @@ describe('the ask behind a whole read', () => {
       noteSnapshot('home', 900, 1.5, 'wire');
       const home = records.filter((record) => record.kind === 'snapshot').at(-1);
       expect(home?.ask, 'and its answer pairs with it').toBe('shell');
+
+      // **The frame says what it was** (row 193d9eac): a page answer and a
+      // patch are not whole reads.
+      noteSnapshot('home', 120_000, 3.0, 'wire', 'page');
+      const page = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(page?.frame_kind, 'a page answer names its kind').toBe('page');
+      expect(page?.via, 'and still crossed the wire').toBe('wire');
     } finally {
       probe?.stop();
     }

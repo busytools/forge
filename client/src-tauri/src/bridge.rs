@@ -145,9 +145,10 @@ pub enum ClientEvent {
     Progress,
     /// A `ServerMessage`, as itself.
     Inbound(Value),
-    /// A forwarded snapshot's own frame facts: its raw length and the parse
-    /// this half took, for the page's perf log (#2513).
-    Framed { subject: Value, bytes: usize, parse_ms: f64 },
+    /// A forwarded frame's own facts: its subject, raw length, the parse
+    /// this half took, and the kind the message carried (`snapshot`, `page`,
+    /// `patch`), for the page's perf log (#2513, row 193d9eac).
+    Framed { subject: Value, bytes: usize, parse_ms: f64, kind: String },
     /// A subscribe frame finished writing in this half, with its wait
     /// (#2513).
     Written { key: String, declared: bool, waited_ms: f64 },
@@ -1861,7 +1862,12 @@ impl Bridge {
         state.behind.remove(key);
         state.catch_up_failed.remove(key);
         self.emit(ClientEvent::Inbound(snapshot));
-        self.emit(ClientEvent::Framed { subject: what, bytes, parse_ms: 0.0 });
+        self.emit(ClientEvent::Framed {
+            subject: what,
+            bytes,
+            parse_ms: 0.0,
+            kind: "snapshot".to_owned(),
+        });
     }
 
     fn socket_event(self: &Arc<Self>, socket_id: u64, event: SocketEvent) {
@@ -2489,13 +2495,15 @@ impl Bridge {
         }
         drop(state);
         self.emit(ClientEvent::Inbound(message.clone()));
-        // **A forwarded snapshot's own frame facts (#2513).** The page cannot
-        // see the raw length - this half parsed it - so the size and the
-        // parse travel beside the frame it belongs to.
+        // **A forwarded frame's own facts (#2513).** The page cannot see the
+        // raw length - this half parsed it - so the size and the parse travel
+        // beside the frame it belongs to, with the kind the frame carried: a
+        // `page` answer and a `patch` are not whole reads (row 193d9eac).
         if let Some((bytes, parse_ms)) = framed
             && let Some(subject) = message.get("subject")
         {
-            self.emit(ClientEvent::Framed { subject: subject.clone(), bytes, parse_ms });
+            let kind = message.get("kind").and_then(Value::as_str).unwrap_or("unknown").to_owned();
+            self.emit(ClientEvent::Framed { subject: subject.clone(), bytes, parse_ms, kind });
         }
     }
 
@@ -3306,7 +3314,7 @@ mod tests {
         let caught = event(&mut rx, is_inbound_kind("snapshot")).await;
         assert!(matches!(caught, ClientEvent::Inbound(_)));
         // **A forwarded snapshot carries its frame facts beside it (#2513).**
-        let ClientEvent::Framed { subject, bytes, parse_ms } =
+        let ClientEvent::Framed { subject, bytes, parse_ms, kind } =
             event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await
         else {
             unreachable!("filtered to framed");
@@ -3314,6 +3322,7 @@ mod tests {
         assert_eq!(subject, seat(), "the facts belong to the frame's subject");
         assert!(bytes > 0, "and carry its own length");
         assert_eq!(parse_ms, 0.5, "and the parse the shell took");
+        assert_eq!(kind, "snapshot", "and the kind the frame carried");
         sent(&bridge, json!({ "kind": "something_new", "payload": { "a": 1 } }));
         let ClientEvent::Inbound(seen) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
@@ -3486,7 +3495,7 @@ mod tests {
         // **The catch-up carries its frame facts too (#2513).** Without them
         // the page's byte counters miss the read and its last-snapshot time
         // stays behind.
-        let ClientEvent::Framed { subject, bytes, parse_ms } =
+        let ClientEvent::Framed { subject, bytes, parse_ms, kind } =
             event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await
         else {
             unreachable!("filtered to framed");
@@ -3494,8 +3503,52 @@ mod tests {
         assert_eq!(subject, seat(), "the catch-up's facts belong to its subject");
         assert!(bytes > 0, "and carry its own length");
         assert_eq!(parse_ms, 0.0, "nothing re-parses the record's copy");
+        assert_eq!(kind, "snapshot", "the hand-off is the record, which is a snapshot");
         assert!(rx.try_recv().is_err(), "and no second event repeats the record's conversation");
         assert_eq!(bridge.lock().suppressed, 0, "the spell is spent");
+    }
+
+    /// **Only a record and a patch carry framed facts** (row 193d9eac): the
+    /// page's perf log called every framed message a `snapshot`, so a `patch`
+    /// (a whole-field delta, often the branch diff) read as a whole read and
+    /// a `page` answer could not be told from either. A page answer reaches
+    /// the page as itself with no facts beside it; a patch carries its kind.
+    #[tokio::test]
+    async fn a_forwarded_frame_carries_its_kind() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        sent(&bridge, json!({ "kind": "page", "subject": seat(), "turns": [], "cursor": null }));
+        let ClientEvent::Inbound(seen) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(seen["kind"], "page", "the frame reaches the page as itself");
+        // **No framed facts for a page answer**: drain whatever else the
+        // connection says (its own status is not this test's business) and
+        // refuse any Framed event in the window.
+        let framed = tokio::time::timeout(Duration::from_millis(100), async {
+            while let Some(event) = rx.recv().await {
+                if matches!(event, ClientEvent::Framed { .. }) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert!(
+            !matches!(framed, Ok(true)),
+            "a page answer carried framed facts and read as a whole record",
+        );
+
+        sent(&bridge, json!({ "kind": "patch", "subject": seat(), "data": { "diff": {} } }));
+        let _ = event(&mut rx, is_inbound()).await;
+        let ClientEvent::Framed { subject, kind, .. } =
+            event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await
+        else {
+            unreachable!("filtered to framed");
+        };
+        assert_eq!(subject, seat(), "the facts belong to the frame's subject");
+        assert_eq!(kind, "patch", "the frame's own kind travels beside its facts");
     }
 
     /// **An over-bound record is read, not handed over.** The shell's fold of

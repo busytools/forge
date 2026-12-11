@@ -360,6 +360,16 @@ export interface PerfRecord {
    * is exactly the frame whose `parse_ms` is zero.
    */
   via?: 'wire' | 'handoff';
+  /**
+   * A `snapshot` record's framed message kind, as the frame carried it:
+   * `snapshot` for a whole record, `page` for a bounded history page (a
+   * `more` answer), `patch` for a seat patch.
+   *
+   * **Every framed message with a subject used to read `snapshot`**, which
+   * made a trimmed seat's ~1 MB page re-fetch indistinguishable from a whole
+   * read (row 193d9eac).
+   */
+  frame_kind?: string;
   /** A `connection` window's counts: subscribes sent, snapshot chars read. */
   subscribes?: number;
   snapshot_chars?: number;
@@ -486,6 +496,7 @@ interface PerfProbe {
     subject?: string,
     ask?: Ask | 'unsolicited',
     via?: 'wire' | 'handoff',
+    frameKind?: string,
   ): void;
   /** One gesture handed to the browser, as it leaves this side (#2645). */
   noteBrowserInput(kind: string, tab: number, profile: string | null): void;
@@ -1463,6 +1474,7 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
       subject?: string,
       ask?: Ask | 'unsolicited',
       via?: 'wire' | 'handoff',
+      frameKind?: string,
     ): void {
       lastSnapshotAt = now();
       connSnapshotChars += chars;
@@ -1482,6 +1494,7 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
         via: via ?? (parseMs === 0 ? 'handoff' : 'wire'),
         ...(subject === undefined ? {} : { subject }),
         ...(ask === undefined ? {} : { ask }),
+        ...(frameKind === undefined ? {} : { frame_kind: frameKind }),
         ...(seat === null ? {} : { session: seat }),
         surface,
       });
@@ -1763,6 +1776,7 @@ export function noteSnapshot(
   chars: number,
   parseMs: number,
   via?: 'wire' | 'handoff',
+  frameKind?: string,
 ): void {
   const key = perfSubjectKey(subject);
   const origin = via ?? (parseMs === 0 ? 'handoff' : 'wire');
@@ -1778,6 +1792,7 @@ export function noteSnapshot(
     typeof subject === 'string' ? subject : 'session',
     ask,
     origin,
+    frameKind,
   );
 }
 

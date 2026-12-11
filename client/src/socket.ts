@@ -1488,8 +1488,9 @@ export function connect(
         if (message.kind === 'snapshot') {
           // **A parsed frame is a wire frame here**: this transport has no
           // stored record to hand over, and its own parse can quantise to
-          // zero on a coarse clock (#aa9ff6bf).
-          noteSnapshot(message.subject, raw.length, performance.now() - at, 'wire');
+          // zero on a coarse clock (#aa9ff6bf). This branch runs only for a
+          // kind-'snapshot' message, and says so (#193d9eac).
+          noteSnapshot(message.subject, raw.length, performance.now() - at, 'wire', 'snapshot');
         }
       } catch (why) {
         report('the server sent a frame this client could not read', why);
