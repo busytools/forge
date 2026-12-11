@@ -12,11 +12,6 @@ publish = false
 [lints]
 workspace = true
 
-[features]
-# Test fixture helpers, reached by sibling crates through the workspace's
-# `testing` feature. Production builds never see this code.
-testing = []
-
 [dependencies]
 forge-primitives = { workspace = true }
 forge-env = { workspace = true }
