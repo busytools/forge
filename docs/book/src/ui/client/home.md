@@ -186,9 +186,10 @@ happening to it, and nothing about it is the reader's to act on.
   project's working tree, so the window is not instant, and it is its own
   state rather than the connect form handed back - a form here would re-render
   with the address reset and a live button, and a second Enter would open a
-  second socket. A read the server does not answer is asked again once its
-  bound runs out, so the state ends on its own rather than only when
-  something else moves.
+  second socket. A read the server does not answer is asked again when its
+  bound runs out on a quiet link, or by the later retry while the link keeps
+  delivering, so the state ends on its own rather than only when something
+  else moves.
 - **The home was refused**: the server turned the subscription down and its
   own words are drawn. The address is not the thing that is wrong, so the
   door is not what is shown.

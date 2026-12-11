@@ -10,7 +10,7 @@
  * refilling on every blip.
  */
 
-import { READ_BOUND_MS, ReadBounds } from './read-bound';
+import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from './read-bound';
 import { refused } from './refusals';
 import { StreamGate } from './session/stream';
 import {
@@ -28,7 +28,14 @@ import {
   type Skew,
   type Subject,
 } from './protocol';
-import { noteSnapshot, noteSubscribe, type PerfRecord } from './perf';
+import {
+  noteAsk,
+  noteSnapshot,
+  noteSubscribe,
+  replaceAsk,
+  type Ask,
+  type PerfRecord,
+} from './perf';
 import { Stores, type Store } from './stores';
 import { coversHome } from './wire/fleet';
 import { SubjectStreams } from './wire/apply';
@@ -61,7 +68,7 @@ export interface Connection {
    * subscribes to one subject are two subscriptions, and one unsubscribe must
    * not take the seat out of the set the other is still watching.
    */
-  subscribe(what: Subject, options?: { answering?: boolean; review?: boolean }): Store;
+  subscribe(what: Subject, options?: { answering?: boolean; review?: boolean; ask?: Ask }): Store;
   unsubscribe(what: Subject): void;
   /**
    * Whether this connection holds a subscription for `what`.
@@ -97,7 +104,7 @@ export interface Connection {
    * server refreshes the branch diff's base before it encodes the record,
    * which every other read does not wait on.
    */
-  refresh(what: Subject, options?: { review?: boolean }): boolean;
+  refresh(what: Subject, options?: { review?: boolean; ask?: Ask }): boolean;
   /**
    * Tell the server which seat is on screen.
    *
@@ -304,15 +311,18 @@ export interface Connection {
   serverProtocol(): number | null;
   status(): ConnectionStatus;
   /**
-   * When a frame last arrived from the server, stamped at each open, or
-   * `null` before the connection has ever opened.
+   * When the link last delivered, stamped at each open and on every inbound
+   * frame (the shell also stamps its liveness and byte-progress reports),
+   * or `null` before the connection has ever opened.
    *
-   * **The page's own silence clock.** `status()` is the transport's account
-   * of the link; this is what actually arrived. They agree while the
-   * transport is running; a transport whose own loop has stopped reporting
-   * leaves the page only this. The measured case is the 8 November server
-   * wedge, where the process stayed up and the page heard nothing; whether
-   * the shell's beat fired then is not settled. See `silence.ts`.
+   * **The page's own silence clock, and the read bound's evidence.** Two
+   * consumers read it: `silence.ts`'s line (what actually arrived, against
+   * `status()`, the transport's account of the link; `Shell.svelte` seeds
+   * that line from here at boot) and `read-bound.ts`'s late-versus-lost
+   * test, where a frame inside the bound means a still-loading named read is
+   * queued rather than lost. A transport whose own loop has stopped
+   * reporting leaves the page only this; the measured case is the 8 November
+   * server wedge, where the process stayed up and the page heard nothing.
    */
   lastHeard(): number | null;
   /**
@@ -754,7 +764,14 @@ export function connect(
    * it runs out is asked again, so a snapshot lost on a live socket is not
    * a wait with nothing behind it.
    */
-  const bounds = new ReadBounds(stores, (what) => refresh(what), boundMs);
+  const bounds = new ReadBounds(
+    stores,
+    (what) => refresh(what),
+    boundMs,
+    SLOW_RETRY_MS,
+    () => heardAt,
+    (why) => report('a read deferred past its span; asking it again', why),
+  );
   /**
    * The whole-read and patch rule this transport shares with the shell's:
    * see `wire/apply.ts`. Only the three things that are this connection's own
@@ -762,7 +779,7 @@ export function connect(
    */
   const streams = new SubjectStreams({
     store: (subject) => stores.get(subject),
-    refresh: (subject) => refresh(subject),
+    refresh: (subject, options) => refresh(subject, options),
     report,
   });
   /**
@@ -773,7 +790,10 @@ export function connect(
    * ordinary record would label its base unverified for a check it never
    * asked for.
    */
-  const held = new Map<string, { subject: Subject; answering: boolean; review: boolean }>();
+  const held = new Map<
+    string,
+    { subject: Subject; answering: boolean; review: boolean; ask?: Ask }
+  >();
   const listeners = new Set<(message: ServerMessage) => void>();
   /** The page's watchers of the link's inbound clock (`onHeard`). */
   const heardListeners = new Set<(at: number) => void>();
@@ -1049,7 +1069,19 @@ export function connect(
   const subscribed = new Map<string, number>();
 
   /** One subscribe on the wire, remembered as outstanding until it is answered. */
-  function askFor(what: Subject, answering: boolean, review = false): void {
+  function askFor(
+    what: Subject,
+    answering: boolean,
+    review = false,
+    ask: Ask = 'refresh',
+    replaces = false,
+  ): void {
+    // **The ask goes on the record before the frame does** (row aa9ff6bf), so
+    // the snapshot that answers it can name why the page asked. A replacing
+    // ask (a refresh or relist, which unsubscribe first) supersedes the
+    // outstanding one instead of queueing behind it.
+    if (replaces) replaceAsk(subjectKey(what), ask);
+    else noteAsk(subjectKey(what), ask);
     sendNow({ kind: 'subscribe', what, answering, review });
     if (typeof what !== 'string') gate?.askSent(what.session);
     const key = subjectKey(what);
@@ -1057,7 +1089,7 @@ export function connect(
     subscribed.set(key, (subscribed.get(key) ?? 0) + 1);
     // The read this ask owes is bounded from here: nothing else would ask
     // again for a snapshot that simply never came. The review page's own read
-    // gets the same pass: its server-side read no longer waits on the network.
+    // gets the same bound: its server-side read no longer waits on the network.
     bounds.arm(what);
   }
 
@@ -1255,14 +1287,19 @@ export function connect(
       // a move feeds include the shown seat's re-attach: answers keep ask
       // order, so the home must be on the wire first.
       status = 'open';
+      // **A want asked for while the socket was down names its own reason**
+      // when it is finally sent: the held entry keeps the ask the page made,
+      // so a delayed open is not relabelled a reconnect (#aa9ff6bf).
       const home = held.get('home');
-      if (home !== undefined) askFor(home.subject, home.answering, home.review);
+      if (home !== undefined) {
+        askFor(home.subject, home.answering, home.review, home.ask ?? 'resubscribe');
+      }
       for (const fn of statuses) fn('open');
       retryDelay = RETRY_MS;
       // A fresh link starts its quiet here: no probe is out and nothing has
       // been heard, so the first one is 15 s away.
       armQuiet();
-      for (const { subject, answering, review } of [...held.values()]) {
+      for (const { subject, answering, review, ask } of [...held.values()]) {
         // **A seat here was opened while the socket was DOWN.** `onclose`
         // takes the seats the old connection carried out of this list, so a
         // visited seat is never re-asked by a resume - `session/live.ts`
@@ -1279,7 +1316,7 @@ export function connect(
         // again.
         const already = subscribed.get(subjectKey(subject)) ?? 0;
         for (let remaining = stores.count(subject) - already; remaining > 0; remaining -= 1) {
-          askFor(subject, answering, review);
+          askFor(subject, answering, review, ask ?? 'resubscribe');
         }
       }
       if (shown !== null) sendNow({ kind: 'showing', seat: shown });
@@ -1449,7 +1486,10 @@ export function connect(
         // main-thread cost between a click and its subscribe's answer, so the
         // record carries the frame's length and the time the parse took.
         if (message.kind === 'snapshot') {
-          noteSnapshot(message.subject, raw.length, performance.now() - at);
+          // **A parsed frame is a wire frame here**: this transport has no
+          // stored record to hand over, and its own parse can quantise to
+          // zero on a coarse clock (#aa9ff6bf).
+          noteSnapshot(message.subject, raw.length, performance.now() - at, 'wire');
         }
       } catch (why) {
         report('the server sent a frame this client could not read', why);
@@ -1529,7 +1569,10 @@ export function connect(
     retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
   }
 
-  function subscribe(what: Subject, options?: { answering?: boolean; review?: boolean }): Store {
+  function subscribe(
+    what: Subject,
+    options?: { answering?: boolean; review?: boolean; ask?: Ask },
+  ): Store {
     if (status === 'closed') {
       // Nothing replays a subscribe made after the socket went, so a live
       // store here would promise a snapshot that is never coming.
@@ -1538,12 +1581,13 @@ export function connect(
 
     const answering = options?.answering ?? false;
     const review = options?.review ?? false;
+    const ask = options?.ask ?? 'open';
     const key = subjectKey(what);
     const store = stores.open(what);
 
     const existing = held.get(key);
     if (existing === undefined) {
-      held.set(key, { subject: what, answering, review });
+      held.set(key, { subject: what, answering, review, ask });
     } else {
       if (answering) {
         // The core's stream only ever escalates, so a later answering
@@ -1554,11 +1598,18 @@ export function connect(
       // that let its review read go must be able to take the declaration
       // back; the role only rises, this one does not.
       existing.review = review;
+      // The last page intent is what a reconnect replay should name.
+      existing.ask = ask;
     }
 
     if (isOpen()) {
       const declaration = held.get(key);
-      askFor(what, declaration?.answering ?? answering, declaration?.review ?? review);
+      askFor(
+        what,
+        declaration?.answering ?? answering,
+        declaration?.review ?? review,
+        declaration?.ask ?? ask,
+      );
     }
     return store;
   }
@@ -1671,8 +1722,8 @@ export function connect(
     const existing = held.get(key);
     const answering = existing?.answering === true || options?.answering === true;
     const review = options?.review === true;
-    held.set(key, { subject: what, answering, review });
-    if (isOpen()) askFor(what, answering, review);
+    held.set(key, { subject: what, answering, review, ask: 'resubscribe' });
+    if (isOpen()) askFor(what, answering, review, 'resubscribe', true);
   }
 
   /** The held declaration only: nothing on the wire, no store, no reader. */
@@ -1682,7 +1733,7 @@ export function connect(
   }
 
   /** `true` when the pair went, which is what a bound re-arms on. */
-  function refresh(what: Subject, options?: { review?: boolean }): boolean {
+  function refresh(what: Subject, options?: { review?: boolean; ask?: Ask }): boolean {
     // Nothing to ask when the socket is down: the reconnect re-subscribes
     // everything held, and that answer is fresher than this ask would be.
     if (!isOpen()) return false;
@@ -1704,8 +1755,12 @@ export function connect(
     // retry for a store still loading says nothing, and turning it into an
     // ordinary record would undo the review read it is retrying.
     const review = options?.review ?? declaration?.review ?? false;
-    if (declaration !== undefined) declaration.review = review;
-    askFor(what, declaration?.answering ?? false, review);
+    const ask = options?.ask ?? 'refresh';
+    if (declaration !== undefined) {
+      declaration.review = review;
+      declaration.ask = ask;
+    }
+    askFor(what, declaration?.answering ?? false, review, ask, true);
     return true;
   }
 

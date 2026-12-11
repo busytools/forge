@@ -45,8 +45,15 @@ import {
 import { playPacket } from '../browser/audio';
 import { observeForeground } from '../foreground';
 import { cannotPaint } from '../paint';
-import { noteSnapshot, noteSubscribeWritten, seatLabel } from '../perf';
-import { READ_BOUND_MS, ReadBounds } from '../read-bound';
+import {
+  noteAsk,
+  noteSnapshot,
+  noteSubscribeWritten,
+  replaceAsk,
+  seatLabel,
+  type Ask,
+} from '../perf';
+import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from '../read-bound';
 import { refused } from '../refusals';
 import { StreamGate } from '../session/stream';
 import {
@@ -227,15 +234,18 @@ class RustConnection implements Connection {
   private resumed = false;
   private state: ConnectionStatus = 'connecting';
   /**
-   * When a frame last arrived, for the page's silence line.
+   * When the link last delivered, for the page's silence line and for the
+   * read bound's late-versus-lost test.
    *
    * **Stamped here because the shell owns the socket.** The shell's own
    * status is all a page normally knows, and a shell task whose loop has
    * stopped reporting sends no status at all; what arrived through the shell
-   * is the only evidence left. **Four events carry it**: the JSON frames on
+   * is the only evidence left. **Five events carry it**: the JSON frames on
    * `client://inbound`, the browser's and terminal's binary frames, which the
-   * shell forwards on events of their own, and the shell's own liveness beat
-   * on `client://alive`.
+   * shell forwards on events of their own, the shell's own liveness beat on
+   * `client://alive`, and its byte-progress report on `client://progress` -
+   * the last inside the read bound's window, because a frame still crossing
+   * delivers no JSON frame yet.
    */
   private heardAt: number | null = null;
 
@@ -357,23 +367,35 @@ class RustConnection implements Connection {
    */
   private readonly streams = new SubjectStreams({
     store: (subject) => this.stores.get(subject),
-    refresh: (subject) => this.refresh(subject),
+    refresh: (subject, options) => this.refresh(subject, options),
     report,
   });
 
-  /** The ordinary pass this connection bounds its reads with. */
+  /** The bound this connection arms its reads with. */
   private readonly boundMs: number;
 
   constructor(url: string, boundMs: number = READ_BOUND_MS) {
     this.boundMs = boundMs;
-    this.bounds = new ReadBounds(this.stores, (what) => this.refreshHeld(what), boundMs);
+    this.bounds = new ReadBounds(
+      this.stores,
+      (what) => this.refreshHeld(what),
+      boundMs,
+      SLOW_RETRY_MS,
+      () => this.heardAt,
+      (why) => report('a read deferred past its span; asking it again', why),
+    );
     void this.begin(url);
   }
 
-  /** One bound retry: no scope on the invoke, the ordinary pass. */
+  /** One bound re-ask: no scope on the invoke. */
   private refreshHeld(what: Subject): boolean {
     if (this.state !== 'open') return false;
     if (typeof what !== 'string') this.gate.askSent(what.session);
+    // **The bound's retry is its own ask** (#aa9ff6bf): without this the
+    // seat's original `open`/`reread` stayed outstanding and the retry's
+    // answer was logged under the wrong reason. The shell refreshes by
+    // unsubscribing first, so it replaces that read.
+    replaceAsk(subjectKey(what), 'refresh');
     this.bounds.arm(what, this.boundMs);
     void invoke('client_refresh', { what, instance: this.socket }).catch((why: unknown) => {
       report('a refresh could not reach the shell', why);
@@ -405,13 +427,21 @@ class RustConnection implements Connection {
     // and drops - so this is the only word the page gets, and without it a
     // perfectly healthy link would be drawn as quiet.
     this.stops.push(await listen('client://alive', () => this.markHeard(Date.now())));
+    // **Bytes in flight are the link delivering too.** The shell reports
+    // them on its own cadence, inside the read bound: a frame still crossing
+    // stamps nothing the page can see yet, and a read waiting behind it must
+    // not be presumed lost.
+    this.stops.push(await listen('client://progress', () => this.markHeard(Date.now())));
     // **The shell half's own facts (#2513).** A snapshot's raw length and the
     // shell's parse travel beside the frame; a subscribe's write time is
     // reported when the frame is on the wire, not when the page asked.
     this.stops.push(
       await listen<FramedPayload>('client://framed', (event) => {
         const { subject, bytes, parse_ms: parseMs } = event.payload;
-        noteSnapshot(subject, bytes, parseMs);
+        // **The shell's hand-offs carry parse_ms 0.0 by construction**: the
+        // stored record is already text, so only a frame it forwarded from
+        // the wire paid a parse (#aa9ff6bf).
+        noteSnapshot(subject, bytes, parseMs, parseMs === 0 ? 'handoff' : 'wire');
       }),
     );
     this.stops.push(
@@ -755,7 +785,7 @@ class RustConnection implements Connection {
     }
   }
 
-  subscribe(what: Subject, options?: { answering?: boolean; review?: boolean }): Store {
+  subscribe(what: Subject, options?: { answering?: boolean; review?: boolean; ask?: Ask }): Store {
     if (this.state === 'closed') {
       // Nothing replays a subscribe made after the connection went, so a live
       // store here would promise a snapshot that is never coming.
@@ -763,7 +793,14 @@ class RustConnection implements Connection {
     }
     const store = this.stores.open(what);
     if (typeof what !== 'string') this.gate.askSent(what.session);
-    this.ask('client_subscribe', what, options?.answering ?? false, options?.review === true);
+    this.ask(
+      'client_subscribe',
+      what,
+      options?.answering ?? false,
+      options?.review === true,
+      options?.ask ?? 'open',
+      false,
+    );
     // The read this ask owes is bounded from here: nothing else would ask
     // again for a snapshot that simply never came.
     this.bounds.arm(what, this.boundMs);
@@ -822,6 +859,8 @@ class RustConnection implements Connection {
     what: Subject,
     answering: boolean,
     review: boolean,
+    ask: Ask,
+    replaces: boolean,
   ): void {
     const key = subjectKey(what);
     this.held.set(key, { seat: typeof what !== 'string', answering, review });
@@ -833,6 +872,12 @@ class RustConnection implements Connection {
     const send = (): void => {
       const instance = this.socket;
       if (instance === null) return;
+      // **The ask is on the record before the command crosses** (row
+      // aa9ff6bf), so the answer the shell forwards can name why the page
+      // asked - including an ask held until the dial answered. A relist
+      // replaces the held subscription's read; a subscribe may add one.
+      if (replaces) replaceAsk(key, ask);
+      else noteAsk(key, ask);
       void invoke(command, { what, answering, review, instance }).catch((why: unknown) => {
         report(
           `a ${command === 'client_subscribe' ? 'subscribe' : 'relist'} could not reach the shell`,
@@ -1031,6 +1076,8 @@ class RustConnection implements Connection {
       what,
       (held?.answering ?? false) || options?.answering === true,
       options?.review === true,
+      'resubscribe',
+      true,
     );
     // **A relist owes its answer a deadline like a subscribe does.** The
     // snapshot can be lost the same way, and the page's lost-ask retry
@@ -1098,15 +1145,18 @@ class RustConnection implements Connection {
   }
 
   /** `true` when the ask went, which is what a bound re-arms on. */
-  refresh(what: Subject, options?: { review?: boolean }): boolean {
+  refresh(what: Subject, options?: { review?: boolean; ask?: Ask }): boolean {
     // Nothing to ask when the socket is down: the reconnect re-subscribes
     // everything held, and that answer is fresher than this ask would be.
     if (this.state !== 'open') return false;
     if (typeof what !== 'string') this.gate.askSent(what.session);
+    // **A refresh unsubscribes and re-subscribes**, so it replaces the
+    // outstanding read rather than queueing behind it.
+    replaceAsk(subjectKey(what), options?.ask ?? 'refresh');
     // **A re-ask that states no scope keeps the shell's held one.** The
-    // deadline is the ordinary pass either way: a sessionless review read's
-    // wait is bounded server-side, and the bound's slow-retry trade covers a
-    // pass that lands inside it.
+    // bound arms either way: a sessionless review read's wait is bounded
+    // server-side, and the bound's slow-retry trade covers a check that
+    // lands inside it.
     const stated = options?.review;
     this.bounds.arm(what, this.boundMs);
     // **The refresh names the page instance too.** It is not only a whole

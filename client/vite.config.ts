@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vite';
@@ -41,7 +42,31 @@ function clientRelease(): string {
 export default defineConfig(({ mode }) => ({
   plugins: [svelte()],
   define: { __FORGE_CLIENT_VERSION__: JSON.stringify(clientRelease()) },
-  server: { port: 1420, strictPort: true },
+  server: {
+    port: 1420,
+    strictPort: true,
+    // **Test mode only.** Stryker copies the client into
+    // `.stryker-tmp/sandbox-*` but symlinks `node_modules` back to this
+    // checkout, so every asset id the Files tree globs out of
+    // `material-icon-theme` resolves to a real path outside the sandbox and
+    // Vite's file guard refuses it (`Denied ID .../icons/3d.svg?url&no-inline`),
+    // which fails thirteen suites at import in the initial run and aborts
+    // Stryker. The theme's icons directory is the whole of what those asset
+    // ids read, so it is the whole of what is allowed; the manifest JSON is an
+    // ordinary module import and needs no entry. The dev server and the bundle
+    // keep Vite's own list and the sandbox keeps refusing every other read
+    // outside itself.
+    ...(mode === 'test'
+      ? {
+          fs: {
+            allow: [
+              fileURLToPath(new URL('.', import.meta.url)),
+              realpathSync(new URL('./node_modules/material-icon-theme/icons', import.meta.url)),
+            ],
+          },
+        }
+      : {}),
+  },
   resolve: {
     // **One copy of the CodeMirror packages across the app and
     // `@cmshiki/shiki`.** Two copies is CM6's "Unrecognized extension value

@@ -82,6 +82,20 @@ pub struct ClientPerfRecord {
     /// boundary: a field it does not name is parsed away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// Why the page asked for a whole read, on a `subscribe` or `snapshot`:
+    /// `open`, `read`, `refresh`, `reread`, `resubscribe`, or `shell` for a
+    /// read the shell asked on its own. A `snapshot` with no page ask
+    /// outstanding reads `unsolicited`.
+    ///
+    /// **This is the field that answers "who asked"** (row aa9ff6bf): a
+    /// window that parsed 71 whole seat records in 70 minutes could say how
+    /// big each was and nothing about its cause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+    /// A `snapshot`'s origin: `wire` for a frame forwarded from the server,
+    /// `handoff` for the shell's own stored-record catch-up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
     /// What the column measured at a `drawn` mark: the list's own
     /// scroll numbers, the turns it rendered against those with a box, and
     /// whether the foot's pin refused itself on an undrawn newest row. Absent
@@ -570,6 +584,28 @@ mod tests {
             parsed["subject"], "home",
             "the shell must write the subject the page named: {text}",
         );
+    }
+
+    /// **The ask behind a whole read survives the write** (row aa9ff6bf).
+    /// The page names why it asked and whether a snapshot came over the wire
+    /// or was the shell's own hand-off; this struct is the boundary, so a
+    /// field it does not name would leave the installed desktop log - the
+    /// one that produced the evidence - without either.
+    #[test]
+    fn the_ask_behind_a_whole_read_survives_the_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut snapshot = record("snapshot");
+        snapshot.subject = Some("session".to_owned());
+        snapshot.ask = Some("reread".to_owned());
+        snapshot.via = Some("handoff".to_owned());
+        append(dir.path(), &[snapshot], MAX_BYTES).expect("append");
+
+        let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
+        let parsed: serde_json::Value = serde_json::from_str(text.trim()).expect("a JSON line");
+        let asked = format!("the shell must write why the page asked: {text}");
+        let origin = format!("the shell must write a frame's origin: {text}");
+        assert_eq!(parsed["ask"], "reread", "{asked}");
+        assert_eq!(parsed["via"], "handoff", "{origin}");
     }
 
     /// **The column's geometry on a drawn mark survives the write.**

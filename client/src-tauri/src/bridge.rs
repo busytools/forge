@@ -139,6 +139,10 @@ pub enum ClientEvent {
     /// control pings, so this is the word that keeps a healthy link from
     /// looking quiet.
     Alive,
+    /// **Bytes are moving on the link, at a cadence of its own.** The read
+    /// bound needs evidence inside its five seconds; the beat's fifteen is
+    /// too coarse for a frame still crossing.
+    Progress,
     /// A `ServerMessage`, as itself.
     Inbound(Value),
     /// A forwarded snapshot's own frame facts: its raw length and the parse
@@ -1941,6 +1945,7 @@ impl Bridge {
                 tauri_plugin_log::log::warn!("client socket: {text}");
             }
             SocketEvent::Alive => self.alive(),
+            SocketEvent::Progress => self.progress(),
         }
     }
 
@@ -1952,18 +1957,35 @@ impl Bridge {
     /// passed says nothing the records could rebuild, and the next beat is
     /// fifteen seconds away.
     fn alive(&self) {
-        let state = self.lock();
-        // **A hidden page is parked exactly as a stale one is.** Opening a
-        // socket stamps the pulse, so the age alone would let a beat reach a
-        // page that draws none; the visibility the last beat carried is the
-        // other half of the test, and it is the page's own.
-        let fresh = state.visible
-            && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS));
-        if !fresh {
+        if !self.page_is_fresh() {
             return;
         }
-        drop(state);
         self.emit(ClientEvent::Alive);
+    }
+
+    /// **Bytes in flight, reported while they move.** The page's read bound
+    /// is five seconds and a frame still crossing stamps nothing it can see;
+    /// this is the byte counter's evidence, on a cadence inside that bound.
+    ///
+    /// Parked exactly as [`Self::alive`] is: a stamp delivered on wake would
+    /// say the bytes crossed then.
+    fn progress(&self) {
+        if !self.page_is_fresh() {
+            return;
+        }
+        self.emit(ClientEvent::Progress);
+    }
+
+    /// Whether the page is here to draw: visible, and its pulse fresh.
+    ///
+    /// **A hidden page is parked exactly as a stale one is.** Opening a
+    /// socket stamps the pulse, so the age alone would let a beat reach a
+    /// page that draws none; the visibility the last beat carried is the
+    /// other half of the test, and it is the page's own.
+    fn page_is_fresh(&self) -> bool {
+        let state = self.lock();
+        state.visible
+            && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS))
     }
 
     fn status_moved(self: &Arc<Self>, status: Status) {
@@ -3331,6 +3353,34 @@ mod tests {
         bridge.heartbeat(Some(false));
         bridge.socket_event(id, SocketEvent::Alive);
         assert!(rx.try_recv().is_err(), "a hidden page was told the link was alive");
+    }
+
+    /// **In-flight bytes reach the page as `Progress`, under the same parked
+    /// gate as `Alive`.** The page's read bound is five seconds; a stamp
+    /// delivered on wake would say the bytes crossed then.
+    #[tokio::test]
+    async fn byte_progress_reaches_an_awake_page_and_not_a_parked_one() {
+        let (bridge, mut rx) = bridge();
+        let id = bridge.lock().socket_id;
+        bridge.heartbeat(Some(true));
+        bridge.socket_event(id, SocketEvent::Progress);
+        assert!(
+            matches!(
+                event(&mut rx, |event| matches!(event, ClientEvent::Progress)).await,
+                ClientEvent::Progress
+            ),
+            "an awake page was not told bytes were moving",
+        );
+
+        park(&bridge);
+        drain(&mut rx);
+        bridge.socket_event(id, SocketEvent::Progress);
+        assert!(rx.try_recv().is_err(), "a parked page was told bytes were moving");
+
+        // **A hidden page is parked too**, exactly as for `Alive`.
+        bridge.heartbeat(Some(false));
+        bridge.socket_event(id, SocketEvent::Progress);
+        assert!(rx.try_recv().is_err(), "a hidden page was told bytes were moving");
     }
 
     /// **The desktop shell's own subscribe frame carries the review scope.**

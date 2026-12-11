@@ -43,8 +43,9 @@ export const SILENCE_MS = 90_000;
  *   reported as a fault. `null` is a server that has not greeted: a link that
  *   has carried no frame at all for the bound is dead whatever it would have
  *   spoken.
- * - `heardAt` is when a frame last arrived, stamped by the connection at each
- *   open and on every inbound frame.
+ * - `heardAt` is when the link last delivered, stamped by the connection at
+ *   each open, on every inbound frame, and under the shell on its own
+ *   liveness and byte-progress reports.
  */
 export function silenceOf(input: {
   status: ConnectionStatus;

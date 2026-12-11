@@ -1,0 +1,10 @@
+{
+  "stream-json": "stream jason",
+  "JSONL": "jason lines",
+  "tool_use": "tool use",
+  "tool_result": "tool result",
+  "system init": "system init",
+  "session task": "session task",
+  "round trips": "round trips",
+  "round trip": "round trip"
+}

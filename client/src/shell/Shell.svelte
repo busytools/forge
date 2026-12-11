@@ -96,7 +96,7 @@
   let nowAt = $state(Date.now());
   let ticker: ReturnType<typeof setInterval> | null = null;
   /**
-   * When the link last carried a frame, as the connection reports it.
+   * When the link last delivered, as the connection reports it.
    *
    * **State rather than a polled getter.** A pong moves no state a page
    * tracks, and the shell forwards the browser's and terminal's binary frames

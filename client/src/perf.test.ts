@@ -2,13 +2,21 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  noteAsk,
+  noteSnapshot,
+  noteSubscribeWritten,
+  peekAsk,
   perfProbe,
   perfSink,
+  perfSubjectKey,
   perfSurface,
   seatLabel,
   setPerfSocket,
+  startPerfProbe,
+  takeAsk,
   type PerfRecord,
 } from './perf';
+import { subjectKey, type Subject } from './protocol';
 
 /**
  * **jsdom answers `hasFocus()` from the last focused element, and these tests
@@ -2018,5 +2026,138 @@ describe('the column machinery marks', () => {
     ).toEqual([3, 12]);
     expect(walks.at(-1)?.target, 'the turn it walked toward').toBe('forge_nudge_12_ab12cd34');
     expect(walks.at(-1)?.stopped, 'the closing line says why it stopped').toBe('limit');
+  });
+});
+
+/**
+ * **The ask behind a whole read** (row aa9ff6bf): a snapshot record must say
+ * which page ask it answers, or that this page asked nothing at all.
+ *
+ * The window that motivated it: 71 whole seat records of ~1.31-1.34 MB parsed
+ * in 70 minutes while the page's own connection counters showed no subscribe
+ * in the seconds of their arrival. The pairing here is what names that case
+ * (`unsolicited`) instead of leaving it to another forensic pass.
+ */
+describe('the ask behind a whole read', () => {
+  const home = 'home';
+
+  it('carries the ask a subscribe went out with, and pairs its snapshot', () => {
+    const h = harness();
+    noteAsk(home, 'refresh');
+    h.probe.noteSubscribe(null, false, undefined, home, peekAsk(home));
+    const subscribe = h.records.flat().find((record) => record.kind === 'subscribe');
+    expect(subscribe?.ask, 'the subscribe names why it went').toBe('refresh');
+
+    h.probe.noteSnapshot(null, 198_317, 2.5, home, takeAsk(home));
+    const snapshot = h.records.flat().find((record) => record.kind === 'snapshot');
+    expect(snapshot?.ask, 'the snapshot names the ask it answers').toBe('refresh');
+    expect(snapshot?.via, 'a parsed frame came over the wire').toBe('wire');
+  });
+
+  it('names a snapshot with no ask outstanding as unsolicited', () => {
+    const h = harness();
+    noteAsk(home, 'open');
+    takeAsk(home);
+    h.probe.noteSnapshot(null, 1_310_000, 7.5, home, takeAsk(home));
+    const snapshot = h.records.flat().find((record) => record.kind === 'snapshot');
+    expect(snapshot?.ask, 'no page ask was outstanding').toBe('unsolicited');
+  });
+
+  /**
+   * **One answer per outstanding read.** An escalated seat is two server
+   * subscriptions on the shell's own count, so one slot would label the
+   * second answer `unsolicited` even though the page asked for it.
+   */
+  it('keeps one ask per outstanding read on a subject', () => {
+    const slot = { org: 'Busytools', project: 'forge', label: 'visualize-native' };
+    const seat: Subject = { session: slot };
+    const key = subjectKey(seat);
+    noteAsk(key, 'open');
+    noteAsk(key, 'reread');
+    expect(peekAsk(key), 'the oldest read is answered first').toBe('open');
+    expect(takeAsk(key)).toBe('open');
+    expect(takeAsk(key)).toBe('reread');
+    expect(takeAsk(key), 'and only then is nothing outstanding').toBe('unsolicited');
+  });
+
+  it('marks the shell hand-off by its zero parse', () => {
+    const h = harness();
+    noteAsk(home, 'reread');
+    h.probe.noteSnapshot(null, 1_340_000, 0, home, takeAsk(home));
+    const snapshot = h.records.flat().find((record) => record.kind === 'snapshot');
+    expect(snapshot?.via, 'a zero parse is the stored-record hand-off').toBe('handoff');
+    expect(snapshot?.ask, 'the ask it answers is still named').toBe('reread');
+  });
+
+  it('keys a wire subject and a typed subject to one address', () => {
+    const slot = { org: 'Busytools', project: 'forge', label: 'visualize-native' };
+    expect(perfSubjectKey({ session: slot }), 'a typed subject').toBe(
+      subjectKey({ session: slot }),
+    );
+    expect(
+      perfSubjectKey({
+        session: { org: 'Busytools', project: 'forge', label: 'visualize-native' },
+      }),
+      'a wire value',
+    ).toBe(subjectKey({ session: slot }));
+    expect(perfSubjectKey('home'), 'a named subject').toBe('home');
+  });
+
+  /**
+   * **The wrappers are where the pairing actually lives**, and a transport
+   * test cannot see it (both transports mock these wrappers). This drives the
+   * real ones through a running probe: a wire answer spends the ask, a
+   * hand-off keeps it for the wire answer that follows, a shell write with no
+   * page ask names itself, and the ask that spends leaves `unsolicited`.
+   */
+  it('pairs, keeps and spends the ask through the real wrappers', () => {
+    const records: PerfRecord[] = [];
+    const probe = startPerfProbe({
+      sink: (batch) => records.push(...batch),
+      now: () => 0,
+      schedule: () => () => {},
+      observeLongTasks: () => () => {},
+      observeHeartbeat: () => null,
+      observeVisibility: () => null,
+      observeAttention: () => null,
+      observeForeground: () => null,
+    });
+    try {
+      const slot = { org: 'Busytools', project: 'forge', label: 'visualize-native' };
+      const seat: Subject = { session: slot };
+      const key = subjectKey(seat);
+
+      noteAsk(key, 'open');
+      noteSnapshot(seat, 10, 2.5, 'wire');
+      const first = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(first?.ask, 'the opened read names its ask').toBe('open');
+      expect(first?.via, 'and crossed the wire').toBe('wire');
+
+      noteSnapshot(seat, 11, 2.5, 'wire');
+      const second = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(second?.ask, 'the spent ask does not pair a second answer').toBe('unsolicited');
+
+      // A hand-off arrives first and must not spend the ask the wire answer
+      // owns: the pair then reads reread twice, not reread-then-unsolicited.
+      noteAsk(key, 'reread');
+      noteSnapshot(seat, 12, 0, 'handoff');
+      noteSnapshot(seat, 13, 2.5, 'wire');
+      const snaps = records.filter((record) => record.kind === 'snapshot');
+      expect(snaps.at(-2)?.ask, 'the hand-off names the ask it arrives beside').toBe('reread');
+      expect(snaps.at(-2)?.via, 'and says it is the stored-record hand-off').toBe('handoff');
+      expect(snaps.at(-1)?.ask, 'the wire answer still owns the ask').toBe('reread');
+
+      // A write the page did not ask for is the shell's own read; naming it
+      // keeps its answer out of unsolicited and reserves that word for a
+      // frame no transport asked for.
+      noteSubscribeWritten(null, 'home', false, 0);
+      const shellAsk = records.filter((record) => record.kind === 'subscribe').at(-1);
+      expect(shellAsk?.ask, 'a shell-asked read names itself').toBe('shell');
+      noteSnapshot('home', 900, 1.5, 'wire');
+      const home = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(home?.ask, 'and its answer pairs with it').toBe('shell');
+    } finally {
+      probe?.stop();
+    }
   });
 });

@@ -329,7 +329,12 @@ supersedes is canceled by the orchestrator with the close's verdict, \
 named on the row. A local commit alone completes nothing.\n\
 \n\
 You do not do the work yourself by default: you drive subagents through \
-`forge-build` and `forge-review`. A thread's build that splits into two or more \
+`forge-build` and `forge-review`. Every subagent dispatch runs backgrounded \
+(`run_in_background: true`), never foreground, even when the next step waits on \
+the result: a foreground dispatch keeps your turn open and queues every message \
+sent to you until the subagent returns, while a backgrounded one leaves your \
+turn free and its completion notification brings the result. A thread's build \
+that splits into two or more \
 file-disjoint slices dispatches one `Agent` subagent per slice - one \
 slice, one subagent, one set of files no other slice writes. A build \
 stays inline only as a single slice (one file, or several that cannot \
@@ -5493,12 +5498,16 @@ mod tests {
         );
     }
 
-    /// **A build fans out to file-disjoint subagents.** A build that splits
-    /// into two or more file-disjoint slices dispatches one subagent per
-    /// slice; a single-slice build stays inline with that reason named, and
-    /// any other inline build names one of the three exceptions, each
-    /// bounding the part that stays inline. The old context
-    /// exception is gone, and every report carries its dispatch list.
+    /// **A build fans out to file-disjoint subagents, and every dispatch
+    /// runs backgrounded.** A subagent dispatch takes
+    /// `run_in_background: true` and never runs foreground, because a
+    /// foreground dispatch keeps the session's turn open and queues every
+    /// message sent to it. A build that splits into two or more file-disjoint slices
+    /// dispatches one subagent per slice; a single-slice build stays inline
+    /// with that reason named, and any other inline build names one of the
+    /// three exceptions, each bounding the part that stays inline. The old
+    /// context exception is gone, and every report carries its dispatch
+    /// list.
     #[test]
     fn the_conduct_block_keeps_the_subagents_first_rule() {
         let block = FORGE_SESSION_CONDUCT_SYSTEM_PROMPT;
@@ -5506,6 +5515,15 @@ mod tests {
             (
                 "you drive subagents through `forge-build` and `forge-review`",
                 "the two stage skills that carry the fan-out",
+            ),
+            (
+                "Every subagent dispatch runs backgrounded (`run_in_background: true`), never \
+                 foreground, even when the next step waits on the result: a foreground \
+                 dispatch keeps your turn open and queues every message sent to you until the \
+                 subagent returns, while a backgrounded one leaves your turn free and its \
+                 completion notification brings the result",
+                "the dispatch parameter, its no-exception rule, and the turn a foreground one \
+                 costs against the completion notice a backgrounded one brings",
             ),
             (
                 "A thread's build that splits into two or more file-disjoint slices dispatches one \
