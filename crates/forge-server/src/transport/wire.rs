@@ -7022,6 +7022,14 @@ provider = "anthropic"
                 forge_primitives::tasks::TaskStatus::InProgress,
             ));
         }
+        // The third tier: nothing blocked and nothing running. The cap must
+        // drop these first, before any in-progress row.
+        for index in 0..3 {
+            fleet.seed_task(task(
+                &format!("backlog-{index}"),
+                forge_primitives::tasks::TaskStatus::Pending,
+            ));
+        }
         fleet.seed_task(task("a-waiting-row", forge_primitives::tasks::TaskStatus::Waiting));
 
         let state = TransportState::for_workspace(&fleet.workspace());
@@ -7031,7 +7039,7 @@ provider = "anthropic"
         assert_eq!(rows.len(), MAX_BOARD_ROWS, "the read is bounded: {project}");
         assert_eq!(
             project["rows_total"],
-            MAX_BOARD_ROWS + 6,
+            MAX_BOARD_ROWS + 9,
             "the count is the pre-truncation one: {project}",
         );
         assert_eq!(
@@ -7047,6 +7055,15 @@ provider = "anthropic"
         assert!(
             rows.iter().any(|row| row["task"]["id"] == "row-0"),
             "the in-progress rows keep their order behind the waiting ones: {project}",
+        );
+        assert!(
+            rows.iter().all(|row| row["task"]["status"] != "pending"),
+            "the backlog is what the cap drops first: {project}",
+        );
+        assert_eq!(
+            rows.iter().filter(|row| row["task"]["status"] == "in_progress").count(),
+            MAX_BOARD_ROWS - 1,
+            "every kept row behind the wait is in-progress work: {project}",
         );
     }
 
