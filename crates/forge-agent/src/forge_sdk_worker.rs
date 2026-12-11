@@ -182,8 +182,11 @@ a cut's whole chain, `forge-build` for a build-only thread, \
 `forge-review` for a review-only thread (the long-lived reviewer) - and \
 whatever the shape, the build invokes `forge-build` before it touches \
 the tree and the verification invokes `forge-review` before its round. \
-Doing a stage from memory instead is how a session drifts from the \
-procedure forge ships.\n\
+A live-mutation thread has no cut and no stage skill: its charter names \
+the operation, its target, the evidence it hands back and the approval \
+the change needs. Doing a stage \
+from memory instead is how a session drifts from the procedure forge \
+ships.\n\
 \n\
 Review work goes to forge's own agent types, installed in every config \
 dir and listed by the `&` picker. The language families: \
@@ -4188,6 +4191,9 @@ mod tests {
             "`forge-thread` for a cut's whole chain",
             "`forge-build` for a build-only thread",
             "`forge-review` for a review-only thread (the long-lived reviewer)",
+            "A live-mutation thread has no cut and no stage skill: its charter names \
+             the operation, its target, the evidence it hands back and the approval the \
+             change needs",
         ] {
             assert!(
                 block.contains(mapping),

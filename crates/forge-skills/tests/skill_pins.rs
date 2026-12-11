@@ -1217,6 +1217,49 @@ fn the_anchor_finding_does_not_start_a_round() {
     );
 }
 
+/// #3395: the orchestrator workflow's own boundary line names the two
+/// delegation seams, with the live-service scope and the seat's own
+/// carve-outs, on both of its surfaces; its supervision step routes the
+/// substantive audits to threads rather than running them inline, and the
+/// design review stays the cut's thread's.
+#[test]
+fn the_orchestrator_skill_delegates_live_mutations_and_evaluation() {
+    let skill = body("forge-orchestrate").expect("the orchestrator skill ships SKILL.md");
+    let rule = "a live service mutation, however small, or any substantive research, \
+                evaluation or planning is thread work too";
+    assert!(
+        skill.contains(rule),
+        "the orchestrator skill drops the live-mutation and evaluation seams: {skill}",
+    );
+    assert_eq!(
+        skill.matches(rule).count(),
+        2,
+        "the rule rides both the description and the body: {skill}",
+    );
+    for clause in [
+        "a quick bounded lookup, the anchor, a reviewer ruling, and this seat's own board, \
+         cron, plan and handoff writes stay with it",
+        "triage incidents with forge-incident-triage while the triage stays quick - anything \
+         bigger becomes a debug thread in the same turn",
+        "open a thread that runs forge-tiered-audit",
+        "open a diagnosis thread that runs forge-session-diagnosis",
+        "when forge-skill-portfolio-review's monthly cron fires, open a thread that runs \
+         forge-skill-portfolio-review",
+        "the cut's thread runs forge-design-review",
+    ] {
+        assert!(
+            skill.contains(clause),
+            "the orchestrator skill keeps a substantive evaluation inline: {clause}",
+        );
+    }
+    assert!(
+        body("forge-design-review")
+            .expect("the design review skill ships SKILL.md")
+            .contains("when a UI cut reaches its anchor review - the cut's thread runs it"),
+        "the design review names the cut's thread, not the orchestrator, as its runner",
+    );
+}
+
 /// **A shipped skill body stays a procedure a session can hold.** The
 /// bound applies to every asset forge installs, so a skill that grows
 /// past it is split rather than shipped.

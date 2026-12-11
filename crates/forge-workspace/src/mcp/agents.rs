@@ -664,7 +664,10 @@ impl Tool for Spawn {
          for a build-only thread, `forge-review` for a review-only thread \
          (the long-lived reviewer) - and, for a thread that builds, the \
          expected file-disjoint build slices, or the named reason the build \
-         cannot be split. It must also require the \
+         cannot be split. A live-mutation thread has no cut: its charter \
+         names the operation, its target, the evidence it hands back and the \
+         approval the change needs, instead of a stage skill. It must also \
+         require the \
          thread's report to carry its dispatch list: one line per \
          subagent with its `subagent_type` and what it did, and the reason \
          for any slice that stayed inline. A charter that names none \
@@ -803,7 +806,7 @@ impl Tool for Spawn {
                 },
                 "charter": {
                     "type": "string",
-                    "description": "The thread's mission, threaded into the new session's system prompt. This is what defines the thread, so say what it is responsible for and how it should work. It must name the stage skill the thread invokes before its work (`forge-thread` for a cut's whole chain, `forge-build` for a build-only thread, and `forge-review` for a review-only thread, which is the long-lived reviewer), for a thread that builds, the expected file-disjoint build slices or the named reason the build cannot be split, and the requirement that the thread's report carry its dispatch list: one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline. Non-empty after trim.",
+                    "description": "The thread's mission, threaded into the new session's system prompt. This is what defines the thread, so say what it is responsible for and how it should work. It must name the stage skill the thread invokes before its work (`forge-thread` for a cut's whole chain, `forge-build` for a build-only thread, and `forge-review` for a review-only thread, which is the long-lived reviewer) - a live-mutation thread has no cut, so its charter names the operation, its target, the evidence to hand back and the approval the change needs instead - for a thread that builds, the expected file-disjoint build slices or the named reason the build cannot be split, and the requirement that the thread's report carry its dispatch list: one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline. Non-empty after trim.",
                 },
                 "kick": {
                     "type": "string",
@@ -1792,6 +1795,9 @@ mod tests {
             "`forge-review` for a review-only thread (the long-lived reviewer)",
             "for a thread that builds, the expected file-disjoint build slices, or the named \
              reason the build cannot be split",
+            "A live-mutation thread has no cut",
+            "its charter names the operation, its target, the evidence it hands back and the \
+             approval the change needs",
             "It must also require the thread's report to carry its dispatch list",
             "one line per subagent with its `subagent_type` and what it did",
             "and the reason for any slice that stayed inline",
@@ -1814,6 +1820,9 @@ mod tests {
             "`forge-review` for a review-only thread, which is the long-lived reviewer",
             "for a thread that builds, the expected file-disjoint build slices or the named \
              reason the build cannot be split",
+            "a live-mutation thread has no cut",
+            "its charter names the operation, its target, the evidence to hand back and the \
+             approval the change needs instead",
             "the requirement that the thread's report carry its dispatch list",
             "one line per subagent with its `subagent_type` and what it did",
         ] {

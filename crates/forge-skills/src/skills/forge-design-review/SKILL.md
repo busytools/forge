@@ -1,6 +1,6 @@
 ---
 name: forge-design-review
-description: "Reviews a rendered interface as a person sees it - every state, 1600 and 430 widths, contrast, target size, labels and the proof per state - and returns the measured delta. Use when the user says design review or check the states, or when the orchestrator anchors a UI cut. Not for the code-level UI lenses (forge-ux-review), not for the accessibility standard alone (forge-accessibility)."
+description: "Reviews a rendered interface as a person sees it - every state, 1600 and 430 widths, contrast, target size, labels and the proof per state - and returns the measured delta. Use when the user says design review or check the states, or when a UI cut reaches its anchor review - the cut's thread runs it. Not for the code-level UI lenses (forge-ux-review), not for the accessibility standard alone (forge-accessibility)."
 ---
 
 # forge-design-review
