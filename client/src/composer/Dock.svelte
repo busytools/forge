@@ -155,10 +155,12 @@
     onanswer?: (toolId: string | null, carried?: 'dock' | 'feedback' | null) => void;
     /**
      * The answer was marked and then its crossing failed - a write the shell
-     * took and lost. The composer takes the mark back so the card is live to
-     * answer again and the words are not spent for a send that never happened.
+     * took and lost. The composer takes the mark off the box that made the
+     * press (its slot and the prompt's own key), so the card is live to
+     * answer again and the words are not spent for a send that never
+     * happened.
      */
-    onanswerfailed?: (toolId: string | null) => void;
+    onanswerfailed?: (slot: SessionSlot, ownKey: string | null) => void;
     /**
      * A vault answer has left the reader, or `null` when the send failed
      * outright. The ending for a sent id is theirs even if the crossing is
@@ -749,7 +751,7 @@
           outcome: { outcome: 'answered', selected_option_ids: ids, annotation },
         },
       },
-      () => onanswerfailed?.(toolId),
+      () => onanswerfailed?.(slot, ownKey),
     );
     // **Mark the answer only once its frame crossed** (row d182ae95): which
     // box's words it carries is what the composer spends when the prompt
@@ -781,7 +783,7 @@
             outcome: { outcome: 'cancelled' },
           },
         },
-        () => onanswerfailed?.(ask.request.toolId),
+        () => onanswerfailed?.(slot, ownKey),
       );
       if (sent) onanswer(ask.request.toolId);
       return;
@@ -871,7 +873,7 @@
           },
         },
       },
-      () => onanswerfailed?.(toolId),
+      () => onanswerfailed?.(slot, ownKey),
     );
     if (sent) onanswer(toolId, carries ? 'dock' : null);
   }
@@ -881,7 +883,7 @@
     if (answered || ask.kind !== 'slack_draft') return;
     const id = ask.request.id;
     const sent = answer({ respond_slack_post: { key: slot, id, answer: decision } }, () =>
-      onanswerfailed?.(id),
+      onanswerfailed?.(slot, ownKey),
     );
     if (sent) onanswer(id);
   }
@@ -926,7 +928,7 @@
           answer: { send_back: { note: feedback } },
         },
       },
-      () => onanswerfailed?.(id),
+      () => onanswerfailed?.(slot, ownKey),
     );
     if (sent) {
       onsending();
@@ -954,7 +956,7 @@
     if (answered || ask.kind !== 'settings_write') return;
     const id = ask.request.id;
     const sent = answer({ respond_settings_write: { key: slot, id, approved } }, () =>
-      onanswerfailed?.(id),
+      onanswerfailed?.(slot, ownKey),
     );
     if (sent) onanswer(id);
   }
@@ -1422,7 +1424,7 @@
       {
         respond_browser_hand_off: { key: slot, id, answer: { ending: { type: ending }, source } },
       },
-      () => onanswerfailed?.(id),
+      () => onanswerfailed?.(slot, ownKey),
     );
     if (sent) onanswer(id);
     // The lower names no profile: the shell lowers the attach this page
@@ -1463,7 +1465,7 @@
       {
         respond_terminal_hand_off: { key: slot, id, answer: { ending: { type: ending }, source } },
       },
-      () => onanswerfailed?.(id),
+      () => onanswerfailed?.(slot, ownKey),
     );
     if (sent) onanswer(id);
     void closeTerminal();
@@ -1491,7 +1493,7 @@
     if (answered || ask.kind !== 'document_hand_off') return;
     const sent = answer(
       { answer_document_hand_off: { key: slot, id: ask.request.id, answer: 'not_now' } },
-      () => onanswerfailed?.(ask.request.id),
+      () => onanswerfailed?.(slot, ownKey),
     );
     if (sent) onanswer(ask.request.id);
   }

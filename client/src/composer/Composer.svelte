@@ -15,6 +15,7 @@
   import { variantOf } from '../session/apply';
   import { report } from '../socket';
   import { mintPromptId } from '../wire/ids';
+  import type { SessionSlot } from '../wire/types';
   import { Boxes, COMPOSER_SURFACE, boxKey, type Box } from './box.svelte';
   import { noticeIdentity } from './landing';
   import AttachmentChip from './AttachmentChip.svelte';
@@ -944,8 +945,11 @@
     // **A line whose prompt is still crossing is the send's own** (row
     // d182ae95): the crossing clears it on success and carries it on failure,
     // so the ask's leave must not move words the prompt has already taken
-    // into the chat's draft.
-    if (box.barSending) return;
+    // into the chat's draft. The release is owed to the crossing's settle.
+    if (box.barSending !== null) {
+      box.releaseOwed = true;
+      return;
+    }
     // **Held words are not dropped with the ask that held them.** The record
     // can drop the ask before the listener that lowers the surface runs (an
     // answer from another view), and the line's words have to reach the
@@ -965,6 +969,7 @@
     box.feedbackOpen = false;
     box.feedbackDraft = '';
     box.feedbackLanded = null;
+    box.releaseOwed = false;
     barRefused = null;
   });
 
@@ -1940,15 +1945,19 @@
   /**
    * An answer was marked and then its crossing failed (row d182ae95): the
    * shell's writer took the frame and lost it. The mark comes back off, the
-   * spend intent with it, and the card is live to answer again with the
-   * reason beside it - the same state a synchronous refusal leaves.
+   * spend intent with it, and the card is live to answer again; the reason
+   * is the seat's own not-sent notice, so the card does not draw it twice.
+   *
+   * **The press's own box and prompt key, not the shown seat's**: a switch
+   * made before the rejection is not this failure's to touch, and a batch's
+   * questions share one tool id, so the key is what tells them apart.
    */
-  function answerFailed(toolId: string | null): void {
-    if (toolId !== null && askToolId(ask) !== toolId) return;
-    box.answered = null;
-    box.answeredKey = null;
-    box.answeredTake = null;
-    box.refusal = 'Not sent - the connection is down.';
+  function answerFailed(pressSeat: SessionSlot, ownKey: string | null): void {
+    const at = boxes.held(boxKey(pressSeat));
+    if (at === undefined || at.answeredKey !== ownKey) return;
+    at.answered = null;
+    at.answeredKey = null;
+    at.answeredTake = null;
   }
 
   /**
@@ -2116,8 +2125,9 @@
       barRefused = null;
       // **The send owns the line until its crossing answers** (row
       // d182ae95): an ask that leaves meanwhile must not carry in-flight
-      // words into the chat's draft.
-      at.barSending = true;
+      // words into the chat's draft. The ask's own id, so another send's
+      // settle cannot release this one.
+      at.barSending = answered;
       try {
         // **The crossing, not the send.** The dispatch answers once the frame
         // has left; a socket that went while the page still read open refuses
@@ -2133,16 +2143,22 @@
         // **Nothing left, so there is nothing to read.** Answering here would
         // tell the session to read a message that never went, and the park
         // would end on words nobody sent; the dock stays live to retry.
-        at.barSending = false;
+        if (at.barSending === answered) at.barSending = null;
         // The ask may have left while the frame was crossing; its words are
-        // still unsent, so they go where any held line goes.
-        if (takeoverAsk === null) carryBarWords(at);
-        barRefused = 'Not sent - the connection is down.';
-        answeredFor = null;
+        // still unsent, so the release the leave deferred runs now.
+        if (at.releaseOwed) {
+          carryBarWords(at);
+          at.releaseOwed = false;
+        }
+        // Another hand-off's send is not this failure's to unmark.
+        if (answeredFor === answered) {
+          barRefused = 'Not sent - the connection is down.';
+          answeredFor = null;
+        }
         report('the answer was not sent', error);
         return;
       }
-      at.barSending = false;
+      if (at.barSending === answered) at.barSending = null;
       // **The words crossed with the prompt**, so the take they came from is
       // spent here exactly as the draft's own send spends it (row d182ae95):
       // the core can miss a landing the connection wrote early, and the record
@@ -2150,13 +2166,22 @@
       // also covers an ending the core refuses or another view resolves.
       if (atTake !== null) at.landing.sent(atKey, atTake);
       // **A line still holding exactly what the prompt carried empties
-      // whole**; anything said or landed while the frame crossed keeps its
-      // own words and marks for the next send.
-      if (at.dockDraft.trim() === trimmed) {
+      // whole**; anything said or landed while the frame crossed keeps only
+      // its own words, with their marks, for the next send.
+      const line = at.dockDraft;
+      if (line.trim() === trimmed) {
         at.dockTaken = null;
         at.dockDraft = '';
         at.barLanded = null;
         at.carried = null;
+      } else if (line.trimStart().startsWith(trimmed)) {
+        at.dockDraft = line.trimStart().slice(trimmed.length).trimStart();
+      }
+      // The leave's release the crossing deferred runs now; it carries only
+      // what the prompt did not take.
+      if (at.releaseOwed) {
+        carryBarWords(at);
+        at.releaseOwed = false;
       }
       if (takeoverAsk === null || takeoverAsk.request.id !== answered) return;
     }
