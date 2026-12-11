@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 /// `systemone__ask_noul` arguments.
 #[derive(serde::Deserialize)]
-pub(crate) struct NoulArgs {
+pub struct NoulArgs {
     pub state: serde_json::Value,
     pub instructions: serde_json::Value,
     /// The keys stay exactly `true` and `false`; the values are any JSON.
@@ -13,7 +13,7 @@ pub(crate) struct NoulArgs {
 
 /// `systemone__ask_choice` arguments.
 #[derive(serde::Deserialize)]
-pub(crate) struct ChoiceArgs {
+pub struct ChoiceArgs {
     pub state: serde_json::Value,
     pub instructions: serde_json::Value,
     /// Option names mapped to any JSON: a string, an object, an array or null.
@@ -22,7 +22,7 @@ pub(crate) struct ChoiceArgs {
 
 /// `systemone__ask_score` arguments.
 #[derive(serde::Deserialize)]
-pub(crate) struct ScoreArgs {
+pub struct ScoreArgs {
     pub state: serde_json::Value,
     pub instructions: serde_json::Value,
     /// The ordered levels, lowest first; each level is any JSON but null.

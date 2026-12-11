@@ -23,10 +23,10 @@ use serde_json::{Value, json};
 
 /// One upstream tool: the name the model calls it by, the description it
 /// reads, and the argument schema the CLI validates against.
-pub(crate) struct ToolSpec {
-    pub(crate) name: &'static str,
-    pub(crate) description: &'static str,
-    pub(crate) schema: Value,
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub schema: Value,
 }
 
 /// The whole surface, in upstream's own order.
@@ -34,7 +34,7 @@ pub(crate) struct ToolSpec {
 /// **No tool names a profile.** Profiles are config-owned: a session drives
 /// the one its org and project resolve to in `forge.toml`, and its calls land
 /// on its own tabs.
-pub(crate) fn specs() -> Vec<ToolSpec> {
+pub fn specs() -> Vec<ToolSpec> {
     let specs = vec![
         ToolSpec {
             name: "browser_close",

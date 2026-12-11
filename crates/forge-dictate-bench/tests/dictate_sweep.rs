@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 
 use forge_dictate::Config;
 use forge_dictate::bench::{Corpus, Tier};
-use forge_workspace::bench::{LiveRoles, installed_records, resolved_live_roles};
-use forge_workspace::sweep::{
+use forge_dictate_bench::live::{LiveRoles, installed_records, resolved_live_roles};
+use forge_dictate_bench::sweep::{
     Candidate, DownloadReport, ModelReport, SweepReport, TestedPair, TestedState, answer_a,
     answer_c, bench_cache_dir, clean_download, divergence, download_candidate,
     installed_not_in_use, load_smoke, load_tested, one_model_answer, percent, proposal,
@@ -420,7 +420,7 @@ fn direct_selection(
     catalogue: &forge_dictate::catalogue::Catalogue,
     tested: &TestedState,
     budget: u64,
-) -> forge_workspace::sweep::Selection {
+) -> forge_dictate_bench::sweep::Selection {
     let mut families: Vec<String> = Vec::new();
     for entry in &catalogue.entries {
         if !entry.family.is_empty() && !families.contains(&entry.family) {
@@ -474,7 +474,7 @@ fn dictate_sweep_live() {
     };
     print_report(&report);
     write_live_report(&cache, &report).expect("the report must write");
-    let path = cache.join(forge_workspace::sweep::LIVE_RESULTS_FILE);
+    let path = cache.join(forge_dictate_bench::sweep::LIVE_RESULTS_FILE);
     println!("\nwrote {}", path.display());
 }
 
@@ -729,7 +729,7 @@ fn dictate_sweep() {
     print_report(&report);
     save_tested(&cache, &tested).expect("the tested state must write");
     write_report(&cache, &report).expect("the report must write");
-    let path = cache.join(forge_workspace::sweep::RESULTS_FILE);
+    let path = cache.join(forge_dictate_bench::sweep::RESULTS_FILE);
     println!("\nwrote {}", path.display());
 }
 
@@ -743,7 +743,7 @@ mod tests {
 
     fn candidate_with_quant(file: &str, quant: &str) -> Candidate {
         Candidate {
-            source: forge_workspace::sweep::CandidateSource::Feed,
+            source: forge_dictate_bench::sweep::CandidateSource::Feed,
             variant: "test".to_owned(),
             display_name: "test".to_owned(),
             family: "test".to_owned(),

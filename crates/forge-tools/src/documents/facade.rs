@@ -1,17 +1,18 @@
-//! The narrow surface the document tool calls: one verb, the workspace's
-//! own read-and-raise.
+//! The narrow surface the document tool calls: one verb, the host's own
+//! read-and-raise. The production impl lives in the workspace's `mcp_host`
+//! and the mock below lets the tool tests drive a hand-off instead of a
+//! live workspace.
 //!
-//! Mirrors [`crate::mcp::browser::facade`]: the `Tool` impl holds an
+//! Mirrors the browser family's facade: the `Tool` impl holds an
 //! `Arc<dyn DocumentFacade>` so its tests drive a `MockDocumentFacade`
 //! instead of a live workspace.
 
+#[cfg(any(test, feature = "testing"))]
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use forge_primitives::SessionSlot;
 use forge_primitives::document::DocumentHandOffEnding;
-
-use crate::workspace::Workspace;
 
 /// The hand-off, as one tool call sees it.
 #[async_trait]
@@ -31,35 +32,9 @@ pub trait DocumentFacade: Send + Sync {
     ) -> Result<(String, DocumentHandOffEnding), String>;
 }
 
-/// Production impl: the workspace's own read and parked ask.
-pub struct ProdDocumentFacade {
-    workspace: std::sync::Weak<Workspace>,
-}
-
-impl ProdDocumentFacade {
-    pub fn from_workspace(workspace: &Arc<Workspace>) -> Arc<dyn DocumentFacade> {
-        Arc::new(Self { workspace: Arc::downgrade(workspace) })
-    }
-}
-
-#[async_trait]
-impl DocumentFacade for ProdDocumentFacade {
-    async fn hand_off(
-        &self,
-        seat: &SessionSlot,
-        path: &str,
-        reviewable: bool,
-    ) -> Result<(String, DocumentHandOffEnding), String> {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return Err("the workspace went away before the document was handed".to_owned());
-        };
-        workspace.hand_off_document(seat, path, reviewable).await
-    }
-}
-
 /// Mock for the tool's unit tests: captures what a call carried and answers
 /// with a preloaded outcome.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub struct MockDocumentFacade {
     /// Captured `(path, reviewable)` calls.
     pub calls: parking_lot::Mutex<Vec<(String, bool)>>,
@@ -70,7 +45,7 @@ pub struct MockDocumentFacade {
     pub answer: parking_lot::Mutex<Result<(String, DocumentHandOffEnding), String>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl MockDocumentFacade {
     pub fn new() -> Self {
         Self {
@@ -88,7 +63,14 @@ impl MockDocumentFacade {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
+impl Default for MockDocumentFacade {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl DocumentFacade for MockDocumentFacade {
     async fn hand_off(

@@ -14,34 +14,82 @@
 //!   of them, always held for the reader's approval before anything is
 //!   written; `settings__unset` clears one key on the same terms.
 //!
-//! - [`facade`] - the `SettingsFacade` seam (prod over `Weak<Workspace>` +
-//!   a mock for tool tests).
+//! - [`facade`] - the `SettingsFacade` seam: the family's view of its host,
+//!   with a mock for the tool tests. The production impl lives in the
+//!   workspace's `mcp_host`.
 
 use std::sync::Arc;
 
-use forge_sdk::mcp::server::McpServerBuilder;
-use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput};
+use forge_mcp::{ProviderFuture, ToolOutput, ToolProvider, ToolSpec};
+use forge_primitives::SessionSlot;
 
-use crate::SessionSlot;
-use crate::mcp::settings::facade::{
+use crate::settings::facade::{
     SettingsError, SettingsFacade, SettingsSetItem, SettingsWriteOutcome,
 };
 
-pub(crate) mod facade;
+pub mod facade;
 
-/// Attach the settings tools to an existing [`McpServerBuilder`]. Called for
-/// BOTH orchestrator and thread sessions, unconditionally: the config is every
-/// session's own environment.
-pub(crate) fn add_tools(
-    builder: McpServerBuilder,
-    facade: Arc<dyn SettingsFacade>,
-    slot: SessionSlot,
-) -> McpServerBuilder {
-    let index = Index { facade: facade.clone(), slot: slot.clone() };
-    let get = Get { facade: facade.clone(), slot: slot.clone() };
-    let set = Set { facade: facade.clone(), slot: slot.clone() };
-    let unset = Unset { facade, slot };
-    builder.tool(index).tool(get).tool(set).tool(unset)
+/// One tool's own shape, in the family's terms.
+#[async_trait::async_trait]
+trait Tool {
+    fn name(&self) -> &'static str;
+    fn description(&self) -> &'static str;
+    fn input_schema(&self) -> serde_json::Value;
+    async fn call(&self, input: serde_json::Value) -> ToolOutput;
+}
+
+/// One tool as the host advertises it.
+fn spec(tool: &dyn Tool) -> ToolSpec {
+    ToolSpec {
+        name: tool.name().to_owned(),
+        description: tool.description().to_owned(),
+        schema: tool.input_schema(),
+    }
+}
+
+/// The settings family's MCP tools, over one caller's facade.
+pub struct SettingsTools {
+    index: Index,
+    get: Get,
+    set: Set,
+    unset: Unset,
+}
+
+impl SettingsTools {
+    /// Called for BOTH orchestrator and thread sessions, unconditionally: the
+    /// config is every session's own environment.
+    pub fn new(facade: Arc<dyn SettingsFacade>, slot: SessionSlot) -> Self {
+        Self {
+            index: Index { facade: facade.clone(), slot: slot.clone() },
+            get: Get { facade: facade.clone(), slot: slot.clone() },
+            set: Set { facade: facade.clone(), slot: slot.clone() },
+            unset: Unset { facade, slot },
+        }
+    }
+}
+
+impl ToolProvider for SettingsTools {
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![spec(&self.index), spec(&self.get), spec(&self.set), spec(&self.unset)]
+    }
+
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        input: serde_json::Value,
+    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+        Box::pin(async move {
+            // A name this family does not own is not its call to answer.
+            let tool: &dyn Tool = match name {
+                "settings__index" => &self.index,
+                "settings__get" => &self.get,
+                "settings__set" => &self.set,
+                "settings__unset" => &self.unset,
+                _ => return None,
+            };
+            Some(Ok(tool.call(input).await))
+        })
+    }
 }
 
 fn tool_error(error: &SettingsError) -> ToolOutput {
@@ -85,7 +133,7 @@ impl Tool for Index {
         })
     }
 
-    async fn call(&self, _input: ToolInput) -> ToolOutput {
+    async fn call(&self, _input: serde_json::Value) -> ToolOutput {
         match self.facade.index(&self.slot).await {
             Ok(text) => ToolOutput::text(text),
             Err(error) => tool_error(&error),
@@ -142,8 +190,8 @@ impl Tool for Get {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: KeyArgs = match serde_json::from_value(input.value) {
+    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+        let args: KeyArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return ToolOutput::error(format!("invalid arguments: {err}")),
         };
@@ -244,8 +292,8 @@ impl Tool for Set {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: SetArgs = match serde_json::from_value(input.value) {
+    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+        let args: SetArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return ToolOutput::error(format!("invalid arguments: {err}")),
         };
@@ -324,8 +372,8 @@ impl Tool for Unset {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: KeyArgs = match serde_json::from_value(input.value) {
+    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+        let args: KeyArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return ToolOutput::error(format!("invalid arguments: {err}")),
         };
@@ -347,8 +395,8 @@ impl Tool for Unset {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::settings::facade::MockSettingsFacade;
-    use forge_sdk::mcp::server::McpServerBuilder;
+    use crate::settings::facade::MockSettingsFacade;
+    use crate::test_support::text_of;
 
     /// The one line every settings tool carries: the file is not the door.
     const SHIPPED: &str = "forge's configuration is read and edited through these settings \
@@ -359,27 +407,38 @@ mod tests {
         SessionSlot::orchestrator("Default", "forge")
     }
 
-    fn server(facade: Arc<dyn SettingsFacade>) -> forge_sdk::mcp::server::McpServer {
-        add_tools(McpServerBuilder::new("forge", "test"), facade, slot()).build()
+    fn tools(facade: Arc<dyn SettingsFacade>) -> SettingsTools {
+        SettingsTools::new(facade, slot())
     }
 
-    async fn call(
-        server: &forge_sdk::mcp::server::McpServer,
-        name: &str,
-        args: serde_json::Value,
-    ) -> (String, bool) {
-        let request = forge_sdk::mcp::protocol::JsonRpcRequest {
-            jsonrpc: "2.0".to_owned(),
-            id: Some(serde_json::json!(1)),
-            method: "tools/call".to_owned(),
-            params: Some(serde_json::json!({ "name": name, "arguments": args })),
-        };
-        let response = server.dispatch(&request).await.expect("a tools/call is answered");
-        let result = serde_json::to_value(response.result.expect("the call is answered"))
-            .expect("serializes");
-        let text = result["content"][0]["text"].as_str().unwrap_or_default().to_owned();
-        let is_error = result["isError"].as_bool().unwrap_or(false);
-        (text, is_error)
+    async fn call(tools: &SettingsTools, name: &str, args: serde_json::Value) -> (String, bool) {
+        let output = ToolProvider::call(tools, name, args)
+            .await
+            .expect("the family answers a tools/call")
+            .expect("the name is one the family owns");
+        (text_of(&output).to_owned(), output.is_error)
+    }
+
+    /// Every name the family advertises is one its dispatcher answers, and a
+    /// name it does not own is not its call to answer. The specs and the
+    /// `call` match are two hand-maintained lists, so a renamed arm must
+    /// redden here rather than leave a tool advertised but undispatchable.
+    #[tokio::test]
+    async fn every_advertised_settings_tool_is_dispatchable() {
+        let tools = tools(MockSettingsFacade::new().into_arc());
+        for spec in ToolProvider::tools(&tools) {
+            assert!(
+                ToolProvider::call(&tools, &spec.name, serde_json::json!({})).await.is_some(),
+                "{} is advertised but no call arm answers it",
+                spec.name,
+            );
+        }
+        assert!(
+            ToolProvider::call(&tools, "settings__not_a_tool", serde_json::json!({}))
+                .await
+                .is_none(),
+            "a name this family does not own is not its call to answer",
+        );
     }
 
     /// The tools are the shipped instruction: every one says the config is
@@ -467,9 +526,9 @@ mod tests {
     async fn index_returns_the_facades_text_and_takes_no_arguments() {
         let facade = MockSettingsFacade::new();
         *facade.index_text.lock() = "server.port  number  set  restart".to_owned();
-        let server = server(facade.into_arc());
+        let tools = tools(facade.into_arc());
 
-        let (text, is_error) = call(&server, "settings__index", serde_json::json!({})).await;
+        let (text, is_error) = call(&tools, "settings__index", serde_json::json!({})).await;
 
         assert!(!is_error);
         assert!(text.contains("server.port"));
@@ -479,10 +538,10 @@ mod tests {
     async fn get_renders_the_value_with_its_effect() {
         let facade = MockSettingsFacade::new();
         facade.values.lock().insert("server.port".to_owned(), serde_json::json!(8790));
-        let server = server(facade.into_arc());
+        let tools = tools(facade.into_arc());
 
         let (text, is_error) =
-            call(&server, "settings__get", serde_json::json!({ "key": "server.port" })).await;
+            call(&tools, "settings__get", serde_json::json!({ "key": "server.port" })).await;
 
         assert!(!is_error, "{text}");
         assert!(text.contains("8790"), "{text}");
@@ -499,10 +558,10 @@ mod tests {
         let facade = MockSettingsFacade::new();
         facade.values.lock().insert("orgs.Org.engine".to_owned(), serde_json::json!("forge"));
         facade.unset_keys.lock().insert("orgs.Org.engine".to_owned());
-        let server = server(facade.into_arc());
+        let tools = tools(facade.into_arc());
 
         let (text, is_error) =
-            call(&server, "settings__get", serde_json::json!({ "key": "orgs.Org.engine" })).await;
+            call(&tools, "settings__get", serde_json::json!({ "key": "orgs.Org.engine" })).await;
 
         assert!(!is_error, "{text}");
         assert!(text.contains("\"set\": false"), "the file sets nothing: {text}");
@@ -517,10 +576,10 @@ mod tests {
             org: "Acme".to_owned(),
             project: "web".to_owned(),
         });
-        let server = server(facade.into_arc());
+        let tools = tools(facade.into_arc());
 
         let (text, is_error) = call(
-            &server,
+            &tools,
             "settings__get",
             serde_json::json!({ "key": "orgs.Acme.projects.web.model" }),
         )
@@ -540,10 +599,10 @@ mod tests {
             effects: vec![forge_primitives::EffectClass::Live, forge_primitives::EffectClass::Live],
         }));
         let facade: Arc<dyn SettingsFacade> = mock.clone();
-        let server = server(facade);
+        let tools = tools(facade);
 
         let (text, is_error) = call(
-            &server,
+            &tools,
             "settings__set",
             serde_json::json!({
                 "edits": [
@@ -574,10 +633,10 @@ mod tests {
     async fn set_refuses_an_empty_batch() {
         let mock = Arc::new(MockSettingsFacade::new());
         let facade: Arc<dyn SettingsFacade> = mock.clone();
-        let server = server(facade);
+        let tools = tools(facade);
 
         let (text, is_error) =
-            call(&server, "settings__set", serde_json::json!({ "edits": [] })).await;
+            call(&tools, "settings__set", serde_json::json!({ "edits": [] })).await;
 
         assert!(is_error, "{text}");
         assert!(text.contains("at least one"), "{text}");
@@ -637,10 +696,10 @@ mod tests {
             effects: vec![forge_primitives::EffectClass::Live],
         }));
         let facade: Arc<dyn SettingsFacade> = mock.clone();
-        let server = server(facade);
+        let tools = tools(facade);
 
         let (text, is_error) = call(
-            &server,
+            &tools,
             "settings__set",
             serde_json::json!({
                 "edits": [
@@ -664,10 +723,10 @@ mod tests {
     async fn a_declined_write_says_nothing_was_written() {
         let mock = Arc::new(MockSettingsFacade::new());
         let facade: Arc<dyn SettingsFacade> = mock.clone();
-        let server = server(facade);
+        let tools = tools(facade);
 
         let (text, is_error) =
-            call(&server, "settings__unset", serde_json::json!({ "key": "client.theme" })).await;
+            call(&tools, "settings__unset", serde_json::json!({ "key": "client.theme" })).await;
 
         assert!(!is_error, "{text}");
         assert!(text.contains("the reader declined"), "{text}");

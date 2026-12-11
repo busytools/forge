@@ -201,7 +201,7 @@ pub trait BrowserHost: Send + Sync {
 }
 
 /// The error a browser tool answers with when the workspace has no fleet.
-pub const NO_BROWSER_HOST: &str = "this server has no browser host installed";
+pub use forge_browser::tools::facade::NO_BROWSER_HOST;
 
 impl Workspace {
     /// Hold a browser hand-off for the person at a client, and hand back its

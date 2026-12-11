@@ -1,6 +1,6 @@
 # Architecture
 
-Twenty crates, layered so the dependency graph stays acyclic.
+Twenty-one crates, layered so the dependency graph stays acyclic.
 
 ```
 forge-primitives      leaf: data shapes + the ask seam; no logic, no I/O, no async
@@ -8,8 +8,8 @@ forge-capture         leaf: microphone capture, depends on no forge-* crate
 forge-skills          leaf: the shipped assets, depends on no forge-* crate
 forge-dictate     ->  capture + primitives
 forge-tts             leaf: speech synthesis, depends on no forge-* crate
-forge-system-one      leaf: decision-model client, depends on no forge-* crate
-forge-terminal        leaf: the PTY and screen model, depends on no forge-* crate
+forge-system-one  ->  mcp (decision-model client + its MCP family)
+forge-terminal    ->  primitives + mcp (the PTY and screen model + its MCP family)
 forge-supervise       leaf: subsystem supervision, depends on no forge-* crate
 forge-mcp             leaf: the MCP tool-provider seam, depends on no forge-* crate
 forge-paths           leaf: machine-local path helpers, depends on no forge-* crate
@@ -19,10 +19,11 @@ forge-gateway     ->  primitives
 forge-tools       ->  primitives + mcp
 forge-sdk         ->  primitives + mcp + paths
 forge-agent       ->  primitives + env + userdata + sdk + gateway
-forge-workspace   ->  primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills
-forge-browser     ->  primitives + paths + supervise
+forge-workspace   ->  primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills + browser
+forge-browser     ->  primitives + paths + supervise + mcp
 forge-server      ->  primitives + workspace + browser + supervise
 forge-test-harness->  primitives + sdk
+forge-dictate-bench -> dictate + workspace   (dev-only; nothing runtime depends on it)
 ```
 
 | Crate                | What it owns                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -32,21 +33,22 @@ forge-test-harness->  primitives + sdk
 | `forge-skills`       | The shipped assets and nothing else: the 92 skills, the 30 agent definitions, the handoff skill, the wizard's skill and template, the review-loop skill and the orchestrator charter, with the tables that name them. Data only: no installation, no path policy and no runtime state, so it depends on no forge-* crate; `forge-workspace` carries the installer and re-exports the tables.                                                                                                                                                                                                                                                                                                                                                                                      |
 | `forge-dictate`      | The dictation primitive: audio in, text out. Owns its model files, speech recognition and transcript normalization, and takes audio as mono frames a host pushes in. Its forge-* dependencies are the capture leaf, for the sample rate, and `forge-primitives`, whose types its host trait crosses on; the leaf rule's intent is no workspace or server coupling, not no primitives. It knows nothing about the program embedding it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `forge-tts`          | The speech primitive: text in, audio chunks out. Owns the Kokoro-82M engine (ONNX Runtime in process, with Misaki and its bundled espeak-ng for G2P), the model files a speaking model is made of, sentence splitting and the utterance bound. A leaf: it depends on no forge-* crate and knows nothing about a seat, a tool or a wire. |
-| `forge-system-one`   | The System One decision-model client: the `[systemone]` config shape, the wire question/answer types and their validation, the HTTP call with its timeout and error mapping. A leaf: depends on no forge-* crate, and its types stay there for consumers to import.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `forge-terminal`     | One terminal per seat: the PTY, the screen model and the read loop, the OSC 133 scanner and the shell integration scripts, the text extractor, the attach repaint, and the state classifier. `alacritty_terminal` is its only terminal dependency; the event loop is forge's own because the client's stream is the raw bytes and that loop consumes them. A leaf: it depends on no forge-* crate and knows nothing about a seat, a socket or a session - the workspace keys it by the slot, the server carries its bytes, the client draws them. |
+| `forge-system-one`   | The System One decision-model client: the `[systemone]` config shape, the wire question/answer types and their validation, the HTTP call with its timeout and error mapping. Its `tools` module is the systemone MCP family - the decision tools, the facade trait, and that trait's production implementation (the workspace constructs it over the boot-built client). A leaf but for `forge-mcp`, and its types stay there for consumers to import. |
+| `forge-terminal`     | One terminal per seat: the PTY, the screen model and the read loop, the OSC 133 scanner and the shell integration scripts, the text extractor, the attach repaint, and the state classifier. `alacritty_terminal` is its only terminal dependency; the event loop is forge's own because the client's stream is the raw bytes and that loop consumes them. Its `tools` module is the terminal MCP family, and the only seat fact it carries is the caller's slot. A leaf but for `forge-primitives` and `forge-mcp`, and beyond that it knows nothing about a socket or a session - the workspace keys it by the slot, the server carries its bytes, the client draws them. |
 | `forge-supervise`    | Supervision for forge's long-lived background tasks: one registry that starts a member's future, restarts a death with bounded backoff, refuses to resurrect a deliberate stop, and answers a snapshot of what is running. A leaf: it depends on no forge-* crate, and a member's own loop stays in the crate that owns it. |
 | `forge-gateway`      | The account pool: one backend per provider token (credential resolution, the usage probe's HTTP and payload mapping), plus account selection by declared models, account health, probe scheduling and backoff. Depends on forge-primitives only; the `claude --version` user agent and TLS-trust plumbing arrive through the host port forge-agent implements.                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `forge-mcp`          | The MCP tool-provider seam: a tool's description (name, description, input schema), the output it answers with, the `ToolProvider` trait a crate owning a tool family implements, and the composition a host uses to ask its providers in order. A leaf: it depends on no forge-* crate and knows nothing about a server, a transport or the CLI subprocess, so an owning crate brings its own tools without depending on forge-sdk. |
 | `forge-paths`        | The machine-local path helpers: forge's app-support base (the logs, the single-instance lock and the state store sit under it), the config-dir digests the lock and the store key on, and the CLI layout's `projects/` join for a caller that already holds a resolved `config_dir`. A leaf: it depends on no forge-* crate, and nothing here reads the launch directory (hard rule 14). |
+| `forge-tools`        | One module per integration: the Gotify and Slack connectors, the cron scheduler's family, the outbound Vaultwarden client, and the vault family's own session, thirteen held tools and parked calls. The settings and documents MCP families live here too, each a `ToolProvider` over a facade trait whose host side the workspace keeps in its `mcp_host` module. Depends on forge-primitives and forge-mcp; Gotify's workspace state and message dispatch arrive through the host port forge-workspace implements. The Slack family's clients, subscriptions, durable records, pumps, held drafts, facade and fifteen tools live here behind `SlackStore`, `SlackEmit`, the shared `AskSink` and `SlackFacadeHost`, which the workspace implements. The cron family's durable schedules, mutation policy, fire pass and three tools live here behind `CronStore`, `CronEmit`, `CronHost` and `CronFacadeHost`, which the workspace implements. The vault family owns its tool descriptions, its ask registry and the policy behind answering one; the workspace keeps the machine-wide `[vault]` session and the registry handle, implements `VaultHost` and `VaultEmit`, and registers the family's `ToolProvider` and `AskSource`. |
+| `forge-sdk`          | The agent subprocess: the certified `claude-headless` port, or the `claude` CLI when the `cli` engine is named. Stream-json codec, transport, control dispatch, the in-process MCP host, and the options builder.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `forge-env`          | Live environment probes: the git diff scanner and state reader, the CLI version probe, the config watch, the file index, the process tree, timezone, token usage and pricing, worktrees, and the TLS trust a probe inherits (`NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE`, matching the reference CLI). Depends on primitives and sdk. Distinct from `forge-paths`: a path helper joins what a config dir already names, while this crate runs the commands and walks the machine. |
 | `forge-userdata`     | On-disk Claude user data: the sessions catalog and its mutations, settings documents, memory files, plugins and their marketplace, and the transcript replay synthesizer. Depends on primitives, `forge-env` (its `git_command` constructor, which removes `GIT_DIR` / `GIT_WORK_TREE` / `GIT_COMMON_DIR` from a child's environment so an exported value cannot redirect the spawn) and sdk (its error type and the `projects/` join). |
-| `forge-tools`        | One module per integration: the Gotify and Slack connectors, the cron scheduler's family, the outbound Vaultwarden client, and the vault family's own session, thirteen held tools and parked calls. Depends on forge-primitives and forge-mcp; Gotify's workspace state and message dispatch arrive through the host port forge-workspace implements. The Slack family's clients, subscriptions, durable records, pumps, held drafts, facade and fifteen tools live here behind `SlackStore`, `SlackEmit`, the shared `AskSink` and `SlackFacadeHost`, which the workspace implements. The cron family's durable schedules, mutation policy, fire pass and three tools live here behind `CronStore`, `CronEmit`, `CronHost` and `CronFacadeHost`, which the workspace implements. The vault family owns its tool descriptions, its ask registry and the policy behind answering one; the workspace keeps the machine-wide `[vault]` session and the registry handle, implements `VaultHost` and `VaultEmit`, and registers the family's `ToolProvider` and `AskSource`. |
-| `forge-sdk`          | The agent subprocess: the certified `claude-headless` port, or the `claude` CLI when the `cli` engine is named. Stream-json codec, transport, control dispatch, the in-process MCP host, and the options builder.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `forge-agent`        | Drives one SDK client behind a channel-based `Agent` and `AgentHandle`. Owns cloud calls, event translation and tooling; the environment and on-disk user-data halves live in `forge-env` and `forge-userdata`. Async, may shell out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `forge-workspace`    | The multi-session orchestrator and the server's single point of contact. Owns `forge.toml` loading, `DomainSession`, per-session actors, the machine-local state store, the in-process MCP server forge exposes to every spawned session, the output-tail reader a call's own read answers from, and the peer envelope parser a view reads delivery prose through. The browser tools it carries reach the fleet through the `BrowserHost` port this crate defines.                                                                                                                                                                                                                                                                                                                                                                                   |
-| `forge-browser`      | The server's browser. One CEF host process per org profile, shipped as its own signed `Forge Browser.app` so the server never links CEF; the host owns that profile's tabs and paints each one into a WebP stream on the profile's own local socket, multiplexed by tab; the vendored Playwright driver it speaks MCP to, tab-addressed; the org profile store under `profiles/<org>/<name>` and its one-time legacy-tree deletion; the idle release; and the service that keeps each session's current tab and answers the tool surface and every viewer call. Depends on primitives, paths and supervise, and nothing above it knows CEF exists.                                                                                                                                                                                                                                                                                                                                                 |
+| `forge-workspace`    | The multi-session orchestrator and the server's single point of contact. Owns `forge.toml` loading, `DomainSession`, per-session actors, the machine-local state store, the in-process MCP server forge exposes to every spawned session, the output-tail reader a call's own read answers from, and the peer envelope parser a view reads delivery prose through. The browser family's tools live in `forge-browser`; this crate implements their facade over the fleet through the `BrowserHost` port it defines.                                                                                                                                                                                                                                                                                                                                                                                   |
+| `forge-browser`      | The server's browser. One CEF host process per org profile, shipped as its own signed `Forge Browser.app` so the server never links CEF; the host owns that profile's tabs and paints each one into a WebP stream on the profile's own local socket, multiplexed by tab; the vendored Playwright driver it speaks MCP to, tab-addressed; the org profile store under `profiles/<org>/<name>` and its one-time legacy-tree deletion; the idle release; and the service that keeps each session's current tab and answers the tool surface and every viewer call. Its `tools` module is the browser MCP family - the 32-spec Playwright surface and the facade trait the workspace implements over the fleet. Depends on primitives, paths, supervise and mcp, and nothing above it knows CEF exists. |
 | `forge-server`       | The server: what a client reads of the core, and no view of its own. The read surface a client uses, the session records as a view sees them, the transcript fold that says where a conversation's turns sit and the task endings it carries, the sub-agent instance list the session task's own fold keeps and pushes, the call-output read the socket answers from its held conversation (with the workspace's tail reader re-exported for views), and the socket that carries all of it. It also ships the `forge` binary - the whole core booted through the one boot function (`forge_server::boot`). Nothing here draws, so another client attaches beside the one that exists rather than duplicating it. The name is this crate; forge's in-process MCP server is unrelated and is named as the `forge` MCP server. |
 | `forge-test-harness` | The wire-conformance harness. Replay tests plus opt-in live capture. Dev tooling, not in the runtime path.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `forge-dictate-bench` | The offline dictation tooling: the weekly exploration sweep, the fixture-corpus bench that writes the committed trend file, and the live-role resolution both run on. Dev-only: nothing in the runtime path depends on it, `just bench` and the `dictate-sweep*` recipes run it; its tested-state and results files live under the bench cache, and it reads the workspace's gated `testing` surface rather than owning a forge store. |
 
 The client - a Svelte page inside a Rust shell - lives in `client/`,
 its own workspace root, out of process entirely: it draws off the socket
@@ -69,15 +71,19 @@ Work top-down; the first match wins.
    utterance bound) goes in `forge-tts`, a leaf beside `forge-dictate`:
    the two directions have disjoint model families and dependencies, and a
    leaf holding both would be one crate with two unrelated engines.
-2. **System One decision-model I/O** (the `[systemone]` config shape,
-   the wire question and answer types with their validation, the HTTP
-   call) goes in `forge-system-one`. A leaf: it may not depend on any
-   forge-* crate, and its own types stay there even once another crate
-   reads them.
-3. **A terminal's PTY, screen model, command marks or repaint** (the read
-   loop, the OSC 133 scanner and the shell scripts, the text extractor, the
-   state classifier) goes in `forge-terminal`. A leaf: it depends on no
-   forge-* crate and knows nothing about a seat, a socket or a session.
+2. **System One decision-model I/O or its MCP family** (the `[systemone]`
+   config shape, the wire question and answer types with their validation,
+   the HTTP call, the `systemone__*` tools and their facade) goes in
+   `forge-system-one`; the family and its production facade sit in its
+   `tools` module. A leaf but for `forge-mcp`, which the family crosses
+   on, and its own types stay there even once another crate reads them.
+3. **A terminal's PTY, screen model, command marks, repaint or its MCP
+   family** (the read loop, the OSC 133 scanner and the shell scripts, the
+   text extractor, the state classifier, the `terminal__*` tools and their
+   facade) goes in `forge-terminal`; the family sits in its `tools`
+   module. A leaf but for `forge-primitives` and `forge-mcp`, and the only
+   seat fact it carries is the caller's slot; beyond that it knows nothing
+   about a socket or a session.
 4. **A type that crosses a crate boundary** (an envelope, a snapshot
    struct, a hook payload, anything sent over a channel or touched by
    more than one crate) goes in `forge-primitives`. Data shapes only.
@@ -100,7 +106,12 @@ Work top-down; the first match wins.
    `SlackEmit` and `SlackFacadeHost`, the cron family's `CronStore`,
    `CronEmit`, `CronHost` and `CronFacadeHost`). Its tools are described
    through `forge-mcp`'s `ToolProvider`, so the family never depends on
-   forge-sdk.
+   forge-sdk. The settings and documents MCP families sit here on the same
+   terms: the tool text and the facade trait with its mock live in
+   `forge-tools`, and only the host side that reads forge's own state
+   stays in the workspace's `mcp_host` module. The browser, terminal and
+   systemone families live in their owning crates' `tools` modules
+   instead; review and voice stay host-side until their crates land.
 7. **Anything that speaks stream-json to the subprocess** (a decoder, a
    new control-request subtype, transport, the MCP host, the options
    builder) goes in `forge-sdk`, and ships with a wire-conformance
@@ -115,10 +126,12 @@ Work top-down; the first match wins.
    rather than owning the records. OAuth and Anthropic API talk stay in
    `forge-agent::cloud`.
 9. **The browser the sessions drive** (a host process, the driver, a tab, a
-   frame, an org profile, the idle clock) goes in `forge-browser`, which the
-   server owns as a fleet and the workspace reaches through the `BrowserHost`
-   port. A frame's wire shape is a `forge-primitives` type; a viewer's drawing
-   is the client's.
+   frame, an org profile, the idle clock, or its MCP family - the Playwright
+   tool surface and the facade over the fleet) goes in `forge-browser`,
+   which the server owns as a fleet and the workspace reaches through the
+   `BrowserHost` port; the family sits in its `tools` module. A frame's
+   wire shape is a `forge-primitives` type; a viewer's drawing is the
+   client's.
 10. **Orchestration across projects, sessions, accounts, `forge.toml`
     or the command bus** goes in `forge-workspace`. A read a VIEW needs
     is a verb on the view surface below, not a bare method.
@@ -135,20 +148,34 @@ Work top-down; the first match wins.
     read of the core goes through the view surface in `forge-server`,
     never through `forge-workspace`.
 13. **A wire-conformance scenario** goes in `forge-test-harness`.
-14. **Supervision of a long-lived background task** (its restart policy,
+14. **An integration's MCP family** (its tools, input schemas and the
+    facade trait, with its production implementation where the crate can
+    hold it) lives with the crate that owns the integration - that crate's
+    own `tools` module, or `forge-tools` where no owning crate exists.
+    Gotify is the exception item 6 names: its tools stay in the workspace
+    with its subscription state. The seam (`forge-mcp`) is what a
+    family-carrying leaf is allowed to depend on beyond primitives. Review
+    and voice stay in the workspace until their own crates land. A family
+    that registers through the seam is described through `forge-mcp`'s
+    `ToolProvider`, never built against forge-sdk; review, voice and
+    Gotify still attach their `Tool` impls through the SDK builder.
+15. **Supervision of a long-lived background task** (its restart policy,
     its stop, the snapshot of what is running) goes in `forge-supervise`.
     A leaf: it depends on no forge-* crate, and a member's own loop stays
     in the crate that owns it.
-15. **A shipped asset, or the table that names one** (a skill, an agent
+16. **A shipped asset, or the table that names one** (a skill, an agent
     definition, the wizard's template, the review loop, the orchestrator
     charter) goes in `forge-skills`. Data only: it depends on no forge-*
     crate, and the installer, the install paths and the byte comparison
     stay in `forge-workspace`.
-16. **A machine-local path helper** (forge's app-support base, a
+17. **A machine-local path helper** (forge's app-support base, a
     config-dir digest, the CLI's `projects/` join) goes in `forge-paths`.
     A leaf: it depends on no forge-* crate, and nothing there may read the
     launch directory (hard rule 14). A crate that needs no other sdk
     surface depends on this rather than on `forge-sdk`.
+18. **Offline dictation tooling** (the exploration sweep, the
+    fixture-corpus bench, the live-role resolution they share) goes in
+    `forge-dictate-bench`, a dev-only crate nothing runtime depends on.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
@@ -332,11 +359,22 @@ joins them when `[systemone]` is configured and enabled, `voice` joins them
 when `[tts]` is on, and `vault` joins them when `[vault]` is configured.
 Every `vault__*` call is held for the reader's approval, and the shared
 session asks for the master password in the dock's masked field on the
-first call after a start. A group's tools live with the integration that
-owns them: the vault family's, the Slack family's and the cron family's
-are described in `forge-tools` and registered through `forge-mcp`'s
-tool-provider seam, and the in-process host composes them like any other
-group. A thread's families can be
+first call after a start. A group's tools live with the crate that owns
+them: the vault, Slack and cron families and `settings` and `documents`
+are described in `forge-tools`; `browser`, `terminal` and `systemone`
+live in the crate that drives them (`forge-browser`, `forge-terminal`,
+`forge-system-one`, each in its `tools` module); `review` and `voice`
+stay host-side with the workspace until their own crates land. The
+vault, Slack and cron families, `settings` and `documents`, and the
+`browser`, `terminal` and `systemone` families register through
+`forge-mcp`'s tool-provider seam, which the in-process host composes
+like any other group; the `agents`, `tasks` and `gotify` groups and the
+`review` and `voice` families attach their `Tool` impls through the SDK
+builder instead. For
+browser, terminal, settings and documents the workspace keeps the host
+side in `mcp_host`; systemone's production facade lives in
+`forge-system-one` itself, and the vault, Slack and cron host sides stay
+in the workspace's own modules. A thread's families can be
 narrowed at spawn - `agents__spawn`'s `mcp_families` list, revised by
 `agents__update` and stored on the thread's durable record - and each
 withheld family is named in that thread's own prompt. `review` is the one

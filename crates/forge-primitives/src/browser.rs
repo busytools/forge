@@ -379,7 +379,7 @@ pub struct HandOffAnswer {
 
 /// Every browser tool the spec table advertises, by name.
 ///
-/// The table itself lives in `forge-workspace`'s `mcp::browser::specs`, which
+/// The table itself lives in `forge-browser`'s `tools::specs`, which
 /// this crate may not depend on: a unit test there asserts the two lists
 /// agree, and the live check in `forge-server`'s `surface_parity_live` test
 /// asserts every name is answered by the pinned driver or by a host arm.

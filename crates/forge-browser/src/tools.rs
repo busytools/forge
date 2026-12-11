@@ -26,57 +26,78 @@
 
 use std::sync::Arc;
 
+use forge_mcp::{ProviderFuture, ToolOutput, ToolOutputBlock, ToolProvider, ToolSpec};
 use forge_primitives::SessionSlot;
 use forge_primitives::browser::{BrowserPart, HandOffEnding};
-use forge_sdk::mcp::server::McpServerBuilder;
-use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
-
-#[cfg(test)]
-use forge_sdk::mcp::server::McpServer;
 use serde_json::Value;
 
-use crate::mcp::browser::facade::BrowserFacade;
+use crate::tools::facade::BrowserFacade;
 
 pub mod facade;
 
 pub mod specs;
 
-use specs::ToolSpec;
-
-/// Build a standalone `forge` MCP server carrying only the browser tools.
-/// Test-only; production shares one `forge` server via
-/// [`crate::mcp::build_forge_server`].
-#[cfg(test)]
-pub fn build_server(facade: Arc<dyn BrowserFacade>, slot: SessionSlot) -> McpServer {
-    add_tools(McpServerBuilder::new("forge", env!("CARGO_PKG_VERSION")), facade, slot).build()
+/// The browser family's MCP tools, over one caller's facade.
+pub struct BrowserTools {
+    tools: Vec<BrowserTool>,
 }
 
-/// Attach the browser tools to an existing builder, so they share the
-/// `forge` server name with every other family.
-///
-/// The last spec takes the caller's own handles: every tool keeps a handle of
-/// its own, and nothing is left holding the originals once they are all
-/// registered.
-pub(crate) fn add_tools(
-    builder: McpServerBuilder,
-    facade: Arc<dyn BrowserFacade>,
-    slot: SessionSlot,
-) -> McpServerBuilder {
-    let mut builder = builder;
-    let mut specs = specs::specs().into_iter().peekable();
-    while let Some(spec) = specs.next() {
-        if specs.peek().is_none() {
-            return builder.tool(BrowserTool { spec, facade, slot });
+impl BrowserTools {
+    pub fn new(facade: Arc<dyn BrowserFacade>, slot: SessionSlot) -> Self {
+        let mut specs = specs::specs().into_iter().peekable();
+        let mut tools = Vec::new();
+        while let Some(spec) = specs.next() {
+            // The last spec takes the caller's own handles, so nothing is
+            // left holding the originals once every tool is registered.
+            if specs.peek().is_none() {
+                tools.push(BrowserTool { spec, facade, slot });
+                break;
+            }
+            tools.push(BrowserTool { spec, facade: Arc::clone(&facade), slot: slot.clone() });
         }
-        builder =
-            builder.tool(BrowserTool { spec, facade: Arc::clone(&facade), slot: slot.clone() });
+        Self { tools }
     }
-    builder
+}
+
+impl ToolProvider for BrowserTools {
+    fn tools(&self) -> Vec<ToolSpec> {
+        self.tools.iter().map(|tool| spec(tool)).collect()
+    }
+
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        input: serde_json::Value,
+    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+        Box::pin(async move {
+            // A name this family does not own is not its call to answer.
+            let tool = self.tools.iter().find(|tool| tool.name() == name)?;
+            Some(Ok(tool.call(input).await))
+        })
+    }
+}
+
+/// One tool's own shape, in the family's terms.
+#[async_trait::async_trait]
+trait Tool {
+    fn name(&self) -> &'static str;
+    fn description(&self) -> &'static str;
+    fn input_schema(&self) -> Value;
+    async fn call(&self, input: Value) -> ToolOutput;
+}
+
+/// One tool as the host advertises it.
+fn spec(tool: &dyn Tool) -> ToolSpec {
+    ToolSpec {
+        name: tool.name().to_owned(),
+        description: tool.description().to_owned(),
+        schema: tool.input_schema(),
+    }
 }
 
 /// One registered tool: upstream's spec, plus the caller it acts for.
 struct BrowserTool {
-    spec: ToolSpec,
+    spec: specs::ToolSpec,
     facade: Arc<dyn BrowserFacade>,
     slot: SessionSlot,
 }
@@ -95,7 +116,7 @@ impl Tool for BrowserTool {
         self.spec.schema.clone()
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
+    async fn call(&self, input: Value) -> ToolOutput {
         let started = std::time::Instant::now();
         let outcome = match (self.spec.name, self.slot.is_orchestrator()) {
             // **The end-host door is the orchestrator's**: it takes every session's
@@ -108,8 +129,8 @@ impl Tool for BrowserTool {
                  other projects. Ask your orchestrator to call it."
                     .to_owned())
             }
-            ("browser_hand_off", _) => self.hand_off(input.value).await,
-            _ => self.facade.call(&self.slot, self.spec.name, input.value).await,
+            ("browser_hand_off", _) => self.hand_off(input).await,
+            _ => self.facade.call(&self.slot, self.spec.name, input).await,
         };
         // The record of calls: what ran, for whom, and how it ended. `debug`
         // because a browser call is the session's own work rather than a
@@ -234,7 +255,7 @@ fn parts_output(parts: Vec<BrowserPart>) -> ToolOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::browser::facade::MockBrowserFacade;
+    use crate::tools::facade::MockBrowserFacade;
     use serde_json::json;
 
     fn seat() -> SessionSlot {
@@ -245,31 +266,24 @@ mod tests {
     /// characters. A short stand-in would now be refused by the shape check.
     const PAGE_ID: &str = "0123456789ABCDEF0123456789ABCDEF";
 
-    /// Every tool name the server registered, read off its debug listing.
-    fn names(facade: Arc<dyn BrowserFacade>) -> Vec<String> {
-        let debug = format!("{:?}", build_server(facade, seat()));
-        let (_, tools) = debug.split_once("tools: [").expect("debug lists the tool names");
-        let (tools, _) = tools.split_once(']').expect("the tool list is closed");
-        tools
-            .split(", ")
-            .map(|name| name.trim_matches('"').to_owned())
-            .filter(|name| !name.is_empty())
-            .collect()
-    }
-
     /// The registered surface is the whole table, UNPREFIXED: a prompt
     /// written against a Playwright MCP server names `browser_navigate`, and
     /// a `browser__*` prefix or a renamed tool is a prompt that no longer
     /// resolves. Every name the table carries registers, and nothing else
     /// does.
     ///
-    /// Sorted rather than in upstream's order, because the server hands its
+    /// Sorted rather than in upstream's order, because the host hands its
     /// tools out of a map: what is pinned here is the SET that resolves,
     /// against the table read as a set too, so a tool added to one and not
     /// the other fails.
     #[test]
     fn the_whole_surface_registers_with_the_tables_names() {
-        let mut registered = names(MockBrowserFacade::new().into_arc());
+        let mut registered: Vec<String> =
+            BrowserTools::new(MockBrowserFacade::new().into_arc(), seat())
+                .tools()
+                .into_iter()
+                .map(|spec| spec.name)
+                .collect();
         registered.sort();
         let mut expected: Vec<&str> = specs::specs().iter().map(|spec| spec.name).collect();
         expected.sort_unstable();
@@ -338,7 +352,7 @@ mod tests {
 
     /// One tool of the table, by name: a test that names the tool it drives
     /// cannot be moved onto another one by a reordering of the surface.
-    fn spec_named(name: &str) -> ToolSpec {
+    fn spec_named(name: &str) -> specs::ToolSpec {
         specs::specs()
             .into_iter()
             .find(|spec| spec.name == name)
@@ -356,7 +370,7 @@ mod tests {
             slot: seat(),
         };
 
-        let out = tool.call(ToolInput { value: json!({"url": "https://example.com"}) }).await;
+        let out = tool.call(json!({"url": "https://example.com"})).await;
 
         assert!(!out.is_error, "the mock's answer is a result: {:?}", out.blocks);
         assert_eq!(
@@ -381,19 +395,19 @@ mod tests {
     #[tokio::test]
     async fn a_refused_call_is_a_tool_error_naming_the_reason() {
         let mock = Arc::new(MockBrowserFacade::new());
-        *mock.answer.lock() = Err(crate::browser::NO_BROWSER_HOST.to_owned());
+        *mock.answer.lock() = Err(crate::tools::facade::NO_BROWSER_HOST.to_owned());
         let tool = BrowserTool {
             spec: spec_named("browser_navigate"),
             facade: Arc::clone(&mock) as Arc<dyn BrowserFacade>,
             slot: seat(),
         };
 
-        let out = tool.call(ToolInput { value: json!({"url": "https://example.com"}) }).await;
+        let out = tool.call(json!({"url": "https://example.com"})).await;
 
         assert!(out.is_error, "the refusal is the call's failure");
         assert_eq!(
             out.blocks,
-            vec![ToolOutputBlock::Text { text: crate::browser::NO_BROWSER_HOST.to_owned() }],
+            vec![ToolOutputBlock::Text { text: crate::tools::facade::NO_BROWSER_HOST.to_owned() }],
             "and it carries the reason a session can act on",
         );
     }
@@ -411,7 +425,7 @@ mod tests {
             slot: seat(),
         };
 
-        let out = thread.call(ToolInput { value: json!({}) }).await;
+        let out = thread.call(json!({})).await;
 
         assert!(out.is_error, "a thread cannot end a host other sessions are using");
         assert!(mock.calls.lock().is_empty(), "the fleet is never asked");
@@ -427,7 +441,7 @@ mod tests {
             slot: SessionSlot::orchestrator("TestOrg", "test-project"),
         };
 
-        let out = orchestrator.call(ToolInput { value: json!({}) }).await;
+        let out = orchestrator.call(json!({})).await;
 
         assert!(!out.is_error, "the orchestrator's call reaches the fleet: {:?}", out.blocks);
         assert_eq!(
@@ -485,7 +499,7 @@ mod tests {
         let subscriber = tracing_subscriber::registry().with(caught.clone());
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let out = tool.call(ToolInput { value: json!({}) }).await;
+        let out = tool.call(json!({})).await;
 
         assert!(out.is_error, "the thread is refused");
         let records = caught.0.lock();
@@ -516,7 +530,7 @@ mod tests {
             slot: seat(),
         };
 
-        let out = tool.call(ToolInput { value: json!({}) }).await;
+        let out = tool.call(json!({})).await;
 
         assert_eq!(
             out.blocks,
@@ -526,79 +540,6 @@ mod tests {
             ],
             "the parts cross in order, the image's bytes with them",
         );
-    }
-
-    /// **The whole seam, from a tool call to the fleet the server installs.**
-    /// A tool driven through the built server is answered by the host
-    /// installed on the workspace, so a facade reading a fleet of its own
-    /// fails here rather than shipping as every browser tool answering the
-    /// no-host refusal while a fleet runs beside it.
-    #[tokio::test]
-    async fn a_tool_driven_through_the_server_reaches_the_installed_host() {
-        use crate::mcp::browser::facade::ProdBrowserFacade;
-        use crate::mcp::gotify::facade::MockGotifyFacade;
-        use crate::mcp::peers::facade::MockWorkspaceFacade;
-        use crate::mcp::review::facade::MockReviewFacade;
-        use crate::mcp::tasks::facade::MockTasksFacade;
-        use crate::mcp::threads::facade::MockThreadFacade;
-        use forge_tools::cron::facade::MockCronFacade;
-        use forge_tools::slack::SlackTools;
-        use forge_tools::slack::facade::MockSlackFacade;
-        use tokio::sync::mpsc;
-
-        let (workspace, _updates) = crate::workspace::Workspace::testing_stub();
-        let (calls, mut heard) = mpsc::unbounded_channel();
-        workspace
-            .install_browser_host(std::sync::Arc::new(crate::browser::testing::StubHost { calls }));
-
-        let server = crate::mcp::build_forge_server(
-            crate::mcp::ForgeServerFacades {
-                workspace: MockWorkspaceFacade::new().into_arc(),
-                threads: MockThreadFacade::new().into_arc(),
-                // The exact composition the spawn uses.
-                browser: ProdBrowserFacade::from_workspace(&workspace),
-                terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),
-                documents: crate::mcp::documents::facade::ProdDocumentFacade::from_workspace(
-                    &workspace,
-                ),
-                review: MockReviewFacade::new().into_arc(),
-                cron: Arc::new(forge_tools::cron::CronTools::new(
-                    MockCronFacade::new().into_arc(),
-                    seat(),
-                )),
-                gotify: MockGotifyFacade::new().into_arc(),
-                slack: Some(Arc::new(SlackTools::new(MockSlackFacade::new().into_arc(), seat()))),
-                settings: crate::mcp::settings::facade::ProdSettingsFacade::from_arc(&workspace),
-                vault: None,
-                tasks: MockTasksFacade::new().into_arc(),
-                systemone: None,
-                voice: workspace.voice_service(),
-            },
-            &crate::mcp::McpFamily::all(),
-            &seat(),
-            crate::protocol::SessionKind::Thread,
-        );
-
-        let answer = server
-            .dispatch(&forge_sdk::mcp::protocol::JsonRpcRequest {
-                jsonrpc: "2.0".to_owned(),
-                id: Some(json!(1)),
-                method: "tools/call".to_owned(),
-                params: Some(json!({ "name": "browser_close", "arguments": {} })),
-            })
-            .await
-            .expect("a tools/call is answered");
-
-        let heard = heard.try_recv().expect(
-            "the call reached the installed host rather than the tool answering without one",
-        );
-        assert_eq!(heard.0, "browser_close", "and names the tool that was called");
-        let encoded = format!("{answer:?}");
-        assert!(
-            encoded.contains("clicked"),
-            "the tool's answer is the host's parts, so the call reached it: {encoded}",
-        );
-        assert!(!encoded.contains("no browser-capable client"), "{encoded}");
     }
 
     /// The hand-off is the one tool that does not forward: it parks on the
@@ -613,9 +554,7 @@ mod tests {
             slot: seat(),
         };
 
-        let out = tool
-            .call(ToolInput { value: json!({ "reason": "solve the CAPTCHA", "tab": PAGE_ID }) })
-            .await;
+        let out = tool.call(json!({ "reason": "solve the CAPTCHA", "tab": PAGE_ID })).await;
 
         assert!(!out.is_error, "{:?}", out.blocks);
         assert!(
@@ -627,7 +566,7 @@ mod tests {
             [("solve the CAPTCHA".to_owned(), PAGE_ID.to_owned())],
             "the reason and the tab cross to the park verbatim",
         );
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("carry on"), "Done tells the model to carry on: {text}");
     }
 
@@ -643,11 +582,10 @@ mod tests {
             slot: seat(),
         };
 
-        let out =
-            tool.call(ToolInput { value: json!({ "reason": "sign in", "tab": PAGE_ID }) }).await;
+        let out = tool.call(json!({ "reason": "sign in", "tab": PAGE_ID })).await;
 
         assert!(out.is_error, "{:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("said not now"), "{text}");
         assert!(text.contains("Ask them again later"), "{text}");
     }
@@ -666,11 +604,10 @@ mod tests {
             slot: seat(),
         };
 
-        let out =
-            tool.call(ToolInput { value: json!({ "reason": "sign in", "tab": PAGE_ID }) }).await;
+        let out = tool.call(json!({ "reason": "sign in", "tab": PAGE_ID })).await;
 
         assert!(out.is_error, "{:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("not approval"), "the answer names the refusal: {text}");
         assert!(text.contains("message beside this result"), "the words are named: {text}");
         assert!(text.contains("hand the page off again"), "and the next move: {text}");
@@ -688,10 +625,10 @@ mod tests {
             slot: seat(),
         };
 
-        let out = tool.call(ToolInput { value: json!({ "reason": "sign in" }) }).await;
+        let out = tool.call(json!({ "reason": "sign in" })).await;
 
         assert!(out.is_error, "{:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("`tab`"), "{text}");
         assert!(mock.hand_offs.lock().is_empty(), "and nothing was parked");
     }
@@ -708,24 +645,21 @@ mod tests {
             slot: seat(),
         };
 
-        let numeric =
-            tool.call(ToolInput { value: json!({ "reason": "sign in", "tab": 2 }) }).await;
+        let numeric = tool.call(json!({ "reason": "sign in", "tab": 2 })).await;
         assert!(numeric.is_error, "{:?}", numeric.blocks);
-        let text = crate::mcp::test_support::block_text(&numeric.blocks[0]);
+        let text = crate::test_support::block_text(&numeric.blocks[0]);
         assert!(text.contains("page id string"), "{text}");
         assert!(text.contains("not a number"), "{text}");
 
-        let retired =
-            tool.call(ToolInput { value: json!({ "reason": "sign in", "index": 2 }) }).await;
+        let retired = tool.call(json!({ "reason": "sign in", "index": 2 })).await;
         assert!(retired.is_error, "{:?}", retired.blocks);
-        let text = crate::mcp::test_support::block_text(&retired.blocks[0]);
+        let text = crate::test_support::block_text(&retired.blocks[0]);
         assert!(text.contains("`index` is gone"), "{text}");
 
         // **A blank string is its own refusal**, not a number by another name.
-        let blank =
-            tool.call(ToolInput { value: json!({ "reason": "sign in", "tab": "   " }) }).await;
+        let blank = tool.call(json!({ "reason": "sign in", "tab": "   " })).await;
         assert!(blank.is_error, "{:?}", blank.blocks);
-        let text = crate::mcp::test_support::block_text(&blank.blocks[0]);
+        let text = crate::test_support::block_text(&blank.blocks[0]);
         assert!(text.contains("cannot be blank"), "{text}");
         assert!(mock.hand_offs.lock().is_empty(), "and nothing was parked");
     }
@@ -744,10 +678,10 @@ mod tests {
             slot: seat(),
         };
 
-        let out = tool.call(ToolInput { value: json!({ "reason": "look", "tab": 241 }) }).await;
+        let out = tool.call(json!({ "reason": "look", "tab": 241 })).await;
 
         assert!(out.is_error, "{:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("page id string"), "{text}");
         assert!(text.contains("not a number"), "{text}");
         assert!(text.contains("fresh session in this slot"), "{text}");
@@ -770,9 +704,9 @@ mod tests {
         let long = format!("{PAGE_ID}0");
         let non_hex = format!("ZZ{}", &PAGE_ID[2..]);
         for tab in ["241", &PAGE_ID[..31], long.as_str(), non_hex.as_str()] {
-            let out = tool.call(ToolInput { value: json!({ "reason": "look", "tab": tab }) }).await;
+            let out = tool.call(json!({ "reason": "look", "tab": tab })).await;
             assert!(out.is_error, "{tab}: {:?}", out.blocks);
-            let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+            let text = crate::test_support::block_text(&out.blocks[0]);
             assert!(text.contains("32 hex"), "{tab}: {text}");
             assert!(text.contains(tab), "the refused value is named: {tab}: {text}");
             assert!(text.contains("fresh session in this slot"), "{tab}: {text}");
@@ -791,11 +725,7 @@ mod tests {
             slot: seat(),
         };
 
-        let out = tool
-            .call(ToolInput {
-                value: json!({ "reason": "sign in", "tab": format!(" {PAGE_ID} ") }),
-            })
-            .await;
+        let out = tool.call(json!({ "reason": "sign in", "tab": format!(" {PAGE_ID} ") })).await;
 
         assert!(!out.is_error, "{:?}", out.blocks);
         assert_eq!(
@@ -816,10 +746,10 @@ mod tests {
             slot: seat(),
         };
 
-        let out = tool.call(ToolInput { value: json!({ "reason": "   ", "tab": PAGE_ID }) }).await;
+        let out = tool.call(json!({ "reason": "   ", "tab": PAGE_ID })).await;
 
         assert!(out.is_error, "{:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("`reason`"), "{text}");
         assert!(mock.hand_offs.lock().is_empty(), "and nothing was parked");
     }
@@ -834,10 +764,10 @@ mod tests {
             slot: seat(),
         };
 
-        let out = tool.call(ToolInput { value: json!({}) }).await;
+        let out = tool.call(json!({})).await;
 
         assert!(out.is_error, "{:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("`reason`"), "{text}");
         assert!(mock.hand_offs.lock().is_empty(), "and nothing was parked");
     }
@@ -855,11 +785,10 @@ mod tests {
             slot: seat(),
         };
 
-        let out =
-            tool.call(ToolInput { value: json!({ "reason": "sign in", "tab": PAGE_ID }) }).await;
+        let out = tool.call(json!({ "reason": "sign in", "tab": PAGE_ID })).await;
 
         assert!(out.is_error, "{:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("no attached client"), "{text}");
     }
 }

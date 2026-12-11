@@ -155,7 +155,7 @@ conformance-record-socket:
         --no-tests=fail --run-ignored ignored-only write_the_socket_records
 
 # Runs the 15-clip fixture corpus through the whole dictation pipeline and
-# rewrites `crates/forge-workspace/bench/<machine>.toml`. Commit the result:
+# rewrites `crates/forge-dictate-bench/bench/<machine>.toml`. Commit the result:
 # the file is the trend, and its diff is the signal.
 #
 # It measures the models the LIVE roles resolve to on this machine - the
@@ -182,7 +182,7 @@ conformance-record-socket:
 #
 # Benchmark the corpus and rewrite this machine's results file.
 bench:
-    RUSTFLAGS="-D warnings" cargo nextest run -p forge-workspace --test bench --run-ignored all --no-capture -E 'test(=bench_corpus)'
+    RUSTFLAGS="-D warnings" cargo nextest run -p forge-dictate-bench --test bench --run-ignored all --no-capture -E 'test(=bench_corpus)'
 
 # The weekly dictation exploration sweep. Refreshes the transcribe.cpp
 # catalogue feed, diffs `(variant, quant)` against the tested state under
@@ -215,21 +215,21 @@ bench:
 # Ignored by CI, like `just bench`: it needs the live models on disk and the
 # network. A run that finds nothing new downloads nothing and says so.
 dictate-sweep:
-    RUSTFLAGS="-D warnings" cargo nextest run -p forge-workspace --test dictate_sweep --run-ignored all --no-capture -E 'test(=dictate_sweep)'
+    RUSTFLAGS="-D warnings" cargo nextest run -p forge-dictate-bench --test dictate_sweep --run-ignored all --no-capture -E 'test(=dictate_sweep)'
 
 # The sweep's discovery dry run: refresh the feed, diff it against the
 # tested state, and print the candidates and the reasons for what was left
 # out. Downloads nothing. `DICTATE_SWEEP_DIRECT=1` also prints the direct
 # Hub fallback's hits, each marked unverified.
 dictate-sweep-dry:
-    RUSTFLAGS="-D warnings" cargo nextest run -p forge-workspace --test dictate_sweep --run-ignored all --no-capture -E 'test(=dictate_sweep_discovery)'
+    RUSTFLAGS="-D warnings" cargo nextest run -p forge-dictate-bench --test dictate_sweep --run-ignored all --no-capture -E 'test(=dictate_sweep_discovery)'
 
 # The live-model bench alone: the installed ASR+normalizer pair and the ASR
 # without its normalizer, over the saved takes and the known-word tiers.
 # No feed refresh and no download; its report is `live-results.json`, so a
 # live run never overwrites the weekly run's `results.json`.
 dictate-sweep-live:
-    RUSTFLAGS="-D warnings" cargo nextest run -p forge-workspace --test dictate_sweep --run-ignored all --no-capture -E 'test(=dictate_sweep_live)'
+    RUSTFLAGS="-D warnings" cargo nextest run -p forge-dictate-bench --test dictate_sweep --run-ignored all --no-capture -E 'test(=dictate_sweep_live)'
 
 # Mutation-test the client with Stryker: break each line the tests claim to
 # cover and see whether anything fails. `vitest` reports what ran and never

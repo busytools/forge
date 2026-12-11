@@ -4091,20 +4091,19 @@ impl Workspace {
         let forge_server = {
             let workspace_facade = crate::mcp::peers::facade::ProdWorkspaceFacade::from_arc(self);
             let threads_facade = crate::mcp::threads::facade::ProdThreadFacade::from_arc(self);
-            let browser_facade =
-                crate::mcp::browser::facade::ProdBrowserFacade::from_workspace(self);
+            let browser_facade = crate::mcp_host::browser::ProdBrowserFacade::from_workspace(self);
             let terminal_facade =
-                crate::mcp::terminal::facade::ProdTerminalFacade::from_workspace(self);
+                crate::mcp_host::terminal::ProdTerminalFacade::from_workspace(self);
             let documents_facade =
-                crate::mcp::documents::facade::ProdDocumentFacade::from_workspace(self);
+                crate::mcp_host::documents::ProdDocumentFacade::from_workspace(self);
             let review_facade = crate::mcp::review::facade::ProdReviewFacade::from_arc(self);
             let cron_tools = self.cron_tools(session_slot.clone());
             let gotify_facade = crate::mcp::gotify::facade::ProdGotifyFacade::from_arc(self);
             let slack_tools = self.slack_tools(session_slot.clone());
-            let settings_facade = crate::mcp::settings::facade::ProdSettingsFacade::from_arc(self);
+            let settings_facade = crate::mcp_host::settings::ProdSettingsFacade::from_arc(self);
             let tasks_facade = crate::mcp::tasks::facade::ProdTasksFacade::from_arc(self);
             let systemone_facade = self.systemone.read().as_ref().map(|client| {
-                crate::mcp::systemone::facade::ProdSystemOneFacade::new(Arc::clone(client))
+                forge_system_one::tools::facade::ProdSystemOneFacade::new(Arc::clone(client))
                     .into_arc()
             });
             let families = match role {
@@ -18479,9 +18478,8 @@ provider = "anthropic"
     /// out-of-band change survives the save.
     #[tokio::test]
     async fn a_settings_set_after_a_renamed_over_file_lands() {
-        use crate::mcp::settings::facade::{
-            ProdSettingsFacade, SettingsSetItem, SettingsWriteOutcome,
-        };
+        use crate::mcp_host::settings::ProdSettingsFacade;
+        use forge_tools::settings::facade::{SettingsSetItem, SettingsWriteOutcome};
 
         let dir = make_workspace_dir();
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
@@ -18619,7 +18617,8 @@ provider = "anthropic"
     /// recovery that exists; it never claims a retry alone will help.
     #[tokio::test]
     async fn an_unloadable_on_disk_file_is_named_with_its_loader_error() {
-        use crate::mcp::settings::facade::{ProdSettingsFacade, SettingsSetItem};
+        use crate::mcp_host::settings::ProdSettingsFacade;
+        use forge_tools::settings::facade::SettingsSetItem;
 
         let dir = make_workspace_dir();
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
@@ -24862,25 +24861,23 @@ mod thread_respawn_tests {
             crate::mcp::ForgeServerFacades {
                 workspace: crate::mcp::peers::facade::ProdWorkspaceFacade::from_arc(workspace),
                 threads: crate::mcp::threads::facade::ProdThreadFacade::from_arc(workspace),
-                browser: crate::mcp::browser::facade::ProdBrowserFacade::from_workspace(workspace),
-                terminal: crate::mcp::terminal::facade::ProdTerminalFacade::from_workspace(
-                    workspace,
-                ),
-                documents: crate::mcp::documents::facade::ProdDocumentFacade::from_workspace(
+                browser: crate::mcp_host::browser::ProdBrowserFacade::from_workspace(workspace),
+                terminal: crate::mcp_host::terminal::ProdTerminalFacade::from_workspace(workspace),
+                documents: crate::mcp_host::documents::ProdDocumentFacade::from_workspace(
                     workspace,
                 ),
                 review: crate::mcp::review::facade::ProdReviewFacade::from_arc(workspace),
                 cron: workspace.cron_tools(SessionSlot::from_str_for_test("caller")),
                 gotify: crate::mcp::gotify::facade::ProdGotifyFacade::from_arc(workspace),
                 slack: Some(workspace.slack_tools(SessionSlot::from_str_for_test("caller"))),
-                settings: crate::mcp::settings::facade::ProdSettingsFacade::from_arc(workspace),
+                settings: crate::mcp_host::settings::ProdSettingsFacade::from_arc(workspace),
                 vault: None,
                 tasks: crate::mcp::tasks::facade::ProdTasksFacade::from_arc(workspace),
                 voice: workspace.voice_service(),
                 systemone: workspace.systemone.read().as_ref().map(|client| {
-                    crate::mcp::systemone::facade::ProdSystemOneFacade::new(std::sync::Arc::clone(
-                        client,
-                    ))
+                    forge_system_one::tools::facade::ProdSystemOneFacade::new(
+                        std::sync::Arc::clone(client),
+                    )
                     .into_arc()
                 }),
             },

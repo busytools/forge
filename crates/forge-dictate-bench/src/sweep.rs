@@ -17,7 +17,7 @@
 //! beat".
 //!
 //! Nothing here writes the live redb or the live catalogue cache. The sweep
-//! reads the live roles off a copy (through [`crate::bench::resolved_live_roles`])
+//! reads the live roles off a copy (through [`crate::live::resolved_live_roles`])
 //! and keeps its own state under the bench cache; the server owns the
 //! store.
 
@@ -28,7 +28,7 @@ use forge_dictate::catalogue::{CatalogueEntry, CatalogueSource, Download, EntryK
 use forge_dictate::{Config, ModelFacts, ModelSpec};
 use serde::{Deserialize, Serialize};
 
-use crate::install::InstalledModel;
+use forge_workspace::install::InstalledModel;
 
 /// The directory the sweep downloads into: never the models directory.
 pub fn bench_cache_dir(app_support: &Path) -> PathBuf {
@@ -529,6 +529,13 @@ pub fn select_direct(
     selection
 }
 
+/// The User-Agent the Hub client sends: this crate's own name and version,
+/// so the sweep identifies as the crate it is rather than the one it moved
+/// out of.
+fn user_agent() -> String {
+    format!("{}/{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+}
+
 /// Query the Hub for GGUF repos in the families the feed already supports.
 ///
 /// A fallback only, and behind the caller's own opt-in: the feed stays the
@@ -541,7 +548,7 @@ pub fn search_hugging_face(
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(30))
-        .user_agent(concat!("forge-workspace/", env!("CARGO_PKG_VERSION")))
+        .user_agent(user_agent())
         .build()
         .map_err(|error| format!("the Hub client did not build: {error}"))?;
 
@@ -1024,6 +1031,14 @@ mod tests {
     use forge_dictate::Stages;
     use forge_dictate::bench::{Clip, ClipSource, Corpus, CorpusId, Metrics, StageTotals};
     use forge_dictate::catalogue::SpeedRow;
+
+    /// The Hub client names this crate: a rename or a revert cannot leave
+    /// the sweep identifying itself as a crate it no longer is.
+    #[test]
+    fn the_hub_client_names_this_crate() {
+        assert_eq!(env!("CARGO_PKG_NAME"), "forge-dictate-bench");
+        assert_eq!(user_agent(), format!("forge-dictate-bench/{}", env!("CARGO_PKG_VERSION")));
+    }
 
     fn entry(
         variant: &str,

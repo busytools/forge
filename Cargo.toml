@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/forge-sdk", "crates/forge-primitives", "crates/forge-mcp", "crates/forge-capture", "crates/forge-skills", "crates/forge-dictate", "crates/forge-tts", "crates/forge-system-one", "crates/forge-supervise", "crates/forge-paths", "crates/forge-env", "crates/forge-userdata", "crates/forge-gateway", "crates/forge-tools", "crates/forge-browser", "crates/forge-terminal", "crates/forge-agent", "crates/forge-workspace", "crates/forge-server", "crates/forge-test-harness"]
+members = ["crates/forge-sdk", "crates/forge-primitives", "crates/forge-mcp", "crates/forge-capture", "crates/forge-skills", "crates/forge-dictate", "crates/forge-tts", "crates/forge-system-one", "crates/forge-supervise", "crates/forge-paths", "crates/forge-env", "crates/forge-userdata", "crates/forge-gateway", "crates/forge-tools", "crates/forge-browser", "crates/forge-terminal", "crates/forge-agent", "crates/forge-workspace", "crates/forge-server", "crates/forge-test-harness", "crates/forge-dictate-bench"]
 
 [workspace.package]
 version = "1.2.30"
