@@ -27,7 +27,7 @@ if [ "$branch" != "main" ]; then
 fi
 
 # The fetch is bounded the way forge's network git children are bounded
-# (crates/forge-agent/src/env/git_command.rs and the `ssh_is_forges` rule in
+# (crates/forge-env/src/git_command.rs and the `ssh_is_forges` rule in
 # git_diff.rs): no terminal prompt path (a configured core.askPass is still
 # consulted), http aborts below a trickle, and forge's ssh flags apply only
 # when the user named no ssh command of their own. Those

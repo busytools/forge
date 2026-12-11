@@ -82,11 +82,12 @@ pub use forge_workspace::DispatchError;
 /// view depends on this crate and `forge-primitives` and no further.
 ///
 /// The chain under these is longer than the one above them: the workspace
-/// re-exports the agent's git plumbing and wire parsers wholesale, so
-/// `git_diff::current_branch` and `translate::state_parsing` are agent
-/// code reached through two wildcard facades. The view names this crate,
-/// which is the discipline that matters here; it is not a claim that the
-/// code beneath is the workspace's own.
+/// re-exports the git plumbing and wire parsers wholesale, so
+/// `git_diff::current_branch` is `forge-env` code and
+/// `translate::state_parsing` is `forge-agent` code, each reached through a
+/// wildcard facade. The view names this crate, which is the discipline that
+/// matters here; it is not a claim that the code beneath is the
+/// workspace's own.
 pub use forge_workspace::env::git_diff;
 pub use forge_workspace::env::timezone;
 pub use forge_workspace::output_tail;

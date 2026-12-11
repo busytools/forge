@@ -19,7 +19,7 @@ pub(crate) fn client_for(
     let Some(config) = config else {
         return Ok(None);
     };
-    let http = forge_agent::http_trust::with_extra_roots(reqwest::Client::builder())
+    let http = forge_env::http_trust::with_extra_roots(reqwest::Client::builder())
         .build()
         .map_err(|error| WorkspaceError::ConfigInvalid {
             path: forge_toml.to_path_buf(),

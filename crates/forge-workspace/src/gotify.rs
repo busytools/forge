@@ -464,7 +464,7 @@ impl SubsystemHost {
 
 impl GotifyHost for SubsystemHost {
     fn http_client(&self, timeout: Duration) -> Result<reqwest::Client, String> {
-        forge_agent::http_trust::with_extra_roots(reqwest::Client::builder().timeout(timeout))
+        forge_env::http_trust::with_extra_roots(reqwest::Client::builder().timeout(timeout))
             .build()
             .map_err(|error| error.to_string())
     }

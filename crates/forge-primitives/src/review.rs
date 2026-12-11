@@ -4,7 +4,7 @@
 //! overlay, persisted per `(project, branch)` so it survives overlay
 //! close and forge restarts. Pure data shapes; the redb persistence
 //! lives in `forge-workspace::store::review` and the re-anchoring in
-//! `forge-agent::env::git_diff`.
+//! `forge_env::git_diff`.
 
 use serde::{Deserialize, Serialize};
 

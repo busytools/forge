@@ -13,9 +13,9 @@ use std::collections::HashMap;
 use std::process::Command;
 
 /// A `git` / `gh` spawn with the ambient repo-location env scrubbed,
-/// for synchronous callers anywhere in the crate (the plugin update's
-/// marketplace-clone HEAD read included).
-pub(crate) fn command(program: &str) -> Command {
+/// for synchronous callers anywhere in this crate or `forge-userdata`
+/// (the plugin update's marketplace-clone HEAD read included).
+pub fn command(program: &str) -> Command {
     let mut command = Command::new(program);
     command.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_COMMON_DIR");
     command

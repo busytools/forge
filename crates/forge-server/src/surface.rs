@@ -373,7 +373,7 @@ impl ViewSurface {
     ///
     /// `path` resolves against the session's working directory and
     /// `reviewable` is what the hand-off flagged; both go to the read in
-    /// `forge_agent::env::documents`, whose refusals are the sentences a
+    /// `forge_env::documents`, whose refusals are the sentences a
     /// route draws and a refused hand-off returns. The seat's project's
     /// `document_roots` go with them, so a document the hand-off accepted
     /// opens here too. The read is blocking (a file off disk), so a

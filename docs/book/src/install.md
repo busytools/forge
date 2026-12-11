@@ -182,9 +182,10 @@ macOS clippy job serves the same paths as the Linux one, because it lints
 the same source on the second platform. The client's CEF job serves every
 crate in `forge-server`'s dependency graph -
 `forge-browser`, `forge-server`, `forge-workspace`, `forge-agent`,
-`forge-gateway`, `forge-tools`, `forge-mcp`, `forge-dictate`, `forge-tts`,
-`forge-terminal`, `forge-capture`, `forge-skills`, `forge-system-one`,
-`forge-supervise`, `forge-sdk`, `forge-paths` and `forge-primitives` -
+`forge-env`, `forge-userdata`, `forge-gateway`, `forge-tools`, `forge-mcp`,
+`forge-dictate`, `forge-tts`, `forge-terminal`, `forge-capture`,
+`forge-skills`, `forge-system-one`, `forge-supervise`, `forge-sdk`,
+`forge-paths` and `forge-primitives` -
 and the inputs
 that resolve or build them: `Cargo.lock`, the root `Cargo.toml`,
 `rust-toolchain.toml`, `clippy.toml`, `scripts/` and the nextest config.

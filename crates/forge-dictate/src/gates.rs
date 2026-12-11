@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 /// single-pass decode derails. Paragraph openings double as the
 /// completeness probes.
 const LONG_SCRIPT: &str = "\
-Okay, opening with the workspace layout. The crates are layered acyclically, primitives is a pure data leaf, the sdk speaks stream json to the claude subprocess, the agent owns env and cloud, the workspace orchestrates sessions, and the client draws them.
+Okay, opening with the workspace layout. The crates are layered acyclically, primitives is a pure data leaf, the sdk speaks stream json to the claude subprocess, the env crate owns the environment reads and the agent owns cloud, the workspace orchestrates sessions, and the client draws them.
 [[slnc 8000]]
 Second paragraph, about the single instance guard. The flock lives on a machine local lockfile under app support, never on the config dir, because a sync daemon applying an incoming change rewrites files by rename and would swap the lock inode out from under a running forge.
 [[slnc 8000]]

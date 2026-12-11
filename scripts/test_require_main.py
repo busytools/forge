@@ -1847,7 +1847,7 @@ class RequireMain(unittest.TestCase):
         rust = "\n".join(
             line
             for line in (
-                SCRIPT.parent.parent / "crates/forge-agent/src/env/git_command.rs"
+                SCRIPT.parent.parent / "crates/forge-env/src/git_command.rs"
             )
             .read_text()
             .splitlines()

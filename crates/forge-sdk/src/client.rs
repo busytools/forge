@@ -437,7 +437,7 @@ impl Client {
 
     /// OS-level PID of the spawned `claude` child, captured at spawn
     /// time. Stable for the lifetime of this `Client`. Used by
-    /// downstream consumers (e.g. `forge_agent::env::processes`) to
+    /// downstream consumers (e.g. `forge_env::processes`) to
     /// walk the child process tree for the Inspector pane's
     /// PROCESSES section.
     ///

@@ -10,7 +10,7 @@ use serde_json::json;
 
 use forge_sdk::{Error, projects_dir_for};
 
-use crate::userdata::catalog::scan::is_valid_uuid;
+use crate::catalog::scan::is_valid_uuid;
 
 /// Tag a session. Pass `None` to clear the tag (appends an empty-string
 /// entry which `list_sessions` interprets as cleared). `project` is
@@ -87,7 +87,7 @@ fn find_session_file(
             Err(_) => dir.to_string(),
         };
         let project_dir = projects_dir_for(config_dir)
-            .join(crate::userdata::catalog::scan::sanitize_path_public(&canonical));
+            .join(crate::catalog::scan::sanitize_path_public(&canonical));
         let candidate = project_dir.join(&file_name);
         return candidate.is_file().then_some(candidate);
     }

@@ -5,7 +5,7 @@
 //! without either growing its own near-identical newtype.
 
 /// Project root path key - the canonicalised, sanitised string form
-/// produced by `forge_agent::userdata::catalog::scan::project_key_for_directory`.
+/// produced by `forge_userdata::catalog::scan::project_key_for_directory`.
 /// Equivalent to the directory names you see under
 /// `<config_dir>/projects/`.
 #[derive(Clone, Debug, Hash, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

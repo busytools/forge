@@ -1,7 +1,7 @@
 //! Plugin inventory + CLI-action wire shapes. `SessionUpdate`
 //! variants carry these directly; loaders (`refresh_inventory`,
 //! the `claude plugin` shell-out, etc.) live in
-//! `forge_agent::userdata::plugins`.
+//! `forge_userdata::plugins`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -70,7 +70,7 @@ pub struct PluginsInventorySnapshot {
     pub marketplace: Vec<MarketplaceEntry>,
     pub marketplaces: Vec<MarketplaceSourceEntry>,
     /// Per-plugin component inventory read off disk by the catalog
-    /// scan (`forge_agent::userdata::plugins::components`); empty when
+    /// scan (`forge_userdata::plugins::components`); empty when
     /// the producer does not scan.
     pub components: Vec<PluginComponents>,
     /// Marketplace load health for the Extensions page; empty when the
@@ -85,7 +85,7 @@ pub struct PluginsInventorySnapshot {
 
 /// Per-plugin component inventory read straight off disk (the plugin
 /// cache plus marketplace manifests). Produced by the scan in
-/// `forge_agent::userdata::plugins::components`; one entry per
+/// `forge_userdata::plugins::components`; one entry per
 /// registered plugin, per plugin a manifest or the cache names, and one
 /// per marketplace whose manifest failed to load.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -1012,7 +1012,7 @@ pub fn get_session_messages(
 /// sidecars are opened or folded. The handoff brief takes this one, so it
 /// neither pays for the sidecar parse nor carries frames it does not read. A
 /// page read does not: a dispatch row draws its sidecar frames (#1763).
-pub(crate) fn read_session_messages_main_thread(
+pub fn read_session_messages_main_thread(
     config_dir: &Path,
     session_id: &str,
     directory: Option<&str>,
@@ -1472,7 +1472,7 @@ fn subagent_sidecars_with_budget(session_id: &str, transcript: &Path, budget: u6
 /// messages over as history and a paging span read hands them over as a page
 /// below the window; a second copy of the conversion is how the two would
 /// come to type the same row differently.
-pub(crate) fn messages_from_rows(
+pub fn messages_from_rows(
     rows: Vec<SessionMessage>,
     session_id: &str,
 ) -> Vec<forge_primitives::Message> {
@@ -1577,8 +1577,8 @@ impl TranscriptRevision {
     }
 }
 
-/// The revision [`session_history`](crate::session_history)'s read was taken
-/// at for `(session_id, directory)`, or `None` when there is no file to read.
+/// The revision `session_history`'s read was taken at for
+/// `(session_id, directory)`, or `None` when there is no file to read.
 ///
 /// **One directory listing and one stat per file**, which is what the
 /// sidecar scan itself does before parsing: the revision is cheap beside the

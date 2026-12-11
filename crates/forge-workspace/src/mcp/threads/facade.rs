@@ -556,7 +556,7 @@ fn discard_refused_worktree(
     project_key: &crate::target::ProjectKey,
     repo: &std::path::Path,
     label: &str,
-    ensured: Option<(std::path::PathBuf, forge_agent::env::worktree::WorktreeEnsure)>,
+    ensured: Option<(std::path::PathBuf, forge_env::worktree::WorktreeEnsure)>,
 ) {
     let Some((worktree, outcome)) = ensured else { return };
     if let Some(holder) = ws.worktree_held_elsewhere(&worktree, project_key, label) {
@@ -570,7 +570,7 @@ fn discard_refused_worktree(
         return;
     }
     if let Some(warning) =
-        forge_agent::env::worktree::discard_worker_worktree(repo, label, &worktree, outcome)
+        forge_env::worktree::discard_worker_worktree(repo, label, &worktree, outcome)
     {
         tracing::warn!(
             target: "forge_workspace::mcp::threads",
@@ -731,7 +731,7 @@ impl ThreadFacade for ProdThreadFacade {
                     );
                     None
                 })
-                .unwrap_or_else(|| forge_agent::env::worktree::is_git_repo(&view.path))
+                .unwrap_or_else(|| forge_env::worktree::is_git_repo(&view.path))
         };
         // The one-live-thread-per-label guard lives in the shared
         // `handle_spawn_thread` core, so a boot re-spawn is deduped
@@ -749,7 +749,7 @@ impl ThreadFacade for ProdThreadFacade {
         // itself a linked worktree (#2460). Every worktree operation here
         // - the ensure, the leftover clear under it, and a refusal's
         // discard - aims at it, not at the project path.
-        let base = forge_agent::env::worktree::worktree_base(&root);
+        let base = forge_env::worktree::worktree_base(&root);
         // Held until this function returns, after the core has inserted
         // the thread or refused it.
         let mut _worktree_claim: Option<crate::workspace::WorktreeClaimGuard> = None;
@@ -796,7 +796,7 @@ impl ThreadFacade for ProdThreadFacade {
                 // Released when this function returns, after the core has
                 // inserted the thread or refused it.
                 _worktree_claim = Some(claim);
-                match forge_agent::env::worktree::ensure_worker_worktree(&base, &label, &run_dir) {
+                match forge_env::worktree::ensure_worker_worktree(&base, &label, &run_dir) {
                     Ok(outcome) => ensured = Some((run_dir.clone(), outcome)),
                     Err(err) => {
                         return Err(ThreadSpawnError::WorktreeCreationFailed {
@@ -2476,10 +2476,7 @@ mod discard_tests {
             &key_of(&ws, "proj-b"),
             &main,
             "shared",
-            Some((
-                shared.clone(),
-                forge_agent::env::worktree::WorktreeEnsure::CreatedWithNewBranch,
-            )),
+            Some((shared.clone(), forge_env::worktree::WorktreeEnsure::CreatedWithNewBranch)),
         );
 
         assert!(shared.exists(), "another project's live thread's tree must survive the rollback");
@@ -2503,10 +2500,7 @@ mod discard_tests {
             &key_of(&ws, "proj-a"),
             &main,
             "shared",
-            Some((
-                shared.clone(),
-                forge_agent::env::worktree::WorktreeEnsure::CreatedWithNewBranch,
-            )),
+            Some((shared.clone(), forge_env::worktree::WorktreeEnsure::CreatedWithNewBranch)),
         );
 
         assert!(shared.exists(), "the winner's tree survives the losing resume's rollback");

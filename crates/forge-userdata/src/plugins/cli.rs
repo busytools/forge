@@ -4,7 +4,7 @@ use super::{
     PluginRunRowStatus, PluginUpdateRecord, PluginUpdateRun, PluginsInventorySnapshot,
     classify_update_row,
 };
-use crate::env::git_command;
+use forge_env::git_command;
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};

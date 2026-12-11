@@ -14,28 +14,26 @@
 //! - [`agent`] - `Agent::spawn` + `AgentHandle` (the public API).
 //! - [`client`] - `AgentEvent` enum + supporting types.
 //! - [`cloud`] - network-side state: oauth + cli usage fetchers.
-//! - [`userdata`] - disk-side state: settings, sessions catalog, memory, plugins.
 //! - [`commands`] / [`session_lifecycle`] - bridge helpers consumed by
 //!   the dispatcher and the workspace.
-//! - `forge_sdk_worker` (crate-private) / `replay` / [`tooling`] /
+//! - `forge_sdk_worker` (crate-private) / [`tooling`] /
 //!   [`user_interaction`] - internal implementation modules consumed by
 //!   `agent`'s dispatcher and translator paths.
+//!
+//! The environment and on-disk user-data halves live in `forge-env` and
+//! `forge-userdata`, each a crate the workspace also reads directly.
 
 pub mod agent;
 pub mod client;
 pub mod cloud;
 pub mod commands;
-pub mod env;
 pub(crate) mod forge_sdk_bridge;
 pub(crate) mod forge_sdk_worker;
-pub mod http_trust;
 pub mod logging;
-pub(crate) mod replay;
 pub mod session_lifecycle;
 pub mod tooling;
 pub mod translate;
 pub mod user_interaction;
-pub mod userdata;
 
 pub use agent::{Agent, AgentError, AgentHandle};
 pub use client::{AgentEvent, SessionLaunchSettings};
@@ -77,7 +75,7 @@ pub fn session_history_main_thread(
 
 /// Whether a transcript row carries a frame, which is what tells a copy's
 /// numbering from the file's when the frames the CLI never wrote are in it.
-pub use userdata::catalog::scan::has_a_transcript_row;
+pub use forge_userdata::catalog::scan::has_a_transcript_row;
 
 /// The rows of a session's transcript that sit strictly before `below`, for a
 /// paging read that has walked below the window a conversation is kept in.
@@ -95,5 +93,5 @@ pub fn transcript_rows(
     rows: usize,
 ) -> Option<forge_primitives::TranscriptSpan> {
     let dir = if cwd.is_empty() { None } else { Some(cwd) };
-    userdata::catalog::scan::read_rows(config_dir, session_id, dir, below, rows)
+    forge_userdata::catalog::scan::read_rows(config_dir, session_id, dir, below, rows)
 }

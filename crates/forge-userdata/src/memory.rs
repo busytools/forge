@@ -4,7 +4,7 @@
 //!
 //! The caller (typically a `ForgeSdkBridge`) threads the resolved
 //! `config_dir` in; the project-key sanitiser from
-//! `forge_agent::userdata::catalog::scan` keeps the on-disk layout
+//! `forge_userdata::catalog::scan` keeps the on-disk layout
 //! aligned with what the `claude` CLI writes.
 
 use std::path::{Path, PathBuf};
@@ -15,8 +15,7 @@ use std::path::{Path, PathBuf};
 /// Always returns a resolved path; the caller decides whether the
 /// file exists.
 pub fn project_memory_path(config_dir: &Path, cwd: &Path) -> PathBuf {
-    let key =
-        crate::userdata::catalog::scan::project_key_for_directory(Some(&cwd.to_string_lossy()));
+    let key = crate::catalog::scan::project_key_for_directory(Some(&cwd.to_string_lossy()));
     forge_sdk::projects_dir_for(config_dir).join(key).join("memory").join("MEMORY.md")
 }
 

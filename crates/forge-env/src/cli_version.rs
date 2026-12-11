@@ -16,7 +16,7 @@
 use std::time::Duration;
 
 /// Per-probe timeout (each of the two probes runs in parallel via
-/// `tokio::join!` inside [`crate::env::cli_version::fetch_info`]).
+/// `tokio::join!` inside [`crate::cli_version::fetch_info`]).
 /// 5 s is generous for a local `--version` invocation and still
 /// well below the user-visible "app feels stuck" threshold for the
 /// startup latency hit.
@@ -385,7 +385,7 @@ mod tests {
     fn a_zero_exit_unreadable_version_warns() {
         const PROBE: &str = "FORGE_CLI_VERSION_PROBE";
         const PROBE_OK: &str = "FORGE_CLI_VERSION_PROBE_OK";
-        const PROBE_TEST: &str = "env::cli_version::tests::a_zero_exit_unreadable_version_warns";
+        const PROBE_TEST: &str = "cli_version::tests::a_zero_exit_unreadable_version_warns";
 
         let stub_dir = tempfile::tempdir().expect("tempdir");
         let stub = stub_dir.path().join("claude");

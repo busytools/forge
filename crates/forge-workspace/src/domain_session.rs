@@ -481,7 +481,7 @@ pub struct DomainSession {
     /// The last OS-level walk of the session's process tree. The scan
     /// runs on a view's tick rather than here, so this is the most
     /// recent one whoever asked last produced.
-    pub process_snapshot: Option<forge_agent::env::processes::ProcessSnapshot>,
+    pub process_snapshot: Option<forge_env::processes::ProcessSnapshot>,
     /// The last scan of the session's working tree, and when it was taken.
     /// Written by the seat's watch loop while a view is showing it, so a
     /// read answers a value rather than paying for a `git` subprocess.

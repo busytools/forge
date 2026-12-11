@@ -464,9 +464,9 @@ impl Subprocess {
     /// when the child has already been reaped.
     ///
     /// Used by the Inspector pane's PROCESSES section to anchor an
-    /// OS-level walk of the descendant tree (the `forge-agent`
-    /// crate's `env::processes` scanner - not linked here because the
-    /// dependency direction forbids forge-sdk from naming forge-agent
+    /// OS-level walk of the descendant tree (the `forge-env`
+    /// crate's `processes` scanner - not linked here because the
+    /// dependency direction forbids forge-sdk from naming forge-env
     /// types). The PID is stable for the lifetime of the subprocess
     /// so the scanner can cache its snapshot across polls keyed off
     /// this value.

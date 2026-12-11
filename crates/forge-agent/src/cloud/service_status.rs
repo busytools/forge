@@ -49,7 +49,7 @@ struct IncidentComponent {
 /// would cascade through the UI's banner code; the structured logs
 /// give the same triage signal at lower cost.)
 pub async fn fetch_service_status() -> Option<ServiceIssue> {
-    let client = match crate::http_trust::with_extra_roots(
+    let client = match forge_env::http_trust::with_extra_roots(
         reqwest::Client::builder().timeout(SERVICE_STATUS_TIMEOUT),
     )
     .build()

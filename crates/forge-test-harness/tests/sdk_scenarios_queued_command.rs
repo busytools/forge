@@ -26,7 +26,7 @@
 //! handshake must rely on the turn boundary (`SessionUpdate::
 //! TurnComplete`) as its only reliable trigger. The JSONL attachment
 //! row is what lets session-resume reconstruct the queued bubble
-//! (handled by `forge_agent::userdata::catalog::scan`).
+//! (handled by `forge_userdata::catalog::scan`).
 //!
 //! This scenario locks in the *absence* of a wire echo: the captured
 //! baseline contains zero `queued_command` content blocks and zero

@@ -111,9 +111,9 @@ mod tests {
     async fn a_git_that_cannot_run_is_unread_not_an_answer() {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing = dir.path().join("no-such-git");
-        crate::env::git_command::point_git_at(dir.path(), &missing);
+        crate::git_command::point_git_at(dir.path(), &missing);
         let state = probe(dir.path()).await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         assert!(
             state.branch_unreadable,

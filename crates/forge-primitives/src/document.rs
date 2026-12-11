@@ -2,7 +2,7 @@
 //! answers with.
 //!
 //! Type-only - the read that produces a [`DocumentRead`] lives in
-//! `forge_agent::env::documents`. The kind crosses every layer (the read
+//! `forge_env::documents`. The kind crosses every layer (the read
 //! detects it, the wire carries it, a viewer draws it), so it lives here per
 //! the crate placement guide; the resolved path, bytes and reviewable flag
 //! ride beside it rather than as separate parameters everywhere.

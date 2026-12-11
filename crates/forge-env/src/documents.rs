@@ -119,7 +119,7 @@ pub fn read(
         return Err(DocumentRefusal::NotUtf8 { path: path.to_owned() });
     }
     let can_review = reviewable_kind(&kind);
-    let content_hash = crate::env::git_diff::resolver::content_hash_bytes(&bytes);
+    let content_hash = crate::git_diff::resolver::content_hash_bytes(&bytes);
     Ok(DocumentRead { path: resolved, kind, bytes, reviewable: can_review, content_hash })
 }
 
@@ -289,7 +289,7 @@ mod tests {
         assert!(document.reviewable, "a markdown document is reviewable whoever opened it");
         assert_eq!(
             document.content_hash,
-            crate::env::git_diff::resolver::content_hash_bytes(b"# hi\n"),
+            crate::git_diff::resolver::content_hash_bytes(b"# hi\n"),
             "and the document's own hash, which a thread's anchor compares against",
         );
     }

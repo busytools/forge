@@ -34,8 +34,8 @@ use forge_primitives::{AssistantEnvelope, ContentBlock, Message, UserEnvelope};
 /// the same frames (rule 25).
 ///
 /// The `session_id` field on each Message is left empty; the caller
-/// (`forge_sdk_worker::spawn_session`) is responsible for stamping the
-/// correct id before emitting `AgentEvent::Connected`. The row's `uuid`
+/// (`catalog::scan`, and through it the agent's spawn path) is responsible
+/// for stamping the correct id before emitting `AgentEvent::Connected`. The row's `uuid`
 /// is carried across when it has one: it is the id the same message
 /// arrives under on the wire, so a reader can tell the two apart.
 pub fn synthesize_replay_messages(messages: &[Value]) -> Vec<Message> {

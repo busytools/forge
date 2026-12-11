@@ -1866,7 +1866,7 @@ pub enum SessionUpdate {
     /// nothing.
     ProcessesChanged {
         key: SessionSlot,
-        snapshot: forge_agent::env::processes::ProcessSnapshot,
+        snapshot: forge_env::processes::ProcessSnapshot,
     },
     /// The seat's monitors moved, as the whole set the core holds.
     ///

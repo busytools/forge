@@ -41,14 +41,14 @@
 //!
 //! ## Facade scope (intentionally thin)
 //!
-//! The MVVM boundary between a view and forge-agent is enforced at
-//! the **dependency graph** level: no view depends on `forge-agent`;
-//! everything routes through forge-workspace. The
-//! workspace exposes forge-agent's submodules verbatim via
-//! pass-through `pub use` (see the `env`, `tooling`, `translate`,
-//! `user_interaction` and `userdata` modules below). Types reached
-//! through them are *defined* in forge-agent - the workspace just
-//! exposes them under the workspace name so a view can keep its dep
+//! The MVVM boundary between a view and the core crates is enforced at
+//! the **dependency graph** level: no view depends on `forge-agent`,
+//! `forge-env` or `forge-userdata`; everything routes through
+//! forge-workspace. The workspace exposes those crates' submodules
+//! verbatim via pass-through `pub use` (see the `env`, `tooling`,
+//! `translate`, `user_interaction` and `userdata` modules below). Types
+//! reached through them are *defined* in the owning crate - the workspace
+//! just exposes them under the workspace name so a view can keep its dep
 //! graph clean.
 
 mod account_cache;
@@ -193,44 +193,52 @@ pub use forge_agent::session_history;
 pub use forge_agent::session_history_main_thread;
 pub use forge_agent::transcript_rows;
 
-// Re-export forge-agent sub-surfaces the server reads, kept as a
-// pass-through so its callers reach them through the workspace rather
-// than a direct `forge-agent` dep. Most types here are themselves
-// re-exports from `forge_primitives`; the modules also surface a
-// handful of helper functions / network fetchers that genuinely live
-// in `forge-agent`.
+// Re-export the agent, environment and user-data sub-surfaces the server
+// reads, kept as a pass-through so its callers reach them through the
+// workspace rather than a direct `forge-agent` / `forge-env` /
+// `forge-userdata` dep. Most types here are themselves re-exports from
+// `forge_primitives`; the modules also surface helper functions and
+// network fetchers that genuinely live in those three crates.
 pub use config::{BrowserSettings, ConfigReload};
 pub mod env {
     pub mod cli_version {
-        pub use forge_agent::env::cli_version::*;
+        pub use forge_env::cli_version::*;
     }
     pub mod config_watch {
-        pub use forge_agent::env::config_watch::*;
+        pub use forge_env::config_watch::*;
     }
     pub mod documents {
-        pub use forge_agent::env::documents::*;
+        pub use forge_env::documents::*;
     }
     pub mod evidence {
-        pub use forge_agent::env::evidence::*;
+        pub use forge_env::evidence::*;
     }
     pub mod file_index {
-        pub use forge_agent::env::file_index::*;
+        pub use forge_env::file_index::*;
     }
     pub mod git_diff {
-        pub use forge_agent::env::git_diff::*;
+        pub use forge_env::git_diff::*;
     }
     pub mod lsp_path {
-        pub use forge_agent::env::lsp_path::*;
+        pub use forge_env::lsp_path::*;
     }
     pub mod processes {
-        pub use forge_agent::env::processes::*;
+        pub use forge_env::processes::*;
     }
     pub mod timezone {
-        pub use forge_agent::env::timezone::*;
+        pub use forge_env::timezone::*;
     }
 }
 pub mod logging {
-    pub use forge_agent::logging::*;
+    // One target set, composed from the crates that emit under it: the
+    // agent's bridge records, the environment probes and the user-data
+    // scan each name their own constants, so the strings their sites emit
+    // under and the strings the subscriber filters on are the same values.
+    pub mod targets {
+        pub use forge_agent::logging::targets::*;
+        pub use forge_env::logging::targets::*;
+        pub use forge_userdata::logging::targets::*;
+    }
 }
 pub mod tooling {
     pub use forge_agent::tooling::*;
@@ -250,7 +258,7 @@ pub mod user_interaction {
     pub use forge_agent::user_interaction::*;
 }
 pub mod userdata {
-    pub use forge_agent::userdata::*;
+    pub use forge_userdata::*;
 }
 pub use forge_primitives::background::BackgroundTask;
 pub use forge_primitives::permission::PermissionMode;

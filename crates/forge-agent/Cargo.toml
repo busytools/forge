@@ -21,33 +21,22 @@ testing = []
 
 [dependencies]
 forge-primitives = { workspace = true }
+forge-env = { workspace = true }
+forge-userdata = { workspace = true }
 forge-gateway = { workspace = true }
 forge-sdk = { path = "../forge-sdk", version = "=1.2.30" }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
-futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
-ignore = { workspace = true }
-notify = { workspace = true }
 parking_lot = { workspace = true }
 reqwest = { workspace = true }
-time = { workspace = true }
-time-tz = { workspace = true }
-iana-time-zone = { workspace = true }
-unicode-normalization = { workspace = true }
 uuid = { workspace = true }
-which = { workspace = true }
-sysinfo = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
-# The extra-roots test runs a real TLS handshake so the root has to reach the
-# client, not merely parse.
-tokio-rustls = "0.26"
-rustls-pemfile = "2"

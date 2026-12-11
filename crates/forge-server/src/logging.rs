@@ -166,7 +166,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_agent::env::config_watch=debug,\
     forge_server=debug,\
     agent.catalog_scan=debug,\
-    forge_agent::userdata::catalog::scan=debug,\
+    forge_userdata::catalog::scan=debug,\
     forge_workspace::output_tail=debug,\
     forge_workspace::handoff=debug,\
     forge_workspace::drive=debug,\
@@ -551,15 +551,28 @@ mod tests {
             "the speaking prewarm's records keep their directive ({voice_target}): \
              {DEFAULT_LOG_DIRECTIVES}",
         );
-        // `forge_agent::userdata::catalog::scan` carries the scan's
+        // `forge_userdata::catalog::scan` carries the scan's
         // module-path records at `debug`: an unparseable transcript line, a
         // session with no on-disk file, an anchor no row names. Each is one
         // session's own data rather than forge's health, and without the
         // directive the records land nowhere at all.
-        let scan_module = "forge_agent::userdata::catalog::scan=debug";
+        let scan_module = "forge_userdata::catalog::scan=debug";
         assert!(
             DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == scan_module),
             "the scan's module path keeps its directive ({scan_module}): \
+             {DEFAULT_LOG_DIRECTIVES}",
+        );
+        // `config_watch`'s two records emit under an explicit target literal
+        // that predates the crate split and is kept byte for byte, so the
+        // directive must stay on that literal rather than the new module
+        // path: otherwise the `debug` record (`config_watch_rearm_waiting`)
+        // falls out of the default filter and the silence has no explanation.
+        let config_watch_target = "forge_agent::env::config_watch=debug";
+        assert!(
+            DEFAULT_LOG_DIRECTIVES
+                .split(',')
+                .any(|directive| directive.trim() == config_watch_target),
+            "the config watch's preserved target keeps its directive ({config_watch_target}): \
              {DEFAULT_LOG_DIRECTIVES}",
         );
         // `forge_workspace::subagent_cards` carries the tracker's record for a

@@ -653,7 +653,7 @@ impl AskSink for SlackPorts {
 }
 
 /// Assemble the subsystem and its ports. The HTTP factory is the workspace's
-/// because the extra TLS roots are forge-agent's, which the tool crate may
+/// because the extra TLS roots are `forge-env`'s, which the tool crate may
 /// not depend on; every other seam is a field on the ports.
 pub(crate) fn build(
     clients: Arc<SlackWorkspaces>,
@@ -666,7 +666,7 @@ pub(crate) fn build(
 ) -> (Arc<Slack>, Arc<SlackPorts>) {
     let ports = Arc::new(SlackPorts::new(db, updates, pending_seq));
     let http: Arc<forge_tools::slack::PumpHttp> = Arc::new(|timeout| {
-        forge_agent::http_trust::with_extra_roots(reqwest::Client::builder().timeout(timeout))
+        forge_env::http_trust::with_extra_roots(reqwest::Client::builder().timeout(timeout))
             .build()
             .map_err(|error| error.to_string())
     });

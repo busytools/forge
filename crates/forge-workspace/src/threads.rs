@@ -23,14 +23,14 @@ use crate::SessionSlot;
 /// unmodified.
 ///
 /// The base is the CLI's canonical root, not `root` itself:
-/// [`forge_agent::env::worktree::worktree_base`] resolves a project that
+/// [`forge_env::worktree::worktree_base`] resolves a project that
 /// is a linked worktree to the main checkout, which is where the CLI
 /// creates the thread's worktree (#2460).
 pub fn thread_tag_dir(root: &Path, label: &str, is_git_repo_at_spawn: bool) -> PathBuf {
     if !is_git_repo_at_spawn {
         return root.to_path_buf();
     }
-    forge_agent::env::worktree::worktree_base(root).join(".claude/worktrees").join(label)
+    forge_env::worktree::worktree_base(root).join(".claude/worktrees").join(label)
 }
 
 /// Whether a persisted thread row can still start a session. The boot
@@ -113,8 +113,8 @@ pub(crate) fn thread_root_and_git(
         return Ok((project_root.to_path_buf(), None));
     };
     let named = resolve_spawn_cwd(raw)?;
-    let root = forge_agent::env::worktree::worker_root(&named)?;
-    let is_git = forge_agent::env::worktree::is_git_repo(&root);
+    let root = forge_env::worktree::worker_root(&named)?;
+    let is_git = forge_env::worktree::is_git_repo(&root);
     Ok((root, Some(is_git)))
 }
 

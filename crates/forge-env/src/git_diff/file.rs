@@ -244,7 +244,7 @@ fn capped_lines(raw: &str, cut_by_bytes: bool) -> FileLines {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::env::git_diff::TEST_GIT_BUDGET;
+    use crate::git_diff::TEST_GIT_BUDGET;
     use std::process::Command as StdCommand;
 
     fn repo(path: &Path) {

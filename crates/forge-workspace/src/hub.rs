@@ -87,7 +87,7 @@ impl Hub {
         // `Downloading` forever; the total is a backstop for one big file.
         // The trust roots are the machine's, so a corporate MITM CA in
         // `NODE_EXTRA_CA_CERTS` or `SSL_CERT_FILE` reaches the Hub too.
-        let client = forge_agent::http_trust::with_extra_roots(
+        let client = forge_env::http_trust::with_extra_roots(
             reqwest::Client::builder()
                 .connect_timeout(CONNECT_TIMEOUT)
                 .read_timeout(READ_TIMEOUT)

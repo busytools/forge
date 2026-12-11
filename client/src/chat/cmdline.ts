@@ -1,6 +1,6 @@
 /**
  * The command-matching rule the view this client replaced used, ported from
- * `forge-agent/src/env/processes.rs`.
+ * `crates/forge-env/src/processes.rs`.
  *
  * A registry row adopts a scanned process by its command, and the raw
  * substring check is not that rule: the shell wrapper re-escapes every quote
