@@ -138,7 +138,8 @@ export interface ScrollMove {
 }
 
 /** Why a history walk stopped, as its closing record names it. */
-export type WalkStop = 'reached' | 'end' | 'limit' | 'cut' | 'replaced' | 'lost' | 'retarget';
+export type WalkStop =
+  'reached' | 'end' | 'limit' | 'cut' | 'replaced' | 'lost' | 'retarget' | 'hidden';
 
 /**
  * One line of the conversation column's own window machinery: the trim and

@@ -719,6 +719,35 @@ describe('the conversation the chat draws', () => {
     server.send(page([turn('n3', 'another')], 'c1'));
     expect(server.more().at(-1)?.before, 'the shown seat walks from its page cursor').toBe('c1');
     expect(server.more().length, 'and asks exactly one page').toBe(asked + 2);
+
+    // **A walk armed when the page goes closes with it** (row 193d9eac): its
+    // answer lands on a hidden seat and asks nothing further.
+    const walked = server.more().length;
+    chat.leaving();
+    server.send(page([turn('n4', 'still coming')], 'c2'));
+    expect(server.more().length, 'a walk armed when the seat went stepped on hidden').toBe(walked);
+    stop();
+  });
+
+  /**
+   * **An unshown seat's first landing pulls nothing either** (row 193d9eac):
+   * the fresh fill is the reader's, and its page is the domino that arms the
+   * walk on a seat nobody draws. The shown fill stays pinned by the fresh-open
+   * test; this pins the gate.
+   */
+  it('does not fill a fresh landing on a seat nobody is drawing', () => {
+    const server = fakeConnection(() => ({
+      snapshot: () => ({
+        conversation: { turns: [turn('tail', 'the tail')], cursor: 'c-seed', handoff: null },
+      }),
+      dropped: () => 0,
+      compacted: () => false,
+      updates: () => [],
+    }));
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    chat.leaving();
+    const stop = chat.start();
+    expect(server.more(), 'an unshown fresh open pulled a page').toEqual([]);
     stop();
   });
 

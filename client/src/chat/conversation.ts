@@ -1623,9 +1623,12 @@ export class Chat {
   /**
    * Whether the seat's page was last announced as on screen.
    *
-   * Read only by `showing()`'s own idempotence guard; the DRAW gate is the
-   * column's (a left seat's value lands in `kept`, not on the screen). The
-   * fold never consulted it (the maintainer, 2026-10-09).
+   * Read by `showing()`'s idempotence guard and, since row 193d9eac, by three
+   * fold reads that must not spend work nobody can see: the walk arm and the
+   * fresh-fill pull in `takePage`, and the settle trim's shown branch. The
+   * DRAW gate is still the column's (a left seat's value lands in `kept`, not
+   * on the screen); a synchronous fold may read the flag as long as it only
+   * suppresses asks a hidden seat cannot use.
    */
   private shown = true;
 
@@ -2408,6 +2411,11 @@ export class Chat {
   /** The seat's page has gone: the draw stops, the fold does not. */
   leaving(): void {
     this.shown = false;
+    // **A walk belongs to the seat's reader** (row 193d9eac): one armed when
+    // the page goes would step pages on hidden landings - the whole newest
+    // page when a cut stands - for rows nobody draws. It closes with the
+    // page; the column's fill walks again when the seat is shown.
+    if (this.walkTo !== null) this.stopWalk(this.walkTo, 'hidden');
     // **A seat the reader has left keeps only its newest window** (the maintainer,
     // 2026-10-23): the conversation goes on folding every frame for the seat,
     // but the history read on the way up is not worth holding for a page
@@ -2912,7 +2920,7 @@ export class Chat {
    */
   private stopWalk(
     target: string,
-    why: 'reached' | 'end' | 'limit' | 'cut' | 'replaced' | 'lost' | 'retarget',
+    why: 'reached' | 'end' | 'limit' | 'cut' | 'replaced' | 'lost' | 'retarget' | 'hidden',
   ): void {
     // **A spent budget stays spent against this target.** The same newest
     // landing can recompute it on the next cut pay; the mark is what keeps
@@ -3692,7 +3700,10 @@ export class Chat {
       this.walkTo = walk.key;
       this.walkBelow = walk.below;
     }
-    if (asked && this.walkTo !== null) {
+    // **A hidden landing steps nothing**, and `leaving()` closes the walk, so
+    // this is the belt to that brace: an answer for a walk whose seat went
+    // away mid-flight must not ask the next page (row 193d9eac).
+    if (asked && this.shown && this.walkTo !== null) {
       const target = this.walkTo;
       if (walk.reached !== null && walk.reached.has(target)) {
         this.stopWalk(target, 'reached');
