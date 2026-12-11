@@ -108,15 +108,18 @@ forge-test-harness ─→ primitives + sdk + workspace + server
   TLS trust a probe inherits. Distinct from `forge-paths`, which joins
   what a config dir already names while this crate runs the commands and
   walks the machine that answer what the environment is; distinct from
-  `forge-userdata`, which reads Claude's own on-disk state. Depends on
-  primitives and sdk.
+  `forge-userdata`, which owns the Claude records forge reads and mutates,
+  while this crate measures and computes over machine state (its
+  `token_usage` rolls up the same transcript tree from the measuring side).
+  Depends on primitives and sdk.
 - **`forge-userdata`** - on-disk Claude user data: the sessions catalog
   and its mutations, settings documents, memory files, plugins and their
   marketplace, and the transcript replay synthesizer. Depends on
   primitives, `forge-env` (the git spawn constructor) and sdk (its error
-  type and the `projects/` join). The env module was split out of
+  type and the `projects/` join). The two crates were split out of
   `forge-agent` so a caller that needs only environment reads or only
-  on-disk user data stops dragging the agent in.
+  on-disk user data stops dragging the agent in; `forge-agent` keeps
+  cloud, translate and tooling.
 - **`forge-tools`** - one module per integration: the Gotify and Slack
   connectors, the cron scheduler's family, the outbound Vaultwarden
   client, and the vault family's own session, thirteen held tools and
@@ -292,8 +295,8 @@ Work top-down; first match wins.
 8. **Speaks stream-json to the agent subprocess?** (decoder,
    control_request subtype, transport, MCP host, OptionsBuilder)
    -> `forge-sdk`. Pair with a wire-conformance scenario.
-9. **Live state about the user's environment?** (git watcher, cwd
-   resolution, env probes, plugin catalog scan, settings IO)
+9. **Live state about the user's environment?** (git watcher, env
+   probes, plugin catalog scan, settings IO)
    -> `forge-env` for machine-local reads (`git_diff`, `worktree`,
    `processes`, `file_index`, `token_usage`, the TLS trust a probe
    inherits) and `forge-userdata` for `~/.claude*` files (`catalog`,
@@ -372,21 +375,23 @@ snapshot. A read a further view
 would want goes on that surface; a read only one view makes stays a plain
 method.
 
-Legitimate splits are common (a git-diff feature touches agent +
-workspace + server). Rule of thumb: logic/IO/subprocess -> agent;
-cross-crate shape -> primitives; multi-session state -> workspace;
-a session record as a view sees it -> forge-server; anything a person
-sees -> the client. When unsure between a shallow crate and a deeper
-one, bias toward the deeper crate.
+Legitimate splits are common (a git-diff feature touches env +
+workspace + server). Rule of thumb: logic/IO/subprocess a probe needs ->
+`forge-env`, on-disk Claude records -> `forge-userdata`, cloud/translate/
+tooling -> `forge-agent`; cross-crate shape -> primitives; multi-session
+state -> workspace; a session record as a view sees it -> forge-server;
+anything a person sees -> the client. When unsure between a shallow crate
+and a deeper one, bias toward the deeper crate.
 
 ### Anti-patterns (caught in review repeatedly)
 
 - **Work in a view that belongs behind the port.** A page draws; anything
   that needs the OS, a process, the socket or the browser host goes to
-  the shell's typed invoke surface. In Rust, `tokio::process::Command`
-  belongs in `forge-env` and arrives through workspace's re-export - a
-  scan awaited off the render path, its result returned over a channel of
-  its own.
+  the shell's typed invoke surface. In Rust, a probe or scan a view asks
+  for runs its `tokio::process::Command` in `forge-env` (the subprocess
+  that IS the agent belongs to `forge-sdk`) and reaches the view through
+  workspace's re-export - a scan awaited off the render path, its result
+  returned over a channel of its own.
 - **A `SessionUpdate` variant for purely view-internal data.** If the
   producer and the only consumer are the same view, use a channel
   between its own halves rather than the shared vocabulary every view
@@ -482,8 +487,9 @@ the slot is still their address.
 **One nuance that surprises people:** `forge-workspace` is a **thin
 facade, not strong isolation**. The boundary is enforced at the
 dependency graph (the client is out of process entirely), not by
-visibility: workspace re-exports the forge-agent submodules the server
-reads, so the server sees agent's surface under the workspace's name.
+visibility: workspace re-exports the agent, environment and user-data
+submodules the server reads, so the server sees those crates' surfaces
+under the workspace's name.
 
 ## Scope and threat model
 

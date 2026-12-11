@@ -39,7 +39,7 @@ forge-test-harness->  primitives + sdk
 | `forge-mcp`          | The MCP tool-provider seam: a tool's description (name, description, input schema), the output it answers with, the `ToolProvider` trait a crate owning a tool family implements, and the composition a host uses to ask its providers in order. A leaf: it depends on no forge-* crate and knows nothing about a server, a transport or the CLI subprocess, so an owning crate brings its own tools without depending on forge-sdk. |
 | `forge-paths`        | The machine-local path helpers: forge's app-support base (the logs, the single-instance lock and the state store sit under it), the config-dir digests the lock and the store key on, and the CLI layout's `projects/` join for a caller that already holds a resolved `config_dir`. A leaf: it depends on no forge-* crate, and nothing here reads the launch directory (hard rule 14). |
 | `forge-env`          | Live environment probes: the git diff scanner and state reader, the CLI version probe, the config watch, the file index, the process tree, timezone, token usage and pricing, worktrees, and the TLS trust a probe inherits (`NODE_EXTRA_CA_CERTS` / `SSL_CERT_FILE`, matching the reference CLI). Depends on primitives and sdk. Distinct from `forge-paths`: a path helper joins what a config dir already names, while this crate runs the commands and walks the machine. |
-| `forge-userdata`     | On-disk Claude user data: the sessions catalog and its mutations, settings documents, memory files, plugins and their marketplace, and the transcript replay synthesizer. Depends on primitives, `forge-env` (the scrubbed git spawn constructor) and sdk (its error type and the `projects/` join). |
+| `forge-userdata`     | On-disk Claude user data: the sessions catalog and its mutations, settings documents, memory files, plugins and their marketplace, and the transcript replay synthesizer. Depends on primitives, `forge-env` (its `git_command` constructor, which removes `GIT_DIR` / `GIT_WORK_TREE` / `GIT_COMMON_DIR` from a child's environment so an exported value cannot redirect the spawn) and sdk (its error type and the `projects/` join). |
 | `forge-tools`        | One module per integration: the Gotify and Slack connectors, the cron scheduler's family, the outbound Vaultwarden client, and the vault family's own session, thirteen held tools and parked calls. Depends on forge-primitives and forge-mcp; Gotify's workspace state and message dispatch arrive through the host port forge-workspace implements. The Slack family's clients, subscriptions, durable records, pumps, held drafts, facade and fifteen tools live here behind `SlackStore`, `SlackEmit`, the shared `AskSink` and `SlackFacadeHost`, which the workspace implements. The cron family's durable schedules, mutation policy, fire pass and three tools live here behind `CronStore`, `CronEmit`, `CronHost` and `CronFacadeHost`, which the workspace implements. The vault family owns its tool descriptions, its ask registry and the policy behind answering one; the workspace keeps the machine-wide `[vault]` session and the registry handle, implements `VaultHost` and `VaultEmit`, and registers the family's `ToolProvider` and `AskSource`. |
 | `forge-sdk`          | The agent subprocess: the certified `claude-headless` port, or the `claude` CLI when the `cli` engine is named. Stream-json codec, transport, control dispatch, the in-process MCP host, and the options builder.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `forge-agent`        | Drives one SDK client behind a channel-based `Agent` and `AgentHandle`. Owns cloud calls, event translation and tooling; the environment and on-disk user-data halves live in `forge-env` and `forge-userdata`. Async, may shell out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -105,8 +105,8 @@ Work top-down; the first match wins.
    new control-request subtype, transport, the MCP host, the options
    builder) goes in `forge-sdk`, and ships with a wire-conformance
    scenario.
-8. **Live state about the user's environment** (git watching, cwd
-   resolution, environment probes, plugin catalog scans, settings I/O)
+8. **Live state about the user's environment** (git watching,
+   environment probes, plugin catalog scans, settings I/O)
    goes in `forge-env` for machine-local reads (`git_diff`, `worktree`,
    `processes`, `file_index`, `token_usage`, the TLS trust a probe
    inherits) and `forge-userdata` for `~/.claude*` files (`catalog`,
@@ -183,19 +183,22 @@ would want goes on that surface; a read only one view makes stays a plain
 method.
 
 Splits across several crates are normal; a git-diff feature naturally
-touches agent, workspace and server. The rule of thumb is that logic, I/O
-and subprocess work belong in the agent layer, cross-crate shapes in
-primitives, multi-session state in workspace, a session record as a
-view sees it in `forge-server`, and anything a person sees in the
-client. When in doubt between a shallow crate and a deeper one,
-push it down.
+touches env, workspace and server. The rule of thumb is that logic, I/O
+and subprocess work a probe needs belong in `forge-env`, on-disk Claude
+records in `forge-userdata`, cloud calls, event translation and tooling
+in `forge-agent`, cross-crate shapes in primitives, multi-session state
+in workspace, a session record as a view sees it in `forge-server`, and
+anything a person sees in the client. When in doubt between a shallow
+crate and a deeper one, push it down.
 
 Five patterns get caught in review repeatedly:
 
 - **Work in a view that belongs behind the port.** A page draws;
   anything needing the OS, a process or the socket belongs on the
-  shell's side, behind the typed invoke surface. In Rust, spawning a
-  subprocess belongs in `forge-env`, exposed as a workspace method.
+  shell's side, behind the typed invoke surface. In Rust, a probe or scan
+  a view asks for spawns its subprocess in `forge-env` and is exposed as a
+  workspace method; the subprocess that IS the agent belongs to
+  `forge-sdk`.
 - **Adding a `SessionUpdate` variant for data that never leaves one
   view.** If both producer and consumer are the same view, use a
   separate channel.
@@ -299,9 +302,10 @@ renders lives on the session record `forge-server` derives for it.
 One thing about this boundary surprises people: **`forge-workspace` is a
 thin facade, not strong isolation.** The boundary is enforced by the
 dependency graph (the client is out of process entirely), not by
-visibility: workspace re-exports the `forge-agent` submodules the server
-reads, so the server sees the agent's surface under the workspace's
-name. Do not read an isolation guarantee into it.
+visibility: workspace re-exports the `forge-agent`, `forge-env` and
+`forge-userdata` submodules the server reads, so the server sees those
+crates' surfaces under the workspace's name. Do not read an isolation
+guarantee into it.
 
 ## The in-process MCP server
 
