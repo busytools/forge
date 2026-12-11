@@ -2229,12 +2229,14 @@ where
                         }
                         // **The board's subjects are per project**, so a
                         // reload cannot name one: every board this connection
-                        // watches is re-diffed, because the roster, the crons
-                        // and the connector sets all come off the reloaded
-                        // document.
+                        // watches is re-diffed, because the roster and the
+                        // project's identity come off the reloaded document.
+                        // A first read still in flight is not in `subjects`
+                        // yet, and only this mark can cover it.
                         let boards: Vec<Subject> = watching
                             .subjects
                             .iter()
+                            .chain(watching.reading.iter())
                             .filter(|subject| matches!(subject, Subject::Board { .. }))
                             .cloned()
                             .collect();
