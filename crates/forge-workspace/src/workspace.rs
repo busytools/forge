@@ -134,6 +134,24 @@ impl Drop for SpawnRollback {
     }
 }
 
+/// Whether a batch creates an account: one of its edits is a
+/// `display_name` whose value equals the path's name segment and names an
+/// account the loaded config does not declare. The predicate mirrors
+/// `settings_write`'s own (`created_account_name`), which the writer
+/// re-derives because `apply` must stand alone; this copy is what the
+/// candidate's refusal anchoring needs to know.
+fn creates_account(config: &LoadedConfig, edits: &[SettingsEditRequest]) -> bool {
+    edits.iter().any(|edit| {
+        edit.pattern == "accounts[].display_name"
+            && crate::settings_write::match_pattern(&edit.pattern, &edit.key_path)
+                .and_then(|names| names.into_iter().next())
+                .is_some_and(|name| {
+                    edit.value.as_ref().and_then(serde_json::Value::as_str) == Some(name.as_str())
+                        && !config.accounts.iter().any(|held| held.display_name == name)
+                })
+    })
+}
+
 /// The project pairs and account names a batch leaves behind, read off the
 /// batch and the loaded document rather than a second load: a set on one of
 /// the naming fields renames an entry. The loaded candidate is checked again
@@ -3277,20 +3295,28 @@ impl Workspace {
             Err(error) => {
                 // Anchor the refusal at the first edit that fails on its own;
                 // the loader's own words carry the line and key it found.
-                for edit in edits {
-                    let Ok(one) = crate::settings_write::apply(
-                        &current,
-                        std::slice::from_ref(edit),
-                        &document,
-                    ) else {
-                        continue;
-                    };
-                    if let Err(one_error) = crate::config::load_from_text(path.to_path_buf(), &one)
-                    {
-                        return Err(SettingsSaveError::Invalid {
-                            message: one_error.to_string(),
-                            key_path: Some(edit.key_path.clone()),
-                        });
+                // **A creation batch has no such edit**: its display_name
+                // alone loads as an account with no provider, so anchoring
+                // there would report the provider rule for a write that
+                // failed on its base_url or another cross-key rule. The
+                // whole batch's error already names the account and the key.
+                if !creates_account(&config, edits) {
+                    for edit in edits {
+                        let Ok(one) = crate::settings_write::apply(
+                            &current,
+                            std::slice::from_ref(edit),
+                            &document,
+                        ) else {
+                            continue;
+                        };
+                        if let Err(one_error) =
+                            crate::config::load_from_text(path.to_path_buf(), &one)
+                        {
+                            return Err(SettingsSaveError::Invalid {
+                                message: one_error.to_string(),
+                                key_path: Some(edit.key_path.clone()),
+                            });
+                        }
                     }
                 }
                 return Err(SettingsSaveError::Invalid {
@@ -5212,7 +5238,10 @@ impl Workspace {
                         }
                         forge_gateway::UsageFetchStatus::Expired
                         | forge_gateway::UsageFetchStatus::Unauthorized => {
-                            auth_repair_hint(provider)
+                            // The probe's own snapshot, not the state map: a
+                            // reload can move the map between the probe and
+                            // this log.
+                            auth_repair_hint(forge_gateway::auth_for(provider, &env))
                         }
                         forge_gateway::UsageFetchStatus::NetworkFailed => {
                             "usage_poll fetch failed with network error; will retry on next tick"
@@ -12331,14 +12360,18 @@ impl Workspace {
 /// flat-key edit on the account block, never a re-authentication of the
 /// shared config dir.
 ///
-/// The base-url test must stay first: a global `[env]` setup token
+/// The class comes from [`forge_gateway::AccountStateMap::auth`], which
+/// reads a base url on any provider: a global `[env]` setup token
 /// reaches base-url accounts too, and the re-mint advice is for a
 /// credential that account never reads.
-fn auth_repair_hint(provider: forge_primitives::account::Provider) -> &'static str {
-    if provider.uses_base_url() {
-        "usage_poll fetch failed with auth error; fix the account's token and base_url keys and restart forge"
-    } else {
-        "usage_poll fetch failed with auth error; mint the setup token on the account block (claude setup-token) and restart forge"
+fn auth_repair_hint(auth: forge_primitives::account::AccountAuth) -> &'static str {
+    match auth {
+        forge_primitives::account::AccountAuth::BaseUrl => {
+            "usage_poll fetch failed with auth error; fix the account's token and base_url keys and restart forge"
+        }
+        forge_primitives::account::AccountAuth::Token => {
+            "usage_poll fetch failed with auth error; mint the setup token on the account block (claude setup-token) and restart forge"
+        }
     }
 }
 
@@ -13130,29 +13163,47 @@ mod tests {
         );
     }
 
-    /// Every provider logs the repair line that can actually repair
-    /// it. The base-url arm is load-bearing: a global `[env]` setup
-    /// token reaches base-url accounts too, and a token-first order
+    /// Every auth class logs the repair line that can actually repair
+    /// it. The base-url class is load-bearing: a global `[env]` setup
+    /// token reaches base-url accounts too, and a token-first mapping
     /// would send their 401 to the re-mint advice against a credential
-    /// those providers never read.
+    /// those endpoints never read. An Anthropic account carrying
+    /// `ANTHROPIC_BASE_URL` classifies by its env, not its provider.
     #[test]
     fn auth_repair_hint_keys_on_the_credential_shape() {
-        use forge_primitives::account::Provider;
-
-        for provider in [Provider::Codex, Provider::Openrouter, Provider::Zai] {
-            assert_eq!(
-                auth_repair_hint(provider),
-                "usage_poll fetch failed with auth error; fix the account's token and \
-                 base_url keys and restart forge",
-                "{provider:?} is repaired by a flat-key edit",
-            );
-        }
+        use forge_primitives::account::{AccountAuth, LoadedAccount, Provider};
 
         assert_eq!(
-            auth_repair_hint(Provider::Anthropic),
+            auth_repair_hint(AccountAuth::BaseUrl),
+            "usage_poll fetch failed with auth error; fix the account's token and \
+             base_url keys and restart forge",
+            "the base-url class is repaired by a flat-key edit",
+        );
+        assert_eq!(
+            auth_repair_hint(AccountAuth::Token),
             "usage_poll fetch failed with auth error; mint the setup token on the account \
              block (claude setup-token) and restart forge",
-            "an anthropic account repairs through its setup token, token or not",
+            "the token class repairs through the account block's setup token",
+        );
+
+        let local = LoadedAccount {
+            display_name: "Local".to_owned(),
+            provider: Provider::Anthropic,
+            base_url: Some("http://127.0.0.1:4010".to_owned()),
+            models: vec!["claude-sonnet-5".to_owned()],
+            model_aliases: std::collections::HashMap::new(),
+            model_slugs: std::collections::HashMap::new(),
+            env: std::collections::HashMap::from([
+                ("ANTHROPIC_BASE_URL".to_owned(), "http://127.0.0.1:4010".to_owned()),
+                ("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "setup-token".to_owned()),
+            ]),
+        };
+        let map = forge_gateway::AccountStateMap::new(&[local]);
+        assert_eq!(
+            map.auth(&AccountKey("Local".to_owned())),
+            Some(AccountAuth::BaseUrl),
+            "an anthropic account whose env carries a base url is repaired through that \
+             endpoint's token, not a setup-token re-mint",
         );
     }
 

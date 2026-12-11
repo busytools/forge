@@ -105,13 +105,21 @@ pub struct SettingsEdit {
 pub struct SettingsWriteChange {
     /// The concrete catalogue path the change names.
     pub key: String,
-    /// The value the key stands at now; `null` when it is unset.
+    /// The value the key stands at now; `null` when it is unset. A key the
+    /// catalogue marks secret reports [`MASKED_VALUE`] instead.
     pub current: serde_json::Value,
-    /// The value the change would leave; `null` when it clears the key.
+    /// The value the change would leave; `null` when it clears the key. A
+    /// key the catalogue marks secret reports [`MASKED_VALUE`]; the save
+    /// itself carries the value the caller sent, never the placeholder.
     pub proposed: serde_json::Value,
     /// Whether the change clears the key rather than setting it.
     pub unset: bool,
 }
+
+/// What an ask reports in place of a secret value. The catalogue says which
+/// keys are secret (the flat account `token`); everything else reports its
+/// value.
+pub const MASKED_VALUE: &str = "<masked>";
 
 /// One configuration write held for the reader's approval.
 ///
@@ -120,7 +128,10 @@ pub struct SettingsWriteChange {
 /// shape the dock draws while it waits, so it carries what a person decides
 /// on - every key in the save, what it holds now, and what the write would
 /// leave. A batch is one ask and one approval because a section's keys can
-/// be mutually required: neither half can land alone.
+/// be mutually required: neither half can land alone, and a batch that
+/// creates an account is one save with the org list that adopts it. A key
+/// the catalogue marks secret reports [`MASKED_VALUE`], so an ask never
+/// carries a credential.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsWriteAsk {
     /// The write's own id, which is what an answer is addressed by.

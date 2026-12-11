@@ -106,7 +106,12 @@ pub trait SettingsFacade: Send + Sync {
     async fn get(&self, caller: &SessionSlot, key: &str) -> Result<SettingsValue, SettingsError>;
 
     /// Set one or more keys, applied as one validated save and held for the
-    /// reader's approval.
+    /// reader's approval. A batch may also create an account entry: the
+    /// required keys for an undeclared `<name>` - `display_name`, `provider`,
+    /// `token`, `models` - create it in the same save, and the implementation
+    /// refuses an incomplete creation before the ask. A key the catalogue
+    /// marks secret is drawn masked on the ask and written with the value the
+    /// caller sent.
     async fn set(
         &self,
         caller: &SessionSlot,

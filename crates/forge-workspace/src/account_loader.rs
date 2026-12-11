@@ -278,4 +278,31 @@ mod tests {
         );
         assert!(states.usage("test").is_some(), "the snapshot is cached");
     }
+
+    /// **A base_url account's unreported snapshot settles Ready, never
+    /// Bailed.** The probe makes no request for it; the settle must still
+    /// read the empty snapshot as a reading, or the account would be
+    /// permanently skipped by the walk. The probe is the real one, and it
+    /// reaches no host because the base_url guard returns first.
+    #[tokio::test]
+    async fn a_base_url_account_probes_empty_and_settles_ready() {
+        let env = std::collections::HashMap::from([
+            ("ANTHROPIC_BASE_URL".to_owned(), "http://127.0.0.1:4010".to_owned()),
+            ("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "sk-local".to_owned()),
+        ]);
+        let probe = crate::provider_probe::probe_via_backend(
+            forge_primitives::account::Provider::Anthropic,
+            &env,
+        )
+        .await;
+        assert!(probe.is_ok(), "the probe reports no windows rather than failing: {probe:?}");
+
+        let states = states_with_one_account();
+        let key = AccountKey("test".to_owned());
+        let state = settle_probe_result(&states, &key, &probe);
+        assert_eq!(state, LoadingState::Ready);
+        assert_eq!(states.loading_state(&key), LoadingState::Ready);
+        assert!(states.usage("test").is_some(), "the unreported reading is stored");
+        assert!(states.usage_error("test").is_none(), "no failure is recorded");
+    }
 }

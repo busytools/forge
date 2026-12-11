@@ -571,11 +571,10 @@ impl Gateway {
         if credential.is_empty() || credential == DUMMY_CREDENTIAL {
             return None;
         }
-        let upstream = env
-            .get("ANTHROPIC_BASE_URL")
-            .map(|v| v.trim().trim_end_matches('/').to_owned())
+        let upstream = crate::helpers::declared_base_url(&env)
+            .map(|v| v.trim_end_matches('/'))
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| ANTHROPIC_UPSTREAM.to_owned());
+            .map_or_else(|| ANTHROPIC_UPSTREAM.to_owned(), str::to_owned);
         Some((upstream, credential))
     }
 
@@ -1426,7 +1425,7 @@ mod tests {
             ("ANTHROPIC_API_KEY".to_owned(), String::new()),
         ]);
         let anthropic_env = HashMap::from([
-            ("ANTHROPIC_BASE_URL".to_owned(), stub_url),
+            ("ANTHROPIC_BASE_URL".to_owned(), stub_url.clone()),
             ("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "real-oauth-token".to_owned()),
             ("ANTHROPIC_API_KEY".to_owned(), String::new()),
         ]);
@@ -1446,7 +1445,10 @@ mod tests {
             forge_primitives::account::LoadedAccount {
                 display_name: "Anthropic".to_owned(),
                 provider: forge_primitives::account::Provider::Anthropic,
-                base_url: None,
+                // The fixture is what the loader produces for an anthropic
+                // account declaring a base_url: the flat field and the env
+                // stamp both name the endpoint.
+                base_url: Some(stub_url),
                 models: vec!["claude-sonnet-5".to_owned(), "claude-opus-5".to_owned()],
                 model_aliases: std::collections::HashMap::new(),
                 model_slugs: std::collections::HashMap::new(),

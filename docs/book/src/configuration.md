@@ -200,7 +200,7 @@ An array of tables. At least one is required, or the load fails with
 | `display_name`  | string          | yes      |         | Must be unique. This is the name orgs reference.                                                                                                                                                                                                                                                                                                                                                                         |
 | `provider`      | string          | yes      |         | One of `"anthropic"`, `"codex"`, `"openrouter"`, `"zai"`. Decides how the account is probed and how its usage reads.                                                                                                                                                                                                                                                                                                     |
 | `token`         | string          | yes      |         | The credential the gateway forwards, mapped onto the provider's own variable at spawn. Trimmed once at load.                                                                                                                                                                                                                                                                                                             |
-| `base_url`      | string          | no       |         | The upstream base for base-url providers (`"codex"`, `"openrouter"`, `"zai"`); required for them and validated per provider. An `"anthropic"` account may omit it - the gateway constant is its upstream.                                                                                                                                                                                                                |
+| `base_url`      | string          | no       |         | The upstream base. Required for `"codex"`, `"openrouter"` and `"zai"`, and validated per provider. An `"anthropic"` account may omit it - the gateway constant is its upstream - or set it to reach an Anthropic-compatible endpoint.                                                                                                                                                                                      |
 | `models`        | list of strings | yes      |         | The canonical model names the account serves. Selection and the route's model gate match against this list; an empty list fails the load (`AccountModelsRequired`).                                                                                                                                                                                                                                                      |
 | `model_slugs`   | table           | no       | `{}`    | Canonical name -> upstream spelling, only where they differ. Every slug key must be in `models`, or the load fails (`AccountSlugUndeclared`).                                                                                                                                                                                                                                                                            |
 | `model_aliases` | table           | no       | `{}`    | Written as `[accounts.model_aliases]`. Canonical name -> the other names a request may arrive under for that model. Every key must be in `models`, or the load fails (`AccountAliasUndeclared`); an empty list fails (`AccountAliasEmpty`).                                                                                                                                                                              |
@@ -232,9 +232,18 @@ written below one is read as an environment variable and the account
 still counts as missing it.
 
 `"anthropic"` accounts may omit `base_url`: the gateway constant is
-their upstream. `"codex"`, `"openrouter"` and `"zai"` require it, and
-an account declaring any of them without a `base_url` fails the load
-naming the account and the missing key.
+their upstream. They may also set one, to reach an Anthropic-compatible
+endpoint that serves `/v1/messages` on the same wire, such as a local
+proxy. The gateway forwards the session's child traffic there and
+attaches the account's flat `token` as the bearer; the provider keeps
+its Anthropic semantics, and only the host changes. Usage is the one
+difference: the unified windows ride the official host alone, so an
+account with its own `base_url` is not probed at all and draws no
+usage windows. The skip is keyed on `base_url` alone: whether or not
+the endpoint would serve the unified headers, forge never asks it to.
+`"codex"`, `"openrouter"` and `"zai"` require `base_url`, and an
+account declaring any of them without one fails the load naming the
+account and the missing key.
 
 For `"openrouter"` the base url must be the API root, `https://openrouter.ai/api`,
 and an account whose base does not end in `/api` fails the load. The
@@ -255,6 +264,30 @@ denominator, and forge says so rather than showing an empty bar.
 
 Unknown keys in an `[[accounts]]` block are rejected, so a near-miss
 like `providers` fails the load instead of loading and doing nothing.
+
+### Creating an account
+
+A new account is created through `settings__set`, not by editing the
+file: one held write that fills the account's required keys together,
+using the concrete paths `accounts.<name>.display_name`, `.provider`,
+`.token` and `.models`, plus `.base_url` where the provider needs it and
+any optional `.model_slugs.*`, `.model_aliases.*` or `.env.*`.
+`display_name` must equal the `<name>` segment, a new account's name may
+not extend another account's (`accounts.Stargate.env.*` beside a
+declared `Stargate` also reads as `Stargate`'s own env keys, so that
+batch is refused), and a batch missing a required key is refused before
+anyone is asked.
+
+The account serves no session until an org lists it. It still loads, is
+probed for usage, and appears in the account pool while unlisted. The
+same write can list it: include `orgs.<org>.accounts` with the new name
+appended to the org's current names, or `orgs.<org>.fallback_accounts`.
+That key is replaced whole, so a list naming only the new account
+detaches every other account the org had. One save, one approval, and
+the running forge reloads the new account as soon as the write lands.
+
+The approval card shows every key and both values, except the token,
+which the card draws as `<masked>`.
 
 ## `[env]`
 

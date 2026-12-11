@@ -88,15 +88,20 @@ struct EditSpec {
     allowed: &'static [&'static str],
     required: bool,
     group: &'static str,
+    /// The key holds a credential, so its value never rides an approval ask.
+    /// A property of the catalogued key, never of the path string: an env
+    /// key that happens to end in `token` is not a secret.
+    secret: bool,
 }
 
 const TEXT: EditSpec =
-    EditSpec { kind: EditKind::String, allowed: &[], required: false, group: "" };
+    EditSpec { kind: EditKind::String, allowed: &[], required: false, group: "", secret: false };
 const NUMBER: EditSpec =
-    EditSpec { kind: EditKind::Number, allowed: &[], required: false, group: "" };
+    EditSpec { kind: EditKind::Number, allowed: &[], required: false, group: "", secret: false };
 const BOOLEAN: EditSpec =
-    EditSpec { kind: EditKind::Bool, allowed: &[], required: false, group: "" };
-const LIST: EditSpec = EditSpec { kind: EditKind::List, allowed: &[], required: false, group: "" };
+    EditSpec { kind: EditKind::Bool, allowed: &[], required: false, group: "", secret: false };
+const LIST: EditSpec =
+    EditSpec { kind: EditKind::List, allowed: &[], required: false, group: "", secret: false };
 
 const PERMISSION_MODES: &[&str] =
     &["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"];
@@ -115,15 +120,26 @@ const DICTATE_CONTEXTS: &[&str] = &["general", "email"];
 const PROVIDERS: &[&str] = &["anthropic", "codex", "openrouter", "zai"];
 
 const fn named(spec: EditSpec, group: &'static str) -> EditSpec {
-    EditSpec { kind: spec.kind, allowed: spec.allowed, required: spec.required, group }
+    EditSpec {
+        kind: spec.kind,
+        allowed: spec.allowed,
+        required: spec.required,
+        group,
+        secret: spec.secret,
+    }
 }
 
 const fn choice(allowed: &'static [&'static str]) -> EditSpec {
-    EditSpec { kind: EditKind::Enum, allowed, required: false, group: "" }
+    EditSpec { kind: EditKind::Enum, allowed, required: false, group: "", secret: false }
 }
 
 const fn required(mut spec: EditSpec) -> EditSpec {
     spec.required = true;
+    spec
+}
+
+const fn secret(mut spec: EditSpec) -> EditSpec {
+    spec.secret = true;
     spec
 }
 
@@ -133,7 +149,8 @@ const fn required(mut spec: EditSpec) -> EditSpec {
 fn edit_spec(path: &str) -> EditSpec {
     match path {
         // accounts
-        "accounts[].display_name" | "accounts[].token" => named(required(TEXT), "account"),
+        "accounts[].display_name" => named(required(TEXT), "account"),
+        "accounts[].token" => named(secret(required(TEXT)), "account"),
         "accounts[].provider" => named(required(choice(PROVIDERS)), "account"),
         "accounts[].base_url" | "accounts[].model_slugs.*" | "accounts[].env.*" => {
             named(TEXT, "account")
@@ -1569,6 +1586,9 @@ pub(crate) struct SettingsTarget {
     pub class: EffectClass,
     pub edit: SettingsEdit,
     pub current: serde_json::Value,
+    /// The catalogue says this key holds a credential, so a write's approval
+    /// ask carries a placeholder rather than the value.
+    pub secret: bool,
 }
 
 /// The document row a concrete path names, or `None` when the path is no
@@ -1585,6 +1605,7 @@ pub(crate) fn target(document: &SettingsDocument, path: &str) -> Option<Settings
                 class: key.class,
                 edit: key.edit.clone(),
                 current: key.value.clone(),
+                secret: edit_spec(&key.pattern).secret,
             });
         }
     }
@@ -1613,7 +1634,8 @@ pub(crate) fn synthetic_key(path: &str, pattern: &str) -> Option<SettingsKey> {
     let catalogue = catalogue_target(pattern)?;
     Some(SettingsKey {
         path: path.to_owned(),
-        leaf: path.rsplit('.').next().unwrap_or(path).to_owned(),
+        leaf: crate::settings_write::leaf_of(pattern, path)
+            .unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path).to_owned()),
         group: Vec::new(),
         pattern: pattern.to_owned(),
         // `set_key` validates and locates from `edit`, `pattern` and `path`;
@@ -1633,11 +1655,14 @@ pub(crate) fn synthetic_key(path: &str, pattern: &str) -> Option<SettingsKey> {
 /// catalogue pattern here: the key is addressable with `current` null, and
 /// the writer creates it on the write. The instances a pattern takes must
 /// still exist, so a mistyped account, org, project or workspace resolves to
-/// nothing rather than to a key nothing owns.
+/// nothing rather than to a key nothing owns. `new_accounts` names the
+/// accounts a write is creating: an account the config does not declare yet
+/// resolves only when the same batch declares it.
 pub(crate) fn resolve_target(
     config: &LoadedConfig,
     document: &SettingsDocument,
     path: &str,
+    new_accounts: &[String],
 ) -> Option<SettingsTarget> {
     if let Some(row) = target(document, path) {
         return Some(row);
@@ -1645,7 +1670,7 @@ pub(crate) fn resolve_target(
     let mut best: Option<(usize, SettingsTarget)> = None;
     for key in all_keys() {
         let Some(names) = crate::settings_write::match_pattern(key.path, path) else { continue };
-        if !instances_exist(config, key.path, &names) {
+        if !instances_exist(config, key.path, &names, new_accounts) {
             continue;
         }
         // A dotted instance name can let a broader pattern match the same
@@ -1662,6 +1687,7 @@ pub(crate) fn resolve_target(
             class: key.class,
             edit: edit_wire(edit_spec(key.path)),
             current: serde_json::Value::Null,
+            secret: edit_spec(key.path).secret,
         };
         if best.as_ref().is_none_or(|(best_literals, _)| literals > *best_literals) {
             best = Some((literals, found));
@@ -1670,8 +1696,14 @@ pub(crate) fn resolve_target(
     best.map(|(_, found)| found)
 }
 
-/// Whether the instance names a pattern took all exist in `config`.
-fn instances_exist(config: &LoadedConfig, pattern: &str, names: &[String]) -> bool {
+/// Whether the instance names a pattern took all exist in `config`, or are
+/// declared for creation by the same batch.
+fn instances_exist(
+    config: &LoadedConfig,
+    pattern: &str,
+    names: &[String],
+    new_accounts: &[String],
+) -> bool {
     if pattern.starts_with("orgs[].projects[].") {
         let (Some(org), Some(project)) = (names.first(), names.get(1)) else { return false };
         return config.projects.iter().any(|held| &held.org == org && &held.name == project);
@@ -1682,7 +1714,8 @@ fn instances_exist(config: &LoadedConfig, pattern: &str, names: &[String]) -> bo
     }
     if pattern.starts_with("accounts[].") {
         let Some(account) = names.first() else { return false };
-        return config.accounts.iter().any(|held| &held.display_name == account);
+        return new_accounts.iter().any(|name| name == account)
+            || config.accounts.iter().any(|held| &held.display_name == account);
     }
     if pattern.starts_with("slack[].") {
         let Some(workspace) = names.first() else { return false };
@@ -1691,6 +1724,20 @@ fn instances_exist(config: &LoadedConfig, pattern: &str, names: &[String]) -> bo
     // `models.*` and the global tables have no entry list to check against:
     // setting a model's key creates its table, which the loader accepts.
     true
+}
+
+/// The account names a concrete path can be read as, one per catalogue
+/// account pattern it fills. The catalogue's own matcher takes each name, so
+/// a name containing dots resolves the way the writer's does. A path like
+/// `accounts.X.env.token` is ambiguous on its own - the token pattern reads
+/// the name as `X.env` - so the caller picks the name the config declares or
+/// the batch creates.
+pub(crate) fn account_names(path: &str) -> Vec<String> {
+    ACCOUNT_KEYS
+        .iter()
+        .filter_map(|key| crate::settings_write::match_pattern(key.path, path))
+        .filter_map(|names| names.first().cloned())
+        .collect()
 }
 
 /// The project a concrete path belongs to, when the path is one of a
@@ -3430,6 +3477,18 @@ env_file = "/tmp/two.env"
         assert!(target(&document, "accounts.Nobody.token").is_none());
     }
 
+    /// **A path that reads two ways names both accounts**, so the caller can
+    /// pick the one the config declares: `accounts.One.env.token` is the
+    /// declared account's env key, and only its second reading names an
+    /// account called `One.env`.
+    #[test]
+    fn an_ambiguous_account_path_names_every_reading() {
+        let names = account_names("accounts.One.env.token");
+        assert!(names.iter().any(|name| name == "One"), "{names:?}");
+        assert!(names.iter().any(|name| name == "One.env"), "{names:?}");
+        assert_eq!(account_names("accounts.One.token"), vec!["One".to_owned()]);
+    }
+
     /// A catalogue key the config does not set emits no row, and still
     /// resolves: the index lists it as unset, so `settings__get` and
     /// `settings__set` must be able to address it.
@@ -3438,28 +3497,42 @@ env_file = "/tmp/two.env"
         let config = load(TWO_PROJECTS);
         let document = document(&config);
 
-        let project_key = resolve_target(&config, &document, "orgs.Acme.projects.one.env_file")
-            .expect("an unset project optional resolves");
+        let project_key =
+            resolve_target(&config, &document, "orgs.Acme.projects.one.env_file", &[])
+                .expect("an unset project optional resolves");
         assert_eq!(project_key.pattern, "orgs[].projects[].env_file");
         assert_eq!(project_key.current, serde_json::Value::Null);
 
-        let org_key = resolve_target(&config, &document, "orgs.Acme.slack.workspace")
+        let org_key = resolve_target(&config, &document, "orgs.Acme.slack.workspace", &[])
             .expect("an unset org optional resolves");
         assert_eq!(org_key.pattern, "orgs[].slack.workspace");
         assert_eq!(org_key.current, serde_json::Value::Null);
 
-        let handoff = resolve_target(&config, &document, "orgs.Acme.projects.one.handoff.enabled")
-            .expect("an unset handoff key resolves");
+        let handoff =
+            resolve_target(&config, &document, "orgs.Acme.projects.one.handoff.enabled", &[])
+                .expect("an unset handoff key resolves");
         assert_eq!(handoff.pattern, "orgs[].projects[].handoff.enabled");
 
         assert!(
-            resolve_target(&config, &document, "orgs.Acme.projects.nope.env_file").is_none(),
+            resolve_target(&config, &document, "orgs.Acme.projects.nope.env_file", &[]).is_none(),
             "a project the config does not declare resolves to nothing",
         );
         assert!(
-            resolve_target(&config, &document, "orgs.Nope.browser_profile").is_none(),
+            resolve_target(&config, &document, "orgs.Nope.browser_profile", &[]).is_none(),
             "an org the config does not declare resolves to nothing",
         );
+
+        // An account the config does not declare resolves only when the
+        // same batch declares it; a declared one resolves either way.
+        assert!(
+            resolve_target(&config, &document, "accounts.New.token", &[]).is_none(),
+            "an undeclared account resolves to nothing on its own",
+        );
+        let creating =
+            resolve_target(&config, &document, "accounts.New.token", &["New".to_owned()])
+                .expect("an account the batch declares resolves");
+        assert_eq!(creating.pattern, "accounts[].token");
+        assert!(creating.current.is_null(), "a created account's key starts unset");
     }
 
     /// The project a path belongs to is read off the config's own names, so

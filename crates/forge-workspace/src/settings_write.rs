@@ -9,7 +9,7 @@
 use forge_primitives::settings::{
     EditKind, SettingsDocument, SettingsEdit, SettingsEditOp, SettingsEditRequest, SettingsKey,
 };
-use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
 /// Why an edit could not be applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +48,16 @@ pub(crate) fn apply(
     let mut doc: DocumentMut = current
         .parse()
         .map_err(|error| invalid(format!("the current file does not parse: {error}"), None))?;
+    // **A batch creates an account by naming it.** An account path cannot
+    // descend into a table that does not exist, so a display_name edit that
+    // names a new account appends its `[[accounts]]` table before the normal
+    // pass, which then fills the other fields in. An edit that renames an
+    // existing entry names that entry's own table, so nothing is appended
+    // for it.
+    for edit in edits {
+        let Some(name) = created_account_name(&doc, edit, document) else { continue };
+        append_account(&mut doc, &name);
+    }
     // **A rename is applied last.** Locating an entry by its pre-edit name
     // (an org's, a project's, an account's) fails once that name moved, so a
     // batch that renames and edits the same entry applies the edits first.
@@ -99,6 +109,51 @@ fn identity_pattern<'a>(
         "orgs[].name" | "orgs[].projects[].name" | "accounts[].display_name" | "slack[].workspace"
     )
     .then_some(pattern)
+}
+
+/// The account a batch creates, when the edit is the `display_name` that
+/// names it: a name the document does not carry, and a value exactly equal
+/// to the path's name segment. Any other display_name edit renames its own
+/// entry and is left to the identity pass.
+fn created_account_name(
+    doc: &DocumentMut,
+    edit: &SettingsEditRequest,
+    document: &SettingsDocument,
+) -> Option<String> {
+    let pattern = if edit.pattern.is_empty() {
+        find_key(document, &edit.key_path).map(|key| key.pattern.as_str())?
+    } else {
+        edit.pattern.as_str()
+    };
+    if pattern != "accounts[].display_name" {
+        return None;
+    }
+    let name = match_pattern(pattern, &edit.key_path)?.first()?.clone();
+    if edit.value.as_ref().and_then(serde_json::Value::as_str) != Some(name.as_str()) {
+        return None;
+    }
+    let taken =
+        doc.as_table().get("accounts").and_then(Item::as_array_of_tables).is_some_and(|accounts| {
+            accounts.iter().any(|table| {
+                table.get("display_name").and_then(Item::as_str) == Some(name.as_str())
+            })
+        });
+    (!taken).then_some(name)
+}
+
+/// Append a new `[[accounts]]` table carrying only the name; the batch's
+/// other edits fill the rest in.
+fn append_account(doc: &mut DocumentMut, name: &str) {
+    let root = doc.as_table_mut();
+    if !root.contains_key("accounts") {
+        root.insert("accounts", Item::ArrayOfTables(ArrayOfTables::new()));
+    }
+    let Some(accounts) = root.get_mut("accounts").and_then(Item::as_array_of_tables_mut) else {
+        return;
+    };
+    let mut table = Table::new();
+    table.insert("display_name", Item::Value(Value::from(name.to_owned())));
+    accounts.push(table);
 }
 
 fn apply_one(
@@ -315,6 +370,36 @@ pub(crate) fn match_pattern(pattern: &str, path: &str) -> Option<Vec<String>> {
     let parts = parts_of(pattern)?;
     let mut names = Vec::new();
     match_path(&parts, path, &mut names).then_some(names)
+}
+
+/// The leaf a path names under a pattern whose last segment is a wildcard:
+/// everything left after the pattern's earlier segments. A leaf that itself
+/// contains dots - a model name in `model_slugs.<name>` - stays whole, which
+/// a last-segment split would cut.
+pub(crate) fn leaf_of(pattern: &str, path: &str) -> Option<String> {
+    let parts = parts_of(pattern)?;
+    let names = match_pattern(pattern, path)?;
+    let (last, head) = parts.split_last()?;
+    if !matches!(last, Part::Wildcard) {
+        return None;
+    }
+    let mut names = names.into_iter();
+    let mut prefix = String::new();
+    for (index, part) in head.iter().enumerate() {
+        if index > 0 {
+            prefix.push('.');
+        }
+        match part {
+            Part::Literal(value) => prefix.push_str(value),
+            Part::Array(table) => {
+                prefix.push_str(table);
+                prefix.push('.');
+                prefix.push_str(&names.next()?);
+            }
+            Part::Wildcard => prefix.push_str(&names.next()?),
+        }
+    }
+    path.strip_prefix(&prefix)?.strip_prefix('.').map(str::to_owned)
 }
 
 /// Match a pattern against a display path, shortest wildcard names first, and
@@ -807,6 +892,18 @@ token = "xoxp-example"
         SettingsEditRequest { area, key_path, pattern, op: SettingsEditOp::Set, value: Some(value) }
     }
 
+    /// An edit for a key the config does not carry yet: the caller states
+    /// the catalogue pattern, which is what `settings__set` resolves.
+    fn creation_edit(path: &str, pattern: &str, value: serde_json::Value) -> SettingsEditRequest {
+        SettingsEditRequest {
+            area: "accounts".to_owned(),
+            key_path: path.to_owned(),
+            pattern: pattern.to_owned(),
+            op: SettingsEditOp::Set,
+            value: Some(value),
+        }
+    }
+
     /// The key's value is replaced, and every comment and every line that
     /// did not change stays exactly where it was.
     #[test]
@@ -1162,5 +1259,129 @@ enabled = true
         let out = apply(FIXTURE, &[org, project], &document).expect("both renames apply");
         assert!(out.contains("name = \"Acme.Labs\""), "{out}");
         assert!(out.contains("name = \"api.v3\""), "{out}");
+    }
+
+    /// **A creation batch appends the account's table.** The display_name
+    /// edit names an account the file does not carry, so the writer adds
+    /// `[[accounts]]` and the remaining edits fill it; the rendered block
+    /// and the loader both agree on the result.
+    #[test]
+    fn a_creation_batch_appends_the_account_block() {
+        let document = document(FIXTURE);
+        let edits = vec![
+            creation_edit(
+                "accounts.New.display_name",
+                "accounts[].display_name",
+                serde_json::json!("New"),
+            ),
+            creation_edit(
+                "accounts.New.provider",
+                "accounts[].provider",
+                serde_json::json!("anthropic"),
+            ),
+            creation_edit("accounts.New.token", "accounts[].token", serde_json::json!("sk-new")),
+            creation_edit(
+                "accounts.New.models",
+                "accounts[].models",
+                serde_json::json!(["deepseek-v4.1-flash"]),
+            ),
+            creation_edit(
+                "accounts.New.base_url",
+                "accounts[].base_url",
+                serde_json::json!("http://127.0.0.1:4010"),
+            ),
+            creation_edit(
+                "accounts.New.model_slugs.deepseek-v4.1-flash",
+                "accounts[].model_slugs.*",
+                serde_json::json!("vendor/flash"),
+            ),
+        ];
+
+        let out = apply(FIXTURE, &edits, &document).expect("the creation applies");
+
+        assert!(
+            out.contains(
+                "[[accounts]]\ndisplay_name = \"New\"\nprovider = \"anthropic\"\ntoken = \
+                 \"sk-new\"\nmodels = [\"deepseek-v4.1-flash\"]\nbase_url = \
+                 \"http://127.0.0.1:4010\"\n"
+            ),
+            "the new account's block reads as a block: {out}",
+        );
+        assert!(out.contains("[accounts.model_slugs]"), "the slug table sits under it: {out}");
+        assert!(out.contains("\"vendor/flash\""), "the slug landed: {out}");
+        // The existing account and its comments are untouched.
+        assert!(out.contains("display_name = \"One\""), "{out}");
+        assert!(out.contains("# the second account"), "{out}");
+
+        let loaded =
+            crate::config::load_from_text(std::path::PathBuf::from("/tmp/forge.toml"), &out)
+                .expect("the created account loads");
+        let created = loaded
+            .accounts
+            .iter()
+            .find(|account| account.display_name == "New")
+            .expect("the account is in the config");
+        assert_eq!(created.models, vec!["deepseek-v4.1-flash".to_owned()]);
+        assert_eq!(
+            created.model_slugs.get("deepseek-v4.1-flash").map(String::as_str),
+            Some("vendor/flash")
+        );
+    }
+
+    /// **A creation batch that also edits the org's account list lands
+    /// both**, which is what makes the account usable in one save.
+    #[test]
+    fn a_creation_batch_lands_the_org_attach_too() {
+        let document = document(FIXTURE);
+        let edits = vec![
+            creation_edit(
+                "accounts.New.display_name",
+                "accounts[].display_name",
+                serde_json::json!("New"),
+            ),
+            creation_edit(
+                "accounts.New.provider",
+                "accounts[].provider",
+                serde_json::json!("anthropic"),
+            ),
+            creation_edit("accounts.New.token", "accounts[].token", serde_json::json!("sk-new")),
+            creation_edit(
+                "accounts.New.models",
+                "accounts[].models",
+                serde_json::json!(["deepseek-v4.1-flash"]),
+            ),
+            set_edit(&document, "orgs.Acme.Corp.accounts", serde_json::json!(["One", "New"])),
+        ];
+
+        let out = apply(FIXTURE, &edits, &document).expect("both apply");
+
+        assert!(out.contains("display_name = \"New\""), "{out}");
+        assert!(out.contains("accounts = [\"One\", \"New\"]"), "the org attach landed: {out}");
+        let loaded =
+            crate::config::load_from_text(std::path::PathBuf::from("/tmp/forge.toml"), &out)
+                .expect("the file loads");
+        assert!(
+            loaded.projects.iter().any(|project| project.org == "Acme.Corp"
+                && project.accounts == vec!["One".to_owned(), "New".to_owned()]),
+            "the org lists the new account",
+        );
+    }
+
+    /// **A display_name edit that names its own entry is a rename, not a
+    /// creation.** Nothing is appended when the value differs from the path's
+    /// name segment.
+    #[test]
+    fn a_rename_does_not_append_an_account() {
+        let document = document(FIXTURE);
+        let rename = creation_edit(
+            "accounts.One.display_name",
+            "accounts[].display_name",
+            serde_json::json!("Renamed"),
+        );
+
+        let out = apply(FIXTURE, &[rename], &document).expect("the rename applies");
+
+        assert_eq!(out.matches("[[accounts]]").count(), 2, "no table was appended: {out}");
+        assert!(out.contains("display_name = \"Renamed\""), "{out}");
     }
 }

@@ -4,14 +4,20 @@ use serde::{Deserialize, Serialize};
 
 /// Which backend an account talks to, declared per `[[accounts]]` in
 /// `forge.toml`. This is the single source of truth for how the account
-/// is probed and how its usage renders; nothing infers either from
-/// `ANTHROPIC_BASE_URL`, which answers where the credential lives
-/// rather than what the backend bills for.
+/// is probed and how its usage renders; nothing infers the backend from
+/// `ANTHROPIC_BASE_URL`, which answers where the credential lives rather
+/// than what the backend bills for. That key carries the account's
+/// declared `base_url`: the Anthropic backend skips its usage probe when
+/// one is set (a custom endpoint is not measured for the unified
+/// windows, so usage reads unreported), and the gateway's auth-repair
+/// class reads it beside the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
-    /// Anthropic proper: a setup-token credential, plan windows on the
-    /// default host.
+    /// Anthropic proper: a setup-token credential. An account without a
+    /// `base_url` probes plan windows on the default host; one carrying
+    /// a `base_url` is not probed - whether its endpoint would serve the
+    /// unified headers is not measured - so its usage is unreported.
     Anthropic,
     /// A `claude-code-proxy` endpoint. Base-url like OpenRouter, but its
     /// proxy serves the same windowed `/api/oauth/usage` body Anthropic
@@ -34,9 +40,12 @@ impl Provider {
     pub const ACCEPTED: &'static str = "\"anthropic\", \"codex\", \"openrouter\", \"zai\"";
 
     /// `true` when the account authenticates with a flat `token`
-    /// beside a flat `base_url` (a base-url provider). Both the probe
-    /// and preflight's repair copy branch on this rather than on the
-    /// provider itself.
+    /// beside a flat `base_url`, so the loader requires the URL (a
+    /// base-url provider). Both the probe and preflight's repair copy
+    /// branch on this rather than on the provider itself. An Anthropic
+    /// account may also carry a `base_url`; it stays a token account,
+    /// so this answers what the loader requires, not whether the
+    /// account has a base url.
     pub const fn uses_base_url(self) -> bool {
         matches!(self, Self::Codex | Self::Openrouter | Self::Zai)
     }
@@ -50,8 +59,9 @@ pub struct LoadedAccount {
     /// Declared backend. Drives the usage probe.
     /// See [`Provider`].
     pub provider: Provider,
-    /// The flat `base_url` key. `None` for an Anthropic account: the
-    /// gateway constant is its upstream.
+    /// The flat `base_url` key. Required for a base-url provider; an
+    /// Anthropic account may declare one, and without it the gateway
+    /// constant is its upstream.
     pub base_url: Option<String>,
     /// The canonical model names the account serves. Drives the
     /// gateway's selection walk.
@@ -94,7 +104,8 @@ impl std::fmt::Debug for LoadedAccount {
 #[serde(rename_all = "snake_case")]
 pub enum AccountAuth {
     /// The account authenticates with a flat `token` beside a flat
-    /// `base_url` (the base-url providers). Repaired by editing the
+    /// `base_url` (the base-url providers), or is an Anthropic account
+    /// whose env carries `ANTHROPIC_BASE_URL`. Repaired by editing the
     /// account block, which needs a restart; the 60 s usage poll
     /// recovers a transient bail.
     BaseUrl,
