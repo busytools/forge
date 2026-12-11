@@ -8,16 +8,16 @@ use serde::{Deserialize, Serialize};
 /// `ANTHROPIC_BASE_URL`, which answers where the credential lives rather
 /// than what the backend bills for. That key carries the account's
 /// declared `base_url`: the Anthropic backend skips its usage probe when
-/// one is set (an Anthropic-compatible endpoint serves `/v1/messages`
-/// but no unified usage headers, so usage is unreported), and the
-/// gateway's auth-repair class reads it beside the provider.
+/// one is set (a custom endpoint is not measured for the unified
+/// windows, so usage reads unreported), and the gateway's auth-repair
+/// class reads it beside the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     /// Anthropic proper: a setup-token credential. An account without a
     /// `base_url` probes plan windows on the default host; one carrying
-    /// a `base_url` points at an Anthropic-compatible endpoint with no
-    /// unified usage surface, so its usage is unreported.
+    /// a `base_url` is not probed - whether its endpoint would serve the
+    /// unified headers is not measured - so its usage is unreported.
     Anthropic,
     /// A `claude-code-proxy` endpoint. Base-url like OpenRouter, but its
     /// proxy serves the same windowed `/api/oauth/usage` body Anthropic

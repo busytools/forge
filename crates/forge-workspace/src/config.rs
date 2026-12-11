@@ -1612,8 +1612,8 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
         }
         // An Anthropic account may declare a base_url: it is stamped on
         // the spawned session below, and its usage probe reports no
-        // windows, because an Anthropic-compatible endpoint serves
-        // `/v1/messages` but not the unified usage headers.
+        // windows. The probe skip keys on the declared base_url alone;
+        // whether the endpoint serves the unified headers is not measured.
         // Map the flat keys onto the provider's variables - what the
         // probe, the gateway forward and the child stamp all read.
         if let Some(base_url) = &base_url {

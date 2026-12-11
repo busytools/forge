@@ -3,9 +3,10 @@
 //! usage endpoint refuses setup tokens, while a `/v1/messages`
 //! response carries the `anthropic-ratelimit-unified-*` windows as
 //! headers, a 429 most of all. An account with no token has no
-//! credential at all. An account carrying `ANTHROPIC_BASE_URL` points
-//! at an Anthropic-compatible endpoint with no unified usage surface,
-//! so its usage is unreported and the probe makes no request.
+//! credential at all. An account carrying `ANTHROPIC_BASE_URL` is not
+//! probed: forge does not measure whether its endpoint serves the
+//! unified headers, so its usage is unreported and the probe makes no
+//! request.
 
 use std::collections::HashMap;
 
@@ -53,12 +54,12 @@ impl ProviderBackend for Anthropic {
         account: &AccountEnv<'_>,
         host: &dyn ProviderHost,
     ) -> Result<UsageSnapshot, ProbeError> {
-        // **A base-url account has no Anthropic usage surface to
-        // measure.** Its endpoint serves `/v1/messages`, not the unified
-        // `anthropic-ratelimit-unified-*` headers, so probing it would
-        // judge the account on an answer the endpoint never gives - and a
-        // healthy endpoint could settle Bailed over it. Usage is simply
-        // unreported, and no request is made.
+        // **A base-url account is not measured.** The skip keys on the
+        // declared `base_url` alone: whether that endpoint serves the
+        // unified `anthropic-ratelimit-unified-*` headers is not checked,
+        // so probing it could judge the account on an answer it never
+        // gives - and a healthy endpoint could settle Bailed over it.
+        // Usage is simply unreported, and no request is made.
         if declared_base_url(account.env).is_some() {
             return Ok(unreported_snapshot());
         }
@@ -257,9 +258,9 @@ fn snapshot_from_unified_headers(headers: &HeaderMap) -> UsageSnapshot {
     }
 }
 
-/// A snapshot with every field absent: what an account whose endpoint
-/// has no unified usage surface reports. A reading of nothing, not a
-/// failure.
+/// A snapshot with every field absent: what an account with a declared
+/// base url reports, because its usage is not measured. A reading of
+/// nothing, not a failure.
 fn unreported_snapshot() -> UsageSnapshot {
     snapshot_from_unified_headers(&HeaderMap::new())
 }
@@ -647,12 +648,12 @@ mod tests {
         assert!(matches!(result, Err(ProbeError::NoCredentials)), "got {result:?}");
     }
 
-    /// **A base-url account has no Anthropic usage surface to measure.**
-    /// Its endpoint serves `/v1/messages` but not the unified
-    /// `anthropic-ratelimit-unified-*` headers, so a request would judge
-    /// the account on an answer the endpoint never gives - a healthy
-    /// endpoint could settle Bailed over one. The probe reports an empty
-    /// snapshot and makes no host call at all.
+    /// **A base-url account is not measured.** The skip keys on the
+    /// declared `base_url` alone; whether the endpoint serves the unified
+    /// `anthropic-ratelimit-unified-*` headers is not checked, so a
+    /// request could judge the account on an answer it never gives - a
+    /// healthy endpoint could settle Bailed over one. The probe reports
+    /// an empty snapshot and makes no host call at all.
     #[tokio::test]
     async fn an_account_carrying_a_base_url_reports_no_windows_without_probing() {
         let backend = Anthropic;

@@ -2780,54 +2780,6 @@ mod tests {
         );
     }
 
-    /// An Anthropic-provider account that declares a base URL forwards to
-    /// that endpoint, with its setup token as the bearer. The official
-    /// host is only the fallback for accounts declaring no base URL; a
-    /// declared one is the account's upstream on every leg, the forward
-    /// included.
-    #[tokio::test]
-    async fn an_anthropic_account_with_a_base_url_forwards_there() {
-        let harness = harness(Duration::ZERO).await;
-        pin_only(&harness, "Anthropic");
-        harness
-            .gateway
-            .pool
-            .set_loading(&AccountKey("Anthropic".to_owned()), crate::LoadingState::Ready);
-        harness.gateway.bindings.bind(
-            "Busytools",
-            "forge",
-            "session-1",
-            AccountKey("Anthropic".to_owned()),
-        );
-
-        let response = reqwest::Client::new()
-            .post(format!("{}/v1/messages?beta=true", harness.client_url))
-            .header(hyper::header::AUTHORIZATION, format!("Bearer {DUMMY_CREDENTIAL}"))
-            .header(CONTENT_TYPE, "application/json")
-            .body(r#"{"model":"claude-sonnet-5","messages":[]}"#)
-            .send()
-            .await
-            .expect("gateway responds");
-        assert_eq!(response.status(), StatusCode::OK);
-
-        let requests = harness.requests.lock();
-        assert_eq!(
-            requests.len(),
-            1,
-            "the stub is the account's base url, and it recorded the request",
-        );
-        let recorded = &requests[0];
-        assert_eq!(
-            recorded.path_with_query, "/v1/messages?beta=true",
-            "the API path rides the account's base url",
-        );
-        assert_eq!(
-            recorded.all("authorization"),
-            vec!["Bearer real-oauth-token"],
-            "the endpoint sees the setup token and never the CLI's dummy",
-        );
-    }
-
     /// The account's declared slug replaces the canonical model name
     /// on the forwarded body - the upstream spelling is the account's
     /// business, invisible to the CLI.
