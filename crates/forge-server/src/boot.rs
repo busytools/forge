@@ -1895,7 +1895,9 @@ port = {port}
     /// #2936). The factory now holds a `Weak` and the run builds the state,
     /// so no interleaving can strand it in the registry. The runtime is torn
     /// down through the binary's own [`super::close_runtime`], so the count
-    /// this reads is the leak's falsifier rather than a scheduler artefact.
+    /// this reads is the leak's falsifier rather than a scheduler artefact;
+    /// the stop's abort of a running member is the supervisor's own case, so
+    /// release through the runtime's end is what this test pins.
     #[test]
     fn a_stopped_socket_releases_the_workspace_when_the_runtime_ends() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -1922,13 +1924,15 @@ port = {port}
     }
 
     /// **A stop that lands before the socket's first run still releases the
-    /// core.** On a current-thread runtime the supervisor's driver cannot
-    /// sample the queued `Start` before this test stops the member, so
-    /// `start_run` sees the cancelled token and skips the factory outright:
-    /// the interleaving a stop during boot produces. The factory must hold
-    /// nothing that outlives the skip, or a forge stopped mid-boot exits
-    /// with the dictation engine's weights still resident and ggml's static
-    /// Metal teardown aborts (#3080, #2936).
+    /// core.** On a current-thread runtime nothing runs between
+    /// `serve_socket`'s registration and this test's stop, so the member's
+    /// token is cancelled before the supervisor's driver samples the queued
+    /// `Start`; the yield after the stop is where the driver reaches
+    /// `start_run`, takes the cancelled-token branch, and never calls the
+    /// factory. That is the interleaving a stop during boot produces, and the
+    /// factory must hold nothing that outlives the skip: otherwise a forge
+    /// stopped mid-boot exits with the dictation engine's weights still
+    /// resident and ggml's static Metal teardown aborts (#3080, #2936).
     #[test]
     fn a_socket_stopped_before_its_first_run_still_releases_the_workspace() {
         let runtime =
@@ -1936,12 +1940,12 @@ port = {port}
         let (workspace, _dir) =
             served_socket_fixture(&runtime).expect("the socket binds on a free port");
         let weak = Arc::downgrade(&workspace);
-        // Nothing awaits between `serve_socket`'s registration and the stop,
-        // and this runtime runs no task between two `block_on` calls, so the
-        // factory has provably not run.
         runtime.block_on(async {
             workspace.supervisor().stop("socket_serve");
             let _ = workspace.shutdown().await;
+            // The driver samples the queued start here, after the cancel, so
+            // the skip `start_run` owns is the one exercised.
+            tokio::task::yield_now().await;
         });
         drop(workspace);
         super::close_runtime(runtime);
