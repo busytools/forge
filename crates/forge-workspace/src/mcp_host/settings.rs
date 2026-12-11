@@ -74,9 +74,12 @@ fn created_accounts(
     }
     // **The names this batch leaves**, not the names it found: a rename
     // applied in the same save moves an account, and the collision below is
-    // about the config the save lands. A rename away frees the old name for
-    // a nested creation; a rename onto one closes it.
-    let mut resulting: std::collections::HashSet<String> =
+    // about the config the save lands. The simulation is ordered and
+    // first-match, like the writer's: a rename replaces the first table
+    // carrying its source name, so a swap batch leaves both names in place
+    // rather than exchanging them, and a later rename reads the rewritten
+    // name.
+    let mut resulting: Vec<String> =
         config.accounts.iter().map(|held| held.display_name.clone()).collect();
     for item in items {
         let Some(names) =
@@ -85,12 +88,9 @@ fn created_accounts(
             continue;
         };
         let Some(from) = names.first() else { continue };
-        if !resulting.contains(from) {
-            continue;
-        }
         let Some(to) = item.value.as_str().filter(|to| to != from) else { continue };
-        resulting.remove(from);
-        resulting.insert(to.to_owned());
+        let Some(at) = resulting.iter().position(|held| held == from) else { continue };
+        to.clone_into(&mut resulting[at]);
     }
     resulting.extend(created.iter().cloned());
 
@@ -104,7 +104,7 @@ fn created_accounts(
         if let Some(collision) = crate::settings::account_names(&display)
             .into_iter()
             .filter(|reading| reading != name)
-            .find(|reading| resulting.contains(reading))
+            .find(|reading| resulting.iter().any(|held| held == reading))
         {
             return Err(SettingsError::Wanted(format!(
                 "`{display}` names a new account `{name}`, but it also reads as a key of \
@@ -1715,6 +1715,67 @@ provider = "anthropic"
         assert!(message.contains("Qwen4"), "the colliding account is named: {message}");
         assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
         assert_eq!(read_config(&ws), CONFIG, "nothing was written");
+    }
+
+    /// **A swap batch cannot hide a nested creation.** The writer renames by
+    /// first match, so `A -> B` then `B -> A` leaves both names where they
+    /// were rather than exchanging them; creating `B.env` beside that swap
+    /// would leave a declared `B` with the ambiguous nested layout the
+    /// guard exists to refuse. The simulation is ordered like the writer's
+    /// and refuses the batch.
+    #[tokio::test]
+    async fn a_swap_rename_cannot_hide_a_nested_creation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = crate::config::ensure_forge_data_dir(dir.path()).expect("forge/");
+        let config = r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate", "Hedge"]
+
+[[orgs.projects]]
+name = "forge"
+path = "/tmp/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[[accounts]]
+display_name = "Hedge"
+token = "h"
+models = ["qwen4-35b-a3b"]
+provider = "anthropic"
+"#;
+        fs::write(config_dir.join("forge.toml"), config).expect("write forge.toml");
+        let ws = Arc::new(Workspace::new_for_test(dir.path().to_path_buf()).expect("new"));
+        let facade = facade(&ws);
+
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            facade.set(
+                &caller(),
+                vec![
+                    item("accounts.Stargate.display_name", json!("Hedge")),
+                    item("accounts.Hedge.display_name", json!("Stargate")),
+                    item("accounts.Hedge.env.display_name", json!("Hedge.env")),
+                    item("accounts.Hedge.env.provider", json!("anthropic")),
+                    item("accounts.Hedge.env.token", json!("sk-nested")),
+                    item("accounts.Hedge.env.models", json!(["qwen4-35b-a3b"])),
+                    item("orgs.Default.accounts", json!(["Stargate", "Hedge", "Hedge.env"])),
+                ],
+            ),
+        )
+        .await
+        .expect("the refusal precedes the ask, so nothing waits on an approval")
+        .expect_err("a nested creation beside a swap is refused");
+
+        let message = error.message();
+        assert!(message.contains("Hedge.env"), "the creation is named: {message}");
+        assert!(message.contains("Hedge"), "the surviving name is named: {message}");
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+        assert_eq!(read_config(&ws), config, "nothing was written");
     }
 
     /// **Editing an existing account's token masks the live value too.**
