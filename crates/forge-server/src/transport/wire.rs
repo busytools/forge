@@ -7016,18 +7016,19 @@ provider = "anthropic"
         }
 
         let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet");
-        for index in 0..MAX_BOARD_ROWS + 5 {
-            fleet.seed_task(task(
-                &format!("row-{index}"),
-                forge_primitives::tasks::TaskStatus::InProgress,
-            ));
-        }
-        // The third tier: nothing blocked and nothing running. The cap must
-        // drop these first, before any in-progress row.
+        // **The backlog is seeded FIRST**, so a ranking that tied it with
+        // in-progress would keep it and drop running work - which is what the
+        // assertions below would catch.
         for index in 0..3 {
             fleet.seed_task(task(
                 &format!("backlog-{index}"),
                 forge_primitives::tasks::TaskStatus::Pending,
+            ));
+        }
+        for index in 0..MAX_BOARD_ROWS + 5 {
+            fleet.seed_task(task(
+                &format!("row-{index}"),
+                forge_primitives::tasks::TaskStatus::InProgress,
             ));
         }
         fleet.seed_task(task("a-waiting-row", forge_primitives::tasks::TaskStatus::Waiting));
@@ -7074,18 +7075,42 @@ provider = "anthropic"
     /// check cannot.
     #[tokio::test]
     async fn the_board_read_takes_no_conversation_lock() {
+        use forge_primitives::Message;
+
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj", "other"])]).expect("the fleet");
         fleet.add_task("TestOrg", "proj", "a live row", "w1", None).expect("the task is seeded");
         let state = TransportState::for_workspace(&fleet.workspace());
-        let own = state.conversations.insert(
-            &SessionSlot::thread("TestOrg", "proj", "w-1"),
-            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
-        );
-        let other = state.conversations.insert(
-            &SessionSlot::thread("TestOrg", "other", "w-2"),
-            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
-        );
+        // A copy with real content, so a scan that skipped only empty
+        // conversations is still caught.
+        let conversation = || {
+            let message: Message = serde_json::from_value(serde_json::json!({
+                "type": "assistant",
+                "message": {
+                    "id": "m",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "a-model",
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "call",
+                        "name": "Bash",
+                        "input": { "command": "echo held" },
+                    }],
+                    "stop_reason": "tool_use",
+                },
+                "session_id": "s",
+                "timestamp": "2026-01-01T00:00:00Z",
+            }))
+            .expect("a well-formed assistant turn");
+            crate::transport::conversation::Conversation::new(vec![message], 0, 0)
+        };
+        let own = state
+            .conversations
+            .insert(&SessionSlot::thread("TestOrg", "proj", "w-1"), conversation());
+        let other = state
+            .conversations
+            .insert(&SessionSlot::thread("TestOrg", "other", "w-2"), conversation());
         let before_own = own.locks_taken();
         let before_other = other.locks_taken();
 
