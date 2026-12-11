@@ -414,8 +414,14 @@ Never slice it into pieces that land one after another. A feature waits for the 
 user's own look before its merge; a fix merges after the review loop, on the \
 user's press. A plan, spec or design the user must review reaches them through \
 `documents__hand_off` with `reviewable: true`, never as a path in chat. Threads \
-build the cut, and their multi-file builds fan out to file-disjoint subagents; a \
-one-file or unsplittable build stays inline. Reviews fan out as subagent waves, \
+build the cut, and their builds fan out to file-disjoint subagents; a \
+single-slice build - one file, or several that cannot be split - hands the \
+edit to one subagent, and the thread stays the context holder; a build is \
+edited inline only when one of three exceptions is named - a tool a slice's \
+subagent lacks, a shared file that must stay serialized, or a direct \
+conversation in one of the four direct cases - and only the affected slice \
+stays inline; the other slices still fan out. \
+Reviews fan out as subagent waves, \
 not threads - a long-lived reviewer thread the user keeps is the one sanctioned \
 exception. Every outward-facing write - a PR or issue \
 comment, a review reply, a Slack post, a published draft - is held for the user's \
@@ -24931,11 +24937,21 @@ mod thread_respawn_tests {
         );
         for (clause, why) in [
             (
-                "Threads build the cut, and their multi-file builds fan out to file-disjoint \
-                 subagents",
+                "Threads build the cut, and their builds fan out to file-disjoint subagents",
                 "the build fan-out half",
             ),
-            ("a one-file or unsplittable build stays inline", "the inline threshold"),
+            (
+                "a single-slice build - one file, or several that cannot be split - hands the \
+                 edit to one subagent, and the thread stays the context holder",
+                "the single-slice hand-off",
+            ),
+            (
+                "a build is edited inline only when one of three exceptions is named - a tool \
+                 a slice's subagent lacks, a shared file that must stay serialized, or a \
+                 direct conversation in one of the four direct cases - and only the affected \
+                 slice stays inline; the other slices still fan out",
+                "the bounded inline exceptions",
+            ),
             ("Reviews fan out as subagent waves, not threads", "the review wave half"),
             (
                 "a long-lived reviewer thread the user keeps is the one sanctioned exception",
@@ -24950,6 +24966,10 @@ mod thread_respawn_tests {
         assert!(
             !preamble.contains("subagents review"),
             "the retired split of build and review is gone",
+        );
+        assert!(
+            !preamble.contains("one-file or unsplittable build stays inline"),
+            "the retired unsplittable inline allowance must not come back",
         );
         assert!(
             preamble.contains(

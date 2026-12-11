@@ -336,10 +336,11 @@ sent to you until the subagent returns, while a backgrounded one leaves your \
 turn free and its completion notification brings the result. A thread's build \
 that splits into two or more \
 file-disjoint slices dispatches one `Agent` subagent per slice - one \
-slice, one subagent, one set of files no other slice writes. A build \
-stays inline only as a single slice (one file, or several that cannot \
-be split into file-disjoint slices), or when one of three exceptions is \
-named: a tool a slice's subagent lacks (that slice stays inline; \
+slice, one subagent, one set of files no other slice writes. A \
+single-slice build - one file, or several that cannot be split into \
+file-disjoint slices - hands the edit to one subagent, and the thread \
+stays the context holder. A build is edited inline only when one of \
+three exceptions is named: a tool a slice's subagent lacks (that slice stays inline; \
 the other slices still fan out), a shared file that must stay serialized \
 (only its slice stays inline; the other slices still fan out), or a \
 direct conversation in one of the four direct cases (that part stays \
@@ -5503,9 +5504,10 @@ mod tests {
     /// `run_in_background: true` and never runs foreground, because a
     /// foreground dispatch keeps the session's turn open and queues every
     /// message sent to it. A build that splits into two or more file-disjoint slices
-    /// dispatches one subagent per slice; a single-slice build stays inline
-    /// with that reason named, and any other inline build names one of the
-    /// three exceptions, each bounding the part that stays inline. The old
+    /// dispatches one subagent per slice; a single-slice build hands the edit
+    /// to one subagent with the thread holding the context, and an inline
+    /// edit names one of the three exceptions, each bounding the part that
+    /// stays inline. The old
     /// context exception is gone, and every report carries its dispatch
     /// list.
     #[test]
@@ -5535,12 +5537,13 @@ mod tests {
                 "the disjointness rule",
             ),
             (
-                "A build stays inline only as a single slice (one file, or several that \
-                 cannot be split into file-disjoint slices)",
-                "the single-slice inline case",
+                "A single-slice build - one file, or several that cannot be split into \
+                 file-disjoint slices - hands the edit to one subagent, and the thread stays \
+                 the context holder",
+                "the single-slice hand-off",
             ),
             (
-                "when one of three exceptions is named: a tool a slice's subagent lacks \
+                "A build is edited inline only when one of three exceptions is named: a tool a slice's subagent lacks \
                  (that slice stays inline; the other slices still fan out), a shared file \
                  that must stay serialized (only its slice stays inline; the other slices \
                  still fan out), or a direct conversation in one of the four direct cases \
@@ -5566,6 +5569,10 @@ mod tests {
         assert!(
             !block.contains("a judgment needing the chain's context"),
             "the other retired context wording must not come back",
+        );
+        assert!(
+            !block.contains("stays inline only as a single slice"),
+            "the retired single-slice inline allowance must not come back",
         );
     }
 
