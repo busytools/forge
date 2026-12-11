@@ -16,7 +16,9 @@ use serde_json::json;
 use forge_primitives::usage::oauth::OauthUsageError;
 use forge_primitives::usage::{UsageSnapshot, UsageSourceKind, UsageWindow};
 
-use crate::helpers::{OAUTH_TIMEOUT, parse_retry_after, redacted_body, system_time_from_epoch};
+use crate::helpers::{
+    OAUTH_TIMEOUT, declared_base_url, parse_retry_after, redacted_body, system_time_from_epoch,
+};
 use crate::{AccountEnv, ProbeError, Provider, ProviderBackend, ProviderHost};
 
 /// The variable the flat `token` key is stamped onto for an Anthropic
@@ -31,13 +33,6 @@ pub const CLAUDE_CODE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 /// and this reads the credential as the child gets it.
 pub fn token_bearer<S: std::hash::BuildHasher>(env: &HashMap<String, String, S>) -> Option<&str> {
     env.get(CLAUDE_CODE_OAUTH_TOKEN_ENV).map(String::as_str).filter(|token| !token.is_empty())
-}
-
-/// The base URL the account declares, when non-empty after trim. A
-/// present value means the account points at an Anthropic-compatible
-/// endpoint rather than the official host.
-fn base_url(env: &HashMap<String, String>) -> Option<&str> {
-    env.get("ANTHROPIC_BASE_URL").map(|value| value.trim()).filter(|value| !value.is_empty())
 }
 
 /// The Anthropic `[[accounts]] provider` token.
@@ -64,7 +59,7 @@ impl ProviderBackend for Anthropic {
         // judge the account on an answer the endpoint never gives - and a
         // healthy endpoint could settle Bailed over it. Usage is simply
         // unreported, and no request is made.
-        if base_url(account.env).is_some() {
+        if declared_base_url(account.env).is_some() {
             return Ok(unreported_snapshot());
         }
         let Some(bearer) = token_bearer(account.env) else {

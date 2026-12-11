@@ -45,6 +45,17 @@ impl std::fmt::Debug for BaseUrlCredential {
 #[error("no usable ANTHROPIC_BASE_URL in the account env for the base-url plan")]
 pub struct MissingBase;
 
+/// The account's declared `base_url`, as the loader stamps it onto
+/// `ANTHROPIC_BASE_URL`: trimmed, and empty after trim = absent. The one
+/// read every consumer shares - the probe's skip, the auth-repair class,
+/// the forward upstream and the base-url backend's credential - so a
+/// change to what counts as a declared base cannot disagree between them.
+pub fn declared_base_url<S: std::hash::BuildHasher>(
+    env: &HashMap<String, String, S>,
+) -> Option<&str> {
+    env.get("ANTHROPIC_BASE_URL").map(|value| value.trim()).filter(|value| !value.is_empty())
+}
+
 /// The base-url credential shared by every base-url provider: the
 /// stamped `ANTHROPIC_BASE_URL` (trimmed, empty after trim = missing)
 /// and `ANTHROPIC_AUTH_TOKEN`, absent = empty bearer - a localhost
@@ -52,9 +63,7 @@ pub struct MissingBase;
 pub fn base_url_credential<S: std::hash::BuildHasher>(
     env: &HashMap<String, String, S>,
 ) -> Result<BaseUrlCredential, MissingBase> {
-    let Some(base_url) =
-        env.get("ANTHROPIC_BASE_URL").map(|value| value.trim()).filter(|value| !value.is_empty())
-    else {
+    let Some(base_url) = declared_base_url(env) else {
         // Config load rejects a base-url provider with no
         // ANTHROPIC_BASE_URL (WorkspaceError::AccountProviderNeedsBaseUrl),
         // so this arm is unreachable in production; the tests below pin

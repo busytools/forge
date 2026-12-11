@@ -37,7 +37,7 @@ pub use forge_primitives::usage::UsageSourceKind;
 pub use forge_primitives::usage::oauth::OauthUsageError;
 
 pub use crate::account::{
-    AccountKey, AccountState, AccountStateMap, LoadingState, UsageFetchStatus,
+    AccountKey, AccountState, AccountStateMap, LoadingState, UsageFetchStatus, auth_for,
 };
 pub use crate::anthropic::{Anthropic, CLAUDE_CODE_OAUTH_TOKEN_ENV, token_bearer};
 pub use crate::codex::Codex;

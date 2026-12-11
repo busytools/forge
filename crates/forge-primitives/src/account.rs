@@ -4,10 +4,13 @@ use serde::{Deserialize, Serialize};
 
 /// Which backend an account talks to, declared per `[[accounts]]` in
 /// `forge.toml`. This is the single source of truth for how the account
-/// is probed and how its usage renders. The one env read is the
-/// Anthropic backend's: an account carrying `ANTHROPIC_BASE_URL` points
-/// at an Anthropic-compatible endpoint that serves `/v1/messages` but
-/// no unified usage headers, so its usage is unreported.
+/// is probed and how its usage renders; nothing infers the backend from
+/// `ANTHROPIC_BASE_URL`, which answers where the credential lives rather
+/// than what the backend bills for. That key carries the account's
+/// declared `base_url`: the Anthropic backend skips its usage probe when
+/// one is set (an Anthropic-compatible endpoint serves `/v1/messages`
+/// but no unified usage headers, so usage is unreported), and the
+/// gateway's auth-repair class reads it beside the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {

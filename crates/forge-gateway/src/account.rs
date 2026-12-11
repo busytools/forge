@@ -17,9 +17,32 @@ use forge_primitives::usage::{UsageSnapshot, UsageWindow};
 
 use forge_primitives::account::LoadedAccount;
 
+use crate::helpers::declared_base_url;
+
 /// Newtype wrapping the account's `display_name`.
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]
 pub struct AccountKey(pub String);
+
+/// How an account proves who it is, which is the only thing that changes
+/// what an auth-repair hint tells the user to do. Base-url wins: a
+/// base-url provider authenticates with the flat token beside its
+/// base_url, and an Anthropic account whose env carries
+/// `ANTHROPIC_BASE_URL` points at an endpoint that is not Anthropic
+/// proper. Every other account's credential is its setup token, so both
+/// its token-mode and its token-less shapes repair the same way.
+///
+/// Takes the provider and env directly so a caller holding a probe
+/// snapshot classifies without re-reading the state map, which a reload
+/// can move underneath it.
+pub fn auth_for<S: std::hash::BuildHasher>(
+    provider: forge_primitives::account::Provider,
+    env: &std::collections::HashMap<String, String, S>,
+) -> forge_primitives::account::AccountAuth {
+    if provider.uses_base_url() || declared_base_url(env).is_some() {
+        return forge_primitives::account::AccountAuth::BaseUrl;
+    }
+    forge_primitives::account::AccountAuth::Token
+}
 
 /// Classification of the latest usage-poll attempt outcome for an
 /// account. Feeds the backoff schedule.
@@ -266,21 +289,11 @@ impl AccountStateMap {
     }
 
     /// How the account proves who it is, which is the only thing that
-    /// changes what an auth-repair hint tells the user to do. Base-url
-    /// wins: a base-url provider authenticates with the flat token
-    /// beside its base_url, and an Anthropic account whose env carries
-    /// `ANTHROPIC_BASE_URL` points at an endpoint that is not Anthropic
-    /// proper. Every other account's credential is its setup token, so
-    /// both its token-mode and its token-less shapes repair the same
-    /// way. `None` for unknown keys.
+    /// changes what an auth-repair hint tells the user to do. See
+    /// [`auth_for`]. `None` for unknown keys.
     pub fn auth(&self, key: &AccountKey) -> Option<forge_primitives::account::AccountAuth> {
         let state = self.by_key.get(key)?;
-        let base_url =
-            state.env.get("ANTHROPIC_BASE_URL").map(|value| value.trim()).filter(|v| !v.is_empty());
-        if state.provider.uses_base_url() || base_url.is_some() {
-            return Some(forge_primitives::account::AccountAuth::BaseUrl);
-        }
-        Some(forge_primitives::account::AccountAuth::Token)
+        Some(auth_for(state.provider, &state.env))
     }
 
     /// Replace the cached usage snapshot for `key` and clear any
