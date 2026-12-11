@@ -265,7 +265,7 @@ carries one or more edits - a section's mutually required keys go in the
 same one - and a `settings__unset` call one clear. Either parks as
 `settings_write_pending` on that seat, carrying every key with the value it
 holds now and the value the write would leave, except an account's token,
-which rides as `<masked>` so no credential crosses a frame; the blocked tool call
+which that frame carries as `<masked>` rather than its value; the blocked tool call
 waits for `respond_settings_write { key, id, approved }`. The batch is
 validated against the loader before the prompt is minted, so a save the
 file would refuse is refused without asking. Approving applies the whole
