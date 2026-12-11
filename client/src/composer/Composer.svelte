@@ -940,6 +940,12 @@
       box.landing.sent(boxKey(slot), box.answeredTake);
     }
     box.answeredTake = null;
+    box.askKey = key;
+    // **A line whose prompt is still crossing is the send's own** (row
+    // d182ae95): the crossing clears it on success and carries it on failure,
+    // so the ask's leave must not move words the prompt has already taken
+    // into the chat's draft.
+    if (box.barSending) return;
     // **Held words are not dropped with the ask that held them.** The record
     // can drop the ask before the listener that lowers the surface runs (an
     // answer from another view), and the line's words have to reach the
@@ -949,7 +955,6 @@
     carryBarWords();
     box.dockTaken = null;
     box.feedbackTaken = null;
-    box.askKey = key;
     box.dockDraft = '';
     box.dockLanded = null;
     box.barLanded = null;
@@ -1153,15 +1158,15 @@
    * the hand-off's card says where they went, since the composer is behind
    * the card until the ask is answered.
    */
-  function carryBarWords(): void {
-    if (box.barLanded === null) return;
-    const held = untrack(() => box.dockDraft);
+  function carryBarWords(target = box): void {
+    if (target.barLanded === null) return;
+    const held = untrack(() => target.dockDraft);
     // **A line the reader emptied has nothing to hand over**: carrying an
     // empty string would leave the card claiming words that are not there.
     const speaks = held.trim() !== '';
     if (speaks) {
-      box.draft = joined(
-        untrack(() => box.draft),
+      target.draft = joined(
+        untrack(() => target.draft),
         held,
       );
     }
@@ -1170,12 +1175,12 @@
     // dock, a reopened hand-off would answer with the reader's own words and
     // spend a take that never left the draft. A line the reader emptied
     // carries no words, so it moves no mark.
-    if (speaks && box.dockTaken !== null) box.landed = box.dockTaken;
-    box.dockTaken = null;
-    box.carried = speaks ? held : null;
-    box.dockDraft = '';
-    box.dockLanded = null;
-    box.barLanded = null;
+    if (speaks && target.dockTaken !== null) target.landed = target.dockTaken;
+    target.dockTaken = null;
+    target.carried = speaks ? held : null;
+    target.dockDraft = '';
+    target.dockLanded = null;
+    target.barLanded = null;
   }
 
   $effect(() => {
@@ -1933,6 +1938,20 @@
   }
 
   /**
+   * An answer was marked and then its crossing failed (row d182ae95): the
+   * shell's writer took the frame and lost it. The mark comes back off, the
+   * spend intent with it, and the card is live to answer again with the
+   * reason beside it - the same state a synchronous refusal leaves.
+   */
+  function answerFailed(toolId: string | null): void {
+    if (toolId !== null && askToolId(ask) !== toolId) return;
+    box.answered = null;
+    box.answeredKey = null;
+    box.answeredTake = null;
+    box.refusal = 'Not sent - the connection is down.';
+  }
+
+  /**
    * The reader has sent a vault answer - or `null` when the send failed
    * outright. The ending for a sent id belongs to this box even if the
    * crossing is never confirmed, so a late landing of a timed-out answer is
@@ -2095,6 +2114,10 @@
       // column to the foot like the composer's own press.
       echoes.remember(atKey, uuid);
       barRefused = null;
+      // **The send owns the line until its crossing answers** (row
+      // d182ae95): an ask that leaves meanwhile must not carry in-flight
+      // words into the chat's draft.
+      at.barSending = true;
       try {
         // **The crossing, not the send.** The dispatch answers once the frame
         // has left; a socket that went while the page still read open refuses
@@ -2110,11 +2133,16 @@
         // **Nothing left, so there is nothing to read.** Answering here would
         // tell the session to read a message that never went, and the park
         // would end on words nobody sent; the dock stays live to retry.
+        at.barSending = false;
+        // The ask may have left while the frame was crossing; its words are
+        // still unsent, so they go where any held line goes.
+        if (takeoverAsk === null) carryBarWords(at);
         barRefused = 'Not sent - the connection is down.';
         answeredFor = null;
         report('the answer was not sent', error);
         return;
       }
+      at.barSending = false;
       // **The words crossed with the prompt**, so the take they came from is
       // spent here exactly as the draft's own send spends it (row d182ae95):
       // the core can miss a landing the connection wrote early, and the record
@@ -2467,6 +2495,7 @@
               feedbackLand={box.feedbackLanded}
               carried={box.carried}
               onanswer={remember}
+              onanswerfailed={answerFailed}
               onattempt={attempting}
               onabandon={abandon}
               onsending={sendingBack}

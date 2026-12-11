@@ -174,6 +174,15 @@ export class Box {
   /** A landing the bar's line took, which the carry hands over if the line goes. */
   barLanded = $state<string | null>(null);
   /**
+   * Whether the bar's line is a prompt still crossing.
+   *
+   * **The send owns the line while this stands** (row d182ae95): the ask's
+   * leave must not carry words the prompt has already taken into the chat's
+   * draft, so the crossing clears the line on success and carries it on
+   * failure - the one place that knows which happened.
+   */
+  barSending = $state(false);
+  /**
    * Words the bar's line was holding when it went away, in the chat's draft
    * now - what the parked hand-off's card says so they are not invisible.
    */

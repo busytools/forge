@@ -49,6 +49,7 @@
     land = null,
     feedbackLand = null,
     onanswer = () => {},
+    onanswerfailed = () => {},
     onattempt = () => {},
     onabandon = () => {},
     onsending = () => {},
@@ -152,6 +153,12 @@
      * of words the reader already sent.
      */
     onanswer?: (toolId: string | null, carried?: 'dock' | 'feedback' | null) => void;
+    /**
+     * The answer was marked and then its crossing failed - a write the shell
+     * took and lost. The composer takes the mark back so the card is live to
+     * answer again and the words are not spent for a send that never happened.
+     */
+    onanswerfailed?: (toolId: string | null) => void;
     /**
      * A vault answer has left the reader, or `null` when the send failed
      * outright. The ending for a sent id is theirs even if the crossing is
@@ -671,14 +678,18 @@
    *
    * `dispatch` throws synchronously when the socket is not open, which lands
    * in the click handler rather than in anything that draws: the loss is
-   * reported, and the dock is left live to answer again. A call that returns
-   * true has had its frame taken by the connection; on the shell's writer the
-   * write itself can still fail after that, and the mark is set on the
-   * connection's word, as every send path here does.
+   * reported and the caller does not mark the card. **A write the connection
+   * took and then lost is the promise's to say**: the shell's writer rejects
+   * it when the link went before the write, and `onfail` takes the mark back
+   * off so the words are not spent for a send that never happened.
    */
-  function answer(command: Command): boolean {
+  function answer(command: Command, onfail: () => void): boolean {
     try {
-      void connection.dispatch(command, slot);
+      const crossing = connection.dispatch(command, slot);
+      void crossing.catch((error: unknown) => {
+        report('the answer was not sent', error);
+        onfail();
+      });
       return true;
     } catch (error) {
       report('the answer was not sent', error);
@@ -726,17 +737,20 @@
     // Which row was answered, so the wait draws there - and nothing for an
     // answer from the words, which has no row to ride.
     answeredRow = fromField ? null : marked;
-    const sent = answer({
-      respond_question: {
-        key: slot,
-        tool_id: toolId,
-        // Every answer from here carries something - a row, a set, or words -
-        // because the empty case above is not an answer. A question has no
-        // reject in this dock: the view this client replaced rejected with
-        // Escape, and Escape here belongs to a take and then to a permission.
-        outcome: { outcome: 'answered', selected_option_ids: ids, annotation },
+    const sent = answer(
+      {
+        respond_question: {
+          key: slot,
+          tool_id: toolId,
+          // Every answer from here carries something - a row, a set, or words -
+          // because the empty case above is not an answer. A question has no
+          // reject in this dock: the view this client replaced rejected with
+          // Escape, and Escape here belongs to a take and then to a permission.
+          outcome: { outcome: 'answered', selected_option_ids: ids, annotation },
+        },
       },
-    });
+      () => onanswerfailed?.(toolId),
+    );
     // **Mark the answer only once its frame crossed** (row d182ae95): which
     // box's words it carries is what the composer spends when the prompt
     // leaves the record, and a press the socket refused carried none. A
@@ -759,13 +773,16 @@
     // the mark it would draw belongs to the answer that is gone.
     answeredRow = null;
     if (ask.kind === 'question') {
-      const sent = answer({
-        respond_question: {
-          key: slot,
-          tool_id: ask.request.toolId,
-          outcome: { outcome: 'cancelled' },
+      const sent = answer(
+        {
+          respond_question: {
+            key: slot,
+            tool_id: ask.request.toolId,
+            outcome: { outcome: 'cancelled' },
+          },
         },
-      });
+        () => onanswerfailed?.(ask.request.toolId),
+      );
       if (sent) onanswer(ask.request.toolId);
       return;
     }
@@ -841,18 +858,21 @@
     // **Only an answer that carries the words spends their take**: a plain
     // allow leaves the words row's take standing, unsent.
     const carries = option.kind === 'notes' && words !== null;
-    const sent = answer({
-      respond_permission: {
-        key: slot,
-        tool_id: toolId,
-        outcome: {
-          outcome: 'selected',
-          option_id: option.optionId,
-          action: option.action,
-          ...(carries ? { notes_text: words } : {}),
+    const sent = answer(
+      {
+        respond_permission: {
+          key: slot,
+          tool_id: toolId,
+          outcome: {
+            outcome: 'selected',
+            option_id: option.optionId,
+            action: option.action,
+            ...(carries ? { notes_text: words } : {}),
+          },
         },
       },
-    });
+      () => onanswerfailed?.(toolId),
+    );
     if (sent) onanswer(toolId, carries ? 'dock' : null);
   }
 
@@ -860,7 +880,9 @@
   function post(decision: 'approve' | 'decline'): void {
     if (answered || ask.kind !== 'slack_draft') return;
     const id = ask.request.id;
-    const sent = answer({ respond_slack_post: { key: slot, id, answer: decision } });
+    const sent = answer({ respond_slack_post: { key: slot, id, answer: decision } }, () =>
+      onanswerfailed?.(id),
+    );
     if (sent) onanswer(id);
   }
 
@@ -896,13 +918,16 @@
     // reaches here anyway.
     if (feedback.trim() === '') return;
     const id = ask.request.id;
-    const sent = answer({
-      respond_slack_post: {
-        key: slot,
-        id,
-        answer: { send_back: { note: feedback } },
+    const sent = answer(
+      {
+        respond_slack_post: {
+          key: slot,
+          id,
+          answer: { send_back: { note: feedback } },
+        },
       },
-    });
+      () => onanswerfailed?.(id),
+    );
     if (sent) {
       onsending();
       onanswer(id, 'feedback');
@@ -928,7 +953,9 @@
   function write(approved: boolean): void {
     if (answered || ask.kind !== 'settings_write') return;
     const id = ask.request.id;
-    const sent = answer({ respond_settings_write: { key: slot, id, approved } });
+    const sent = answer({ respond_settings_write: { key: slot, id, approved } }, () =>
+      onanswerfailed?.(id),
+    );
     if (sent) onanswer(id);
   }
 
@@ -1391,9 +1418,12 @@
   function handOff(ending: 'done' | 'not_now', source: 'dock' | 'dock_escape'): void {
     if (answered || ask.kind !== 'browser_hand_off') return;
     const id = ask.request.id;
-    const sent = answer({
-      respond_browser_hand_off: { key: slot, id, answer: { ending: { type: ending }, source } },
-    });
+    const sent = answer(
+      {
+        respond_browser_hand_off: { key: slot, id, answer: { ending: { type: ending }, source } },
+      },
+      () => onanswerfailed?.(id),
+    );
     if (sent) onanswer(id);
     // The lower names no profile: the shell lowers the attach this page
     // actually holds, which is the one the hand-off's Open raised.
@@ -1429,9 +1459,12 @@
   ): void {
     if (answered || ask.kind !== 'terminal_hand_off') return;
     const id = ask.request.id;
-    const sent = answer({
-      respond_terminal_hand_off: { key: slot, id, answer: { ending: { type: ending }, source } },
-    });
+    const sent = answer(
+      {
+        respond_terminal_hand_off: { key: slot, id, answer: { ending: { type: ending }, source } },
+      },
+      () => onanswerfailed?.(id),
+    );
     if (sent) onanswer(id);
     void closeTerminal();
   }
@@ -1456,9 +1489,10 @@
    *  the parked call's only other release. */
   function declineDocument(): void {
     if (answered || ask.kind !== 'document_hand_off') return;
-    const sent = answer({
-      answer_document_hand_off: { key: slot, id: ask.request.id, answer: 'not_now' },
-    });
+    const sent = answer(
+      { answer_document_hand_off: { key: slot, id: ask.request.id, answer: 'not_now' } },
+      () => onanswerfailed?.(ask.request.id),
+    );
     if (sent) onanswer(ask.request.id);
   }
 

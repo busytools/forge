@@ -4202,6 +4202,172 @@ describe('a sent message', () => {
   });
 
   /**
+   * **A hand-off leaving while its bar prompt crosses carries nothing**
+   * (row d182ae95): the send owns the line until its crossing answers, so
+   * the ask's leave must not move in-flight words into the chat's draft.
+   */
+  it('does not carry the bar in-flight words when the hand-off leaves', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      shared.deferred = true;
+      try {
+        barAction('send').click();
+        await crossed();
+        // Another view answers the hand-off while the prompt is in flight.
+        harness.page.record = record({
+          pending_asks: [],
+          composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+        });
+        flushSync();
+        shared.releaseDispatches();
+        await crossed();
+      } finally {
+        shared.deferred = false;
+      }
+      expect(
+        field().value,
+        'in-flight words were carried into the draft and can be sent again',
+      ).toBe('');
+      expect(localStorage.getItem(key), 'the crossed prompt spent its take').toBeNull();
+      shared.releaseDispatches();
+      await crossed();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /// **A shell write the connection took and lost takes the mark back**: the
+  /// same door answers after the rejection.
+  it('takes the mark back when the shell lost the write', async () => {
+    const shared = wire();
+    try {
+      const harness = open({ record: record({ pending_asks: [questionAsk()] }) }, shared);
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      notes.value = 'an answer';
+      notes.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+
+      shared.dead = true;
+      try {
+        notes.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
+        await crossed();
+      } finally {
+        shared.dead = false;
+      }
+      // The rejection took the mark back, so the same door answers.
+      notes.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      await crossed();
+      expect(
+        harness.sent.some((entry) => 'respond_question' in entry.command),
+        'the card stayed marked answered after the write was lost',
+      ).toBe(true);
+    } finally {
+      shared.dead = false;
+    }
+  });
+
+  /// **A lost write spends nothing**: the prompt leaving later finds no
+  /// intent, and the rebuilt page still places the words.
+  it('spends nothing when the shell lost the write', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const ask = questionAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLElement)) throw new Error('the dock drew no words row');
+
+      shared.dead = true;
+      try {
+        notes.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
+        await crossed();
+      } finally {
+        shared.dead = false;
+      }
+      harness.page.record = record({
+        pending_asks: [],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      expect(localStorage.getItem(key), 'a write the shell lost spent the take it carried').toBe(
+        ':1',
+      );
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /// **No door marks an answer its socket refused**: each card answers again.
+  it('marks no door answered when the socket refused its press', async () => {
+    const doors = [
+      { ask: slackDraftAsk(), verb: 'Do not post', command: 'respond_slack_post' },
+      { ask: settingsWriteAsk(), verb: 'Write it', command: 'respond_settings_write' },
+      { ask: browserHandOffAsk(), verb: 'Not now', command: 'respond_browser_hand_off' },
+      { ask: terminalHandOffAsk(), verb: 'Not now', command: 'respond_terminal_hand_off' },
+      { ask: documentHandOffAsk(), verb: 'Not now', command: 'answer_document_hand_off' },
+    ];
+    for (const door of doors) {
+      if (app !== null) {
+        await unmount(app);
+        app = null;
+        document.body.innerHTML = '';
+      }
+      const shared = wire();
+      const harness = open({ record: record({ pending_asks: [door.ask] }) }, shared);
+      shared.down = true;
+      try {
+        action(door.verb).click();
+        flushSync();
+      } finally {
+        shared.down = false;
+      }
+      action(door.verb).click();
+      flushSync();
+      expect(
+        harness.sent.some((entry) => door.command in entry.command),
+        `the ${door.command} door stayed marked answered after a refused press`,
+      ).toBe(true);
+    }
+  });
+
+  /**
    * **The bar's take is the one in the line at the press** (row d182ae95):
    * a landing that arrives while the prompt crosses owns the bar's mark, but
    * the prompt carried the earlier take's words, and the newer, unsent take
