@@ -41,14 +41,14 @@
 //!
 //! ## Facade scope (intentionally thin)
 //!
-//! The MVVM boundary between a view and forge-agent is enforced at
-//! the **dependency graph** level: no view depends on `forge-agent`;
-//! everything routes through forge-workspace. The
-//! workspace exposes forge-agent's submodules verbatim via
-//! pass-through `pub use` (see the `env`, `tooling`, `translate`,
-//! `user_interaction` and `userdata` modules below). Types reached
-//! through them are *defined* in forge-agent - the workspace just
-//! exposes them under the workspace name so a view can keep its dep
+//! The MVVM boundary between a view and the core crates is enforced at
+//! the **dependency graph** level: no view depends on `forge-agent`,
+//! `forge-env` or `forge-userdata`; everything routes through
+//! forge-workspace. The workspace exposes those crates' submodules
+//! verbatim via pass-through `pub use` (see the `env`, `tooling`,
+//! `translate`, `user_interaction` and `userdata` modules below). Types
+//! reached through them are *defined* in the owning crate - the workspace
+//! just exposes them under the workspace name so a view can keep its dep
 //! graph clean.
 
 mod account_cache;
@@ -193,12 +193,12 @@ pub use forge_agent::session_history;
 pub use forge_agent::session_history_main_thread;
 pub use forge_agent::transcript_rows;
 
-// Re-export forge-agent sub-surfaces the server reads, kept as a
-// pass-through so its callers reach them through the workspace rather
-// than a direct `forge-agent` dep. Most types here are themselves
-// re-exports from `forge_primitives`; the modules also surface a
-// handful of helper functions / network fetchers that genuinely live
-// in `forge-agent`.
+// Re-export the agent, environment and user-data sub-surfaces the server
+// reads, kept as a pass-through so its callers reach them through the
+// workspace rather than a direct `forge-agent` / `forge-env` /
+// `forge-userdata` dep. Most types here are themselves re-exports from
+// `forge_primitives`; the modules also surface helper functions and
+// network fetchers that genuinely live in those three crates.
 pub use config::{BrowserSettings, ConfigReload};
 pub mod env {
     pub mod cli_version {
