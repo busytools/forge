@@ -475,12 +475,10 @@ pub mod wire;
 /// each board read, ~63 s on the live fleet - and keeps `last_look`,
 /// `checked_at` and `delta`. A project entry gains `rows_total`, the live
 /// row count before the read's 100-row bound (Waiting first, then
-/// InProgress; the client's header total reads it). A v48 client asking for
-/// `board` gets a refused subscribe rather than a read (the variant's shape
-/// moved), and a v48 client reading a v49 snapshot draws the projects it
-/// knows from the one entry it receives; the numbers move because the
-/// subscription shape did. `baselines/socket/49/` is the record a v49 server
-/// emits.
+/// InProgress; the client's header total reads it). A v48 client's `board`
+/// subscribe is refused, because its frame no longer decodes and the page
+/// draws the refusal; the numbers move because the subscription shape did.
+/// `baselines/socket/49/` is the record a v49 server emits.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
