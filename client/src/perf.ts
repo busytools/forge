@@ -29,7 +29,7 @@ import { observeAttention, pageWatched } from './attention';
 import { observeForeground } from './foreground';
 import { HEARTBEAT_TICK_MS } from './heartbeat';
 import { cannotPaint } from './paint';
-import { CLIENT_VERSION, subjectKey } from './protocol';
+import { CLIENT_VERSION, seatOfSubject, subjectKey } from './protocol';
 import type { Subject } from './protocol';
 import type { Route } from './routes';
 import { mintPromptId } from './wire/ids';
@@ -1679,8 +1679,17 @@ const ASKS_PER_SUBJECT = 8;
  */
 export function perfSubjectKey(value: unknown): string {
   if (typeof value === 'string') return value;
-  const session = (value as { session?: SessionSlot } | null)?.session;
+  const held = value as
+    { session?: SessionSlot; board?: { org: string; name: string } } | null | undefined;
+  if (held?.board !== undefined) return subjectKey({ board: held.board });
+  const session = held?.session;
   return session === undefined ? 'session' : subjectKey({ session });
+}
+
+/** The name a record's `subject` field carries for a typed subject. */
+function subjectName(subject: Subject): string {
+  if (typeof subject === 'string') return subject;
+  return 'session' in subject ? 'session' : 'board';
 }
 
 /** Record why a whole read for the subject at `key` is going out. */
@@ -1738,11 +1747,12 @@ export function clearAsks(): void {
  */
 export function noteSubscribe(subject: Subject, declare: boolean): void {
   const key = perfSubjectKey(subject);
+  const seat = seatOfSubject(subject);
   running?.noteSubscribe(
-    typeof subject === 'string' ? null : seatLabel(subject.session),
+    seat === null ? null : seatLabel(seat),
     declare,
     undefined,
-    typeof subject === 'string' ? subject : 'session',
+    subjectName(subject),
     peekAsk(key),
   );
 }
@@ -1760,8 +1770,9 @@ export function noteSubscribeWritten(
 ): void {
   // **The key the shell read is the subject**, so a home or board subscribe
   // from the desktop names itself the way the browser's does (#3063): a
-  // `session:...` key is the seat this record's `session` field already names.
-  const subject = key.startsWith('session:') ? 'session' : key;
+  // `session:...` key is the seat this record's `session` field already names,
+  // and a `board:...` key is a project's board.
+  const subject = key.startsWith('session:') ? 'session' : key.startsWith('board:') ? 'board' : key;
   // **A write with no page ask behind it is the shell's own read** - a
   // park's catch-up or its internal reconnect re-ask (#aa9ff6bf). Naming it
   // keeps its answer out of `unsolicited`, which is reserved for a frame no
@@ -1786,11 +1797,12 @@ export function noteSnapshot(
   // wire answer owns - that answer would then read `unsolicited` and the pair
   // would misstate itself (#aa9ff6bf). A wire answer is the one that spends.
   const ask = origin === 'handoff' ? (peekAsk(key) ?? 'unsolicited') : takeAsk(key);
+  const seat = seatOfSubject(subject);
   running?.noteSnapshot(
-    typeof subject === 'string' ? null : seatLabel(subject.session),
+    seat === null ? null : seatLabel(seat),
     chars,
     parseMs,
-    typeof subject === 'string' ? subject : 'session',
+    subjectName(subject),
     ask,
     origin,
     frameKind,

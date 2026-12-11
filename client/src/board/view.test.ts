@@ -64,7 +64,10 @@ function row(task: Task, over: Partial<BoardRow> = {}): BoardRow {
 function wireWith(rows: BoardRow[]): { home: HomeWire; board: BoardWire } {
   const first = boardWire.projects[0];
   if (first === undefined) throw new Error('the fixture holds no project');
-  return { home: homeWire, board: { ...boardWire, projects: [{ ...first, rows }] } };
+  return {
+    home: homeWire,
+    board: { ...boardWire, projects: [{ ...first, rows, rows_total: rows.length }] },
+  };
 }
 
 describe("one project's board", () => {
@@ -113,6 +116,24 @@ describe("one project's board", () => {
    * first lane's count, which is Backlog's: the header said "24 running"
    * while ten rows ran. The state the word names is the one it counts.
    */
+  /**
+   * **The header carries the server's live count beside the drawn one.** A
+   * capped read sends fewer rows than the project holds, and `rows_total` is
+   * the only fact that says so; a payload without it (an older server) reads
+   * as the rows it sent.
+   */
+  it('carries the server row total, falling back to the drawn count', () => {
+    const held = wireWith([row(task('a', 'a row', 'pending'))]);
+    expect(boardView(held.home, held.board, 'TestOrg', 'proj').read.rowsTotal).toBe(1);
+
+    const first = held.board.projects[0];
+    if (first === undefined) throw new Error('the fixture holds no project');
+    const capped = { ...held.board, projects: [{ ...first, rows_total: 120 }] };
+    const view = boardView(held.home, capped, 'TestOrg', 'proj');
+    expect(view.read.rows, 'the drawn count is the rows it read').toBe(1);
+    expect(view.read.rowsTotal, 'the header lost the server total').toBe(120);
+  });
+
   it("counts the header's running from the in-progress lane", () => {
     const wire = wireWith([
       row(task('p1', 'queued', 'pending')),
@@ -484,7 +505,7 @@ describe("one project's board", () => {
     expect(view.empty, 'an absent project read as an empty one').toBe(false);
     expect(view.name).toBe('nope');
     expect(view.lanes.every((lane) => lane.cards.length === 0)).toBe(true);
-    expect(view.read).toEqual({ onYou: 0, rows: 0, running: 0 });
+    expect(view.read).toEqual({ onYou: 0, rows: 0, rowsTotal: 0, running: 0 });
 
     // The control: a project the snapshot DOES carry reads as known, so the
     // assertion above is reading the flag rather than a constant.

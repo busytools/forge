@@ -279,6 +279,16 @@
   );
   const view = $derived(boardView(wire, aged, org, project, nowSecs));
   /**
+   * The counts line's row words. **A truncated board says what it did not
+   * draw**: the server caps a project's rows, and a bare drawn count would
+   * read as the project's whole board.
+   */
+  const rowsCountLabel = $derived(
+    view.read.rowsTotal > view.read.rows
+      ? `${view.read.rows} of ${view.read.rowsTotal} rows`
+      : `${view.read.rows} rows`,
+  );
+  /**
    * The reader's own drags, applied at once and reconciled against the
    * wire: a card that waits seconds for the server's snapshot reads as a
    * drag that failed.
@@ -893,7 +903,7 @@
       {/if}
       {#if board.resyncing}catching up &middot;{/if}
       {#if view.read.onYou > 0}<b>{view.read.onYou} waiting on you</b>{/if}
-      <span class="b-read-counts">{view.read.rows} rows &middot; {view.read.running} running</span>
+      <span class="b-read-counts">{rowsCountLabel} &middot; {view.read.running} running</span>
     {/if}
   </p>
 

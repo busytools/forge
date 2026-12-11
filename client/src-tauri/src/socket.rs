@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::records::subject_key;
 use forge_primitives::SessionSlot;
 use forge_primitives::wire::COMPRESSED_JSON_TAG;
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -1198,23 +1199,6 @@ fn reply_bound_for(command: &Value, bound: Duration) -> Option<Duration> {
     }
 }
 
-/// A subject as the TS side keys it: `home` / `usage` / `dictate_models`, or
-/// `session:org\u{0}project\u{0}label`.
-fn subject_key(what: &Value) -> String {
-    if let Some(s) = what.as_str() {
-        return s.to_owned();
-    }
-    let Some(session) = what.get("session") else { return String::new() };
-    let (Some(org), Some(project), Some(label)) = (
-        session.get("org").and_then(Value::as_str),
-        session.get("project").and_then(Value::as_str),
-        session.get("label").and_then(Value::as_str),
-    ) else {
-        return String::new();
-    };
-    format!("session:{org}\u{0}{project}\u{0}{label}")
-}
-
 /// Apply one outbound message taken while there is NO connection. Only the
 /// local bookkeeping can move: a subscribe or unsubscribe updates the held
 /// list (the reconnect re-asks it), a dispatch is refused, and everything
@@ -1467,9 +1451,13 @@ fn frame_not_sent_line(what: &str) {
 /// What a connection leaves behind when it ends: the subscribes it was
 /// waiting on are nobody's answer, and a seat is the page's own to re-open
 /// on its next click.
+///
+/// **A record subject stays**, the project's board included: it is an object
+/// on the wire like a seat, and the reconnect's own re-ask is what restores
+/// it (`socket.ts` keeps the same set).
 fn dropped(held: &mut Vec<Held>, awaiting: &mut Vec<String>) {
     awaiting.clear();
-    held.retain(|h| h.what.is_string());
+    held.retain(|h| h.what.get("session").is_none());
 }
 
 /// The owning task: connect, read, retry - for the life of the handle.
@@ -3425,6 +3413,49 @@ pub(crate) mod tests {
         let seat = json!({ "session": { "org": "Busytools", "project": "forge", "label": "orchestrator" } });
         assert_eq!(subject_key(&seat), "session:Busytools\u{0}forge\u{0}orchestrator");
         assert_eq!(subject_key(&json!("home")), "home");
+    }
+
+    /// **A project's board keys by its project** (#3384): the shell's held
+    /// list and `records.rs` agree, so the board subscribe is written rather
+    /// than dropped as a subject the key cannot name.
+    #[test]
+    fn a_board_keys_by_its_project() {
+        let board = json!({ "board": { "org": "Busytools", "name": "forge" } });
+        assert_eq!(subject_key(&board), "board:Busytools\u{0}forge");
+        assert_eq!(
+            hold(&mut Vec::new(), board, false, false).as_deref(),
+            Some("board:Busytools\u{0}forge"),
+        );
+    }
+
+    /// **A drop keeps every record subject**, a project's board included:
+    /// only a seat is the page's own to re-open on its next click.
+    #[test]
+    fn a_drop_keeps_record_subjects_and_lets_seats_go() {
+        let seat = json!({ "session": { "org": "Busytools", "project": "forge", "label": "orchestrator" } });
+        let board = json!({ "board": { "org": "Busytools", "name": "forge" } });
+        let mut held = vec![
+            Held { key: subject_key(&seat), what: seat, answering: false, review: false, count: 1 },
+            Held {
+                key: subject_key(&board),
+                what: board,
+                answering: false,
+                review: false,
+                count: 1,
+            },
+            Held {
+                key: "home".to_owned(),
+                what: json!("home"),
+                answering: false,
+                review: false,
+                count: 1,
+            },
+        ];
+        let mut awaiting = vec!["home".to_owned()];
+        dropped(&mut held, &mut awaiting);
+        assert!(awaiting.is_empty(), "a drop leaves no ask outstanding");
+        let keys: Vec<&str> = held.iter().map(|entry| entry.key.as_str()).collect();
+        assert_eq!(keys, ["board:Busytools\u{0}forge", "home"], "the board must be re-asked");
     }
 
     /// **An attach's refusal comes back as its own sentence**, so the surface

@@ -1003,7 +1003,7 @@ fn frames_record() -> Value {
 
     let subjects = [
         Subject::Home,
-        Subject::Board,
+        Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() },
         Subject::Archived,
         Subject::Usage,
         Subject::Session(seat.clone()),
@@ -1873,7 +1873,7 @@ fn frames_record() -> Value {
     payload_sampled.insert(
         "SnapshotBoard".to_owned(),
         shape_of(&ServerMessage::Snapshot {
-            subject: Subject::Board,
+            subject: Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() },
             version: StreamVersion(1),
             data: serde_json::from_str::<Value>(include_str!(
                 "../../forge-server/tests/wire_fixtures/board.json"

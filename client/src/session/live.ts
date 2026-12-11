@@ -36,7 +36,7 @@ import { outputs } from '../chat/outputs.svelte';
 import { git, vcsLine } from '../chat/git.svelte';
 import { forgetRun } from '../composer/landing';
 import { cannotPaint } from '../paint';
-import { slotOf, subjectKey, type SessionUpdate, type Subject } from '../protocol';
+import { seatOfSubject, slotOf, subjectKey, type SessionUpdate, type Subject } from '../protocol';
 import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
@@ -524,7 +524,7 @@ function createSeat(
   const key = subjectKey(subject);
   // The seat this factory is for, for the asks that address one: every caller
   // builds it for a session subject.
-  const held = typeof subject === 'object' ? subject.session : null;
+  const held = seatOfSubject(subject);
 
   /**
    * A page is showing this seat: nothing is asked for it.

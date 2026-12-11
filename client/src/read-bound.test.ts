@@ -12,6 +12,7 @@ import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from './read-bound';
 import type { Subject } from './protocol';
 
 const HOME: Subject = 'home';
+const BOARD: Subject = { board: { org: 'TestOrg', name: 'proj' } };
 
 /** A `Stores` plus the bound over it, with the re-ask recorded. */
 function bounded(
@@ -106,6 +107,22 @@ describe('a read on a link that is still delivering', () => {
     bounds.arm(seat);
     vi.advanceTimersByTime(5_000);
     expect(asked, "a seat's first answer was presumed late, not lost").toEqual([seat]);
+  });
+
+  /**
+   * **A board read is a whole record's, not a seat's**, even though its
+   * subject is the other object arm: a delivering link defers its checks the
+   * way it defers the home's. Treating it as a seat would re-ask a capped
+   * project's whole board at every check while its first answer is still
+   * crossing.
+   */
+  it('defers a board read on a delivering link, as a record read', () => {
+    vi.useFakeTimers();
+    const { stores, bounds, asked } = bounded(5_000, 60_000, () => Date.now() - 500);
+    stores.open(BOARD);
+    bounds.arm(BOARD);
+    vi.advanceTimersByTime(5_000);
+    expect(asked, 'a board read was re-asked at its first check on a delivering link').toEqual([]);
   });
 
   /**
@@ -341,7 +358,7 @@ describe('a read on a link that is still delivering', () => {
    */
   it('counts each subject apart', () => {
     vi.useFakeTimers();
-    const other: Subject = 'board';
+    const other = BOARD;
     const { stores, bounds, asked } = bounded(5_000, 60_000, () => Date.now() - 500);
     stores.open(HOME);
     stores.open(other);
