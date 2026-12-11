@@ -1,0 +1,40 @@
+This skill vendors material from Visualize
+(https://github.com/Aaryan1524/Visualize) at commit
+688a8640815cfe7de3264bc7b822ca398dfc6089.
+
+Local change to the vendored code: kit/engine-a and kit/engine-c each
+expose a stage settle(), which lands the eased camera, reveal and focus
+targets in one frame, and a getAppliedTarget() reporting the reveal and
+camera that settle last landed. The director calls settle after a state
+change under prefers-reduced-motion, where every frame is otherwise handed
+a zero delta and a step change would never apply its targets, and reads
+getAppliedTarget back through the page's state() so the check can prove
+the step's camera and reveal landed rather than only the chrome changing.
+
+Code under kit/engine-a, kit/engine-c and kit/director is MIT licensed:
+
+MIT License
+
+Copyright (c) 2026 Aaryan
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Fonts under kit/director/fonts (Manrope, IBM Plex Mono) are licensed under
+the SIL Open Font License 1.1; the license texts sit beside the font files
+(Manrope-OFL.txt, IBMPlexMono-OFL.txt).
