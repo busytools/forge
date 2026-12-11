@@ -7,29 +7,30 @@
 //! own digest and is unaffected. redb takes an exclusive file lock on open,
 //! so a second opener on the same path fails here rather than corrupting.
 //!
-//! This wrapper is deliberately general - open plus the raw handle.
-//! Table logic lives per-tenant in the submodules: biometric enrolments
-//! ([`biometric`]), Gotify subscriptions ([`gotify`]), Slack subscriptions
-//! ([`slack`]), durable crons ([`cron`]) and the schedules their fired
-//! prompts came from ([`cron_names`]), session identities ([`sessions`]),
-//! review threads ([`review`]), forge state
+//! This wrapper is deliberately general - open plus the raw handle, with
+//! one exception: the boot's retirement pass lives here because it spans
+//! tenants. Table logic otherwise lives per-tenant in the submodules:
+//! biometric enrolments ([`biometric`]), Gotify subscriptions ([`gotify`]),
+//! Slack subscriptions ([`slack`]), durable crons ([`cron`]) and the
+//! schedules their fired prompts came from ([`cron_names`]), session
+//! identities ([`sessions`]), review threads ([`review`]), forge state
 //! ([`state`], the account-usage cache), the
 //! usage scan's per-file token summaries ([`token_usage`]), cached
 //! model pricing ([`pricing`]), plugin update history ([`plugins`]),
 //! and the catalog's per-file thread-tag scans ([`session_tags`]).
 //!
-//! [`dynamic_workers`] is the retired thread table: nothing writes it,
-//! and it holds only until the boot sweep has moved every row onto
-//! [`sessions`].
-//!
-//! [`model_catalog`] is retired rather than live: it exists only to drop
-//! the table the deleted catalog machinery left behind in older stores.
-//!
-//! [`settings`] is the same, for the table the `/spinner` override lived in.
+//! The tables this build retired - the thread table from before threads
+//! moved onto [`sessions`], the OpenRouter catalog cache, and the one-row
+//! `settings` table a spinner override left behind - are dropped at boot by
+//! `drop_retired_tables`. The one remaining boot reader of the thread table
+//! is [`reserved_label`]'s two migrations, the one-time first pass and the
+//! follow-up that runs until it stamps; they must run before the drop. The
+//! other two tables have no reader at all.
 
 use std::path::Path;
 
 use anyhow::Context;
+use redb::{ReadableTable, ReadableTableMetadata, TableDefinition};
 
 pub mod ack_named;
 pub mod bench_results;
@@ -38,10 +39,8 @@ pub mod board_seen;
 pub mod cron;
 pub mod cron_names;
 pub mod dictate_models;
-pub mod dynamic_workers;
 pub mod gotify;
 pub mod handoffs;
-pub mod model_catalog;
 pub mod plugins;
 pub mod policy;
 pub mod pricing;
@@ -49,7 +48,6 @@ pub mod reserved_label;
 pub mod review;
 pub mod session_tags;
 pub mod sessions;
-pub mod settings;
 pub mod slack;
 pub mod speaking_models;
 pub mod speaking_results;
@@ -135,5 +133,352 @@ impl Db {
     /// is wrapped for the rest of the process.
     pub fn compact(&mut self) -> anyhow::Result<bool> {
         self.inner.compact().context("compact redb database")
+    }
+}
+
+/// The tables this build retired, kept here only as names to drop. **The
+/// names stay retired**: a store that has not yet written
+/// [`RETIRED_TABLES_MIGRATION`] has any table under them dropped, so a
+/// future tenant must pick another name rather than reuse one. A later cut
+/// that retires more tables brings its own migration key and deletion pass;
+/// this list never grows, because a store already marked would skip a name
+/// added to it.
+const RETIRED_DYNAMIC_WORKERS: TableDefinition<(&str, &str), &[u8]> =
+    TableDefinition::new("dynamic_workers");
+const RETIRED_MODEL_CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("model_catalog");
+const RETIRED_SETTINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("settings");
+
+/// The `migration_versions` key recording this store's retirement. Its value
+/// is [`RETIRED_TABLES_AWAITING_COMPACTION`] while the store still owes the
+/// reclaim, and [`RETIRED_TABLES_SETTLED`] once that is recorded. The key is
+/// written in the drop's own transaction, so a failed drop is retried on the
+/// next boot, and a compaction that never completed is retried until it is.
+pub(crate) const RETIRED_TABLES_MIGRATION: &str = "retired_store_tables";
+pub(crate) const RETIRED_TABLES_AWAITING_COMPACTION: &str = "dropped";
+/// The episode is over: the tables are gone and nothing is owed.
+const RETIRED_TABLES_SETTLED: &str = "settled";
+
+/// The version table the stamped one-time migrations share
+/// (`reserved_label_v1`, `reserved_label_v2`, `retired_store_tables`); the
+/// engine-spelling and seat-state migrations run without a stamp.
+pub(crate) const MIGRATION_VERSIONS: TableDefinition<&str, &str> =
+    TableDefinition::new("migration_versions");
+
+/// What one run of [`drop_retired_tables`] found.
+pub(crate) enum RetiredTables {
+    /// The retirement is done: nothing to do this boot.
+    Settled,
+    /// The tables are gone and the reclaim was never recorded - the earlier
+    /// boot failed or died during the compaction, or the compaction
+    /// succeeded and its record write failed. The caller compacts and
+    /// records it.
+    CompactionOwed,
+    /// This boot dropped the tables. Each entry in `tables` is the table's
+    /// name and the rows it held before the delete; the count is `None`
+    /// when the table could not be opened: a type mismatch, a multimap
+    /// under the name or a changed type definition proves the table
+    /// existed and this record simply carries no count, while a storage
+    /// fault may strike before the lookup resolves, leaving whether it
+    /// existed unknown; and
+    /// `Some(0)` for an empty table such as the one a fresh store's first
+    /// boot creates. `threads` lists the `(project key, label)` keys the
+    /// retired thread table held when it could be opened; a table this
+    /// build cannot open records no keys, so the record then names none of
+    /// the seats it lost.
+    Dropped { tables: Vec<(&'static str, Option<u64>)>, threads: Vec<(String, String)> },
+}
+
+/// Drop the three tables this build retired: the thread table from before
+/// threads moved onto [`sessions`], the OpenRouter catalog cache the
+/// deleted catalog machinery left behind, and the one-row `settings` table
+/// a spinner override left behind.
+///
+/// **A pre-retirement store - one written by a build from before these
+/// tables were retired - is unsupported, and its rows in them are
+/// deliberately lost.** The maintainer retired the tables with no grace
+/// window (2026-12-11), and this build copies nothing out of them.
+/// `sessions::migrate_from_dynamic_workers` (deleted with the table) used
+/// to copy each keyable thread row's charter, kick, resume kick and
+/// interactive flag onto its `sessions` row; a thread whose args lived only
+/// there comes back without them, and a thread whose only row was in
+/// `dynamic_workers` does not come back at all. The drop also clears a
+/// dynamic row that held the `reserved_label_v2` follow-up pending, so a
+/// later boot can finish rewriting stored `lead` forms in kicks and cron
+/// prompts to `orchestrator` if that row was the only reason the pass
+/// withheld its stamp.
+///
+/// **The drop must run after the reserved-label passes.** They are the one
+/// remaining boot reader and writer of `dynamic_workers`: the first pass
+/// renames its rows for a pre-rename store (`lead` to `orchestrator`), and
+/// the follow-up reads and rewrites them whenever its own stamp is absent -
+/// on a store whose first pass already ran, and across retries. The drop
+/// removes what they read. Run the drop first on a fresh store and it
+/// writes the settled marker while the tables are absent; the first pass's
+/// postcondition then creates an empty `dynamic_workers` in its own write
+/// transaction, and no later boot drops that table because the marker is
+/// settled. The other two tables have no reader at all.
+///
+/// A first pass that refuses the boot never reaches this call. For a
+/// pre-retirement store that refusal is deterministic - the collision or
+/// unreadable table it names repeats every boot - so the tables wait until
+/// the state is repaired by hand or the store is replaced, not merely until
+/// "a later boot".
+///
+/// Returns what this run found; `Dropped` carries each name with its row
+/// count (or `None` when the table could not be opened) and, when the
+/// retired thread table could be opened, its keys, so the caller's record
+/// can tell a real loss from the empty table a fresh store's first boot
+/// creates and can name the seats lost in that case. An unopenable table
+/// carries no keys, and its `None` count marks the open failure. The record is
+/// best-effort diagnostics, not an audit: the
+/// caller logs it after this transaction commits, so a crash between the
+/// two loses the names of the dropped threads while the drop itself stands.
+/// This function does not log or compact: the caller reports
+/// the dropped tables, owns every warning, and records a finished
+/// compaction with [`mark_retired_tables_compacted`]. The marker holds at
+/// awaiting-compaction until that call, so an interrupted or failed
+/// compaction is retried on the next boot. A store the marker has already
+/// settled is not probed at all.
+pub(crate) fn drop_retired_tables(db: &Db) -> anyhow::Result<RetiredTables> {
+    match marker_state(db)?.as_deref() {
+        Some(RETIRED_TABLES_SETTLED) => return Ok(RetiredTables::Settled),
+        Some(RETIRED_TABLES_AWAITING_COMPACTION) => return Ok(RetiredTables::CompactionOwed),
+        _ => {}
+    }
+    let (present, threads) = {
+        let txn = db.database().begin_read()?;
+        let mut present: Vec<(&'static str, Option<u64>)> = Vec::new();
+        let mut threads: Vec<(String, String)> = Vec::new();
+        match txn.open_table(RETIRED_DYNAMIC_WORKERS) {
+            Ok(table) => {
+                present.push(("dynamic_workers", Some(table.len()?)));
+                // The keys stay readable even when a value will not decode,
+                // so the record names every seat the drop destroys.
+                for entry in table.iter()? {
+                    let (key, _) = entry?;
+                    let (project_key, label) = key.value();
+                    threads.push((project_key.to_owned(), label.to_owned()));
+                }
+            }
+            Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(_) => present.push(("dynamic_workers", None)),
+        }
+        match txn.open_table(RETIRED_MODEL_CATALOG) {
+            Ok(table) => present.push(("model_catalog", Some(table.len()?))),
+            Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(_) => present.push(("model_catalog", None)),
+        }
+        match txn.open_table(RETIRED_SETTINGS) {
+            Ok(table) => present.push(("settings", Some(table.len()?))),
+            Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(_) => present.push(("settings", None)),
+        }
+        (present, threads)
+    };
+    let txn = db.database().begin_write()?;
+    txn.delete_table(RETIRED_DYNAMIC_WORKERS)
+        .context("delete the retired dynamic_workers table")?;
+    txn.delete_table(RETIRED_MODEL_CATALOG).context("delete the retired model_catalog table")?;
+    txn.delete_table(RETIRED_SETTINGS).context("delete the retired settings table")?;
+    let marker = if present.is_empty() {
+        RETIRED_TABLES_SETTLED
+    } else {
+        RETIRED_TABLES_AWAITING_COMPACTION
+    };
+    txn.open_table(MIGRATION_VERSIONS)?.insert(RETIRED_TABLES_MIGRATION, marker)?;
+    txn.commit()?;
+    if present.is_empty() {
+        return Ok(RetiredTables::Settled);
+    }
+    Ok(RetiredTables::Dropped { tables: present, threads })
+}
+
+/// Record that the caller finished compacting after a
+/// [`RetiredTables::Dropped`] or [`RetiredTables::CompactionOwed`] run.
+/// Until this lands the marker reads awaiting-compaction, so a boot that
+/// dies before or during the compaction retries it.
+pub(crate) fn mark_retired_tables_compacted(db: &Db) -> anyhow::Result<()> {
+    let txn = db.database().begin_write()?;
+    txn.open_table(MIGRATION_VERSIONS)?.insert(RETIRED_TABLES_MIGRATION, RETIRED_TABLES_SETTLED)?;
+    txn.commit()?;
+    Ok(())
+}
+
+/// The retirement marker's value, or `None` when the store has no marker.
+fn marker_state(db: &Db) -> anyhow::Result<Option<String>> {
+    let txn = db.database().begin_read()?;
+    let table = match txn.open_table(MIGRATION_VERSIONS) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(table.get(RETIRED_TABLES_MIGRATION)?.map(|value| value.value().to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    /// Called directly on a fresh store, the drop finds nothing, creates
+    /// none of the retired tables, and records the settlement, so every later
+    /// run is a no-op and a table a future tenant creates under a retired
+    /// name is left alone. (A fresh store's first *boot* differs: the
+    /// reserved-label postcondition creates an empty `dynamic_workers`
+    /// table, which that boot drops with a zero row count.)
+    #[test]
+    fn a_fresh_store_drops_nothing_and_the_marker_stops_later_runs() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+
+        assert!(
+            matches!(drop_retired_tables(&db).expect("drop a fresh store"), RetiredTables::Settled),
+            "a store that never carried the tables drops nothing",
+        );
+        {
+            let txn = db.database().begin_read().expect("read");
+            for (name, opened) in [
+                ("settings", txn.open_table(RETIRED_SETTINGS).err()),
+                ("model_catalog", txn.open_table(RETIRED_MODEL_CATALOG).err()),
+                ("dynamic_workers", txn.open_table(RETIRED_DYNAMIC_WORKERS).err()),
+            ] {
+                assert!(
+                    matches!(opened, Some(redb::TableError::TableDoesNotExist(_))),
+                    "the run must not create `{name}`: {opened:?}",
+                );
+            }
+        }
+
+        {
+            let txn = db.database().begin_write().expect("begin");
+            txn.open_table(RETIRED_SETTINGS)
+                .expect("create a table under a retired name")
+                .insert("spinner", b"braille".as_slice())
+                .expect("insert");
+            txn.commit().expect("commit");
+        }
+        assert!(
+            matches!(drop_retired_tables(&db).expect("second run"), RetiredTables::Settled),
+            "the marker makes a later run a no-op",
+        );
+        let txn = db.database().begin_read().expect("read");
+        assert!(
+            txn.open_table(RETIRED_SETTINGS).is_ok(),
+            "a table created after the marker survives",
+        );
+    }
+
+    /// The drop reports each table it removed with the rows it held and the
+    /// thread keys it destroyed, so the boot's record separates a real
+    /// pre-retirement loss from an empty table and can name the seats lost,
+    /// and redb deletes by name: a table written under another key and
+    /// value type still goes, with no count.
+    #[test]
+    fn the_drop_reports_row_counts_and_deletes_by_name() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        {
+            let txn = db.database().begin_write().expect("begin");
+            {
+                let mut dynamic = txn.open_table(RETIRED_DYNAMIC_WORKERS).expect("thread table");
+                dynamic.insert(("proj-a", "steward"), b"one".as_slice()).expect("insert");
+                dynamic.insert(("proj-b", "tester"), b"two".as_slice()).expect("insert");
+            }
+            txn.open_table(RETIRED_SETTINGS)
+                .expect("settings table")
+                .insert("spinner", b"braille".as_slice())
+                .expect("insert");
+            txn.open_table(redb::TableDefinition::<&str, u64>::new("model_catalog"))
+                .expect("catalog under another value type")
+                .insert("endpoint", 1)
+                .expect("insert");
+            txn.commit().expect("commit");
+        }
+
+        let RetiredTables::Dropped { tables, threads } = drop_retired_tables(&db).expect("drop")
+        else {
+            panic!("a store carrying the tables reports the drop");
+        };
+        assert_eq!(
+            tables,
+            vec![("dynamic_workers", Some(2)), ("model_catalog", None), ("settings", Some(1))],
+            "each table reports the rows it held; another key type has no count",
+        );
+        assert_eq!(
+            threads,
+            vec![
+                ("proj-a".to_owned(), "steward".to_owned()),
+                ("proj-b".to_owned(), "tester".to_owned())
+            ],
+            "the thread table's keys are recorded, so the lost seats can be named",
+        );
+        let txn = db.database().begin_read().expect("read");
+        for (name, opened) in [
+            ("dynamic_workers", txn.open_table(RETIRED_DYNAMIC_WORKERS).err()),
+            ("model_catalog", txn.open_table(RETIRED_MODEL_CATALOG).err()),
+            ("settings", txn.open_table(RETIRED_SETTINGS).err()),
+        ] {
+            assert!(
+                matches!(opened, Some(redb::TableError::TableDoesNotExist(_))),
+                "`{name}` is gone: {opened:?}",
+            );
+        }
+    }
+
+    /// A boot that dies before or during the compaction retries it: the
+    /// marker stays awaiting until the reclaim is recorded, a second run
+    /// reports the debt, and recording it settles the store.
+    #[test]
+    fn an_unrecorded_compaction_is_reported_and_retried_until_recorded() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        {
+            let txn = db.database().begin_write().expect("begin");
+            txn.open_table(RETIRED_SETTINGS)
+                .expect("settings table")
+                .insert("spinner", b"braille".as_slice())
+                .expect("insert");
+            txn.commit().expect("commit");
+        }
+        assert!(matches!(drop_retired_tables(&db).expect("drop"), RetiredTables::Dropped { .. }));
+        assert!(
+            matches!(drop_retired_tables(&db).expect("second boot"), RetiredTables::CompactionOwed),
+            "a drop whose compaction was never recorded reports the debt",
+        );
+        mark_retired_tables_compacted(&db).expect("record the compaction");
+        assert!(matches!(drop_retired_tables(&db).expect("third boot"), RetiredTables::Settled));
+    }
+
+    /// A thread table this build cannot open is recorded with no count and
+    /// no keys - the `None` the caller's record explains - while the table
+    /// is still dropped by name. Treating it as `Some(0)` would misstate a
+    /// real loss as an empty table.
+    #[test]
+    fn an_unopenable_thread_table_records_no_count_and_no_keys() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        {
+            let txn = db.database().begin_write().expect("begin");
+            txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("dynamic_workers"))
+                .expect("plant a table under another key type")
+                .insert("not-a-seat-key", b"not a thread".as_slice())
+                .expect("insert");
+            txn.commit().expect("commit");
+        }
+
+        let RetiredTables::Dropped { tables, threads } = drop_retired_tables(&db).expect("drop")
+        else {
+            panic!("a store carrying the table reports the drop");
+        };
+        assert_eq!(tables, vec![("dynamic_workers", None)], "an unopenable table carries no count");
+        assert!(threads.is_empty(), "and no thread keys");
+        let txn = db.database().begin_read().expect("read");
+        assert!(
+            matches!(
+                txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("dynamic_workers")).err(),
+                Some(redb::TableError::TableDoesNotExist(_))
+            ),
+            "the unopenable table is still dropped by name",
+        );
     }
 }

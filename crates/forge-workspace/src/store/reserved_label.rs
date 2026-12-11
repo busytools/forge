@@ -50,7 +50,7 @@ use redb::{ReadableTable, TableDefinition};
 use serde_json::Value;
 
 use super::sessions::ProjectIdentity;
-use super::{Db, sessions};
+use super::{Db, MIGRATION_VERSIONS, sessions};
 
 const SESSIONS: TableDefinition<(&str, &str, &str), &[u8]> = TableDefinition::new("sessions");
 const DYNAMIC_WORKERS: TableDefinition<(&str, &str), &[u8]> =
@@ -61,7 +61,6 @@ const TASK_ARCHIVE: TableDefinition<&str, &[u8]> = TableDefinition::new("tasks_a
 const TASK_HISTORY: TableDefinition<&str, &[u8]> = TableDefinition::new("task_history");
 const REVIEW_THREADS: TableDefinition<(&str, &str), &[u8]> = TableDefinition::new("review_threads");
 const REVIEWS: TableDefinition<(&str, &str), &[u8]> = TableDefinition::new("reviews");
-const MIGRATION_VERSIONS: TableDefinition<&str, &str> = TableDefinition::new("migration_versions");
 const TASK_CHASES: TableDefinition<&str, &[u8]> = TableDefinition::new("task_chases");
 const CRONS: TableDefinition<&str, &[u8]> = TableDefinition::new("crons");
 const GOTIFY_SUBS: TableDefinition<[u8; 16], &[u8]> = TableDefinition::new("subscriptions");
@@ -254,12 +253,13 @@ pub fn lead_forms_applied_at(db: &Db) -> anyhow::Result<Option<String>> {
 /// with no live entry deletes the row directly. Resume, `Command::Cancel`,
 /// the orchestrator-close cascade and a failed-spawn dismissal keep the
 /// row, so a live thread that keeps the old label keeps the pass pending
-/// indefinitely - the accepted steady state. Three shapes have no clearing
-/// path at all and are equally accepted as steady pending: a
-/// dynamic_workers row in a project that left the config (the sweep leaves
-/// it there), a session row whose project left the config, and an
-/// undecodable row whose key carries the old label. Removing such a row by
-/// hand is the only way to let the pass stamp.
+/// indefinitely - the accepted steady state. Two shapes have no clearing
+/// path of their own and are equally accepted as steady pending: a
+/// session row whose project left the config, and an undecodable row whose
+/// key carries the old label. Removing such a row by hand is the only way
+/// to let the pass stamp. A `dynamic_workers` row in a project that left
+/// the config used to be a third: the boot retires the table after this
+/// pass runs, so that row clears and the next boot can stamp.
 ///
 /// The crons-pending case has no automatic clearing path either: the table
 /// is unreadable to this build (another key or value type, or a storage
@@ -295,9 +295,9 @@ struct LeadFormsRows {
     crons: Vec<(String, Vec<u8>)>,
     /// Whether each table existed when the store was read. A write
     /// transaction creates a table it opens, so the postcondition must not
-    /// open an absent one: the boot that just dropped `dynamic_workers`
-    /// would otherwise find it again and re-drop-and-compact on the same
-    /// pass.
+    /// open an absent one: it would recreate `dynamic_workers`, and once
+    /// the retirement marker is written the drop never removes that empty
+    /// table again.
     sessions_present: bool,
     dynamic_present: bool,
     crons_present: bool,
@@ -2114,11 +2114,19 @@ fn rewrite_slack_thread_row(
 /// user's call, and a guess would attach one thread's history to another.
 ///
 /// The dynamic rows are compared against the session rows as well as among
-/// themselves: the boot sweep moves every dynamic row onto `sessions` by
-/// label, so a renamed row landing on a session key would overwrite a
-/// pre-cut thread that already held the minted legacy label. A dynamic row
-/// whose label did not change is the sweep's documented merge onto its own
-/// session row, not a collision.
+/// themselves because the pre-retirement boot sweep
+/// (`sessions::migrate_from_dynamic_workers`, deleted with the table)
+/// moved every dynamic row it could key onto `sessions` by label: a
+/// renamed row landing on a session key could have overwritten a pre-cut
+/// thread that already held the minted legacy label. That sweep is gone,
+/// and this build deletes every dynamic row after this pass runs, so the
+/// clobber can no longer happen. The comparison is kept as a frozen
+/// conservative refusal of the first pass: removing it would turn a
+/// pre-rename store's refused boot into a successful one, and that
+/// behaviour change is its own decision. A store that trips it refuses
+/// every boot until the collision is resolved by hand or the store is
+/// replaced. A dynamic row whose label did not change was the sweep's
+/// documented merge onto its own session row, not a collision.
 fn check_collisions(plan: &Plan, projects: &[ProjectIdentity]) -> anyhow::Result<()> {
     let mut seen: BTreeMap<(String, String, String), (String, String, String)> = BTreeMap::new();
     for change in &plan.sessions {
@@ -2155,10 +2163,10 @@ fn check_collisions(plan: &Plan, projects: &[ProjectIdentity]) -> anyhow::Result
         }
     }
     // A session row renamed to the same legacy label is the paired row for
-    // the same seat (the pre-scan numbers the pair together), and the sweep
-    // merges the pair back onto it by design. Only a row that already
-    // carried the minted label before this migration is a thread the rename
-    // would overwrite.
+    // the same seat (the pre-scan numbers the pair together), and the
+    // retired sweep merged the pair back onto it by design. Only a row that
+    // already carried the minted label before this migration is a thread
+    // the rename would have overwritten.
     let preexisting_session_keys: BTreeSet<(String, String, String)> = plan
         .sessions
         .iter()
@@ -2169,8 +2177,9 @@ fn check_collisions(plan: &Plan, projects: &[ProjectIdentity]) -> anyhow::Result
         plan.dynamic.iter().filter(|change| change.old_key.1 == sessions::ORCHESTRATOR_LABEL)
     {
         let Some(identity) = projects.iter().find(|project| project.key == change.new_key.0) else {
-            // The sweep cannot key this row by `(org, project, label)`, so
-            // it stays in the retired table and never reaches `sessions`.
+            // The old sweep could not key this row by `(org, project,
+            // label)`, so it stayed in the retired table; this build drops
+            // it with the table after this pass runs.
             continue;
         };
         let key = (identity.org.clone(), identity.name.clone(), change.new_key.1.clone());
@@ -3100,7 +3109,7 @@ fn rewrite_seat_text(text: &str) -> String {
     let mut replacements: Vec<Option<String>> = vec![None; words.len()];
     for (index, (start, end)) in words.iter().enumerate() {
         // A word that is part of a path, an identifier or a version is not
-        // the seat word. `forge_sdk_worker.rs` and `store/dynamic_workers.rs`
+        // the seat word. `forge_sdk_worker.rs` and `store/reserved_label.rs`
         // are kept verbatim; a sentence-ending period is not.
         if is_identifier_token(text, *start, *end) {
             continue;
@@ -3847,9 +3856,9 @@ mod tests {
     fn seat_text_keeps_paths_and_identifiers() {
         assert_eq!(
             rewrite_seat_text(
-                "Start in store/dynamic_workers.rs and read forge_sdk_worker.rs; worker.rs too."
+                "Start in store/reserved_label.rs and read forge_sdk_worker.rs; worker.rs too."
             ),
-            "Start in store/dynamic_workers.rs and read forge_sdk_worker.rs; worker.rs too."
+            "Start in store/reserved_label.rs and read forge_sdk_worker.rs; worker.rs too."
         );
         assert_eq!(
             rewrite_seat_text("The workers. The lead. Workers build."),
@@ -4716,9 +4725,11 @@ mod tests {
         assert_eq!(again.crons_rewritten, 0);
     }
 
-    /// The postcondition must not create a table the store did not have:
-    /// the boot that just dropped `dynamic_workers` would find it again and
-    /// re-drop-and-compact on the same pass.
+    /// The postcondition must not create a table the store did not have. A
+    /// write transaction creates a table it opens: on a store the
+    /// retired-table drop has not yet marked, the recreated empty table is
+    /// deleted and compacted once; on a marked store it lingers forever,
+    /// because the drop never looks at it again.
     #[test]
     fn the_pass_leaves_absent_tables_absent() {
         let dir = tempdir().expect("tempdir");
@@ -5609,9 +5620,9 @@ mod tests {
     }
 
     /// A renamed dynamic thread whose minted legacy label a pre-cut legal
-    /// thread already holds aborts the migration: the boot sweep moves
-    /// dynamic rows onto `sessions` by label, so the rename would overwrite
-    /// that thread's row.
+    /// thread already holds aborts the migration: the pre-retirement boot
+    /// sweep moved dynamic rows onto `sessions` by label, so the rename
+    /// would have overwritten that thread's row.
     #[test]
     fn a_renamed_thread_landing_on_a_legal_session_row_aborts() {
         let dir = tempdir().expect("tempdir");

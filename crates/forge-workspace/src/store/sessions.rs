@@ -5,18 +5,12 @@
 //! role: [`ORCHESTRATOR_LABEL`] for a project's orchestrator, the thread's own label
 //! otherwise, so no separate kind column is needed. The value is stored
 //! as serde-json and the thread-only fields are absent on an orchestrator's row.
-//!
-//! A thread row written by [`migrate_from_dynamic_workers`] gets its
-//! spawn args from `dynamic_workers`, which never stored an id. A thread
-//! that has no row yet therefore starts fresh under a newly minted id; one
-//! that already has a row keeps the occupant that row names.
 
 use anyhow::Context;
 use redb::{ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 use super::Db;
-use super::dynamic_workers;
 
 const SESSIONS: TableDefinition<(&str, &str, &str), &[u8]> = TableDefinition::new("sessions");
 
@@ -51,9 +45,9 @@ impl SeatState {
 }
 
 /// One session's identity, plus the thread fields a re-spawn needs.
-/// `session_id` is absent on a thread row the sweep creates, because
-/// `dynamic_workers` never stored one; every other field is thread-only,
-/// so an orchestrator's row carries none of them.
+/// `session_id` is absent on a row that has not recorded its occupant
+/// yet; the thread-specific fields are absent on an orchestrator's row,
+/// while `seat_state` belongs to every seat.
 ///
 /// The identity is the row's key: the three fields are here because a
 /// caller building a record has to name the row it writes, but they are
@@ -194,29 +188,6 @@ pub(crate) fn put_raw_for_test(
     Ok(())
 }
 
-/// What a sweep of `dynamic_workers` accounted for. The retired table is
-/// only safe to drop when [`Self::drained`], and everything else holds it
-/// for a later boot.
-pub struct SweepOutcome {
-    /// Rows copied into `sessions` and removed from the retired table.
-    pub moved: usize,
-    /// Rows left where they are: no configured project carries their
-    /// key, so they cannot be keyed by `(org, project, label)`.
-    pub unkeyable: usize,
-    /// Rows the retired table held when the sweep looked.
-    pub rows: usize,
-}
-
-impl SweepOutcome {
-    /// Nothing is left in the retired table: every row it held was
-    /// copied, so dropping it loses nothing. An unkeyable row counts as
-    /// not drained by construction - it is in `rows` and not in `moved` -
-    /// and a later boot retries it, which is what the hold is for.
-    pub fn drained(&self) -> bool {
-        self.moved == self.rows
-    }
-}
-
 /// Rewrite the engine spelling a row written before the built-in flip
 /// carries: `"default"` meant the `claude` CLI, and the engine type's serde
 /// now accepts only `"cli"` and `"forge"`.
@@ -228,7 +199,7 @@ impl SweepOutcome {
 /// the old word and the boot migration is the one place it is understood.
 /// Every other row keeps its exact bytes.
 ///
-/// Non-fatal at the call site, like the sibling sweep: a failure leaves the
+/// Non-fatal at the call site, like the durable loads: a failure leaves the
 /// old rows unread for this boot and the next one tries again.
 pub fn migrate_engine_spelling(db: &Db) -> anyhow::Result<usize> {
     let stale = {
@@ -267,86 +238,6 @@ pub fn migrate_engine_spelling(db: &Db) -> anyhow::Result<usize> {
     }
     txn.commit()?;
     Ok(stale.len())
-}
-
-/// Move any `dynamic_workers` rows onto `sessions`, and take each one out
-/// of the retired table as it lands.
-///
-/// A thread's persisted row carries no id, so the session it names starts
-/// fresh under a newly minted one rather than resuming. An existing
-/// `sessions` row for the same `(org, project, label)` keeps its id: this
-/// merges the spawn args onto it, which is the only place they exist for a
-/// thread spawned by the release that wrote `sessions` ids and
-/// `dynamic_workers` args.
-///
-/// A thread whose project the config no longer names cannot be keyed by
-/// `(org, project, label)`: it is left where it is, warned rather than
-/// dropped silently, and it holds the table for a later boot.
-///
-/// Both halves are idempotent, so a boot interrupted between the copy and
-/// the removal simply repeats the copy.
-pub fn migrate_from_dynamic_workers(
-    db: &Db,
-    projects: &[ProjectIdentity],
-) -> anyhow::Result<SweepOutcome> {
-    // What the table HOLDS, not what decoded. An entry whose value will
-    // not decode is skipped by the loop below and can never be moved, so
-    // counting the decoded rows would call a table with an unreadable
-    // entry drained and let the caller drop it.
-    let rows = dynamic_workers::count(db)?;
-    let threads = dynamic_workers::list_all(db)?;
-    let mut moved = 0;
-    let mut unkeyable = 0;
-    for thread in &threads {
-        let Some(project) = projects.iter().find(|p| p.key == thread.project_key) else {
-            tracing::warn!(
-                target: "forge_workspace::store::sessions",
-                project_key = %thread.project_key,
-                label = %thread.label,
-                "no configured project for this thread's key; leaving its row in \
-                 dynamic_workers",
-            );
-            unkeyable += 1;
-            continue;
-        };
-        let fields = SessionRecord {
-            org: project.org.clone(),
-            project: project.name.clone(),
-            label: thread.label.clone(),
-            session_id: None,
-            charter: Some(thread.charter.clone()),
-            kick: thread.kick.clone(),
-            resume_kick: thread.resume_kick.clone(),
-            interactive: Some(thread.interactive),
-            // The seat-state migration in the same boot seeds it; a newly
-            // moved row is idle until its thread's first turn.
-            seat_state: None,
-            is_git_repo: None,
-            // Nor a family selection; absent means every family.
-            mcp_families: None,
-            // Nor a tree of its own: the retired table never held one.
-            cwd: None,
-            // Nor an engine: the retired table never held one either.
-            engine: None,
-        };
-        // An existing row is the id-bearing one: merge onto it so the
-        // occupant it names survives. `update` leaves an absent field at
-        // its stored value, and it reports whether there was a row to
-        // merge onto.
-        if !update(db, &fields)? {
-            put(db, &fields)?;
-        }
-        dynamic_workers::delete(db, &thread.project_key, &thread.label)?;
-        moved += 1;
-    }
-    if moved > 0 {
-        tracing::info!(
-            target: "forge_workspace::store::sessions",
-            rows = moved,
-            "moved persisted threads onto the sessions table and out of the retired one",
-        );
-    }
-    Ok(SweepOutcome { moved, unkeyable, rows })
 }
 
 /// Every row for `(org, project)`, in label order. What a project's orchestrator
@@ -627,21 +518,6 @@ fn decode(org: &str, project: &str, label: &str, value: &[u8]) -> anyhow::Result
 mod tests {
     use super::*;
     use tempfile::tempdir;
-
-    fn thread(project: &str, label: &str, interactive: bool) -> dynamic_workers::DynamicThread {
-        dynamic_workers::DynamicThread {
-            project_key: project.to_owned(),
-            label: label.to_owned(),
-            charter: format!("charter for {label}"),
-            kick: Some(format!("kick for {label}")),
-            resume_kick: Some(format!("resume kick for {label}")),
-            interactive,
-        }
-    }
-
-    fn project(key: &str, org: &str, name: &str) -> ProjectIdentity {
-        ProjectIdentity { key: key.to_owned(), org: org.to_owned(), name: name.to_owned() }
-    }
 
     fn record(org: &str, project: &str, label: &str, session_id: Option<&str>) -> SessionRecord {
         SessionRecord {
@@ -1023,91 +899,6 @@ mod tests {
         assert_eq!(seed_seat_state(&db).expect("second boot"), 0, "the migration is idempotent");
     }
 
-    /// The first boot after this table exists is the migration: every
-    /// persisted thread crosses over with its fields, and its id is left
-    /// empty because `dynamic_workers` never stored one - so the session
-    /// it names starts fresh rather than resuming.
-    #[test]
-    fn the_first_open_copies_the_persisted_threads_over_once() {
-        let dir = tempdir().expect("tempdir");
-        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        dynamic_workers::insert_for_test(&db, &thread("proj-a", "steward", true))
-            .expect("seed steward");
-        dynamic_workers::insert_for_test(&db, &thread("proj-a", "quartermaster", false))
-            .expect("seed quartermaster");
-
-        let projects = [project("proj-a", "Personal", "forge")];
-        let outcome = migrate_from_dynamic_workers(&db, &projects).expect("migrate");
-        assert_eq!(outcome.moved, 2, "both persisted threads cross over");
-        assert!(outcome.drained(), "and nothing is left in the retired table");
-
-        let steward = get(&db, "Personal", "forge", "steward").expect("read").expect("steward row");
-        assert_eq!(
-            steward,
-            SessionRecord {
-                org: "Personal".to_owned(),
-                project: "forge".to_owned(),
-                label: "steward".to_owned(),
-                session_id: None,
-                charter: Some("charter for steward".to_owned()),
-                kick: Some("kick for steward".to_owned()),
-                resume_kick: Some("resume kick for steward".to_owned()),
-                interactive: Some(true),
-                seat_state: None,
-                // The retired table never held it; the spawn probes and
-                // records it on the thread's next spawn.
-                is_git_repo: None,
-                // Neither did it hold a family selection; absent means
-                // every family.
-                mcp_families: None,
-                // Nor a tree of its own; absent is the project root.
-                cwd: None,
-                // Nor an engine.
-                engine: None,
-            },
-            "the row carries the thread's fields and no id",
-        );
-
-        let second = migrate_from_dynamic_workers(&db, &projects).expect("second boot");
-        assert_eq!(second.moved, 0, "a second boot copies nothing");
-        assert!(
-            second.drained(),
-            "and it is a clean drain: the first sweep took every row with it, so the table is \
-             empty and the caller may drop it",
-        );
-        assert!(
-            get(&db, "Personal", "forge", "quartermaster").expect("read").is_some(),
-            "and leaves the rows it copied where they were",
-        );
-    }
-
-    /// A project the config no longer names cannot be keyed by
-    /// `(org, project, label)`. Its thread is left where it is - the
-    /// `dynamic_workers` read path is untouched in this change - and the
-    /// boot carries on rather than failing over one orphan.
-    #[test]
-    fn a_thread_whose_project_is_no_longer_configured_is_left_behind() {
-        let dir = tempdir().expect("tempdir");
-        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        dynamic_workers::insert_for_test(&db, &thread("proj-gone", "steward", false))
-            .expect("seed");
-
-        let outcome = migrate_from_dynamic_workers(&db, &[project("proj-a", "Personal", "forge")])
-            .expect("migrate");
-        assert_eq!(outcome.moved, 0, "a thread with no configured project is not copied");
-        assert_eq!(outcome.unkeyable, 1, "and it is counted as left behind rather than dropped");
-        assert!(
-            !outcome.drained(),
-            "so the retired table is not safe to drop: its row exists nowhere else",
-        );
-        assert!(get(&db, "Personal", "forge", "steward").expect("read").is_none());
-        assert_eq!(
-            dynamic_workers::list_all(&db).expect("list threads").len(),
-            1,
-            "its row is still where it was",
-        );
-    }
-
     /// A row written before this table existed has a NULL id, and a row
     /// a spawn has since filled carries one: both decode, so a store
     /// written by the previous build is readable rather than skipped.
@@ -1200,29 +991,6 @@ mod tests {
         let rows = list_all(&db).expect("list tolerates the corrupt blob");
         assert_eq!(rows.len(), 1, "the good row survives a corrupt sibling");
         assert_eq!(rows[0].label, "orchestrator");
-    }
-
-    /// An entry whose value will not decode cannot be moved, so the sweep
-    /// must not report a clean drain while one is there - the drop that
-    /// follows would destroy it, and it exists nowhere else. The row count
-    /// therefore comes from the table, not from the rows that decoded.
-    #[test]
-    fn a_table_holding_an_undecodable_entry_is_never_reported_as_drained() {
-        let dir = tempdir().expect("tempdir");
-        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
-        dynamic_workers::insert_for_test(&db, &thread("proj-a", "steward", false))
-            .expect("seed steward");
-        dynamic_workers::put_raw_for_test(&db, "proj-a", "unreadable", b"not a thread")
-            .expect("plant a retired row that will not decode");
-
-        let projects = [project("proj-a", "Personal", "forge")];
-        let outcome = migrate_from_dynamic_workers(&db, &projects).expect("migrate");
-        assert_eq!(outcome.moved, 1, "the readable row crosses over");
-        assert_eq!(outcome.rows, 2, "and the count is what the table holds, not what decoded");
-        assert!(
-            !outcome.drained(),
-            "so the caller must not drop a table still holding an entry nothing else has",
-        );
     }
 
     /// `thread_row_index` reads a row without its body, and reports exactly
