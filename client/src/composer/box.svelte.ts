@@ -59,6 +59,17 @@ export class Box {
    * dock stand down on the question AFTER the one the reader answered.
    */
   answeredKey = $state<string | null>(null);
+  /**
+   * The take whose words this box's answer carries, snapshotted at the press.
+   *
+   * **The identity, at the press, not the box's mark at the leave.** The words
+   * are spent when the answered prompt leaves the record, and a landing that
+   * arrives in between overwrites `dockTaken`/`feedbackTaken` - so the take
+   * that must be spent is the one in the box when the reader answered. A
+   * refusal keeps the prompt and the words standing, and an answer by a row
+   * carried none.
+   */
+  answeredTake = $state<string | null>(null);
   refusal = $state<string | null>(null);
   /**
    * Why the last send from this box never left: the socket was not open, or
@@ -163,6 +174,24 @@ export class Box {
   /** A landing the bar's line took, which the carry hands over if the line goes. */
   barLanded = $state<string | null>(null);
   /**
+   * The ask whose bar prompt is still crossing, or `null`.
+   *
+   * **The send owns the line while this stands** (row d182ae95): the ask's
+   * leave must not carry words the prompt has already taken into the chat's
+   * draft, so the crossing clears the line on success and carries it on
+   * failure - the one place that knows which happened. **The ask's own id,
+   * not a flag**: a second bar send must not be released by the first one's
+   * settle.
+   */
+  barSending = $state<string | null>(null);
+  /**
+   * The ask whose bar leave was deferred because its prompt was crossing, or
+   * `null`: that crossing's settle runs the release, so a later prompt does
+   * not carry a line the send owned. **The ask's id**: a superseded send's
+   * settle must not move a line a newer send owns.
+   */
+  releaseOwed = $state<string | null>(null);
+  /**
    * Words the bar's line was holding when it went away, in the chat's draft
    * now - what the parked hand-off's card says so they are not invisible.
    */
@@ -190,6 +219,17 @@ export class Box {
    * 2026-10-15).
    */
   landed = $state<string | null>(null);
+  /**
+   * The take whose words the dock's box holds, by identity - the proof its
+   * answer spends when the prompt resolves (row d182ae95).
+   *
+   * **The identity, not the words**: `sent` clears the seat's stored proof
+   * only when it names this take, so a newer landing that arrived while the
+   * dock waited keeps its own proof.
+   */
+  dockTaken = $state<string | null>(null);
+  /** The take whose words the send-back box holds, by identity, on the same rule. */
+  feedbackTaken = $state<string | null>(null);
   /**
    * This box's landing memory: the arm its own take's press set, the notice it
    * was set under, and the words this DRAFT took.

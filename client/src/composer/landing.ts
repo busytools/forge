@@ -337,6 +337,43 @@ export class Landing {
   }
 
   /**
+   * The box sent the words a landing put in it: a prompt, or an answer that
+   * carried them. The stored proof exists for words a page lost while they
+   * were still unsent (#1360), and a send ends that - so the proof is spent
+   * and a page that comes later refuses the record's carried re-hand of them.
+   *
+   * **Only the take whose words left is spent.** `identity` is that notice's
+   * own identity, and the stored landed proof is removed only when it names
+   * the same take: a newer landing that overwrote the seat's record while the
+   * box sent an older one is still unsent, and its proof must stand.
+   *
+   * **Only the landed proof goes.** A take still in flight keeps its own:
+   * sending an earlier landing's words says nothing about the take being
+   * transcribed now, whose resume must still be able to place it.
+   *
+   * **The in-memory placed memory stays.** The same page must still refuse a
+   * re-hand of the notice it already took, whatever the storage now holds.
+   */
+  sent(seat: string, identity: string | null): void {
+    if (identity === null) return;
+    // **Only a take's own identity names a stored proof.** A generation-less
+    // notice (an older server) carries an identity like `landed:<text>`, and
+    // its text can end in a number; reading that as a take would clear a
+    // proof nobody sent.
+    if (!identity.startsWith('take:')) return;
+    const take = Number(identity.slice('take:'.length));
+    if (!Number.isInteger(take)) return;
+    try {
+      // Read through the run's own tag: a proof another run wrote is not
+      // this take's, and removing it would erase a fresh run's own words.
+      if (lastTake(seat) !== take) return;
+      globalThis.localStorage?.removeItem(lastTakeKey(seat));
+    } catch {
+      // Storage refused; this page's `#placed` still refuses the re-hand.
+    }
+  }
+
+  /**
    * **Whether a take this page began has not landed yet.** Its words are
    * still on their way, so a surface about to close under them must wait.
    * Distinct from `holds`, which stays true after a landing this box placed:

@@ -3602,6 +3602,1369 @@ describe('a sent message', () => {
 
     expect(field().value, 'the words the reader already sent came back into the box').toBe('');
   });
+
+  /**
+   * **A client that restarts still holds a sent take's words** (row
+   * d182ae95). The box was emptied by the send, and the component's own
+   * memory went with the restart - but browser storage survives, and the
+   * seat's record can still re-hand the landing when a send the core did not
+   * read as spending it left the words standing. The stored proof of a take
+   * already sent must not make the page that comes back take it again.
+   */
+  it("does not put a sent take's words back after the client restarts", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const harness = open({ dictation: true });
+      await beginTake(harness);
+      harness.page.record = withNotice({ ...LANDED, generation: 1 });
+      flushSync();
+      expect(field().value, 'precondition: the take landed in the box').toBe(LANDED.text);
+      sendBox();
+      await crossed();
+      expect(field().value, 'precondition: the send emptied the box').toBe('');
+
+      // The client restarts: the component and its memory go, storage stays.
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(
+        field().value,
+        'the words were sent before the restart, so the page that came back took them again',
+      ).toBe('');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **The dock's answer is a send too** (row d182ae95). A take dictated into
+   * an ask's words row lands there, and the answer the reader gives is the
+   * whole draft - which can be longer than the take, so the core's record
+   * keeps the landing. The box that sent the words must not prove them back
+   * to the page that comes after a restart.
+   */
+  it("does not put a sent answer's words back after the client restarts", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = questionAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      expect(notes.value, 'precondition: the take landed in the dock').toBe(LANDED.text);
+
+      // The answer keeps the take's words and more around them, as a draft
+      // spoken in several takes does.
+      notes.value = `More context. ${LANDED.text}`;
+      notes.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      notes.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      await crossed();
+      expect(
+        harness.sent.some((entry) => 'respond_question' in entry.command),
+        'precondition: the answer crossed',
+      ).toBe(true);
+      // The core takes the answer, so the prompt leaves the record: that is
+      // the moment the words it carried left their box.
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+
+      // The client restarts, and the seat still re-hands the landing.
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(
+        field().value,
+        'the answer was sent before the restart, so the page that came back took it again',
+      ).toBe('');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **A refused answer keeps the proof** (row d182ae95). The core refused the
+   * answer while the prompt stayed parked with the words still in its box, so
+   * nothing was sent: the stored proof must stand, or a restart would find no
+   * way back to words the reader never sent.
+   */
+  it('keeps the proof when the answer is refused', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = questionAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      notes.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      await crossed();
+      // The core refused the answer and the prompt is still waiting.
+      harness.say({ kind: 'error', what: 'dispatch', why: 'the session is not running' });
+      flushSync();
+      expect(
+        document.querySelector('.dock'),
+        "precondition: the prompt is still the core's",
+      ).not.toBeNull();
+      expect(
+        localStorage.getItem(key),
+        'a refused answer sent nothing, so the proof must stand',
+      ).not.toBeNull();
+
+      // The prompt later leaves because another view resolved it: the refused
+      // answer's intent is gone, so nothing is spent and the words stay owed.
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+      expect(
+        localStorage.getItem(key),
+        'a refused answer spent words it never sent',
+      ).not.toBeNull();
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **The send-back box is a send door too** (row d182ae95). A take dictated
+   * there leaves with the note; the core never reads that note as the take's
+   * words, so the box's own send is what spends the proof.
+   */
+  it('spends the proof of a take sent back from the send-back box', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = slackDraftAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+
+      action('Send back with feedback').click();
+      flushSync();
+      const mic = document.querySelector('.dock .sendback .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the send-back box drew no mic');
+      mic.click();
+      flushSync();
+      await opened();
+
+      harness.say({
+        kind: 'update',
+        update: {
+          dictate_ended: {
+            key: SLOT,
+            outcome: { landed: { text: 'say staging, not prod', truncated: false } },
+            generation: 1,
+          },
+        },
+      });
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: {
+          take: null,
+          notice: {
+            kind: 'landed',
+            text: 'say staging, not prod',
+            truncated: false,
+            generation: 1,
+          },
+          machine: null,
+        },
+      });
+      flushSync();
+      expect(feedbackBox().value, 'precondition: the take landed in the send-back box').toBe(
+        'say staging, not prod',
+      );
+
+      // The row's mic is a button too, and it draws before the verb.
+      const verb = [...document.querySelectorAll('.dock .sendback button')].find(
+        (found) => found.textContent?.trim() === 'Send back',
+      );
+      if (!(verb instanceof HTMLElement)) throw new Error('the send-back row drew no verb');
+      verb.click();
+      flushSync();
+      // The core takes the send-back, so the prompt leaves the record.
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+      expect(
+        localStorage.getItem(key),
+        'the send-back carried the take out, so its proof must go',
+      ).toBeNull();
+
+      // The observable: the page that comes back refuses the re-hand.
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({
+          kind: 'landed',
+          text: 'say staging, not prod',
+          truncated: false,
+          generation: 1,
+          carried: true,
+          surface: 'composer',
+        }),
+      });
+      expect(
+        field().value,
+        'the send-back sent the words before the restart, so the page took them again',
+      ).toBe('');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **The permission's own-words row carries the draft** (row d182ae95): the
+   * core can resolve the answer without spending a longer landing, so the
+   * proof is what refuses the re-hand.
+   */
+  it("does not put a sent permission answer's words back after the client restarts", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = permissionAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      const row = document.querySelector('.dock [data-editor="dock"]');
+      expect(
+        row instanceof HTMLTextAreaElement ? row.value : null,
+        'precondition: the take landed in the words row',
+      ).toBe(LANDED.text);
+
+      // A permission's words leave with the decision that carries them.
+      action('Deny with these words').click();
+      await crossed();
+      expect(
+        harness.sent.some((entry) => 'respond_permission' in entry.command),
+        'precondition: the decision crossed',
+      ).toBe(true);
+      // The core refuses this one and the prompt stays parked: a refusal sent
+      // nothing, so the proof must stand.
+      harness.say({ kind: 'error', what: 'dispatch', why: 'that prompt is no longer waiting' });
+      flushSync();
+      expect(drawn(), 'the refusal is drawn beside the words').toContain('no longer waiting');
+      expect(
+        localStorage.getItem(key),
+        'a refused decision sent nothing, so the proof must stand',
+      ).not.toBeNull();
+
+      // The reader sends it again, and this one is taken.
+      action('Deny with these words').click();
+      await crossed();
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(
+        field().value,
+        'the permission answer was sent before the restart, so the page took it again',
+      ).toBe('');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **An allow carries no words** (row d182ae95): clicking it with the take's
+   * words still in the row sends nothing, so the proof stands and the next
+   * page still places the unsent words.
+   */
+  it("keeps a take's proof when an allow is clicked with words in the row", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = permissionAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      action('Allow once').click();
+      await crossed();
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+      expect(localStorage.getItem(key), 'an allow sent no words').not.toBeNull();
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **The bar's line is a send door too** (row d182ae95): a take dictated
+   * there leaves with the answer, and its proof is spent when the hand-off
+   * leaves the record.
+   */
+  it('does not put sent bar words back after the client restarts', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const harness = open({
+        dictation: true,
+        record: record({ pending_asks: [browserHandOffAsk()] }),
+      });
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [browserHandOffAsk()],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      const line = document.querySelector('.takeover-bar textarea');
+      if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+      expect(line.value, 'precondition: the take landed on the bar').toBe(LANDED.text);
+
+      barAction('send').click();
+      await vi.waitFor(() => expect(surface.phase, 'the chat is back').toBe('closed'));
+      flushSync();
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(
+        field().value,
+        'the bar sent the words before the restart, so the page took them again',
+      ).toBe('');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **Words carried off the bar are the draft's** (row d182ae95): lowering
+   * the takeover moves them into the composer's draft, and a reopened
+   * hand-off answered with nothing must not spend the take they came from.
+   */
+  it("keeps carried bar words' proof when the hand-off is reopened", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      // The bar is lowered under the parked hand-off, so the words go to the
+      // chat's draft; the hand-off's card draws again.
+      barAction('back to chat').click();
+      await vi.waitFor(() => expect(surface.phase, 'the chat is back').toBe('closed'));
+      flushSync();
+      expect(drawn(), 'precondition: the words reached the draft').toContain(
+        "What you said at the bar is in the chat's draft",
+      );
+
+      // The reader reopens the same hand-off and answers it with nothing.
+      action('Open browser').click();
+      await raised();
+      barAction('Done').click();
+      await vi.waitFor(() => expect(surface.phase, 'the chat is back').toBe('closed'));
+      flushSync();
+      harness.page.record = record({
+        pending_asks: [],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      expect(
+        localStorage.getItem(key),
+        'a reopened hand-off spent a take whose words never left the draft',
+      ).toBe(':1');
+      expect(field().value, 'the carried words are still the draft to send').toContain(LANDED.text);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **The bar's words spend at their prompt's crossing** (row d182ae95), not
+   * only when the hand-off's ending is taken: the words already reached the
+   * session, so an ending refused or resolved elsewhere must not leave their
+   * proof to re-hand them.
+   */
+  it("spends the bar's take when its prompt crosses, whatever the ending", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      shared.deferred = true;
+      try {
+        barAction('send').click();
+        await crossed();
+        expect(localStorage.getItem(key), 'precondition: nothing crossed yet').toBe(':1');
+        shared.releaseDispatches();
+        await crossed();
+      } finally {
+        shared.deferred = false;
+      }
+      expect(
+        localStorage.getItem(key),
+        'the bar prompt crossed, so its take must be spent before the ending',
+      ).toBeNull();
+
+      shared.releaseDispatches();
+      await crossed();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **Words left on the bar when the hand-off is answered elsewhere are
+   * carried with their take** (row d182ae95): the carry runs before the
+   * prompt box's marks reset, so the draft's send spends the take.
+   */
+  it('moves the bar take into the draft when the hand-off is answered elsewhere', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      // Another view answers the hand-off; the words were never sent.
+      harness.page.record = record({
+        pending_asks: [],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      expect(field().value, 'precondition: the carried words are the draft').toContain(LANDED.text);
+
+      sendBox();
+      await crossed();
+      expect(
+        localStorage.getItem(key),
+        "the draft sent the carried take's words, so its proof must go",
+      ).toBeNull();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **An emptied bar line carries no take into the draft** (row d182ae95): a
+   * draft send of the reader's own words must not spend a take whose words
+   * never left the bar.
+   */
+  it("keeps the take's proof when an emptied bar line's draft sends", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      // The reader blanks the line, lowers the bar, and sends their own words.
+      const line = document.querySelector('.takeover-bar textarea');
+      if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+      line.value = '';
+      line.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      barAction('back to chat').click();
+      await vi.waitFor(() => expect(surface.phase, 'the chat is back').toBe('closed'));
+      flushSync();
+      // The hand-off resolves; the draft is the composer's again.
+      harness.page.record = record({
+        pending_asks: [],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      expect(field().value, 'precondition: the draft took no words').toBe('');
+      type('my own words');
+      sendBox();
+      await crossed();
+      expect(
+        localStorage.getItem(key),
+        'a draft send spent a take whose words never left the bar',
+      ).toBe(':1');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /// **A refused cancel keeps its door live**: a closed socket marks nothing,
+  /// so the reader can refuse the question after the reconnect.
+  it('keeps the question cancel door live when the socket refused it', () => {
+    const shared = wire();
+    try {
+      const harness = open({ record: record({ pending_asks: [questionAsk()] }) }, shared);
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLElement)) throw new Error('the dock drew no words row');
+      notes.focus();
+      flushSync();
+      expect(document.activeElement, 'precondition: the words row holds the keyboard').toBe(notes);
+
+      shared.down = true;
+      try {
+        press('Escape');
+      } finally {
+        shared.down = false;
+      }
+      // The mark was not set, so the same door answers after the reconnect.
+      press('Escape');
+      flushSync();
+      expect(
+        harness.sent.some((entry) => 'respond_question' in entry.command),
+        'the card was marked answered although its refusal never crossed',
+      ).toBe(true);
+    } finally {
+      shared.down = false;
+    }
+  });
+
+  /**
+   * **A hand-off leaving while its bar prompt crosses carries nothing**
+   * (row d182ae95): the send owns the line until its crossing answers, so
+   * the ask's leave must not move in-flight words into the chat's draft.
+   */
+  it('does not carry the bar in-flight words when the hand-off leaves', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      shared.deferred = true;
+      try {
+        barAction('send').click();
+        await crossed();
+        // Another view answers the hand-off while the prompt is in flight.
+        harness.page.record = record({
+          pending_asks: [],
+          composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+        });
+        flushSync();
+        shared.releaseDispatches();
+        await crossed();
+      } finally {
+        shared.deferred = false;
+      }
+      expect(
+        field().value,
+        'in-flight words were carried into the draft and can be sent again',
+      ).toBe('');
+      expect(localStorage.getItem(key), 'the crossed prompt spent its take').toBeNull();
+      shared.releaseDispatches();
+      await crossed();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **A bar prompt that never crossed hands its words on** (row d182ae95):
+   * the ask may leave while the write is failing, so the failure must carry
+   * the still-unsent line into the chat's draft - the bar it was on is gone.
+   */
+  it("carries the bar line when its lost write's ask has left", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      shared.dead = true;
+      try {
+        barAction('send').click();
+        // The hand-off leaves while the write is failing.
+        harness.page.record = record({
+          pending_asks: [],
+          composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+        });
+        flushSync();
+        await crossed();
+      } finally {
+        shared.dead = false;
+      }
+      expect(field().value, 'the unsent line was lost with the bar it was on').toContain(
+        LANDED.text,
+      );
+      expect(localStorage.getItem(key), 'a write that never crossed spent its take').toBe(':1');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **Lowering the bar under a crossing carries nothing** (row d182ae95):
+   * the line belongs to the send until its crossing answers, so the lower
+   * path defers to the settle like the ask's leave does.
+   */
+  it('does not carry the bar in-flight words when the bar is lowered', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      shared.deferred = true;
+      try {
+        barAction('send').click();
+        await crossed();
+        // The reader lowers the bar while the prompt is still crossing.
+        barAction('back to chat').click();
+        await vi.waitFor(() => expect(surface.phase, 'the chat is back').toBe('closed'));
+        flushSync();
+        expect(drawn(), 'the in-flight words were carried under the bar').not.toContain(
+          'What you said at the bar',
+        );
+        shared.releaseDispatches();
+        await crossed();
+      } finally {
+        shared.deferred = false;
+      }
+      // The hand-off resolves; the composer's draft holds none of the sent words.
+      harness.page.record = record({
+        pending_asks: [],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      expect(field().value, 'the draft holds a copy of words the prompt sent').toBe('');
+      expect(localStorage.getItem(key), 'the crossed prompt spent its take').toBeNull();
+      shared.releaseDispatches();
+      await crossed();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /// **A shell write the connection took and lost takes the mark back**: the
+  /// same door answers after the rejection.
+  it('takes the mark back when the shell lost the write', async () => {
+    const shared = wire();
+    try {
+      const harness = open({ record: record({ pending_asks: [questionAsk()] }) }, shared);
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      notes.value = 'an answer';
+      notes.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+
+      shared.dead = true;
+      try {
+        notes.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
+        await crossed();
+      } finally {
+        shared.dead = false;
+      }
+      // The rejection took the mark back, so the same door answers.
+      notes.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      await crossed();
+      expect(
+        harness.sent.some((entry) => 'respond_question' in entry.command),
+        'the card stayed marked answered after the write was lost',
+      ).toBe(true);
+    } finally {
+      shared.dead = false;
+    }
+  });
+
+  /// **A lost write spends nothing**: the prompt leaving later finds no
+  /// intent, and the rebuilt page still places the words.
+  it('spends nothing when the shell lost the write', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const ask = questionAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLElement)) throw new Error('the dock drew no words row');
+
+      shared.dead = true;
+      try {
+        notes.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
+        await crossed();
+      } finally {
+        shared.dead = false;
+      }
+      harness.page.record = record({
+        pending_asks: [],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      expect(localStorage.getItem(key), 'a write the shell lost spent the take it carried').toBe(
+        ':1',
+      );
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /// **No door marks an answer its socket refused**: each card answers again.
+  it('marks no door answered when the socket refused its press', async () => {
+    const doors = [
+      { ask: slackDraftAsk(), verb: 'Do not post', command: 'respond_slack_post' },
+      { ask: settingsWriteAsk(), verb: 'Write it', command: 'respond_settings_write' },
+      { ask: browserHandOffAsk(), verb: 'Not now', command: 'respond_browser_hand_off' },
+      { ask: terminalHandOffAsk(), verb: 'Not now', command: 'respond_terminal_hand_off' },
+      { ask: documentHandOffAsk(), verb: 'Not now', command: 'answer_document_hand_off' },
+    ];
+    for (const door of doors) {
+      if (app !== null) {
+        await unmount(app);
+        app = null;
+        document.body.innerHTML = '';
+      }
+      const shared = wire();
+      const harness = open({ record: record({ pending_asks: [door.ask] }) }, shared);
+      shared.down = true;
+      try {
+        action(door.verb).click();
+        flushSync();
+      } finally {
+        shared.down = false;
+      }
+      action(door.verb).click();
+      flushSync();
+      expect(
+        harness.sent.some((entry) => door.command in entry.command),
+        `the ${door.command} door stayed marked answered after a refused press`,
+      ).toBe(true);
+    }
+  });
+
+  /**
+   * **The bar's take is the one in the line at the press** (row d182ae95):
+   * a landing that arrives while the prompt crosses owns the bar's mark, but
+   * the prompt carried the earlier take's words, and the newer, unsent take
+   * keeps its proof.
+   */
+  it('spends the bar take the prompt carried, not a later landing', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const later = { kind: 'landed' as const, text: 'the second words', truncated: false };
+    const shared = wire();
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      shared.deferred = true;
+      try {
+        barAction('send').click();
+        await crossed();
+        // A second take lands on the bar while the prompt waits.
+        await beginBarTake(harness);
+        harness.page.record = record({
+          pending_asks: [ask],
+          composer: { take: null, notice: { ...later, generation: 2 }, machine: null },
+        });
+        flushSync();
+        expect(localStorage.getItem(key), 'precondition: take 2 owns the proof').toBe(':2');
+        shared.releaseDispatches();
+        await crossed();
+      } finally {
+        shared.deferred = false;
+      }
+      expect(localStorage.getItem(key), 'the bar spent a landing its prompt never carried').toBe(
+        ':2',
+      );
+      const line = document.querySelector('.takeover-bar textarea');
+      expect(
+        line instanceof HTMLTextAreaElement ? line.value : null,
+        'the line the reader built during the crossing was wiped',
+      ).toContain(later.text);
+      shared.releaseDispatches();
+      await crossed();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **A dock press the socket refused marks nothing** (row d182ae95): the
+   * card stays live, and when the prompt later leaves from another view the
+   * refused answer spends no words it never sent.
+   */
+  it('spends nothing when the dock press never crossed', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const ask = questionAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+
+      shared.down = true;
+      try {
+        notes.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
+        await crossed();
+      } finally {
+        shared.down = false;
+      }
+      expect(document.querySelector('.dock'), 'precondition: the card stays live').not.toBeNull();
+
+      // The prompt leaves from another view: the refused press sent nothing.
+      harness.page.record = record({
+        pending_asks: [],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      expect(
+        localStorage.getItem(key),
+        'a press the socket refused spent words it never sent',
+      ).toBe(':1');
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /// **A refused dock press leaves its card live**: the same door answers
+  /// after the socket is back.
+  it('keeps the dock card live when its press was refused', async () => {
+    const shared = wire();
+    try {
+      const harness = open(
+        { dictation: true, record: record({ pending_asks: [questionAsk()] }) },
+        shared,
+      );
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [questionAsk()],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+
+      shared.down = true;
+      try {
+        notes.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
+        await crossed();
+      } finally {
+        shared.down = false;
+      }
+      // The same door answers once the socket is back.
+      notes.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      await crossed();
+      expect(
+        harness.sent.some((entry) => 'respond_question' in entry.command),
+        'the card was marked answered although nothing crossed, so it cannot retry',
+      ).toBe(true);
+    } finally {
+      shared.down = false;
+    }
+  });
+
+  /**
+   * **A take in one prompt's dock belongs to that prompt** (row d182ae95):
+   * when that prompt leaves unanswered, a later prompt answered with other
+   * words must not spend its proof.
+   */
+  it("keeps a closed prompt's dock take when a later prompt is answered", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const first = questionAsk();
+      const second = questionAsk('tu-q2', { multi_select: true }, 0, 1);
+      const harness = open({ dictation: true, record: record({ pending_asks: [first] }) });
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [first],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      // The first prompt leaves unanswered, and the next one arrives.
+      harness.page.record = record({ pending_asks: [second] });
+      flushSync();
+      // The reader answers the second with typed words, not a take's.
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      notes.value = 'typed answer';
+      notes.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      notes.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      await crossed();
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+      expect(
+        localStorage.getItem(key),
+        "a later prompt's answer spent the closed prompt's take",
+      ).toBe(':1');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **A row answer carries no words**: the proof stands, and the seat's
+   * unsent words still place on the page that comes back.
+   */
+  it("keeps a take's proof when the dock is answered by a row", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = questionAsk('tu-q', { multi_select: false });
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      // The reader takes the words out of the box, then answers by a row: no
+      // words leave with it.
+      const box = document.querySelector('.dock [data-editor="dock"]');
+      if (!(box instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      box.value = '';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      options()[1]?.click();
+      await crossed();
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+      expect(
+        localStorage.getItem(key),
+        'a row answer sent no words, so the proof must stand',
+      ).not.toBeNull();
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(field().value, 'the seat still owes its unsent words').toBe(LANDED.text);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **A batch answers one question at a time** (row d182ae95): the answered
+   * question's words are spent when it leaves, and a later question resolving
+   * from another view must not spend a landing this box never answered with.
+   */
+  it("keeps a later question's proof when an earlier one was answered", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const later = { kind: 'landed' as const, text: 'the second words', truncated: false };
+    try {
+      const q0 = oneOf(['a0', 'a1'], 0);
+      const q1 = oneOf(['b0', 'b1'], 1);
+      const harness = open({ dictation: true, record: record({ pending_asks: [q0] }) });
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [q0],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      notes.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      await crossed();
+
+      // The core moves to the batch's second question, and the reader
+      // dictates its own answer there. The answered question's take is spent
+      // as it leaves.
+      harness.page.record = record({ pending_asks: [q1] });
+      flushSync();
+      expect(
+        localStorage.getItem(key),
+        "the answered question's take must be spent as it leaves",
+      ).toBeNull();
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [q1],
+        composer: { take: null, notice: { ...later, generation: 2 }, machine: null },
+      });
+      flushSync();
+
+      // The second question resolves from another view: this box never
+      // answered it, so its words were not sent.
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+      expect(localStorage.getItem(key), 'a question this box never answered spent its take').toBe(
+        ':2',
+      );
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({ record: withNotice({ ...later, generation: 2, carried: true, surface: 'composer' }) });
+      expect(field().value, 'the second question still owes its words').toBe(later.text);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **The take spent is the one in the box when the answer was pressed**
+   * (row d182ae95): a landing that arrives while the prompt waits owns the
+   * box's mark, but the answer carried the earlier take's words - so the
+   * newer, unsent landing keeps its proof.
+   */
+  it('spends the take the answer carried, not a later landing', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const later = { kind: 'landed' as const, text: 'the second words', truncated: false };
+    try {
+      const ask = questionAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      const notes = document.querySelector('.dock [data-editor="dock"]');
+      if (!(notes instanceof HTMLTextAreaElement)) throw new Error('the dock drew no words row');
+      notes.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      await crossed();
+
+      // A second take lands into the same box while the prompt still waits.
+      await beginTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...later, generation: 2 }, machine: null },
+      });
+      flushSync();
+      expect(localStorage.getItem(key), 'precondition: take 2 owns the proof').toBe(':2');
+
+      // The prompt leaves: only the take the answer carried may be spent.
+      harness.page.record = record({ pending_asks: [] });
+      flushSync();
+      expect(localStorage.getItem(key), 'the spend took a landing the answer never carried').toBe(
+        ':2',
+      );
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({ record: withNotice({ ...later, generation: 2, carried: true, surface: 'composer' }) });
+      expect(field().value, 'the newer take still owes its words').toBe(later.text);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /**
+   * **The draft spends a carried bar take when it sends the words** (row
+   * d182ae95): carrying moves the take with its words, so the draft's own
+   * send is what clears the proof.
+   */
+  it('spends a carried bar take when the draft sends it', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      // The bar is lowered: the words and their take go to the chat's draft.
+      barAction('back to chat').click();
+      await vi.waitFor(() => expect(surface.phase, 'the chat is back').toBe('closed'));
+      flushSync();
+      // The hand-off resolves from another view; the draft keeps its words,
+      // and the seat's record still holds the landing nobody has sent.
+      harness.page.record = record({
+        pending_asks: [],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      expect(field().value, 'precondition: the carried words are the draft').toContain(LANDED.text);
+
+      sendBox();
+      await crossed();
+      expect(
+        localStorage.getItem(key),
+        "the draft sent the carried take's words, so its proof must go",
+      ).toBeNull();
+
+      if (app !== null) await unmount(app);
+      app = null;
+      open({
+        record: withNotice({ ...LANDED, generation: 1, carried: true, surface: 'composer' }),
+      });
+      expect(field().value, 'the sent words came back after the restart').toBe('');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /// **A command the core answers sends nothing**: the take's words stay owed.
+  it("keeps a take's proof when a core-answered command is sent", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    try {
+      const catalogue = [{ name: '/model', description: 'Show / set session model' }];
+      const harness = open({ dictation: true, record: record({ slash_commands: catalogue }) });
+      await beginTake(harness);
+      harness.page.record = record({
+        slash_commands: catalogue,
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      expect(field().value, 'precondition: the take landed in the draft').toBe(LANDED.text);
+
+      type('/model');
+      // The list a slash name opens takes Enter for its own pick.
+      press('Escape');
+      press('Enter');
+      flushSync();
+      await crossed();
+      expect(
+        harness.sent.some((entry) => 'prompt_under' in entry.command),
+        'precondition: the command crossed',
+      ).toBe(true);
+      expect(
+        localStorage.getItem(key),
+        'the core answered the command, so no words were sent',
+      ).not.toBeNull();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /// **A prompt the socket refused sent nothing**: the proof stands.
+  it("keeps a take's proof when the prompt never crossed", async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const harness = open({ dictation: true }, shared);
+      await beginTake(harness);
+      harness.page.record = withNotice({ ...LANDED, generation: 1 });
+      flushSync();
+      expect(field().value, 'precondition: the take landed in the draft').toBe(LANDED.text);
+
+      shared.dead = true;
+      try {
+        sendBox();
+        await crossed();
+      } finally {
+        shared.dead = false;
+      }
+      expect(echoAt(SLOT), 'the refused send is kept as not sent, with its reason').toMatchObject({
+        state: 'not_sent',
+        reason: 'the socket is closed',
+      });
+      expect(localStorage.getItem(key), 'a prompt that never left sent no words').not.toBeNull();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  /// **The spend names the press's seat**, not the box shown when the
+  /// crossing answers: a switch mid-crossing must not spend another seat.
+  it("spends the press's seat when the reader moves before the crossing answers", async () => {
+    const sentSeat = `forge.dictate.take.${boxKey(SLOT)}`;
+    const otherSeat = `forge.dictate.take.${boxKey(ELSEWHERE)}`;
+    const shared = wire();
+    try {
+      const harness = open({ dictation: true }, shared);
+      await beginTake(harness);
+      harness.page.record = withNotice({ ...LANDED, generation: 1 });
+      flushSync();
+      localStorage.setItem(otherSeat, ':1');
+
+      shared.deferred = true;
+      try {
+        sendBox();
+        harness.page.slot = ELSEWHERE;
+        harness.page.record = record({ slot: ELSEWHERE });
+        flushSync();
+      } finally {
+        shared.deferred = false;
+      }
+      shared.releaseDispatches();
+      await crossed();
+
+      expect(localStorage.getItem(sentSeat), 'the sent seat kept its spent proof').toBeNull();
+      expect(localStorage.getItem(otherSeat), "another seat's proof was spent by this send").toBe(
+        ':1',
+      );
+    } finally {
+      localStorage.removeItem(sentSeat);
+      localStorage.removeItem(otherSeat);
+    }
+  });
 });
 
 /**
