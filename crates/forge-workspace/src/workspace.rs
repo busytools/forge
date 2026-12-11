@@ -1598,6 +1598,47 @@ fn store_path(app_support: &Path, config_dir: &Path) -> PathBuf {
     crate::store::path_for(app_support, config_dir)
 }
 
+/// The store's path for a log line, or a name saying it could not be
+/// resolved. The boot knows the config dir; the `Db` handle does not carry
+/// a path, and one log dir serves every config dir on the machine.
+fn store_location(app_support: Option<&Path>, config_dir: &Path) -> String {
+    app_support.map_or_else(
+        || "<app-support unknown>".to_owned(),
+        |base| store_path(base, config_dir).display().to_string(),
+    )
+}
+
+/// Compact after a retired-table drop and record the reclaim. A failed
+/// compaction leaves the marker awaiting it, so the next boot retries; a
+/// failure to record a successful compaction leaves the same marker, and
+/// the next boot runs the compaction again, which relocates nothing once
+/// there is nothing left to move (redb still walks the top index pages and
+/// commits its bookkeeping transactions).
+fn compact_retired_tables(db: &mut crate::store::Db, store: &str) {
+    match db.compact() {
+        Ok(_) => {
+            if let Err(error) = crate::store::mark_retired_tables_compacted(db) {
+                tracing::warn!(
+                    target: "forge_workspace::workspace",
+                    event_name = "retired_tables_compact_failed",
+                    store = %store,
+                    %error,
+                    "the store was compacted but the reclaim could not be recorded; the next \
+                     boot compacts again",
+                );
+            }
+        }
+        Err(error) => tracing::warn!(
+            target: "forge_workspace::workspace",
+            event_name = "retired_tables_compact_failed",
+            store = %store,
+            %error,
+            "compacting the store after dropping the retired tables failed; the next boot \
+             retries",
+        ),
+    }
+}
+
 /// Bump one seat's ask counter. **The number is the ask's identity on the
 /// wire**, so the workspace's own registries and a subsystem's `AskSink`
 /// share this one implementation - a second copy would be a second identity.
@@ -1757,8 +1798,9 @@ fn open_db(app_support: &Path, config_dir: &Path) -> Option<crate::store::Db> {
     }
 }
 
-/// The configured projects as the session store keys them: the catalog
-/// key a `dynamic_workers` row carries, plus the org and name a
+/// The configured projects as the store's migrations key them: the
+/// catalog key a dynamic thread row carries (a store from before the
+/// `lead` to `orchestrator` seat rename), plus the org and name a
 /// `sessions` row is keyed by.
 fn project_identities(config: &LoadedConfig) -> Vec<crate::store::sessions::ProjectIdentity> {
     config
@@ -2468,9 +2510,10 @@ impl Workspace {
 
         // A row written before the built-in flip stores `"default"` for an
         // explicitly stated CLI, and the enum's serde no longer reads that
-        // word. **First, before the sweep below**: the sweep's merge reads
-        // existing rows, so a stale word aborts it. Non-fatal, like the
-        // loads above.
+        // word. **First, before anything decodes it as a session record**:
+        // the reserved-label passes above read the table as raw JSON, which
+        // tolerates the stale word, but a typed read would leave every row
+        // carrying it unreadable. Non-fatal, like the loads above.
         if let Some(db) = &db {
             match crate::store::sessions::migrate_engine_spelling(db) {
                 Ok(0) => {}
@@ -2489,40 +2532,11 @@ impl Workspace {
                 ),
             }
         }
-        // The boot moves anything still in `dynamic_workers` onto
-        // `sessions`, so a thread persisted before this build has a row
-        // the re-spawn wave can read, and drops the retired table once
-        // nothing is left in it. Non-fatal, like the loads above.
-        let mut swept_clean = false;
-        if let Some(db) = &db {
-            match crate::store::sessions::migrate_from_dynamic_workers(
-                db,
-                &project_identities(&config),
-            ) {
-                Ok(outcome) => {
-                    if outcome.unkeyable > 0 {
-                        tracing::warn!(
-                            target: "forge_workspace::workspace",
-                            unkeyable = outcome.unkeyable,
-                            "the retired thread table holds rows no configured project can key; \
-                             they stay there and the table is not dropped",
-                        );
-                    }
-                    swept_clean = outcome.drained();
-                }
-                Err(error) => tracing::warn!(
-                    target: "forge_workspace::workspace",
-                    %error,
-                    "migrating persisted threads into the sessions table failed; the retired \
-                     table is left in place for the next boot",
-                ),
-            }
-        }
         // The boot wave derives the open set from `seat_state`, so a row
         // written before the field existed is seeded `idle` here: the first
         // boot on this build opens every project whose orchestrator ever spawned,
         // and every boot after reads an explicit state. Non-fatal, like the
-        // sweep above.
+        // migrations above.
         if let Some(db) = &db {
             match crate::store::sessions::seed_seat_state(db) {
                 Ok(seeded) if seeded > 0 => tracing::info!(
@@ -2541,73 +2555,48 @@ impl Workspace {
                 ),
             }
         }
-        // Drop the retired table only once every row it held has been
-        // copied, and reclaim its pages - a copied table is still
-        // allocated. A sweep that errored, that left a row it could not
-        // key, or that did not run at all leaves rows there and only
-        // there, so dropping on any of those would lose a thread the user
-        // believes is durable, silently and with nothing to say which
-        // label went. A store that never had the table drops nothing.
-        if swept_clean && let Some(db) = db.as_mut() {
-            match crate::store::dynamic_workers::drop_table(db) {
-                Ok(true) => {
-                    if let Err(error) = db.compact() {
-                        tracing::warn!(
-                            target: "forge_workspace::workspace",
-                            %error,
-                            "compacting the store after dropping the retired thread table failed",
-                        );
-                    }
-                }
-                Ok(false) => {}
-                Err(error) => tracing::warn!(
-                    target: "forge_workspace::workspace",
-                    %error,
-                    "dropping the retired dynamic_workers table failed; it stays for the next boot",
-                ),
-            }
-        }
-        // The catalog table outlived its module: deleting the machinery
-        // left the rows behind, and nothing reads or writes them now, so
-        // there is nothing to drain first. A store that never cached a
-        // catalog drops nothing.
+        // The retired tables - the thread table from before threads moved
+        // onto `sessions`, the OpenRouter catalog cache, and the one-row
+        // `settings` table - have no live owner. A pre-retirement store is
+        // unsupported, so this drops them without copying anything out;
+        // the rows they hold are the loss the maintainer ratified when the
+        // tables were retired with no grace window. **The drop runs after
+        // the reserved-label passes above on purpose**: the first pass
+        // renames `dynamic_workers` rows and the follow-up reads and
+        // rewrites them whenever its own stamp is absent, retries included.
+        // A first pass that refused the boot never reaches here, and its
+        // refusal is deterministic for that store, so the tables wait until
+        // the state is repaired rather than for "a later boot". The
+        // function's own doc carries the consequences for stored kick and
+        // cron text.
         if let Some(db) = db.as_mut() {
-            match crate::store::model_catalog::drop_table(db) {
-                Ok(true) => {
-                    if let Err(error) = db.compact() {
-                        tracing::warn!(
-                            target: "forge_workspace::workspace",
-                            %error,
-                            "compacting the store after dropping the retired model catalog table failed",
-                        );
-                    }
+            let store = store_location(app_support.as_deref(), &config_dir);
+            match crate::store::drop_retired_tables(db) {
+                Ok(crate::store::RetiredTables::Settled) => {}
+                Ok(crate::store::RetiredTables::CompactionOwed) => {
+                    compact_retired_tables(db, &store);
                 }
-                Ok(false) => {}
+                Ok(crate::store::RetiredTables::Dropped { tables, threads }) => {
+                    tracing::info!(
+                        target: "forge_workspace::workspace",
+                        event_name = "retired_tables_dropped",
+                        store = %store,
+                        tables = ?tables,
+                        threads = ?threads,
+                        "dropped the retired store tables; each name carries the rows it held \
+                         (no count means the table could not be opened), and `threads` names \
+                         the seats the thread table held when it could be opened, so the loss \
+                         the no-grace-window retirement ratified can be reconciled; an \
+                         unopenable table records no keys",
+                    );
+                    compact_retired_tables(db, &store);
+                }
                 Err(error) => tracing::warn!(
                     target: "forge_workspace::workspace",
+                    event_name = "retired_tables_drop_failed",
+                    store = %store,
                     %error,
-                    "dropping the retired model_catalog table failed; it stays for the next boot",
-                ),
-            }
-        }
-        // The settings table held one row, the `/spinner` override, which went
-        // with the spinner.
-        if let Some(db) = db.as_mut() {
-            match crate::store::settings::drop_table(db) {
-                Ok(true) => {
-                    if let Err(error) = db.compact() {
-                        tracing::warn!(
-                            target: "forge_workspace::workspace",
-                            %error,
-                            "compacting the store after dropping the retired settings table failed",
-                        );
-                    }
-                }
-                Ok(false) => {}
-                Err(error) => tracing::warn!(
-                    target: "forge_workspace::workspace",
-                    %error,
-                    "dropping the retired settings table failed; it stays for the next boot",
+                    "dropping the retired store tables failed; they stay for the next boot",
                 ),
             }
         }
@@ -12844,23 +12833,33 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
-    /// A layer that records every event's `event_name`, for the boot's
-    /// warning tests.
+    /// A layer that records every event's `event_name` and its rendered
+    /// fields, for the boot tests that assert what was logged.
     #[derive(Clone, Default)]
-    struct CapturedEventNames(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    struct CapturedEventNames {
+        names: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        fields: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
 
-    struct EventNameField(String);
+    struct EventFields {
+        name: String,
+        fields: Vec<String>,
+    }
 
-    impl tracing::field::Visit for EventNameField {
+    impl tracing::field::Visit for EventFields {
         fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
             if field.name() == "event_name" {
-                self.0 = value.to_owned();
+                self.name = value.to_owned();
+            } else {
+                self.fields.push(format!("{}={}", field.name(), value));
             }
         }
 
         fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "event_name" && self.0.is_empty() {
-                self.0 = format!("{value:?}").trim_matches('"').to_owned();
+            if field.name() == "event_name" && self.name.is_empty() {
+                self.name = format!("{value:?}").trim_matches('"').to_owned();
+            } else if field.name() != "event_name" {
+                self.fields.push(format!("{}={:?}", field.name(), value));
             }
         }
     }
@@ -12871,17 +12870,33 @@ mod tests {
             event: &tracing::Event<'_>,
             _ctx: tracing_subscriber::layer::Context<'_, S>,
         ) {
-            let mut visitor = EventNameField(String::new());
+            let mut visitor = EventFields { name: String::new(), fields: Vec::new() };
             event.record(&mut visitor);
-            if !visitor.0.is_empty() {
-                self.0.lock().expect("capture").push(visitor.0);
+            if visitor.name.is_empty() {
+                return;
             }
+            self.fields
+                .lock()
+                .expect("capture")
+                .push((visitor.name.clone(), visitor.fields.join(", ")));
+            self.names.lock().expect("capture").push(visitor.name);
         }
     }
 
     impl CapturedEventNames {
         fn contains(&self, name: &str) -> bool {
-            self.0.lock().expect("capture").iter().any(|logged| logged == name)
+            self.names.lock().expect("capture").iter().any(|logged| logged == name)
+        }
+
+        /// The rendered fields of the last event carrying `name`.
+        fn fields_for(&self, name: &str) -> Option<String> {
+            self.fields
+                .lock()
+                .expect("capture")
+                .iter()
+                .rev()
+                .find(|(event, _)| event == name)
+                .map(|(_, fields)| fields.clone())
         }
     }
 
@@ -15897,14 +15912,12 @@ provider = "anthropic"
         drop(workspace);
     }
 
-    /// **The follow-up pass runs above the dynamic sweep and the durable
-    /// loads on a store the first pass already stamped.** A leftover path
-    /// or label form in a session kick, a retired dynamic row and a cron
-    /// prompt is rewritten before each one is read; the sweep copies the
-    /// rewritten kick onto `sessions` and drops the retired table; a
-    /// second boot reports no change.
+    /// **The follow-up pass runs above the durable loads on a store the
+    /// first pass already stamped.** A leftover path or label form in a
+    /// session kick and a cron prompt is rewritten before each one is
+    /// read; a second boot reports no change.
     #[test]
-    fn the_follow_up_rewrites_a_v1_stamped_store_before_the_sweep() {
+    fn the_follow_up_rewrites_a_v1_stamped_store_before_the_loads() {
         let dir = tempdir().expect("tempdir");
         let project = tempdir().expect("project");
         write_orchestrator_threads_config(dir.path(), project.path());
@@ -15915,10 +15928,14 @@ provider = "anthropic"
         {
             let txn = db.database().begin_write().expect("begin versions");
             {
-                let mut versions = txn
-                    .open_table(redb::TableDefinition::<&str, &str>::new("migration_versions"))
-                    .expect("versions");
-                versions.insert("reserved_label_v1", "2026-12-08T17:27:51Z").expect("stamp v1");
+                let mut versions =
+                    txn.open_table(crate::store::MIGRATION_VERSIONS).expect("versions");
+                versions
+                    .insert(
+                        crate::store::reserved_label::RESERVED_LABEL_MIGRATION,
+                        "2026-12-08T17:27:51Z",
+                    )
+                    .expect("stamp v1");
             }
             txn.commit().expect("commit versions");
         }
@@ -15930,29 +15947,6 @@ provider = "anthropic"
             br#"{"session_id":"s-growth","kick":"message (Default/forge/lead) and report to `lead` with the verdict"}"#,
         )
         .expect("plant the session row");
-        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
-            &project.path().to_string_lossy(),
-        ));
-        {
-            let txn = db.database().begin_write().expect("begin dynamic");
-            {
-                let mut table = txn
-                    .open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new(
-                        "dynamic_workers",
-                    ))
-                    .expect("dynamic");
-                let body = serde_json::to_vec(&serde_json::json!({
-                    "project_key": project_key,
-                    "label": "steward",
-                    "charter": "a steward",
-                    "kick": "ask (Default/forge/lead) first",
-                    "interactive": false,
-                }))
-                .expect("dynamic bytes");
-                table.insert((project_key.as_str(), "steward"), body.as_slice()).expect("plant");
-            }
-            txn.commit().expect("commit dynamic");
-        }
         let cron = forge_primitives::cron::CronEntry {
             id: forge_primitives::cron::CronId::from("cron-1"),
             project_name: "forge".to_owned(),
@@ -15988,40 +15982,18 @@ provider = "anthropic"
             let sessions = txn
                 .open_table(redb::TableDefinition::<(&str, &str, &str), &[u8]>::new("sessions"))
                 .expect("sessions");
-            let growth = sessions
+            sessions
                 .get(("Default", "forge", "growth"))
                 .expect("get")
                 .expect("row")
                 .value()
-                .to_vec();
-            let swept = sessions
-                .get(("Default", "forge", "steward"))
-                .expect("get")
-                .expect("the sweep copied the dynamic row")
-                .value()
-                .to_vec();
-            assert!(
-                matches!(
-                    txn.open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new(
-                        "dynamic_workers"
-                    ))
-                    .err(),
-                    Some(redb::TableError::TableDoesNotExist(_))
-                ),
-                "the drained table is dropped",
-            );
-            (growth, swept)
+                .to_vec()
         };
-        let growth: serde_json::Value = serde_json::from_slice(&stored.0).expect("growth");
+        let growth: serde_json::Value = serde_json::from_slice(&stored).expect("growth");
         assert_eq!(
             growth["kick"],
             "message (Default/forge/orchestrator) and report to `orchestrator` with the verdict",
-            "the stored kick was rewritten before the sweep read it",
-        );
-        let swept: serde_json::Value = serde_json::from_slice(&stored.1).expect("swept");
-        assert_eq!(
-            swept["kick"], "ask (Default/forge/orchestrator) first",
-            "the rewritten dynamic kick survived the sweep",
+            "the stored kick was rewritten before the loads read it",
         );
         drop(workspace);
 
@@ -16039,17 +16011,19 @@ provider = "anthropic"
             .open_table(redb::TableDefinition::<(&str, &str, &str), &[u8]>::new("sessions"))
             .expect("sessions");
         let growth = sessions.get(("Default", "forge", "growth")).expect("get").expect("row");
-        assert_eq!(growth.value(), stored.0.as_slice(), "the second boot changed nothing");
+        assert_eq!(growth.value(), stored.as_slice(), "the second boot changed nothing");
         drop(txn);
         drop(guard);
         drop(workspace);
     }
 
-    /// **A follow-up failure does not refuse the boot.** A v1-stamped
-    /// store whose dynamic_workers table sits under another redb type
-    /// fails the follow-up's read; the boot still comes up, the session
-    /// kick is left as it was, no v2 stamp lands, and the next boot boots
-    /// again and retries.
+    /// **A follow-up failure does not refuse the boot, and the retired
+    /// table that caused it is dropped in the same boot.** A v1-stamped
+    /// store whose `dynamic_workers` table sits under another redb type
+    /// fails the follow-up's read: the boot comes up, the readable session
+    /// row keeps its kick, and no v2 stamp lands. The boot's retired-table
+    /// drop then removes the offending table by name, so the next boot's
+    /// pass reads cleanly, rewrites the stored lead forms and stamps.
     #[test]
     fn a_failed_follow_up_does_not_refuse_the_boot() {
         let dir = tempdir().expect("tempdir");
@@ -16062,10 +16036,14 @@ provider = "anthropic"
         {
             let txn = db.database().begin_write().expect("begin versions");
             {
-                let mut versions = txn
-                    .open_table(redb::TableDefinition::<&str, &str>::new("migration_versions"))
-                    .expect("versions");
-                versions.insert("reserved_label_v1", "2026-12-08T17:27:51Z").expect("stamp v1");
+                let mut versions =
+                    txn.open_table(crate::store::MIGRATION_VERSIONS).expect("versions");
+                versions
+                    .insert(
+                        crate::store::reserved_label::RESERVED_LABEL_MIGRATION,
+                        "2026-12-08T17:27:51Z",
+                    )
+                    .expect("stamp v1");
             }
             txn.commit().expect("commit versions");
         }
@@ -16076,9 +16054,12 @@ provider = "anthropic"
             "growth",
             br#"{"session_id":"s-growth","kick":"message (Default/forge/lead) and report to `lead` with the verdict"}"#,
         )
-        .expect("plant the session row");
+        .expect("plant the session row the pass could rewrite");
         {
             // The retired table under a key type this build cannot read.
+            // `migrate_reserved_label` is already stamped, so the first
+            // pass returns before it reads the table and only the follow-up
+            // fails on it; the boot's drop removes it by name afterwards.
             let txn = db.database().begin_write().expect("begin dynamic");
             {
                 let mut table = txn
@@ -16102,27 +16083,48 @@ provider = "anthropic"
                 crate::store::reserved_label::lead_forms_applied_at(db).expect("stamp").is_none(),
                 "a failed follow-up must not stamp",
             );
-            let txn = db.database().begin_read().expect("read");
-            let sessions = txn
-                .open_table(redb::TableDefinition::<(&str, &str, &str), &[u8]>::new("sessions"))
-                .expect("sessions");
-            let growth = sessions.get(("Default", "forge", "growth")).expect("get").expect("row");
-            let growth: serde_json::Value = serde_json::from_slice(growth.value()).expect("decode");
+            let growth = crate::store::sessions::get(db, "Default", "forge", "growth")
+                .expect("read")
+                .expect("the row that could have been rewritten is still there");
             assert_eq!(
-                growth["kick"],
-                "message (Default/forge/lead) and report to `lead` with the verdict",
-                "a failed pass leaves the kick untouched",
+                growth.kick.as_deref(),
+                Some("message (Default/forge/lead) and report to `lead` with the verdict"),
+                "a failed pass leaves every readable row untouched",
+            );
+            let txn = db.database().begin_read().expect("read");
+            assert!(
+                matches!(
+                    txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("dynamic_workers"))
+                        .err(),
+                    Some(redb::TableError::TableDoesNotExist(_))
+                ),
+                "the same boot drops the table that failed the read",
             );
         }
         drop(workspace);
 
-        // The next boot boots again and retries the same failing pass.
-        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("the retry boots");
+        // The drop removed the failing table, so the next boot's pass reads
+        // cleanly, rewrites the stored forms and stamps.
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            logged.contains("lead_forms_migration_complete"),
+            "the retry completes once the retired table is gone"
+        );
         let guard = workspace.db.lock();
         let db = guard.as_ref().expect("store");
         assert!(
-            crate::store::reserved_label::lead_forms_applied_at(db).expect("stamp").is_none(),
-            "the retry still withholds the stamp",
+            crate::store::reserved_label::lead_forms_applied_at(db).expect("stamp").is_some(),
+            "the clean retry stamps",
+        );
+        let growth = crate::store::sessions::get(db, "Default", "forge", "growth")
+            .expect("read")
+            .expect("row");
+        assert_eq!(
+            growth.kick.as_deref(),
+            Some(
+                "message (Default/forge/orchestrator) and report to `orchestrator` with the verdict"
+            ),
+            "the retry rewrites the stored lead forms",
         );
         drop(guard);
         drop(workspace);
@@ -16143,10 +16145,14 @@ provider = "anthropic"
         {
             let txn = db.database().begin_write().expect("begin versions");
             {
-                let mut versions = txn
-                    .open_table(redb::TableDefinition::<&str, &str>::new("migration_versions"))
-                    .expect("versions");
-                versions.insert("reserved_label_v1", "2026-12-08T17:27:51Z").expect("stamp v1");
+                let mut versions =
+                    txn.open_table(crate::store::MIGRATION_VERSIONS).expect("versions");
+                versions
+                    .insert(
+                        crate::store::reserved_label::RESERVED_LABEL_MIGRATION,
+                        "2026-12-08T17:27:51Z",
+                    )
+                    .expect("stamp v1");
             }
             txn.commit().expect("commit versions");
         }
@@ -19568,54 +19574,504 @@ provider = "anthropic"
         dir
     }
 
-    /// The migration's other half: a boot has to run the copy, or the
-    /// table stays empty and every persisted thread starts fresh on
-    /// every boot.
+    /// **The retired tables are dropped on the store's next open, with no
+    /// copy into `sessions` and no grace window.** `dynamic_workers`
+    /// (threads, before they moved onto `sessions`), `model_catalog` (the
+    /// OpenRouter catalog cache) and `settings` (the one-row override a
+    /// spinner that left the core wrote) have no live owner, and a
+    /// pre-retirement store is unsupported, so every row one still holds is
+    /// deliberately lost. A synthetic pre-retirement store (both migrations
+    /// stamped, all three retired tables seeded) opens cleanly, comes up
+    /// without the three tables, and keeps its live rows; a keyable thread
+    /// row is deleted rather than copied onto `sessions`, its same-label
+    /// occupant row keeps its id and gains no args, and a thread row the old
+    /// sweep could not key because its project left the config does not
+    /// hold the table around. The boot records the drop with its row counts
+    /// and thread keys, and a second boot neither drops nor compacts again.
     #[tokio::test]
-    async fn booting_copies_the_persisted_threads_into_the_sessions_table() {
+    async fn booting_drops_the_retired_store_tables() {
+        let dir = make_workspace_dir_with_two_accounts();
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(&app_support).expect("app-support dir");
+        let db_path = store_path(&app_support, dir.path());
+        fs::create_dir_all(db_path.parent().expect("the stores dir")).expect("stores dir");
+        let config = crate::config::load_from_dir(dir.path()).expect("load config");
+        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            &config.projects[0].path.to_string_lossy(),
+        ));
+        let db = crate::store::Db::open(&db_path).expect("open db");
+        {
+            let txn = db.database().begin_write().expect("begin");
+            {
+                // Both reserved-label migrations are stamped, so the drop
+                // is the boot's only retired-table work; the live rows
+                // carry a seat state, so the seat-state seed skips them.
+                let mut versions =
+                    txn.open_table(crate::store::MIGRATION_VERSIONS).expect("versions");
+                versions
+                    .insert(
+                        crate::store::reserved_label::RESERVED_LABEL_MIGRATION,
+                        "2026-12-08T17:27:51Z",
+                    )
+                    .expect("stamp v1");
+                versions
+                    .insert(
+                        crate::store::reserved_label::LEAD_FORMS_MIGRATION,
+                        "2026-12-09T17:27:51Z",
+                    )
+                    .expect("stamp v2");
+            }
+            {
+                let mut dynamic = txn
+                    .open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new(
+                        "dynamic_workers",
+                    ))
+                    .expect("open the retired thread table");
+                // A decodable thread row for a configured project: the old
+                // copy would have copied it onto `sessions`, and this
+                // build must delete it instead.
+                let keyable = serde_json::to_vec(&serde_json::json!({
+                    "project_key": project_key,
+                    "label": "keyable",
+                    "charter": "mind the queues",
+                    "kick": null,
+                    "resume_kick": null,
+                    "interactive": false,
+                }))
+                .expect("keyable thread bytes");
+                dynamic
+                    .insert((project_key.as_str(), "keyable"), keyable.as_slice())
+                    .expect("plant a keyable thread row");
+                // A second keyable row under a label no session occupies: a
+                // copy that only writes where the label is vacant must
+                // still leave no trace.
+                let vacant = serde_json::to_vec(&serde_json::json!({
+                    "project_key": project_key,
+                    "label": "vacant",
+                    "charter": "mind the queues",
+                    "kick": null,
+                    "resume_kick": null,
+                    "interactive": false,
+                }))
+                .expect("vacant thread bytes");
+                dynamic
+                    .insert((project_key.as_str(), "vacant"), vacant.as_slice())
+                    .expect("plant a keyable thread row with no session twin");
+                // A decodable row whose project no configured identity can
+                // key: the old sweep read it and left it, and with it the
+                // table, in place.
+                let unkeyable = serde_json::to_vec(&serde_json::json!({
+                    "project_key": "a-project-the-config-no-longer-names",
+                    "label": "steward",
+                    "charter": "mind the queues",
+                    "kick": null,
+                    "resume_kick": null,
+                    "interactive": false,
+                }))
+                .expect("unkeyable thread bytes");
+                dynamic
+                    .insert(
+                        ("a-project-the-config-no-longer-names", "steward"),
+                        unkeyable.as_slice(),
+                    )
+                    .expect("plant an unkeyable thread row");
+            }
+            {
+                let mut catalog = txn
+                    .open_table(redb::TableDefinition::<&str, &[u8]>::new("model_catalog"))
+                    .expect("open the retired catalog table");
+                catalog
+                    .insert("https://openrouter.ai/api/v1", b"cached".as_slice())
+                    .expect("plant a cached catalog row");
+            }
+            {
+                let mut settings = txn
+                    .open_table(redb::TableDefinition::<&str, &[u8]>::new("settings"))
+                    .expect("open the retired settings table");
+                settings.insert("spinner", b"braille".as_slice()).expect("plant the setting row");
+            }
+            txn.commit().expect("commit the retired tables");
+        }
+        crate::store::sessions::put(
+            &db,
+            &crate::store::sessions::SessionRecord {
+                org: "Default".to_owned(),
+                project: "forge".to_owned(),
+                label: "survivor".to_owned(),
+                session_id: Some("survivor-id".to_owned()),
+                charter: None,
+                kick: None,
+                resume_kick: None,
+                interactive: None,
+                seat_state: Some(crate::store::sessions::SeatState::Idle),
+                is_git_repo: None,
+                mcp_families: None,
+                cwd: None,
+                engine: None,
+            },
+        )
+        .expect("seed a live row the drop must not touch");
+        crate::store::sessions::put(
+            &db,
+            &crate::store::sessions::SessionRecord {
+                org: "Default".to_owned(),
+                project: "forge".to_owned(),
+                label: "keyable".to_owned(),
+                session_id: Some("keyable-id".to_owned()),
+                charter: None,
+                kick: None,
+                resume_kick: None,
+                interactive: None,
+                seat_state: Some(crate::store::sessions::SeatState::Idle),
+                is_git_repo: None,
+                mcp_families: None,
+                cwd: None,
+                engine: None,
+            },
+        )
+        .expect("seed the released build's same-label occupant row");
+        drop(db);
+
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            logged.contains("retired_tables_dropped"),
+            "the boot records the irreversible drop"
+        );
+        let fields = logged.fields_for("retired_tables_dropped").expect("the drop's fields");
+        assert!(
+            fields.contains("(\"dynamic_workers\", Some(3))")
+                && fields.contains("(\"model_catalog\", Some(1))")
+                && fields.contains("(\"settings\", Some(1))"),
+            "the record names every dropped table with the rows it held: {fields}",
+        );
+        assert!(
+            fields.contains("a-project-the-config-no-longer-names")
+                && fields.contains("keyable")
+                && fields.contains("vacant"),
+            "the record names every thread key it destroyed: {fields}",
+        );
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("the boot's own store");
+        let surviving = crate::store::sessions::get(db, "Default", "forge", "survivor")
+            .expect("read the live row")
+            .expect("a live row survives the drop");
+        assert_eq!(
+            surviving.session_id.as_deref(),
+            Some("survivor-id"),
+            "with its occupant untouched",
+        );
+        let twin = crate::store::sessions::get(db, "Default", "forge", "keyable")
+            .expect("read the same-label occupant row")
+            .expect("the occupant row survives its thread table's drop");
+        assert_eq!(
+            twin.session_id.as_deref(),
+            Some("keyable-id"),
+            "the occupant id is not blanked by the drop",
+        );
+        assert_eq!(
+            twin.charter, None,
+            "and the retired args are not merged onto it: nothing is copied out of the table",
+        );
+        assert!(
+            crate::store::sessions::get(db, "Default", "forge", "vacant")
+                .expect("read the vacant-label thread's row")
+                .is_none(),
+            "a keyable thread row with no session twin is deleted, not copied onto `sessions`",
+        );
+        let txn = db.database().begin_read().expect("read");
+        for (name, opened) in [
+            (
+                "dynamic_workers",
+                txn.open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new(
+                    "dynamic_workers",
+                ))
+                .err(),
+            ),
+            (
+                "model_catalog",
+                txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("model_catalog")).err(),
+            ),
+            (
+                "settings",
+                txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("settings")).err(),
+            ),
+        ] {
+            assert!(
+                matches!(opened, Some(redb::TableError::TableDoesNotExist(_))),
+                "the boot drops the retired `{name}` table: {opened:?}",
+            );
+        }
+        drop(txn);
+        assert!(
+            matches!(
+                crate::store::drop_retired_tables(db).expect("read the marker"),
+                crate::store::RetiredTables::Settled
+            ),
+            "the first boot itself compacted and recorded the reclaim",
+        );
+        drop(guard);
+        drop(workspace);
+
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            !logged.contains("retired_tables_dropped"),
+            "a settled store does not drop the tables again",
+        );
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("the second boot's store");
+        assert!(
+            matches!(
+                crate::store::drop_retired_tables(db).expect("read the marker"),
+                crate::store::RetiredTables::Settled
+            ),
+            "the boot recorded the compaction, so the marker reads settled",
+        );
+        drop(guard);
+        drop(workspace);
+    }
+
+    /// **A fresh store's first boot drops the empty thread table the
+    /// reserved-label postcondition creates, and settles.** The zero count
+    /// is what separates that no-op from a real pre-retirement loss in the
+    /// boot's record, and the marker must end settled so no later boot
+    /// probes again.
+    #[test]
+    fn booting_a_fresh_store_drops_the_empty_thread_table_once() {
+        let dir = make_workspace_dir_with_two_accounts();
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(logged.contains("retired_tables_dropped"), "the empty table is dropped");
+        let fields = logged.fields_for("retired_tables_dropped").expect("the drop's fields");
+        assert!(
+            fields.contains("dynamic_workers") && fields.contains("Some(0)"),
+            "the record carries the zero-row thread table: {fields}",
+        );
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("the boot's own store");
+        let txn = db.database().begin_read().expect("read");
+        assert!(
+            matches!(
+                txn.open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new(
+                    "dynamic_workers",
+                ))
+                .err(),
+                Some(redb::TableError::TableDoesNotExist(_))
+            ),
+            "the empty table does not linger behind the marker",
+        );
+        drop(txn);
+        assert!(
+            matches!(
+                crate::store::drop_retired_tables(db).expect("read the marker"),
+                crate::store::RetiredTables::Settled
+            ),
+            "the boot recorded the compaction, so the marker reads settled",
+        );
+        drop(guard);
+        drop(workspace);
+    }
+
+    /// **A boot that finds the retirement awaiting compaction settles it.**
+    /// An earlier boot dropped the tables and died before recording the
+    /// reclaim; the next boot compacts and records it, and logs no second
+    /// drop.
+    #[test]
+    fn booting_settles_an_owed_compaction() {
+        let dir = make_workspace_dir_with_two_accounts();
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(app_support.join("stores")).expect("stores dir");
+        let db_path = store_path(&app_support, dir.path());
+        let db = crate::store::Db::open(&db_path).expect("open db");
+        {
+            // The owed marker can only exist on a store whose reserved-label
+            // passes already ran, so they are stamped alongside it.
+            let txn = db.database().begin_write().expect("begin");
+            {
+                let mut versions =
+                    txn.open_table(crate::store::MIGRATION_VERSIONS).expect("versions");
+                versions
+                    .insert(
+                        crate::store::reserved_label::RESERVED_LABEL_MIGRATION,
+                        "2026-12-08T17:27:51Z",
+                    )
+                    .expect("stamp v1");
+                versions
+                    .insert(
+                        crate::store::reserved_label::LEAD_FORMS_MIGRATION,
+                        "2026-12-09T17:27:51Z",
+                    )
+                    .expect("stamp v2");
+                versions
+                    .insert(
+                        crate::store::RETIRED_TABLES_MIGRATION,
+                        crate::store::RETIRED_TABLES_AWAITING_COMPACTION,
+                    )
+                    .expect("plant the owed marker");
+            }
+            txn.commit().expect("commit");
+        }
+        drop(db);
+
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(!logged.contains("retired_tables_dropped"), "nothing was dropped on this boot");
+        assert!(!logged.contains("retired_tables_compact_failed"), "the owed compaction succeeds");
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("the boot's own store");
+        assert!(
+            matches!(
+                crate::store::drop_retired_tables(db).expect("read the marker"),
+                crate::store::RetiredTables::Settled
+            ),
+            "the boot compacted and recorded the reclaim",
+        );
+        drop(guard);
+        drop(workspace);
+    }
+
+    /// **A readable lead-labelled thread row withholds the follow-up for one
+    /// boot, and the drop clears it.** A v1-stamped store whose v2 pass
+    /// finds a stored thread labelled with the old seat word skips the label
+    /// rewrites and withholds its stamp; the boot's retirement drop removes
+    /// that row, and the next boot rewrites the stored forms and stamps.
+    #[test]
+    fn a_readable_lead_labelled_row_withholds_the_follow_up_for_one_boot() {
+        let dir = tempdir().expect("tempdir");
+        let project = tempdir().expect("project");
+        write_orchestrator_threads_config(dir.path(), project.path());
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(app_support.join("stores")).expect("stores dir");
+        let db = crate::store::Db::open(&crate::store::path_for(&app_support, dir.path()))
+            .expect("open the scratch store");
+        {
+            let txn = db.database().begin_write().expect("begin versions");
+            txn.open_table(crate::store::MIGRATION_VERSIONS)
+                .expect("versions")
+                .insert(
+                    crate::store::reserved_label::RESERVED_LABEL_MIGRATION,
+                    "2026-12-08T17:27:51Z",
+                )
+                .expect("stamp v1");
+            txn.commit().expect("commit versions");
+        }
+        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            &project.path().to_string_lossy(),
+        ));
+        crate::store::sessions::put_raw_for_test(
+            &db,
+            "Default",
+            "forge",
+            "growth",
+            br#"{"session_id":"s-growth","kick":"message (Default/forge/lead) and report to `lead` with the verdict"}"#,
+        )
+        .expect("plant the session row");
+        {
+            let txn = db.database().begin_write().expect("begin dynamic");
+            let body = serde_json::to_vec(&serde_json::json!({
+                "project_key": project_key,
+                "label": "lead",
+                "charter": "a live thread",
+                "interactive": false,
+            }))
+            .expect("thread bytes");
+            txn.open_table(redb::TableDefinition::<(&str, &str), &[u8]>::new("dynamic_workers"))
+                .expect("thread table")
+                .insert((project_key.as_str(), "lead"), body.as_slice())
+                .expect("plant the old-label row");
+            txn.commit().expect("commit dynamic");
+        }
+        drop(db);
+
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            logged.contains("lead_forms_migration_pending"),
+            "the stored old-label row withholds the follow-up",
+        );
+        {
+            let guard = workspace.db.lock();
+            let db = guard.as_ref().expect("the boot's own store");
+            assert!(
+                crate::store::reserved_label::lead_forms_applied_at(db).expect("stamp").is_none(),
+                "a withheld pass does not stamp",
+            );
+            let growth = crate::store::sessions::get(db, "Default", "forge", "growth")
+                .expect("read")
+                .expect("row");
+            assert_eq!(
+                growth.kick.as_deref(),
+                Some("message (Default/forge/orchestrator) and report to `lead` with the verdict"),
+                "the path form moves while the label form waits for the thread row to clear",
+            );
+        }
+        drop(workspace);
+
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            logged.contains("lead_forms_migration_complete"),
+            "the retry completes once the retired table is gone",
+        );
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("the boot's own store");
+        assert!(
+            crate::store::reserved_label::lead_forms_applied_at(db).expect("stamp").is_some(),
+            "the clean retry stamps",
+        );
+        let growth = crate::store::sessions::get(db, "Default", "forge", "growth")
+            .expect("read")
+            .expect("row");
+        assert_eq!(
+            growth.kick.as_deref(),
+            Some(
+                "message (Default/forge/orchestrator) and report to `orchestrator` with the verdict"
+            ),
+            "the retry rewrites the stored lead forms",
+        );
+        drop(guard);
+        drop(workspace);
+    }
+
+    /// **The drop runs after the reserved-label first pass, not before
+    /// it.** A store with no `reserved_label_v1` stamp whose
+    /// `dynamic_workers` table sits under another redb type makes that
+    /// pass refuse the boot; a drop that ran first would delete the table
+    /// by name and let the boot succeed. The refusal is deterministic, so
+    /// the table is still there for the next attempt.
+    #[test]
+    fn a_refused_first_pass_keeps_the_retired_tables() {
         let dir = make_workspace_dir_with_two_accounts();
         let app_support = dir.path().join("app-support");
         fs::create_dir_all(&app_support).expect("app-support dir");
         let db_path = store_path(&app_support, dir.path());
         fs::create_dir_all(db_path.parent().expect("the stores dir")).expect("stores dir");
         let db = crate::store::Db::open(&db_path).expect("open db");
-        // The key the boot derives, so the seeded row is one it can match:
-        // the config resolves the project path, so a literal from the
-        // fixture is not the same string.
-        let config = crate::config::load_from_dir(dir.path()).expect("load config");
-        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
-            &config.projects[0].path.to_string_lossy(),
-        ));
-        crate::store::dynamic_workers::insert_for_test(
-            &db,
-            &crate::store::dynamic_workers::DynamicThread {
-                project_key,
-                label: "steward".to_owned(),
-                charter: "mind the queues".to_owned(),
-                kick: None,
-                resume_kick: None,
-                interactive: false,
-            },
-        )
-        .expect("seed the thread a previous build persisted");
+        {
+            let txn = db.database().begin_write().expect("begin");
+            txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("dynamic_workers"))
+                .expect("mismatched table")
+                .insert("not-a-seat-key", b"not a thread".as_slice())
+                .expect("plant");
+            txn.commit().expect("commit");
+        }
         drop(db);
 
-        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
-        let db = workspace.db.lock();
-        let row =
-            crate::store::sessions::get(db.as_ref().expect("db"), "Default", "forge", "steward")
-                .expect("read")
-                .expect("the boot moved the persisted thread over");
-        assert_eq!(row.label, "steward");
-        assert_eq!(row.session_id, None, "its id is derived when the row is read");
+        assert!(
+            matches!(
+                Workspace::new_for_test(dir.path().to_owned()),
+                Err(WorkspaceError::ReservedLabelMigration { .. })
+            ),
+            "the first pass refuses a store whose thread table it cannot read",
+        );
+
+        let db = crate::store::Db::open(&db_path).expect("reopen the store");
+        let txn = db.database().begin_read().expect("read");
+        assert!(
+            txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("dynamic_workers")).is_ok(),
+            "the refused boot must not drop the table the first pass reads",
+        );
     }
 
     /// **The boot rewrites the old engine spelling before anything decodes
-    /// the table.** A row planted with the previous release's `"default"`
-    /// reads back as the CLI after a boot, which is what the re-spawn wave
-    /// and `stored_thread_row` decode; the retired table holds a row for
-    /// the SAME label, so the sweep below decodes that row - moving the
-    /// migration after it leaves the merge unlanded and the row unreadable.
+    /// it as a session record.** A row planted with the previous release's
+    /// `"default"` reads back as the CLI after a boot, which is what the
+    /// re-spawn wave and `stored_thread_row` decode.
     #[tokio::test]
     async fn booting_migrates_the_old_engine_spelling() {
         let dir = make_workspace_dir_with_two_accounts();
@@ -19632,22 +20088,6 @@ provider = "anthropic"
             br#"{"session_id":"id-1","engine":"default"}"#,
         )
         .expect("plant the row the previous release wrote");
-        let config = crate::config::load_from_dir(dir.path()).expect("load config");
-        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
-            &config.projects[0].path.to_string_lossy(),
-        ));
-        crate::store::dynamic_workers::insert_for_test(
-            &db,
-            &crate::store::dynamic_workers::DynamicThread {
-                project_key,
-                label: "cli-hand".to_owned(),
-                charter: "merged charter".to_owned(),
-                kick: None,
-                resume_kick: None,
-                interactive: false,
-            },
-        )
-        .expect("seed the retired table's row for the same label");
         drop(db);
 
         let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
@@ -19663,12 +20103,6 @@ provider = "anthropic"
             .expect("the row survived the boot");
         assert_eq!(row.engine, Some(forge_agent::client::Engine::Cli));
         assert_eq!(row.session_id.as_deref(), Some("id-1"), "the rest of the row is kept");
-        assert_eq!(
-            row.charter.as_deref(),
-            Some("merged charter"),
-            "the sweep merged the retired row's args onto the migrated one, which it could \
-             only read after the migration",
-        );
     }
 
     /// **The boot's PATH warning is owed only to a machine where some seat
@@ -20058,133 +20492,6 @@ provider = "anthropic"
         );
     }
 
-    /// The ordinary case the merge exists for: `sessions` already holds a
-    /// row - every orchestrator spawn writes one - while a thread's spawn args
-    /// live only in the retired table, because the release before this one
-    /// wrote the thread's id to `sessions` and its args to
-    /// `dynamic_workers`. A sweep gated on "the sessions table is empty"
-    /// skips this store entirely and then drops the only copy of the
-    /// args, so the thread comes back on the next boot with an empty
-    /// charter.
-    ///
-    /// The steward's own row is there too, because that is what the
-    /// released build leaves: `record_session_id` wrote the thread's
-    /// occupant id to `sessions` under the same `(org, project, label)`
-    /// the retired table keys its args by. Every thread live at the
-    /// moment of upgrade therefore arrives at the merge arm, and the id
-    /// on that row is the thing it must not lose.
-    #[tokio::test]
-    async fn booting_merges_thread_args_when_the_sessions_table_already_has_rows() {
-        let dir = make_workspace_dir_with_two_accounts();
-        let app_support = dir.path().join("app-support");
-        fs::create_dir_all(&app_support).expect("app-support dir");
-        let db_path = store_path(&app_support, dir.path());
-        fs::create_dir_all(db_path.parent().expect("the stores dir")).expect("stores dir");
-        let db = crate::store::Db::open(&db_path).expect("open db");
-        let config = crate::config::load_from_dir(dir.path()).expect("load config");
-        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
-            &config.projects[0].path.to_string_lossy(),
-        ));
-        crate::store::sessions::put(
-            &db,
-            &crate::store::sessions::SessionRecord {
-                org: "Default".to_owned(),
-                project: "forge".to_owned(),
-                label: "lead".to_owned(),
-                session_id: Some("orchestrator-session-id".to_owned()),
-                charter: None,
-                kick: None,
-                resume_kick: None,
-                interactive: None,
-                seat_state: None,
-                is_git_repo: None,
-                mcp_families: None,
-                cwd: None,
-                engine: None,
-            },
-        )
-        .expect("seed the orchestrator row a spawn writes");
-        crate::store::sessions::put(
-            &db,
-            &crate::store::sessions::SessionRecord {
-                org: "Default".to_owned(),
-                project: "forge".to_owned(),
-                label: "steward".to_owned(),
-                session_id: Some("steward-id".to_owned()),
-                charter: None,
-                kick: None,
-                resume_kick: None,
-                interactive: None,
-                seat_state: None,
-                is_git_repo: None,
-                mcp_families: None,
-                cwd: None,
-                engine: None,
-            },
-        )
-        .expect("seed the steward's own row, as the released build leaves it");
-        crate::store::dynamic_workers::insert_for_test(
-            &db,
-            &crate::store::dynamic_workers::DynamicThread {
-                project_key,
-                label: "steward".to_owned(),
-                charter: "mind the queues".to_owned(),
-                kick: Some("begin".to_owned()),
-                resume_kick: Some("re-read the notes".to_owned()),
-                interactive: true,
-            },
-        )
-        .expect("seed the thread only the retired table describes");
-        drop(db);
-
-        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
-
-        let guard = workspace.db.lock();
-        let db = guard.as_ref().expect("db");
-        let steward = crate::store::sessions::get(db, "Default", "forge", "steward")
-            .expect("read")
-            .expect("the sweep runs even though the orchestrator row is there");
-        assert_eq!(
-            steward.charter.as_deref(),
-            Some("mind the queues"),
-            "and carries the spawn args over from the retired table",
-        );
-        assert_eq!(steward.kick.as_deref(), Some("begin"));
-        assert_eq!(steward.resume_kick.as_deref(), Some("re-read the notes"));
-        assert_eq!(
-            steward.session_id.as_deref(),
-            Some("steward-id"),
-            "onto the row it already had, keeping the occupant that row names - a plain write \
-             here would blank the id, re-minting one and orphaning the transcript",
-        );
-        assert_eq!(
-            crate::store::dynamic_workers::count(db).expect("count"),
-            0,
-            "the retired table is drained",
-        );
-        // The drop itself, which the count cannot show: an emptied table
-        // and a dropped one both report zero rows, so ask whether there is
-        // still a table to drop.
-        assert!(
-            !crate::store::dynamic_workers::drop_table(db).expect("drop"),
-            "and the boot dropped it, rather than leaving an empty table behind",
-        );
-        assert_eq!(steward.interactive, Some(true));
-        let orchestrator = crate::store::sessions::get(
-            db,
-            "Default",
-            "forge",
-            forge_primitives::ORCHESTRATOR_LABEL,
-        )
-        .expect("read")
-        .expect("the row that was already there survives");
-        assert_eq!(
-            orchestrator.session_id.as_deref(),
-            Some("orchestrator-session-id"),
-            "with its id untouched"
-        );
-    }
-
     /// The fired-prompt pairings are swept by the boot itself: a sweep wired
     /// nowhere is the unbounded table the issue names.
     #[tokio::test]
@@ -20225,46 +20532,6 @@ provider = "anthropic"
             vec!["fresh", "inside"],
             "the boot drops the pairing past the window and keeps the ones inside it"
         );
-    }
-
-    /// The retired table is dropped only once every row it held has been
-    /// copied. A row no configured project can key stays where it is, so
-    /// the table has to stay with it: dropped, that thread exists nowhere
-    /// else and its label silently stops re-spawning, with nothing on
-    /// screen to say which one went.
-    #[tokio::test]
-    async fn booting_keeps_the_retired_table_when_a_row_could_not_be_keyed() {
-        let dir = make_workspace_dir_with_two_accounts();
-        let app_support = dir.path().join("app-support");
-        fs::create_dir_all(&app_support).expect("app-support dir");
-        let db_path = store_path(&app_support, dir.path());
-        fs::create_dir_all(db_path.parent().expect("the stores dir")).expect("stores dir");
-        let db = crate::store::Db::open(&db_path).expect("open db");
-        crate::store::dynamic_workers::insert_for_test(
-            &db,
-            &crate::store::dynamic_workers::DynamicThread {
-                project_key: "a-project-the-config-no-longer-names".to_owned(),
-                label: "steward".to_owned(),
-                charter: "mind the queues".to_owned(),
-                kick: None,
-                resume_kick: None,
-                interactive: false,
-            },
-        )
-        .expect("seed a thread whose project is gone");
-        drop(db);
-
-        let workspace = Workspace::new_for_test(dir.path().to_owned()).expect("new");
-
-        let guard = workspace.db.lock();
-        let left = crate::store::dynamic_workers::list_all(guard.as_ref().expect("db"))
-            .expect("read the retired table");
-        assert_eq!(
-            left.len(),
-            1,
-            "the row could not be keyed, so it is still only there and the table must survive",
-        );
-        assert_eq!(left[0].label, "steward");
     }
 
     /// A project with no orchestrator anywhere spawns under an id forge mints,
