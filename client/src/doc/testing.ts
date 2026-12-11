@@ -43,7 +43,7 @@ interface FakeDoc {
 
 /**
  * The server's commentable set, mirrored from
- * `crates/forge-agent/src/env/documents.rs` (`TEXT_EXTENSIONS`): the double
+ * `crates/forge-env/src/documents.rs` (`TEXT_EXTENSIONS`): the double
  * has to answer what the server answers, or a test proves a hand-off
  * behaviour the binary does not have.
  */

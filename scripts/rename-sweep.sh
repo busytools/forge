@@ -23,7 +23,7 @@
 # - the recorded old-version captures under crates/forge-test-harness/baselines
 # - the migration code that must name the old forms to rewrite them
 # - the client's spawn-failure parser, which reads the old prefix on purpose
-# - the pre-cut tag reads in forge-agent (old transcripts as old data)
+# - the pre-cut tag reads in forge-userdata (old transcripts as old data)
 # - forge-dictate's own speech-engine worker, a generic sense (03 section 2)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -135,7 +135,7 @@ check() {
     ':(exclude)crates/forge-test-harness/baselines' \
     ':(exclude)crates/forge-workspace/src/store/reserved_label.rs' \
     ':(exclude)client/src/chat/units.ts' \
-    ':(exclude)crates/forge-agent/src/userdata' \
+    ':(exclude)crates/forge-userdata' \
     ':(exclude)crates/forge-dictate') || rc=$?
   # git grep exits 0 on a match, 1 on none and 2 on an error. Only 1 is the
   # clean answer; an error is a check that never read the tree.
