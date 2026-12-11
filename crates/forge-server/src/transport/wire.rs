@@ -7050,17 +7050,51 @@ provider = "anthropic"
         );
     }
 
-    /// **The board read does not scan a foreign project's conversations.**
-    /// The old attention sample walked every held seat of every project on
-    /// each board subscribe, which on the live fleet took ~63 s (#3384); with
-    /// the walk deleted, a read costs the workspace's own counters however
-    /// large another project's held conversation is. Ignored because it seeds
+    /// **The board read takes no conversation lock at all** (#3384). The old
+    /// attention sample locked every held seat of the read's own project; the
+    /// block is the workspace's counters now, so even its own project's copy
+    /// stays untouched. The counter makes the absence assertable - a timing
+    /// check cannot.
+    #[tokio::test]
+    async fn the_board_read_takes_no_conversation_lock() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj", "other"])]).expect("the fleet");
+        fleet.add_task("TestOrg", "proj", "a live row", "w1", None).expect("the task is seeded");
+        let state = TransportState::for_workspace(&fleet.workspace());
+        let own = state.conversations.insert(
+            &SessionSlot::thread("TestOrg", "proj", "w-1"),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let other = state.conversations.insert(
+            &SessionSlot::thread("TestOrg", "other", "w-2"),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let before_own = own.locks_taken();
+        let before_other = other.locks_taken();
+
+        encode_subject(&state, &board_subject()).await.expect("encode");
+
+        assert_eq!(
+            own.locks_taken(),
+            before_own,
+            "the board read locked its own project's held conversation",
+        );
+        assert_eq!(
+            other.locks_taken(),
+            before_other,
+            "the board read locked another project's held conversation",
+        );
+    }
+
+    /// A board read's cost does not follow held conversation size: with the
+    /// walk deleted, it is the workspace's own counters however large the
+    /// read's own project and another project are. Ignored because it seeds
     /// 20k messages; run deliberately:
     /// `cargo nextest run -p forge-server --run-ignored ignored-only \
-    ///  the_board_read_does_not_scan_foreign_conversations --no-capture`.
+    ///  the_board_read_does_not_scan_held_conversations --no-capture`.
     #[tokio::test]
-    #[ignore = "bench: seeds a large foreign conversation and prints the read's ms"]
-    async fn the_board_read_does_not_scan_foreign_conversations() {
+    #[ignore = "bench: seeds large held conversations and prints the read's ms"]
+    async fn the_board_read_does_not_scan_held_conversations() {
         use forge_primitives::Message;
 
         let fleet =
@@ -7068,46 +7102,58 @@ provider = "anthropic"
         fleet.add_task("TestOrg", "proj", "a live row", "w1", None).expect("the task is seeded");
         let state = TransportState::for_workspace(&fleet.workspace());
 
-        let history: Vec<Message> = (0..20_000)
-            .map(|index| {
-                serde_json::from_value(serde_json::json!({
-                    "type": "assistant",
-                    "message": {
-                        "id": format!("m-{index}"),
-                        "type": "message",
-                        "role": "assistant",
-                        "model": "a-model",
-                        "content": [{
-                            "type": "tool_use",
-                            "id": format!("call-{index}"),
-                            "name": "Bash",
-                            "input": { "command": "echo foreign" },
-                        }],
-                        "stop_reason": "tool_use",
-                    },
-                    "session_id": "s",
-                    "timestamp": "2026-01-01T00:00:00Z",
-                }))
-                .expect("a well-formed assistant turn")
-            })
-            .collect();
-        state.conversations.insert(
-            &SessionSlot::thread("TestOrg", "other", "w-1"),
-            crate::transport::conversation::Conversation::new(history, 0, 0),
+        let history = |count: usize| -> Vec<Message> {
+            (0..count)
+                .map(|index| {
+                    serde_json::from_value(serde_json::json!({
+                        "type": "assistant",
+                        "message": {
+                            "id": format!("m-{index}"),
+                            "type": "message",
+                            "role": "assistant",
+                            "model": "a-model",
+                            "content": [{
+                                "type": "tool_use",
+                                "id": format!("call-{index}"),
+                                "name": "Bash",
+                                "input": { "command": "echo held" },
+                            }],
+                            "stop_reason": "tool_use",
+                        },
+                        "session_id": "s",
+                        "timestamp": "2026-01-01T00:00:00Z",
+                    }))
+                    .expect("a well-formed assistant turn")
+                })
+                .collect()
+        };
+        let own = state.conversations.insert(
+            &SessionSlot::thread("TestOrg", "proj", "w-1"),
+            crate::transport::conversation::Conversation::new(history(10_000), 0, 0),
         );
+        let other = state.conversations.insert(
+            &SessionSlot::thread("TestOrg", "other", "w-2"),
+            crate::transport::conversation::Conversation::new(history(10_000), 0, 0),
+        );
+        let before_own = own.locks_taken();
+        let before_other = other.locks_taken();
 
         let at = std::time::Instant::now();
         let encoded = encode_subject(&state, &board_subject()).await.expect("encode");
         let elapsed_ms = at.elapsed().as_secs_f64() * 1000.0;
-        eprintln!("board read with 20000 foreign assistant messages held: {elapsed_ms:.1} ms");
+        eprintln!(
+            "board read with 10000 own + 10000 foreign assistant messages held: {elapsed_ms:.1} ms"
+        );
         assert_eq!(
             encoded["projects"][0]["rows"].as_array().map(Vec::len),
             Some(1),
             "the board itself still read: {encoded}",
         );
+        assert_eq!(own.locks_taken(), before_own, "the read locked its own project's conversation");
+        assert_eq!(other.locks_taken(), before_other, "the read locked a foreign conversation");
         assert!(
             elapsed_ms < 5_000.0,
-            "a board read scanned a foreign project's conversation: {elapsed_ms:.1} ms",
+            "a board read scaled with held conversation content: {elapsed_ms:.1} ms",
         );
     }
 

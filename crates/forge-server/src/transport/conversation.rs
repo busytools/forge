@@ -487,6 +487,12 @@ pub struct Held {
     /// removing from its loop (row a40b8164). The value moves only where the
     /// conversation's own occupant does, in [`Conversations::reseed`].
     occupant: std::sync::RwLock<Option<forge_primitives::SessionId>>,
+    /// How many readers have taken this copy's lock. **Test-only**: a path
+    /// that must touch no conversation (the board's read) asserts the
+    /// counter does not move, which is the one way to prove an absence no
+    /// timing check can.
+    #[cfg(any(test, feature = "testing"))]
+    locks_taken: std::sync::atomic::AtomicU64,
 }
 
 impl Held {
@@ -499,7 +505,15 @@ impl Held {
             bytes: std::sync::atomic::AtomicUsize::new(bytes),
             last_touch: std::sync::atomic::AtomicU64::new(0),
             occupant: std::sync::RwLock::new(occupant),
+            #[cfg(any(test, feature = "testing"))]
+            locks_taken: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// How many readers have taken this copy's lock. Test-only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn locks_taken(&self) -> u64 {
+        self.locks_taken.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// What this copy weighs, without locking the seat.
@@ -562,6 +576,8 @@ impl Held {
 
     /// The conversation, waiting out a fold that is running over it.
     pub fn lock(&self) -> std::sync::MutexGuard<'_, Conversation> {
+        #[cfg(any(test, feature = "testing"))]
+        self.locks_taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut conversation = self.conversation.lock().unwrap_or_else(PoisonError::into_inner);
         while conversation.folding {
             conversation = self.folded.wait(conversation).unwrap_or_else(PoisonError::into_inner);
