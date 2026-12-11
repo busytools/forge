@@ -53,6 +53,8 @@ import { connectRust } from './rust';
 
 const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 const subject = { session: slot };
+/** One project's board, the other object arm of `Subject`. */
+const BOARD: Subject = { board: { org: 'TestOrg', name: 'proj' } };
 
 /** A client_state answer, overridden per test. */
 type State = { status: string; generation?: number; connection?: number; greeting: unknown };
@@ -209,7 +211,7 @@ describe('what the shell is told', () => {
     fire('client://connection', undefined);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     const home = connection.subscribe('home');
-    const board = connection.subscribe('board');
+    const board = connection.subscribe(BOARD);
     expect(
       invoke.mock.calls.filter(([command]) => command === 'client_subscribe'),
       'an ask crossed before the dial answered',
@@ -225,7 +227,7 @@ describe('what the shell is told', () => {
       }),
     );
     expect(invoke).toHaveBeenCalledWith('client_subscribe', {
-      what: 'board',
+      what: BOARD,
       answering: false,
       review: false,
       instance: SOCKET,
@@ -234,7 +236,7 @@ describe('what the shell is told', () => {
     // not when the page called for it, so a dropped-and-replayed ask still
     // pairs with the answer it finally gets (#aa9ff6bf).
     expect(peekAsk('home'), 'the held home ask names itself').toBe('open');
-    expect(peekAsk('board'), 'and the board one too').toBe('open');
+    expect(peekAsk(subjectKey(BOARD)), 'and the board one too').toBe('open');
     // **No ask ever names a placeholder.** The dial's id is the only one the
     // shell counts, and anything else is the silent drop this test exists to
     // prevent.
@@ -1311,11 +1313,11 @@ describe('frames from the bridge', () => {
    */
   it('holds a patch that lands before its first snapshot, without a second read', async () => {
     const connection = await opened();
-    const store = connection.subscribe('board');
+    const store = connection.subscribe(BOARD);
     invoke.mockClear();
     fire('client://inbound', {
       kind: 'patch',
-      subject: 'board',
+      subject: BOARD,
       version: 1,
       data: { projects: [] },
     });
@@ -1328,7 +1330,7 @@ describe('frames from the bridge', () => {
     // The subscribe's own answer seeds the store and spends the held patch.
     fire('client://inbound', {
       kind: 'snapshot',
-      subject: 'board',
+      subject: BOARD,
       version: 2,
       data: { projects: [] },
     });
@@ -1419,10 +1421,10 @@ describe('frames from the bridge', () => {
 
   it('names a non-seat subject on the refusal frame, and no seat', async () => {
     const connection = await opened();
-    const store = connection.subscribe('board');
+    const store = connection.subscribe(BOARD);
     const seen: unknown[] = [];
     connection.onMessage((message) => seen.push(message));
-    fire('client://refused', { key: 'board', why: 'this forge holds no board' });
+    fire('client://refused', { key: subjectKey(BOARD), why: 'this forge holds no board' });
     expect(store.state(), 'the board store is refused').toEqual({
       kind: 'refused',
       why: 'this forge holds no board',
@@ -1432,7 +1434,7 @@ describe('frames from the bridge', () => {
       what: 'subscribe',
       why: 'this forge holds no board',
       seat: null,
-      subject: 'board',
+      subject: BOARD,
     });
   });
 

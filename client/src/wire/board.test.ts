@@ -31,7 +31,9 @@ function snake(name: string): string {
  */
 function serverBoardVariants(): { names: string[]; arm: number; seat: number } {
   const source = readFileSync(repoPath('crates/forge-server/src/transport/envelope.rs'), 'utf8');
-  const armStart = source.indexOf('Self::Board =>');
+  // The board's arm names the project it serves (`Self::Board { org, name }`),
+  // so the prefix before the `=>` is not the marker; the brace is.
+  const armStart = source.indexOf('Self::Board {');
   const armEnd = source.indexOf('Self::Session(', armStart);
   if (armStart < 0 || armEnd < 0) {
     throw new Error('envelope.rs no longer holds the `Self::Board` cover arm');

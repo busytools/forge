@@ -15,14 +15,16 @@
 import type { Subject } from '../protocol';
 
 export function applyPatchFor(subject: Subject, snapshot: unknown, patch: unknown): unknown {
-  // A seat's patch is a whole-field replacement on its record, the same form
-  // the small records use.
-  if (typeof subject !== 'string') return wholeFields(snapshot, patch);
+  if (typeof subject !== 'string') {
+    // A seat's patch is a whole-field replacement on its record, the same
+    // form the small records use.
+    if ('session' in subject) return wholeFields(snapshot, patch);
+    // A project's board folds its rows by id inside the project's entry.
+    return boardPatch(snapshot, patch);
+  }
   switch (subject) {
     case 'home':
       return homePatch(snapshot, patch);
-    case 'board':
-      return boardPatch(snapshot, patch);
     case 'dictate_models':
     case 'extensions':
       return wholeFields(snapshot, patch);

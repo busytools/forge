@@ -170,7 +170,12 @@ async function stubServer(
       // is what the real server answers a subscribe with - so the per-seat
       // override the test hands this stub has to ride it, not only the `more`.
       const what = message.what;
-      if (options.refuseSeat === true && what !== null && typeof what === 'object') {
+      if (
+        options.refuseSeat === true &&
+        what !== null &&
+        typeof what === 'object' &&
+        'session' in what
+      ) {
         // The refusal a lagging fold gives (#2514), in the server's own words:
         // no snapshot follows it, and the seat itself is what was refused.
         socket.send(
@@ -403,11 +408,24 @@ async function open(
   await settle();
 }
 
+/**
+ * Whether a received message is a SEAT subscribe.
+ *
+ * **The board is an object subject too**, so an object test alone would count
+ * a project's board as a seat's subscription.
+ */
+function isSeatSubscribe(message: Subscribe): boolean {
+  return (
+    message.kind === 'subscribe' &&
+    typeof message.what === 'object' &&
+    message.what !== null &&
+    'session' in message.what
+  );
+}
+
 /** What the client asked the server for, of the seat's own subject. */
 function seatSubscribe(): Subscribe | undefined {
-  return server?.received.find(
-    (message) => message.kind === 'subscribe' && typeof message.what === 'object',
-  );
+  return server?.received.find(isSeatSubscribe);
 }
 
 /**
@@ -418,18 +436,12 @@ function seatSubscribe(): Subscribe | undefined {
  * longer the first message the server received.
  */
 function lastSeatSubscribe(): Subscribe | undefined {
-  return server?.received
-    .filter((message) => message.kind === 'subscribe' && typeof message.what === 'object')
-    .at(-1);
+  return server?.received.filter(isSeatSubscribe).at(-1);
 }
 
 /** How many times the client subscribed the seat, which is the count a journey is read by. */
 function seatSubscribes(): number {
-  return (
-    server?.received.filter(
-      (message) => message.kind === 'subscribe' && typeof message.what === 'object',
-    ).length ?? 0
-  );
+  return server?.received.filter(isSeatSubscribe).length ?? 0;
 }
 
 /** One assistant frame saying `text`, which a page carries as a turn's words. */
@@ -450,10 +462,7 @@ function seatSubscribesOf(slot: SessionSlot): number {
   const want = subjectKey({ session: slot });
   return (
     server?.received.filter(
-      (message) =>
-        message.kind === 'subscribe' &&
-        typeof message.what === 'object' &&
-        subjectKey(message.what as Subject) === want,
+      (message) => isSeatSubscribe(message) && subjectKey(message.what as Subject) === want,
     ).length ?? 0
   );
 }

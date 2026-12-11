@@ -87,7 +87,10 @@ function row(task: Task, over: Partial<BoardRow> = {}): BoardRow {
 function wireWith(rows: BoardRow[]): { home: HomeWire; board: BoardWire } {
   const first = boardWire.projects[0];
   if (first === undefined) throw new Error('the fixture holds no project');
-  return { home: homeWire, board: { ...boardWire, projects: [{ ...first, rows }] } };
+  return {
+    home: homeWire,
+    board: { ...boardWire, projects: [{ ...first, rows, rows_total: rows.length }] },
+  };
 }
 
 function summon(
@@ -153,6 +156,41 @@ async function summonArchive(rows: Task[]): Promise<{
 }
 
 describe("the board's controls", () => {
+  /**
+   * **The counts line says when the read was capped.** The server caps a
+   * project's rows and carries `rows_total`; drawing only what arrived would
+   * read as the project's whole board.
+   */
+  it('draws the drawn count against the server total when the read is capped', () => {
+    const rows = [
+      row(task('a', 'a row', 'pending')),
+      row(task('b', 'another row', 'pending')),
+      row(task('c', 'a third row', 'pending')),
+    ];
+    const held = wireWith(rows);
+    const first = held.board.projects[0];
+    if (first === undefined) throw new Error('the fixture holds no project');
+    summon({ home: held.home, board: { projects: [{ ...first, rows_total: 120 }] } });
+    const counts = document.querySelector('.b-read-counts');
+    expect(counts?.textContent?.replace(/\s+/g, ' ').trim()).toContain('3 of 120 rows');
+  });
+
+  it('draws the plain drawn count when the read is whole', () => {
+    const rows = [
+      row(task('a', 'a row', 'pending')),
+      row(task('b', 'another row', 'pending')),
+      row(task('c', 'a third row', 'pending')),
+    ];
+    const held = wireWith(rows);
+    const first = held.board.projects[0];
+    if (first === undefined) throw new Error('the fixture holds no project');
+    summon({ home: held.home, board: { projects: [{ ...first, rows_total: 3 }] } });
+    const text =
+      document.querySelector('.b-read-counts')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    expect(text).toContain('3 rows');
+    expect(text, 'an untruncated read drew the of-total form').not.toContain(' of ');
+  });
+
   it('hands approve, send-back and answer out as commands with their project', () => {
     const waiting = (id: string, verification: boolean) =>
       row(
@@ -2192,24 +2230,11 @@ describe("the window's ask kinds and its attention", () => {
     expect(card?.textContent).toContain('snoozed');
   });
 
-  it('draws the since-last-look strip, the counts, and the sample behind it', () => {
+  it('draws the since-last-look strip and its counts', () => {
     const attention: AttentionWire = {
       last_look: { secs_since_epoch: 1_000, nanos_since_epoch: 0 },
       checked_at: { secs_since_epoch: 2_000, nanos_since_epoch: 0 },
-      agents: 2,
       delta: { moved: 3, landed: 1, expired: 0, merged: 2 },
-      sample: {
-        rows: [
-          {
-            seat: 'w-1',
-            tool: 'Bash',
-            detail: 'cargo nextest run',
-            at: { secs_since_epoch: 1_500, nanos_since_epoch: 0 },
-          },
-        ],
-        sampled: 1,
-        total: 7,
-      },
     };
     windowOver([], attention);
     // One line per count: a payload without items draws each count as a
@@ -2220,34 +2245,26 @@ describe("the window's ask kinds and its attention", () => {
     expect(drawn).toContain('2');
     expect(drawn).toContain('moved');
     expect(drawn).toContain('3');
-    expect(drawn).toContain('sampled');
-    expect(drawn).toContain('1 of 7 agent actions');
-    expect(document.querySelector('.w-sample'), 'the sample drew unasked').toBeNull();
-    const sampled = document.querySelector<HTMLButtonElement>(
-      '[aria-label="sampled: 1 of 7 agent actions"]',
-    );
-    if (sampled === null) throw new Error('the sampled line does not open');
-    sampled.click();
-    flushSync();
-    expect(
-      document.querySelector('.w-sample')?.textContent,
-      'the sampled action is not named',
-    ).toContain('cargo nextest run');
+    expect(drawn).toContain('landed');
+    expect(drawn, 'the retired sample line is still drawn').not.toContain('sampled');
   });
 
   it('states the all-clear as a claim with its evidence', () => {
     windowOver([], {
       last_look: { secs_since_epoch: 1_000, nanos_since_epoch: 0 },
       checked_at: { secs_since_epoch: 2_000, nanos_since_epoch: 0 },
-      agents: 2,
       delta: { moved: 3, landed: 1, expired: 0, merged: 2 },
-      sample: { rows: [], sampled: 0, total: 7 },
     });
     const claim = document.querySelector('.w-claim');
     if (claim === null) throw new Error('the all-clear is drawn as a blank');
     expect(claim.textContent).toContain('nothing needs you');
-    expect(claim.textContent).toContain('2 agents ran');
-    expect(claim.textContent).toContain('sampled 0 of 7 agent actions');
+    expect(claim.textContent).toContain('checked');
+    expect(claim.textContent, 'the retired agent count is still in the claim').not.toContain(
+      'agents ran',
+    );
+    expect(claim.textContent, 'the retired sample claim is still in the claim').not.toContain(
+      'sampled',
+    );
   });
 
   it('stamps the last look when the reader leaves the window', async () => {

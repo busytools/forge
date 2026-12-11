@@ -2,11 +2,12 @@
  * The board over a live connection: the whole record its subscribe answer
  * carries, and every patch the socket applies into it after that.
  *
- * **One store per connection, shared by the pages that draw it.** The board
- * page and the session rail both read it, and a second subscription would
- * make the server encode the same rows twice. The subscription opens with the
- * first reader and goes with the last, so a home page that draws no board
- * pays nothing for it.
+ * **One store per (connection, project), shared by the pages that draw it.**
+ * The board page and the session rail both read the project's board, and a
+ * second subscription would make the server encode the same rows twice. The
+ * subscription opens with the first reader and goes with the last, so a home
+ * page that draws no board pays nothing for it - and two projects hold two
+ * stores, each on its own subject.
  *
  * **The page has no beat.** What the server computes at read time and the
  * clock moves - worked time, ages, the overdue/no-movement/waiting marks - is
@@ -17,6 +18,7 @@
 
 import { writable, type Readable, type Writable } from 'svelte/store';
 
+import { subjectKey, type Subject } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import {
@@ -97,19 +99,39 @@ function reuseProjects(previous: BoardWire | null, next: BoardWire): BoardWire {
   return unchanged ? previous : { projects };
 }
 
-const STORES = new WeakMap<Connection, Readable<BoardRead>>();
+const STORES = new WeakMap<Connection, Map<string, Readable<BoardRead>>>();
 
 /**
-/** Watch the board, sharing one store with every other reader of it. */
-export function watchBoard(connection: Connection): Readable<BoardRead> {
-  const held = STORES.get(connection);
-  if (held !== undefined) return held;
-  const view = boardStore(connection);
-  STORES.set(connection, view);
+ * Watch one project's board, sharing one store with every other reader of
+ * that project on this connection.
+ *
+ * **The key is the subject's**, so two projects hold two stores and each
+ * subscribes only its own `{ board: { org, name } }`. A connection that
+ * closed keeps its stores in this map; a store re-subscribes when a reader
+ * takes it again, exactly as a store with no readers does.
+ */
+export function watchBoard(
+  connection: Connection,
+  project: { org: string; name: string },
+): Readable<BoardRead> {
+  let held = STORES.get(connection);
+  if (held === undefined) {
+    held = new Map<string, Readable<BoardRead>>();
+    STORES.set(connection, held);
+  }
+  const key = subjectKey({ board: project });
+  const existing = held.get(key);
+  if (existing !== undefined) return existing;
+  const view = boardStore(connection, project);
+  held.set(key, view);
   return view;
 }
 
-function boardStore(connection: Connection): Readable<BoardRead> {
+function boardStore(
+  connection: Connection,
+  project: { org: string; name: string },
+): Readable<BoardRead> {
+  const subject: Subject = { board: project };
   let held: Store | null = null;
   /** The tasks each project last announced, so an unchanged set is no redraw. */
   const lastTasks = new Map<string, string>();
@@ -344,7 +366,7 @@ function boardStore(connection: Connection): Readable<BoardRead> {
   }
 
   function watch(): void {
-    held = connection.subscribe('board');
+    held = connection.subscribe(subject);
     stopStore = held.value.subscribe(() => {
       if (held === null) return;
       const snapshot = held.snapshot();
@@ -444,7 +466,7 @@ function boardStore(connection: Connection): Readable<BoardRead> {
     stopMessages = null;
     stopStatus = null;
     stopStore = null;
-    connection.unsubscribe('board');
+    connection.unsubscribe(subject);
     held = null;
     drawn = null;
   }

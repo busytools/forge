@@ -29,6 +29,7 @@ afterEach(async () => {
 });
 
 const ORCHESTRATOR = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+const BOARD: Subject = { board: { org: 'TestOrg', name: 'proj' } };
 
 /**
  * A connection whose `dispatch` records, whose board read is already
@@ -47,7 +48,7 @@ function recording(
   };
   const stores = new Stores();
   const listeners = new Set<(message: ServerMessage) => void>();
-  const opened = stores.open('board');
+  const opened = stores.open(BOARD);
   if (board !== null) opened.set(board);
   const connection = {
     subscribe: (what: Subject) => stores.open(what),
@@ -122,6 +123,7 @@ function boardWithWaiting(): BoardWire {
     projects: [
       {
         ...first,
+        rows_total: 1,
         rows: [
           {
             task: waiting,
@@ -214,8 +216,8 @@ describe('a board edit through the router', () => {
     });
     flushSync();
     expect(document.querySelector('.b-top'), 'the page mounted before its read').not.toBeNull();
-    stores.open('board').set(boardWithWaiting());
-    deliver({ kind: 'snapshot', subject: 'board', data: boardWithWaiting() });
+    stores.open(BOARD).set(boardWithWaiting());
+    deliver({ kind: 'snapshot', subject: BOARD, data: boardWithWaiting() });
     flushSync();
     expect(document.body.textContent, 'the late read drew').toContain('needs you');
     await unmount(app);

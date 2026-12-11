@@ -11,7 +11,8 @@ import { applyPatchFor } from '../wire/patch';
 import type { SessionSlot } from '../wire/types';
 import { watchBoard } from './live';
 
-const BOARD: Subject = 'board';
+const PROJECT = { org: 'TestOrg', name: 'proj' };
+const BOARD: Subject = { board: PROJECT };
 const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 /** The same project's set with a task in it, which is news to the dedupe. */
@@ -139,8 +140,8 @@ afterEach(() => {
 describe('the board over a connection', () => {
   it('subscribes once, shared by every reader of the board store', () => {
     const forge = fakeConnection();
-    const first = watchBoard(forge.connection);
-    const second = watchBoard(forge.connection);
+    const first = watchBoard(forge.connection, PROJECT);
+    const second = watchBoard(forge.connection, PROJECT);
     expect(first).toBe(second);
     const stop = first.subscribe(() => {});
     expect(forge.subscribed).toEqual([BOARD]);
@@ -149,10 +150,35 @@ describe('the board over a connection', () => {
     expect(forge.listening(), 'listeners outlived the last reader').toBe(0);
   });
 
+  /**
+   * **Two projects are two stores, and each release names only its own
+   * subject.** A board subscription carries one project: releasing one must
+   * leave the other's read standing.
+   */
+  it('keeps one store per project, and releases only its own subject', () => {
+    const forge = fakeConnection();
+    const other: Subject = { board: { org: 'TestOrg', name: 'other' } };
+    const first = watchBoard(forge.connection, PROJECT);
+    const second = watchBoard(forge.connection, { org: 'TestOrg', name: 'other' });
+    expect(first, 'two projects shared one store').not.toBe(second);
+    expect(watchBoard(forge.connection, { org: 'TestOrg', name: 'proj' })).toBe(first);
+    const stopFirst = first.subscribe(() => {});
+    const stopSecond = second.subscribe(() => {});
+    expect(forge.subscribed, 'the two projects did not subscribe their own subjects').toEqual([
+      BOARD,
+      other,
+    ]);
+
+    stopFirst();
+    expect(forge.unsubscribed, "releasing one project released another's subject").toEqual([BOARD]);
+    stopSecond();
+    expect(forge.unsubscribed).toEqual([BOARD, other]);
+  });
+
   it('draws the whole record the subscribe answer carried', () => {
     const forge = fakeConnection();
     const seen: unknown[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next.wire));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next.wire));
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     expect(seen.at(-1)).toMatchObject({ projects: [{ project: { name: 'proj' } }] });
     stop();
@@ -187,7 +213,7 @@ describe('the board over a connection', () => {
     };
     const forge = fakeConnection();
     const seen: BoardRead[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     const store = forge.stores.get(BOARD);
     if (store === undefined) throw new Error('the board store is not held');
     const seededAt = Date.now();
@@ -208,7 +234,7 @@ describe('the board over a connection', () => {
         },
       ],
     };
-    const applied = applyPatchFor('board', store.snapshot(), patch);
+    const applied = applyPatchFor(BOARD, store.snapshot(), patch);
     if (applied === null) throw new Error('the patch did not apply');
     store.applied(2, applied);
     expect(anchors(), 'the untouched row kept the anchor it arrived with').toEqual([
@@ -254,7 +280,7 @@ describe('the board over a connection', () => {
     };
     const forge = fakeConnection();
     const seen: BoardRead[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     const store = forge.stores.get(BOARD);
     if (store === undefined) throw new Error('the board store is not held');
     store.set(record, 1);
@@ -271,7 +297,7 @@ describe('the board over a connection', () => {
         },
       ],
     };
-    const applied = applyPatchFor('board', store.snapshot(), patch);
+    const applied = applyPatchFor(BOARD, store.snapshot(), patch);
     if (applied === null) throw new Error('the patch did not apply');
     store.applied(2, applied);
     const second = seen.at(-1)?.wire;
@@ -321,7 +347,7 @@ describe('the board over a connection', () => {
     };
     const forge = fakeConnection();
     const seen: BoardRead[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     const store = forge.stores.get(BOARD);
     if (store === undefined) throw new Error('the board store is not held');
     store.set(record, 1);
@@ -341,7 +367,7 @@ describe('the board over a connection', () => {
   it('draws a malformed record as failed, not as the record it had', () => {
     const forge = fakeConnection();
     const seen: BoardRead[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     const store = forge.stores.get(BOARD);
     if (store === undefined) throw new Error('the board store is not held');
     store.set(boardWire(), 1);
@@ -393,7 +419,7 @@ describe('the board over a connection', () => {
     });
     const forge = fakeConnection();
     const seen: BoardRead[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     const store = forge.stores.get(BOARD);
     if (store === undefined) throw new Error('the board store is not held');
     store.set(record, 1);
@@ -401,14 +427,14 @@ describe('the board over a connection', () => {
     const before = seen.at(-1);
 
     vi.advanceTimersByTime(10_000);
-    const first = applyPatchFor('board', store.snapshot(), patch());
+    const first = applyPatchFor(BOARD, store.snapshot(), patch());
     if (first === null) throw new Error('the patch did not apply');
     store.applied(2, first);
     expect(seen.length, 'a content-equal patch published').toBe(drew);
     expect(seen.at(-1)?.readAt, 'the clock moved for a record that did not').toBe(before?.readAt);
 
     // And again with the clock frozen: the same non-event.
-    const second = applyPatchFor('board', store.snapshot(), patch());
+    const second = applyPatchFor(BOARD, store.snapshot(), patch());
     if (second === null) throw new Error('the second patch did not apply');
     store.applied(3, second);
     expect(seen.length, 'a second content-equal patch published').toBe(drew);
@@ -451,13 +477,11 @@ describe('the board over a connection', () => {
     const attendance = {
       last_look: null,
       checked_at: null,
-      agents: 1,
       delta: { moved: 1, landed: 0, expired: 0, merged: 0 },
-      sample: { rows: [], sampled: 0, total: 0 },
     };
     const forge = fakeConnection();
     const seen: BoardRead[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     const store = forge.stores.get(BOARD);
     if (store === undefined) throw new Error('the board store is not held');
     store.set(record, 1);
@@ -479,7 +503,7 @@ describe('the board over a connection', () => {
         },
       ],
     };
-    const applied = applyPatchFor('board', store.snapshot(), patch);
+    const applied = applyPatchFor(BOARD, store.snapshot(), patch);
     if (applied === null) throw new Error('the patch did not apply');
     store.applied(2, applied);
     const second = seen.at(-1)?.wire;
@@ -497,7 +521,7 @@ describe('the board over a connection', () => {
   it('applies a task write into the drawn board without a read', () => {
     const forge = fakeConnection();
     const seen: unknown[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next.wire));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next.wire));
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     forge.arrive(NEWS);
     const rows = (seen.at(-1) as { projects: { rows: { task: { id: string } }[] }[] }).projects[0]
@@ -510,7 +534,7 @@ describe('the board over a connection', () => {
   it('applies a schedule set without a read', () => {
     const forge = fakeConnection();
     const seen: unknown[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next.wire));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next.wire));
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     forge.arrive({
       kind: 'update',
@@ -530,7 +554,7 @@ describe('the board over a connection', () => {
   it('applies a connector set without a read', () => {
     const forge = fakeConnection();
     const seen: unknown[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next.wire));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next.wire));
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     forge.arrive({
       kind: 'update',
@@ -551,7 +575,7 @@ describe('the board over a connection', () => {
   it('applies a task_detail frame into the drawn board without a read', () => {
     const forge = fakeConnection();
     const seen: BoardRead[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     forge.arrive({
       kind: 'update',
@@ -584,7 +608,7 @@ describe('the board over a connection', () => {
 
   it('asks for nothing on a seat-liveness variant', () => {
     const forge = fakeConnection();
-    const stop = watchBoard(forge.connection).subscribe(() => {});
+    const stop = watchBoard(forge.connection, PROJECT).subscribe(() => {});
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     forge.arrive({ kind: 'update', update: { releasing: { key: ORCHESTRATOR } } });
     expect(forge.refreshed, 'a seat event bought a whole board read').toEqual([]);
@@ -593,7 +617,7 @@ describe('the board over a connection', () => {
 
   it('ignores an update the board does not cover', () => {
     const forge = fakeConnection();
-    const stop = watchBoard(forge.connection).subscribe(() => {});
+    const stop = watchBoard(forge.connection, PROJECT).subscribe(() => {});
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     forge.arrive(OTHER);
     expect(forge.refreshed).toEqual([]);
@@ -603,7 +627,7 @@ describe('the board over a connection', () => {
   it('skips a task set that has not moved', () => {
     const forge = fakeConnection();
     let draws = 0;
-    const stop = watchBoard(forge.connection).subscribe(() => {
+    const stop = watchBoard(forge.connection, PROJECT).subscribe(() => {
       draws += 1;
     });
     forge.stores.get(BOARD)?.set(boardWire(), 1);
@@ -624,7 +648,7 @@ describe('the board over a connection', () => {
   it('draws a held patch and keeps the clock on the record', () => {
     const forge = fakeConnection();
     const seen: BoardRead[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     const store = forge.stores.get(BOARD);
     store?.set(boardWire(), 1);
     const landed = seen.at(-1)?.readAt ?? 0;
@@ -654,7 +678,7 @@ describe('the board over a connection', () => {
   it('carries the held patches and the record clock through a frame fold', () => {
     const forge = fakeConnection();
     const seen: BoardRead[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     const store = forge.stores.get(BOARD);
 
     vi.setSystemTime(1_000_000);
@@ -684,7 +708,7 @@ describe('the board over a connection', () => {
   it('draws a refusal as the refusal, not an empty board', () => {
     const forge = fakeConnection();
     const seen: { refused: string | null }[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     forge.stores.get(BOARD)?.refuse('forge holds no board for this project');
     expect(seen.at(-1)?.refused).toBe('forge holds no board for this project');
     stop();
@@ -693,7 +717,7 @@ describe('the board over a connection', () => {
   it('redraws from a patch the socket applied, with the instant it was received', () => {
     const forge = fakeConnection();
     const seen: { wire: unknown; readAt?: number }[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next));
     const store = forge.stores.get(BOARD);
     store?.set(boardWire(), 1);
     const at = Date.now();
@@ -727,7 +751,7 @@ describe('the board over a connection', () => {
   it('sends nothing and arms nothing across half an hour of an unchanged board', async () => {
     const forge = fakeConnection();
     let draws = 0;
-    const stop = watchBoard(forge.connection).subscribe(() => {
+    const stop = watchBoard(forge.connection, PROJECT).subscribe(() => {
       draws += 1;
     });
     forge.stores.get(BOARD)?.set(boardWire(), 1);
@@ -742,7 +766,7 @@ describe('the board over a connection', () => {
   it('releases the record when the connection drops, and redraws on the reconnect answer', () => {
     const forge = fakeConnection();
     const seen: unknown[] = [];
-    const stop = watchBoard(forge.connection).subscribe((next) => seen.push(next.wire));
+    const stop = watchBoard(forge.connection, PROJECT).subscribe((next) => seen.push(next.wire));
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     forge.setStatus('connecting');
     forge.stores.get(BOARD)?.set(boardWire(), 2);
@@ -752,7 +776,7 @@ describe('the board over a connection', () => {
 
   it('does not answer a refusal another subject owns', () => {
     const forge = fakeConnection();
-    const stop = watchBoard(forge.connection).subscribe(() => {});
+    const stop = watchBoard(forge.connection, PROJECT).subscribe(() => {});
     forge.stores.get(BOARD)?.set(boardWire(), 1);
     // The socket attributes a refusal to its own store; another subject's
     // error reaching this page's listener changes nothing here.

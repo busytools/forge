@@ -266,6 +266,7 @@ const SHORT_READ_BOUND_MS = 40;
 const SHORT_REPLY_BOUND_MS = 40;
 
 const HOME: Subject = 'home';
+const BOARD: Subject = { board: { org: 'TestOrg', name: 'proj' } };
 const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
 const opened: Connection[] = [];
@@ -1278,7 +1279,7 @@ describe('the connection', () => {
    */
   it('asks the held home before the other subjects a reconnect re-asks', async () => {
     const { server, conn } = await connected();
-    conn.subscribe('board');
+    conn.subscribe(BOARD);
     conn.subscribe(HOME);
     await until(() => server.received.length === 2, 'both subscribes');
 
@@ -1292,7 +1293,7 @@ describe('the connection', () => {
     });
     expect(server.received[3]).toEqual({
       kind: 'subscribe',
-      what: 'board',
+      what: BOARD,
       answering: false,
       review: false,
     });
@@ -1510,7 +1511,7 @@ describe('the connection', () => {
    */
   it("gives an unknown-message error to the board's ask, as its refusal", async () => {
     const { server, conn } = await connected();
-    const board = conn.subscribe('board');
+    const board = conn.subscribe(BOARD);
     await until(() => server.received.length === 1, 'the board subscribe');
     const seen: ServerMessage[] = [];
     conn.onMessage((message) => seen.push(message));
@@ -1529,7 +1530,7 @@ describe('the connection', () => {
     expect(seen.at(-1), 'the refusal did not name its subject to the page').toMatchObject({
       kind: 'error',
       what: 'client_message',
-      subject: 'board',
+      subject: BOARD,
     });
   });
 

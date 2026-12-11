@@ -26,7 +26,7 @@
  */
 
 import type { Ask } from '../perf';
-import { subjectKey, type Subject } from '../protocol';
+import { seatOfSubject, subjectKey, type Subject } from '../protocol';
 import type { Store } from '../stores';
 import { applyPatchFor } from './patch';
 
@@ -77,7 +77,9 @@ export class SubjectStreams {
       return;
     }
     const arrived = typeof version === 'number' ? version : null;
-    const seat = typeof subject !== 'string';
+    // A seat's patch is unversioned; a record's - the home's, a project's
+    // board's - carries its number, so the board is not read as a seat here.
+    const seat = seatOfSubject(subject) !== null;
     // **A patch before the first answer is not a lost read.** A loading
     // store's read is already on its way (or is owed one, which the read
     // bound re-asks), and its answer is at least as new as this patch - the

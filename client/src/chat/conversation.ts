@@ -23,7 +23,7 @@
 
 import { writable, type Readable } from 'svelte/store';
 
-import { MORE_TURNS, slotOf, subjectKey } from '../protocol';
+import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
 import { inFlightOf } from '../session/apply';
@@ -2689,8 +2689,8 @@ export class Chat {
         // refused, so another seat's refused read is not this conversation's.
         if (message.what === 'subscribe') {
           // A refusal this side attributed to a non-seat subject - the home,
-          // the board - is not this conversation's, loaded or not.
-          if (typeof message.subject === 'string') return;
+          // a project's board - is not this conversation's, loaded or not.
+          if (message.subject !== undefined && seatOfSubject(message.subject) === null) return;
           if (message.seat != null) {
             if (subjectKey({ session: message.seat }) !== this.key) return;
             // **This seat's refused subscribe** (#2420): no snapshot follows,

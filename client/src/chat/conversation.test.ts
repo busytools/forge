@@ -5001,7 +5001,9 @@ describe('the conversation the chat draws', () => {
 
     // The board's refused subscribe is attributed to the board, so an
     // unloaded conversation must not take it for a seat's (#2517).
-    server.refuse('subscribe', 'this forge holds no board', null, 'board');
+    server.refuse('subscribe', 'this forge holds no board', null, {
+      board: { org: 'TestOrg', name: 'proj' },
+    });
     expect(server.more(), "the board's refusal asked this conversation for a page").toEqual([]);
     stop();
   });

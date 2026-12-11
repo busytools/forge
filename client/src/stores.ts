@@ -164,14 +164,16 @@ export interface Store {
 }
 
 /**
- * Whether a subject is one seat's, rather than the fleet's or the pool's.
+ * Whether a subject is one seat's, rather than a record read's.
  *
- * The rule below is about a seat's record, and the home store holds a
- * subject of its own: a seat's swap is news for the home, not a reason to
- * drop what the home holds.
+ * **A seat is the object that carries a `session`.** A subject is an object
+ * for a project's board too, and that record has no occupant to replace and
+ * no `runningAt` reader: treating it as a seat would let a seat event blank
+ * its store (`REPLACES`) and would keep only chat and voice frames after its
+ * page left. The home and the other named records are strings.
  */
 function isSeat(subject: Subject): boolean {
-  return typeof subject === 'object';
+  return typeof subject === 'object' && 'session' in subject;
 }
 
 /** Whether one update replaces a seat's record rather than patching it. */

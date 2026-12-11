@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 48;
+export const PROTOCOL_VERSION = 49;
 
 /**
  * The protocol that added `vault_enrolment_claim`.
@@ -136,10 +136,11 @@ export function skewMessage(skew: Skew): string {
 /**
  * What a client can watch, and the address a subscription is held under.
  *
- * `board` is the board page's and the session rail's read: every project's
- * rows, schedules and connector sets (#2517). `dictate_models` and
- * `extensions` are their pages' own reads: the pins and catalogue only the
- * models page draws, and the plugin inventory only the extensions page draws.
+ * `board` is ONE project's read: its rows, schedules and connector sets, and
+ * nothing of any other project (#2517, scoped per project by #3384).
+ * `dictate_models` and `extensions` are their pages' own reads: the pins and
+ * catalogue only the models page draws, and the plugin inventory only the
+ * extensions page draws.
  *
  * `dictate` is the connection's own rather than a seat's: one subscription per
  * client, taken when it opens, carrying the take frames of that connection and
@@ -148,7 +149,8 @@ export function skewMessage(skew: Skew): string {
  */
 export type Subject =
   | 'home'
-  | 'board'
+  /** One project's board, named as `forge.toml` names the project. */
+  | { board: { org: string; name: string } }
   /** The board's closed view: terminal live rows then the archive. */
   | 'archived'
   | { session: SessionSlot }
@@ -159,25 +161,38 @@ export type Subject =
 /**
  * A subscription's address as one string, which is what a store is keyed by.
  *
- * A subject is an object for a seat and a string for the rest, so a map keyed
- * on the subject itself would never match two equal slots. The string subjects
- * ARE their own key, which is the name the server serialised.
+ * A subject is an object for a seat or a project's board and a string for the
+ * rest, so a map keyed on the subject itself would never match two equal
+ * values. The string subjects ARE their own key, which is the name the server
+ * serialised.
  *
- * The triple is joined with a NUL rather than a slash, which an org, project
- * or label may contain: two seats whose parts were shaped so the joined
- * strings matched would share one store, and each would draw the other's
- * snapshot.
+ * The parts are joined with a NUL rather than a slash, which an org, project,
+ * label or name may contain: two subjects whose parts were shaped so the
+ * joined strings matched would share one store, and each would draw the
+ * other's snapshot.
  */
 export function subjectKey(subject: Subject): string {
   if (typeof subject === 'string') return subject;
-  const { org, project, label } = subject.session;
-  return `session:${org}\u0000${project}\u0000${label}`;
+  if ('session' in subject) {
+    const { org, project, label } = subject.session;
+    return `session:${org}\u0000${project}\u0000${label}`;
+  }
+  const { org, name } = subject.board;
+  return `board:${org}\u0000${name}`;
+}
+
+/**
+ * The seat a subject names, or `null` for a named record or a project's
+ * board: the object arm is not always a seat, so its `session` is read
+ * through here rather than assumed.
+ */
+export function seatOfSubject(subject: Subject): SessionSlot | null {
+  return typeof subject === 'object' && 'session' in subject ? subject.session : null;
 }
 
 /** The subjects whose key is the subject itself, which is what the wire sends. */
 const NAMED_SUBJECTS: readonly string[] = [
   'home',
-  'board',
   'archived',
   'dictate_models',
   'extensions',
@@ -191,6 +206,11 @@ const NAMED_SUBJECTS: readonly string[] = [
  */
 export function subjectFromKey(key: string): Subject | null {
   if (NAMED_SUBJECTS.includes(key)) return key as Subject;
+  if (key.startsWith('board:')) {
+    const [org, name] = key.slice('board:'.length).split('\u0000');
+    if (org === undefined || name === undefined) return null;
+    return { board: { org, name } };
+  }
   const seat = key.startsWith('session:') ? key.slice('session:'.length) : null;
   if (seat === null) return null;
   const [org, project, label] = seat.split('\u0000');
