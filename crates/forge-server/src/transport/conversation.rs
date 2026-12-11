@@ -489,6 +489,95 @@ struct AttentionCache {
     actions: Vec<AttentionAction>,
 }
 
+/// The seat locks a test probe records, with the thread that took each.
+///
+/// **The board's walk and the catch-up's applies must run off the runtime**
+/// (#3391): each takes a seat's fold lock, and a long walk inside an encode's
+/// poll parks a runtime worker per seat until the runtime cannot schedule
+/// anything at all. A test holds this probe's window around the covered path
+/// and asserts the covered seat's acquisitions landed on the blocking pool -
+/// which under a `#[tokio::test]` runtime pinned to one thread is any thread
+/// but its own.
+///
+/// Process-wide rather than per-[`Conversations`], because [`Held::lock`]
+/// cannot see the set it belongs to. **A record names the seat it locked and
+/// the window it was taken in**, so a lock from any other seat or window
+/// never answers a test's assertions; **one window is open at a time** in a
+/// process, and the project's nextest runner - one test per process - is also
+/// what keeps a task outliving its window from recording into the next one.
+#[cfg(test)]
+pub(crate) mod lock_probe {
+    use std::sync::Mutex;
+    use std::sync::MutexGuard;
+
+    #[derive(Default)]
+    struct Probe {
+        armed: bool,
+        generation: u64,
+        /// Window, the seat it locked, and the thread that took the lock.
+        records: Vec<(u64, usize, std::thread::ThreadId)>,
+    }
+
+    static WINDOW: Mutex<()> = Mutex::new(());
+    static PROBE: Mutex<Probe> =
+        Mutex::new(Probe { armed: false, generation: 0, records: Vec::new() });
+
+    /// One test's window over the probe.
+    ///
+    /// **Held for the whole window**: a second window in the same process
+    /// waits here until this one closes, so two windows cannot be open at
+    /// once. `Drop` closes the window, which is what keeps a test panicking
+    /// between `arm` and `take` from leaving it open.
+    pub(crate) struct Arm {
+        _window: MutexGuard<'static, ()>,
+        generation: u64,
+    }
+
+    /// Open a window, waiting for any other window in this process to close.
+    pub(crate) fn arm() -> Arm {
+        let window = WINDOW.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = {
+            let mut probe = PROBE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            probe.generation += 1;
+            probe.armed = true;
+            probe.generation
+        };
+        Arm { _window: window, generation }
+    }
+
+    /// Answer the seat and thread of every lock taken in `arm`'s window, and
+    /// drop that window's records. The window itself closes when the arm
+    /// leaves scope.
+    pub(crate) fn take(arm: &Arm) -> Vec<(usize, std::thread::ThreadId)> {
+        let mut probe = PROBE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let records = probe
+            .records
+            .iter()
+            .filter(|(generation, _, _)| *generation == arm.generation)
+            .map(|(_, seat, thread)| (*seat, *thread))
+            .collect();
+        probe.records.retain(|(generation, _, _)| *generation != arm.generation);
+        records
+    }
+
+    impl Drop for Arm {
+        fn drop(&mut self) {
+            let mut probe = PROBE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            probe.armed = false;
+            probe.records.retain(|(generation, _, _)| *generation != self.generation);
+        }
+    }
+
+    /// Record one seat's fold lock, taken on this thread.
+    pub(super) fn record(seat: usize) {
+        let mut probe = PROBE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if probe.armed {
+            let generation = probe.generation;
+            probe.records.push((generation, seat, std::thread::current().id()));
+        }
+    }
+}
+
 pub struct Held {
     conversation: Mutex<Conversation>,
     folded: Condvar,
@@ -602,6 +691,12 @@ impl Held {
 
     /// The conversation, waiting out a fold that is running over it.
     pub fn lock(&self) -> std::sync::MutexGuard<'_, Conversation> {
+        // **Which seat and thread take the fold lock is a test's question**:
+        // the board's walk and the catch-up's applies must run under
+        // `spawn_blocking`, so no acquisition may land on a runtime worker
+        // (#3391).
+        #[cfg(test)]
+        lock_probe::record(std::ptr::from_ref(self).addr());
         let mut conversation = self.conversation.lock().unwrap_or_else(PoisonError::into_inner);
         while conversation.folding {
             conversation = self.folded.wait(conversation).unwrap_or_else(PoisonError::into_inner);
