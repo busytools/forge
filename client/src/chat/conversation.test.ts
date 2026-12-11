@@ -693,6 +693,36 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A seat nobody is drawing asks for no pages** (row 193d9eac). Its
+   * landing cannot show what a page brings, and on a trimmed seat the walk
+   * pays the cut with the whole newest page - ~1 MB re-encoded and parsed,
+   * three times in 35 s on the measured seat. The gate is the seat's own:
+   * once shown, the walk arms and asks as it always did.
+   */
+  it('walks no page on a seat nobody is drawing, and walks again when shown', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('tail', 'the tail')], null));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    // The reader leaves with that ask in flight; its answer is the landing
+    // that used to arm the walk. The refresh's own ask is already on the
+    // list, so the landing's page ask is what the count must not grow by.
+    const asked = server.more().length;
+    chat.leaving();
+    server.send(page([turn('n1', 'a new turn'), turn('n2', 'and another')], 'c0'));
+    expect(server.more().length, 'an unshown seat walked a page').toBe(asked);
+
+    // Shown, the same landing arms the walk and asks from its own cursor.
+    chat.showing();
+    expect(chat.refresh(), 'the shown seat is read again').toBe(true);
+    server.send(page([turn('n3', 'another')], 'c1'));
+    expect(server.more().at(-1)?.before, 'the shown seat walks from its page cursor').toBe('c1');
+    expect(server.more().length, 'and asks exactly one page').toBe(asked + 2);
+    stop();
+  });
+
+  /**
    * **Only the conversation's own frames replay from the store's tail.** A
    * held queue or roster frame is not conversation; folding one would arm the
    * follow off words nobody just sent.

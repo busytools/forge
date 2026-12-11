@@ -3440,7 +3440,13 @@ export class Chat {
       // **An unasked page does not compute a walk.** Its direction is the
       // default, not an answer, and a newest reading of a crossing page is
       // exactly what re-armed the walk mid-storm on 2026-12-06.
-      if (asked && direction === 'newest' && !reachesHeld) {
+      //
+      // **And a seat nobody is drawing walks nothing** (row 193d9eac): its
+      // landing cannot show the rows a page brings, and on a trimmed seat the
+      // walk pays the cut with the whole newest page - ~1 MB re-encoded on
+      // the server and parsed here, three times in 35 s on the measured seat.
+      // The column's own fill and retry pay when the seat is shown.
+      if (asked && direction === 'newest' && !reachesHeld && this.shown) {
         // **A target that spent its budget is not walked again.** Only the
         // newest carriable turn bounds the gap; if that one is spent, stepping
         // to an older one would fetch past the bound, so the walk stays off.
@@ -3738,7 +3744,10 @@ export class Chat {
     // know that there is something up. And as I move up, it should start
     // filling up"). The ask guard makes a second call a no-op when the walk
     // above already asked.
-    if (walk.fill) {
+    // **An unshown seat pulls nothing** (row 193d9eac): the fill's purpose is
+    // the reader's fresh open, and its page is the domino that arms the walk
+    // and pays a cut nobody sees. The column fills when the seat is shown.
+    if (walk.fill && this.shown) {
       this.older();
     }
     this.returnIfWanted();
