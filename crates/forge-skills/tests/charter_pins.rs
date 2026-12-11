@@ -427,14 +427,16 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
         (
             "A thread fans a build out through `forge-build`: a build that splits into two \
              or more file-disjoint slices dispatches one `Agent` subagent per slice; a \
-             build stays inline only as a single slice (one file, or several that cannot \
-             be split) or when one of three exceptions is named: a tool a slice's subagent \
-             lacks (that slice stays inline; the other slices still fan out), a shared \
-             file that must stay serialized (only its slice stays inline; the other \
-             slices still fan out), or a direct conversation in one of the four direct \
-             cases (that part stays inline; the rest still fan out); knowing the code \
-             better than the subagent would is not a reason.",
-            "the fan-out line carries the threshold and the three bounded exceptions",
+             single-slice build - one file, or several that cannot be split into \
+             file-disjoint slices - hands the edit to one subagent, and the thread stays \
+             the context holder; a build is edited inline only when one of three exceptions \
+             is named: a tool a slice's subagent lacks (that slice stays inline; the other \
+             slices still fan out), a shared file that must stay serialized (only its \
+             slice stays inline; the other slices still fan out), or a direct conversation \
+             in one of the four direct cases (that part stays inline; the rest still fan \
+             out); knowing the code better than the subagent would is not a reason.",
+            "the fan-out line carries the threshold, the single-slice hand-off and the \
+             three bounded exceptions",
         ),
         (
             "Every subagent dispatch - a thread's or your own - runs backgrounded \
@@ -478,6 +480,10 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
     assert!(
         !DEFAULT_ORCHESTRATOR_CHARTER.contains("chain's whole context"),
         "the retired context exception must not come back in any wording",
+    );
+    assert!(
+        !DEFAULT_ORCHESTRATOR_CHARTER.contains("stays inline only as a single slice"),
+        "the retired single-slice inline allowance must not come back",
     );
 }
 

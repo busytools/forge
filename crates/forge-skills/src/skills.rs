@@ -787,12 +787,16 @@ mod tests {
                 "the {name} skill drops the two-or-more-slices threshold",
             );
             assert!(
-                text.contains("a build stays inline only as a single slice"),
-                "the {name} skill drops the inline rule",
+                text.contains(
+                    "a single-slice build (one file, or several that cannot be split) hands the \
+                     edit to one subagent, and the thread stays the context holder"
+                ),
+                "the {name} skill drops the single-slice hand-off",
             );
             assert!(
                 text.contains(
-                    "one of these is named: a tool a slice's subagent lacks (that slice stays \
+                    "a build is edited inline only when one of these is named: a tool a slice's \
+                     subagent lacks (that slice stays \
                      inline; the other slices still fan out), a shared file that must stay \
                      serialized (only its slice stays inline; the other slices still fan out), \
                      or a direct conversation in one of the four direct cases (that part stays \
@@ -812,6 +816,14 @@ mod tests {
         assert!(
             !FORGE_BUILD.contains("go inline only where a subagent cannot"),
             "forge-build carries the retired fallback wording",
+        );
+        assert!(
+            !FORGE_THREAD.contains("stays inline only as a single slice"),
+            "forge-thread carries the retired single-slice inline allowance",
+        );
+        assert!(
+            !FORGE_BUILD.contains("stays inline only as a single slice"),
+            "forge-build carries the retired single-slice inline allowance",
         );
     }
 }
