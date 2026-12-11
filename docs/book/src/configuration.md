@@ -238,10 +238,11 @@ proxy. The gateway forwards the session's child traffic there and
 attaches the account's flat `token` as the bearer; the provider keeps
 its Anthropic semantics, and only the host changes. Usage is the one
 difference: the unified windows ride the official host alone, so an
-account with its own `base_url` is not probed and draws no usage
-windows rather than settling unhealthy over a surface its endpoint
-never had. `"codex"`, `"openrouter"` and `"zai"` require `base_url`, and
-an account declaring any of them without one fails the load naming the
+account with its own `base_url` is not probed at all and draws no
+usage windows. The skip is keyed on `base_url` alone: whether or not
+the endpoint would serve the unified headers, forge never asks it to.
+`"codex"`, `"openrouter"` and `"zai"` require `base_url`, and an
+account declaring any of them without one fails the load naming the
 account and the missing key.
 
 For `"openrouter"` the base url must be the API root, `https://openrouter.ai/api`,
@@ -271,14 +272,19 @@ file: one held write that fills the account's required keys together,
 using the concrete paths `accounts.<name>.display_name`, `.provider`,
 `.token` and `.models`, plus `.base_url` where the provider needs it and
 any optional `.model_slugs.*`, `.model_aliases.*` or `.env.*`.
-`display_name` must equal the `<name>` segment, and a batch missing a
-required key is refused before anyone is asked.
+`display_name` must equal the `<name>` segment, a new account's name may
+not extend another account's (`accounts.Stargate.env.*` beside a
+declared `Stargate` also reads as `Stargate`'s own env keys, so that
+batch is refused), and a batch missing a required key is refused before
+anyone is asked.
 
-The account is inert until an org lists it, and the same write can do
-that: include `orgs.<org>.accounts` with the new name appended to the
-current list, or `orgs.<org>.fallback_accounts`. One save, one
-approval, and the running forge reloads the new account as soon as the
-write lands.
+The account serves no session until an org lists it. It still loads, is
+probed for usage, and appears in the account pool while unlisted. The
+same write can list it: include `orgs.<org>.accounts` with the new name
+appended to the org's current names, or `orgs.<org>.fallback_accounts`.
+That key is replaced whole, so a list naming only the new account
+detaches every other account the org had. One save, one approval, and
+the running forge reloads the new account as soon as the write lands.
 
 The approval card shows every key and both values, except the token,
 which the card draws as `<masked>`.
