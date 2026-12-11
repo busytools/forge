@@ -3,7 +3,9 @@
 //! usage endpoint refuses setup tokens, while a `/v1/messages`
 //! response carries the `anthropic-ratelimit-unified-*` windows as
 //! headers, a 429 most of all. An account with no token has no
-//! credential at all.
+//! credential at all. An account carrying `ANTHROPIC_BASE_URL` points
+//! at an Anthropic-compatible endpoint with no unified usage surface,
+//! so its usage is unreported and the probe makes no request.
 
 use std::collections::HashMap;
 
@@ -31,6 +33,13 @@ pub fn token_bearer<S: std::hash::BuildHasher>(env: &HashMap<String, String, S>)
     env.get(CLAUDE_CODE_OAUTH_TOKEN_ENV).map(String::as_str).filter(|token| !token.is_empty())
 }
 
+/// The base URL the account declares, when non-empty after trim. A
+/// present value means the account points at an Anthropic-compatible
+/// endpoint rather than the official host.
+fn base_url(env: &HashMap<String, String>) -> Option<&str> {
+    env.get("ANTHROPIC_BASE_URL").map(|value| value.trim()).filter(|value| !value.is_empty())
+}
+
 /// The Anthropic `[[accounts]] provider` token.
 pub struct Anthropic;
 
@@ -49,6 +58,15 @@ impl ProviderBackend for Anthropic {
         account: &AccountEnv<'_>,
         host: &dyn ProviderHost,
     ) -> Result<UsageSnapshot, ProbeError> {
+        // **A base-url account has no Anthropic usage surface to
+        // measure.** Its endpoint serves `/v1/messages`, not the unified
+        // `anthropic-ratelimit-unified-*` headers, so probing it would
+        // judge the account on an answer the endpoint never gives - and a
+        // healthy endpoint could settle Bailed over it. Usage is simply
+        // unreported, and no request is made.
+        if base_url(account.env).is_some() {
+            return Ok(unreported_snapshot());
+        }
         let Some(bearer) = token_bearer(account.env) else {
             return Err(ProbeError::NoCredentials);
         };
@@ -74,8 +92,9 @@ const MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
 const UNIFIED_PREFIX: &str = "anthropic-ratelimit-unified-";
 
 /// `/v1/messages` on the official host, or an override with any
-/// trailing slash trimmed. Production always passes `None`: the
-/// unified headers only ride the official base.
+/// trailing slash trimmed. The backend's own probe never passes an
+/// override - an account carrying a base url answers without a request -
+/// so the parameter exists for the local round-trip tests.
 fn messages_url(base_url: Option<&str>) -> String {
     match base_url {
         Some(base) => format!("{}/v1/messages", base.trim_end_matches('/')),
@@ -241,6 +260,13 @@ fn snapshot_from_unified_headers(headers: &HeaderMap) -> UsageSnapshot {
         spend: None,
         balance: None,
     }
+}
+
+/// A snapshot with every field absent: what an account whose endpoint
+/// has no unified usage surface reports. A reading of nothing, not a
+/// failure.
+fn unreported_snapshot() -> UsageSnapshot {
+    snapshot_from_unified_headers(&HeaderMap::new())
 }
 
 #[cfg(test)]
@@ -626,6 +652,32 @@ mod tests {
         assert!(matches!(result, Err(ProbeError::NoCredentials)), "got {result:?}");
     }
 
+    /// **A base-url account has no Anthropic usage surface to measure.**
+    /// Its endpoint serves `/v1/messages` but not the unified
+    /// `anthropic-ratelimit-unified-*` headers, so a request would judge
+    /// the account on an answer the endpoint never gives - a healthy
+    /// endpoint could settle Bailed over one. The probe reports an empty
+    /// snapshot and makes no host call at all.
+    #[tokio::test]
+    async fn an_account_carrying_a_base_url_reports_no_windows_without_probing() {
+        let backend = Anthropic;
+        let mut env = HashMap::new();
+        env.insert("ANTHROPIC_BASE_URL".to_owned(), "http://127.0.0.1:4010".to_owned());
+        env.insert("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "setup-token".to_owned());
+        let account = AccountEnv { env: &env };
+
+        let snapshot =
+            backend.probe(&account, &UnreachableHost).await.expect("usage is unreported");
+
+        assert!(snapshot.five_hour.is_none());
+        assert!(snapshot.seven_day.is_none());
+        assert!(snapshot.seven_day_opus.is_none());
+        assert!(snapshot.seven_day_sonnet.is_none());
+        assert!(snapshot.extra_usage.is_none());
+        assert!(snapshot.spend.is_none());
+        assert!(snapshot.balance.is_none());
+    }
+
     struct FailingUaHost;
 
     #[async_trait]
@@ -644,6 +696,27 @@ mod tests {
 
         async fn user_agent(&self) -> Result<String, String> {
             Err("claude missing from PATH".to_owned())
+        }
+    }
+
+    struct UnreachableHost;
+
+    #[async_trait]
+    impl ProviderHost for UnreachableHost {
+        fn http_client(&self, _timeout: Duration) -> Result<reqwest::Client, String> {
+            unreachable!("a base-url account's probe must not build a client")
+        }
+
+        fn streaming_http_client(
+            &self,
+            _connect_timeout: Duration,
+            _idle_timeout: Duration,
+        ) -> Result<reqwest::Client, String> {
+            unreachable!("a base-url account's probe must not build a client")
+        }
+
+        async fn user_agent(&self) -> Result<String, String> {
+            unreachable!("a base-url account's probe must not resolve a UA")
         }
     }
 

@@ -267,12 +267,17 @@ impl AccountStateMap {
 
     /// How the account proves who it is, which is the only thing that
     /// changes what an auth-repair hint tells the user to do. Base-url
-    /// wins: such an account authenticates with the flat token beside
-    /// its base_url. Every other account's credential is its setup
-    /// token, so both its token-mode and its token-less shapes repair
-    /// the same way. `None` for unknown keys.
+    /// wins: a base-url provider authenticates with the flat token
+    /// beside its base_url, and an Anthropic account whose env carries
+    /// `ANTHROPIC_BASE_URL` points at an endpoint that is not Anthropic
+    /// proper. Every other account's credential is its setup token, so
+    /// both its token-mode and its token-less shapes repair the same
+    /// way. `None` for unknown keys.
     pub fn auth(&self, key: &AccountKey) -> Option<forge_primitives::account::AccountAuth> {
-        if self.provider(key)?.uses_base_url() {
+        let state = self.by_key.get(key)?;
+        let base_url =
+            state.env.get("ANTHROPIC_BASE_URL").map(|value| value.trim()).filter(|v| !v.is_empty());
+        if state.provider.uses_base_url() || base_url.is_some() {
             return Some(forge_primitives::account::AccountAuth::BaseUrl);
         }
         Some(forge_primitives::account::AccountAuth::Token)
@@ -721,9 +726,11 @@ mod tests {
 
     /// The repair-route table every auth hint branches on. Base-url
     /// wins: an account whose provider owns a base url re-keys its env
-    /// token, whatever else its env carries. A token-less Anthropic
-    /// account classifies Token - the repair it needs is the same
-    /// setup-token copy.
+    /// token, whatever else its env carries, and an Anthropic account
+    /// carrying `ANTHROPIC_BASE_URL` classifies by that URL because its
+    /// endpoint does not repair as Anthropic proper. A token-less
+    /// Anthropic account classifies Token - the repair it needs is the
+    /// same setup-token copy.
     #[test]
     fn auth_classifies_the_repair_route_per_account() {
         let mut token = make_account("Token");
@@ -731,7 +738,12 @@ mod tests {
         let mut base_url = make_account("Base");
         base_url.provider = forge_primitives::account::Provider::Openrouter;
         base_url.env.insert("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "setup-token".to_owned());
-        let map = AccountStateMap::new(&[token, base_url, make_account("Tokenless")]);
+        let mut local = make_account("Local");
+        local.env.insert("ANTHROPIC_BASE_URL".to_owned(), "http://127.0.0.1:4010".to_owned());
+        local.env.insert("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "setup-token".to_owned());
+        let mut blank = make_account("BlankUrl");
+        blank.env.insert("ANTHROPIC_BASE_URL".to_owned(), "   ".to_owned());
+        let map = AccountStateMap::new(&[token, base_url, local, blank, make_account("Tokenless")]);
         assert_eq!(
             map.auth(&AccountKey("Token".to_owned())),
             Some(forge_primitives::account::AccountAuth::Token),
@@ -740,6 +752,16 @@ mod tests {
             map.auth(&AccountKey("Base".to_owned())),
             Some(forge_primitives::account::AccountAuth::BaseUrl),
             "a base-url provider classifies BaseUrl even beside a setup token",
+        );
+        assert_eq!(
+            map.auth(&AccountKey("Local".to_owned())),
+            Some(forge_primitives::account::AccountAuth::BaseUrl),
+            "an anthropic account carrying a base url is repaired through that endpoint's token",
+        );
+        assert_eq!(
+            map.auth(&AccountKey("BlankUrl".to_owned())),
+            Some(forge_primitives::account::AccountAuth::Token),
+            "a blank base url is not a base url",
         );
         assert_eq!(
             map.auth(&AccountKey("Tokenless".to_owned())),

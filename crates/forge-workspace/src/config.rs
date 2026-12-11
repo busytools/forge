@@ -1610,17 +1610,10 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
                 name: entry.display_name,
             });
         }
-        // Legal but self-inconsistent: the base is still stamped on the
-        // spawned session, so chat goes to that endpoint while usage
-        // probes the official API with the setup token.
-        if provider == Provider::Anthropic && base_url.is_some() {
-            tracing::warn!(
-                target: "forge_workspace::config",
-                account = %entry.display_name,
-                "anthropic account declares a base_url; sessions will use that endpoint \
-                 while usage probes the official API",
-            );
-        }
+        // An Anthropic account may declare a base_url: it is stamped on
+        // the spawned session below, and its usage probe reports no
+        // windows, because an Anthropic-compatible endpoint serves
+        // `/v1/messages` but not the unified usage headers.
         // Map the flat keys onto the provider's variables - what the
         // probe, the gateway forward and the child stamp all read.
         if let Some(base_url) = &base_url {
@@ -3008,6 +3001,50 @@ base_url = "http://localhost:18765"
             account.env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
             Some("unused"),
             "the flat token stamps the provider's credential variable",
+        );
+    }
+
+    /// An Anthropic account may point at an Anthropic-compatible
+    /// endpoint. The flat keys still stamp the same two variables: the
+    /// setup token is its credential, and the base url is where both the
+    /// child and the gateway forward send traffic.
+    #[test]
+    fn an_anthropic_account_may_declare_a_base_url() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            r#"
+[[orgs]]
+name = "Personal"
+accounts = ["Local"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+[[accounts]]
+display_name = "Local"
+token = "setup-token"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+base_url = "http://127.0.0.1:4010"
+"#,
+        );
+        let config = load_from_dir(dir.path()).expect("an anthropic account may carry a base_url");
+        let account = &config.accounts[0];
+        assert_eq!(account.display_name, "Local");
+        assert_eq!(
+            account.base_url.as_deref(),
+            Some("http://127.0.0.1:4010"),
+            "the account keeps the declared base url",
+        );
+        assert_eq!(
+            account.env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("http://127.0.0.1:4010"),
+            "the flat base_url stamps the base-url variable the forward reads",
+        );
+        assert_eq!(
+            account.env.get("CLAUDE_CODE_OAUTH_TOKEN").map(String::as_str),
+            Some("setup-token"),
+            "an anthropic account's flat token stamps the setup-token variable",
         );
     }
 

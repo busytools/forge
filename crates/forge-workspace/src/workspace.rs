@@ -5211,9 +5211,11 @@ impl Workspace {
                             "usage_poll fetch rate-limited by Anthropic; sub-second Retry-After is treated as 'no hint' and we back off exponentially"
                         }
                         forge_gateway::UsageFetchStatus::Expired
-                        | forge_gateway::UsageFetchStatus::Unauthorized => {
-                            auth_repair_hint(provider)
-                        }
+                        | forge_gateway::UsageFetchStatus::Unauthorized => auth_repair_hint(
+                            self.accounts
+                                .auth(&key.0)
+                                .unwrap_or(forge_primitives::account::AccountAuth::Token),
+                        ),
                         forge_gateway::UsageFetchStatus::NetworkFailed => {
                             "usage_poll fetch failed with network error; will retry on next tick"
                         }
@@ -12331,14 +12333,18 @@ impl Workspace {
 /// flat-key edit on the account block, never a re-authentication of the
 /// shared config dir.
 ///
-/// The base-url test must stay first: a global `[env]` setup token
+/// The class comes from [`forge_gateway::AccountStateMap::auth`], which
+/// reads a base url on any provider: a global `[env]` setup token
 /// reaches base-url accounts too, and the re-mint advice is for a
 /// credential that account never reads.
-fn auth_repair_hint(provider: forge_primitives::account::Provider) -> &'static str {
-    if provider.uses_base_url() {
-        "usage_poll fetch failed with auth error; fix the account's token and base_url keys and restart forge"
-    } else {
-        "usage_poll fetch failed with auth error; mint the setup token on the account block (claude setup-token) and restart forge"
+fn auth_repair_hint(auth: forge_primitives::account::AccountAuth) -> &'static str {
+    match auth {
+        forge_primitives::account::AccountAuth::BaseUrl => {
+            "usage_poll fetch failed with auth error; fix the account's token and base_url keys and restart forge"
+        }
+        forge_primitives::account::AccountAuth::Token => {
+            "usage_poll fetch failed with auth error; mint the setup token on the account block (claude setup-token) and restart forge"
+        }
     }
 }
 
@@ -13130,29 +13136,47 @@ mod tests {
         );
     }
 
-    /// Every provider logs the repair line that can actually repair
-    /// it. The base-url arm is load-bearing: a global `[env]` setup
-    /// token reaches base-url accounts too, and a token-first order
+    /// Every auth class logs the repair line that can actually repair
+    /// it. The base-url class is load-bearing: a global `[env]` setup
+    /// token reaches base-url accounts too, and a token-first mapping
     /// would send their 401 to the re-mint advice against a credential
-    /// those providers never read.
+    /// those endpoints never read. An Anthropic account carrying
+    /// `ANTHROPIC_BASE_URL` classifies by its env, not its provider.
     #[test]
     fn auth_repair_hint_keys_on_the_credential_shape() {
-        use forge_primitives::account::Provider;
-
-        for provider in [Provider::Codex, Provider::Openrouter, Provider::Zai] {
-            assert_eq!(
-                auth_repair_hint(provider),
-                "usage_poll fetch failed with auth error; fix the account's token and \
-                 base_url keys and restart forge",
-                "{provider:?} is repaired by a flat-key edit",
-            );
-        }
+        use forge_primitives::account::{AccountAuth, LoadedAccount, Provider};
 
         assert_eq!(
-            auth_repair_hint(Provider::Anthropic),
+            auth_repair_hint(AccountAuth::BaseUrl),
+            "usage_poll fetch failed with auth error; fix the account's token and \
+             base_url keys and restart forge",
+            "the base-url class is repaired by a flat-key edit",
+        );
+        assert_eq!(
+            auth_repair_hint(AccountAuth::Token),
             "usage_poll fetch failed with auth error; mint the setup token on the account \
              block (claude setup-token) and restart forge",
-            "an anthropic account repairs through its setup token, token or not",
+            "the token class repairs through the account block's setup token",
+        );
+
+        let local = LoadedAccount {
+            display_name: "Local".to_owned(),
+            provider: Provider::Anthropic,
+            base_url: Some("http://127.0.0.1:4010".to_owned()),
+            models: vec!["claude-sonnet-5".to_owned()],
+            model_aliases: std::collections::HashMap::new(),
+            model_slugs: std::collections::HashMap::new(),
+            env: std::collections::HashMap::from([
+                ("ANTHROPIC_BASE_URL".to_owned(), "http://127.0.0.1:4010".to_owned()),
+                ("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), "setup-token".to_owned()),
+            ]),
+        };
+        let map = forge_gateway::AccountStateMap::new(&[local]);
+        assert_eq!(
+            map.auth(&AccountKey("Local".to_owned())),
+            Some(AccountAuth::BaseUrl),
+            "an anthropic account whose env carries a base url is repaired through that \
+             endpoint's token, not a setup-token re-mint",
         );
     }
 
