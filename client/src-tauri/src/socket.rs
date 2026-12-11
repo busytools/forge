@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::records::subject_key;
 use forge_primitives::SessionSlot;
 use forge_primitives::wire::COMPRESSED_JSON_TAG;
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -1196,23 +1197,6 @@ fn reply_bound_for(command: &Value, bound: Duration) -> Option<Duration> {
         Some("file_upload_end") => Some(Duration::from_secs(120)),
         _ => Some(bound),
     }
-}
-
-/// A subject as the TS side keys it: `home` / `usage` / `dictate_models`, or
-/// `session:org\u{0}project\u{0}label`.
-fn subject_key(what: &Value) -> String {
-    if let Some(s) = what.as_str() {
-        return s.to_owned();
-    }
-    let Some(session) = what.get("session") else { return String::new() };
-    let (Some(org), Some(project), Some(label)) = (
-        session.get("org").and_then(Value::as_str),
-        session.get("project").and_then(Value::as_str),
-        session.get("label").and_then(Value::as_str),
-    ) else {
-        return String::new();
-    };
-    format!("session:{org}\u{0}{project}\u{0}{label}")
 }
 
 /// Apply one outbound message taken while there is NO connection. Only the
@@ -3425,6 +3409,19 @@ pub(crate) mod tests {
         let seat = json!({ "session": { "org": "Busytools", "project": "forge", "label": "orchestrator" } });
         assert_eq!(subject_key(&seat), "session:Busytools\u{0}forge\u{0}orchestrator");
         assert_eq!(subject_key(&json!("home")), "home");
+    }
+
+    /// **A project's board keys by its project** (#3384): the shell's held
+    /// list and `records.rs` agree, so the board subscribe is written rather
+    /// than dropped as a subject the key cannot name.
+    #[test]
+    fn a_board_keys_by_its_project() {
+        let board = json!({ "board": { "org": "Busytools", "name": "forge" } });
+        assert_eq!(subject_key(&board), "board:Busytools\u{0}forge");
+        assert_eq!(
+            hold(&mut Vec::new(), board, false, false).as_deref(),
+            Some("board:Busytools\u{0}forge"),
+        );
     }
 
     /// **An attach's refusal comes back as its own sentence**, so the surface
