@@ -1,0 +1,41 @@
+{
+  "name": "visualize",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Builds a step-through visual explanation (2D or 3D) from a subject, with voice narration and a model-checked audit.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test 'kit/**/*.test.ts' 'audit/**/*.test.ts' 'build/**/*.test.ts' 'check/**/*.test.ts' 'voice/**/*.test.ts' 'examples/**/*.test.ts' && node build/check-skill.ts",
+    "gallery": "node build/gallery.ts",
+    "gallery-check": "node check/gallery-check.ts",
+    "check-skill": "node build/check-skill.ts",
+    "build": "node build/build.ts",
+    "voice": "node voice/voice.ts",
+    "check": "node check/check.ts",
+    "gate": "node build/gate.ts",
+    "examples-gate": "node examples/gate.ts",
+    "faults": "node fixtures/run.ts && node --test build/build.test.ts check/check.test.ts build/gate.test.ts voice/voice.test.ts"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "3.8.1",
+    "axe-core": "4.14.1",
+    "esbuild": "0.28.2",
+    "kokoro-js": "1.2.1",
+    "puppeteer-core": "26.1.0",
+    "sharp": "0.35.6",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/three": "0.187.0",
+    "typescript": "7.0.2"
+  },
+  "overrides": {
+    "sharp": "0.35.6",
+    "tar": "8.1.7"
+  }
+}

@@ -35,7 +35,7 @@ writes: the audit result and the plan link.
 
 ## Step 5
 
-Build with forge-build: a build that splits into two or more file-disjoint slices dispatches one subagent per slice; a build stays inline only as a single slice (one file, or several that cannot be split) or when one of these is named: a tool a slice's subagent lacks (that slice stays inline; the other slices still fan out), a shared file that must stay serialized (only its slice stays inline; the other slices still fan out), or a direct conversation in one of the four direct cases (that part stays inline; the rest still fan out). On the inline fallback use forge-executing-plans.
+Build with forge-build: a build that splits into two or more file-disjoint slices dispatches one subagent per slice; a build stays inline only as a single slice (one file, or several that cannot be split) or when one of these is named: a tool a slice's subagent lacks (that slice stays inline; the other slices still fan out), a shared file that must stay serialized (only its slice stays inline; the other slices still fan out), or a direct conversation in one of the four direct cases (that part stays inline; the rest still fan out). Every subagent dispatch runs backgrounded (`run_in_background: true`), never foreground, even when the next step waits on the result: a foreground dispatch keeps your turn open and queues every message sent to you until the subagent returns, while a backgrounded one leaves your turn free and its completion notification brings the result. On the inline fallback use forge-executing-plans.
 
 writes: the local commits and the build evidence.
 

@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; font-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Visualize kit gallery</title>
+<style>
+<!--FONTS-->
+:root {
+  --paper: #f6f5f0;
+  --paper-2: #ecebe4;
+  --ink: #16171a;
+  --ink-2: #5b5e66;
+  --line: rgba(45, 48, 54, 0.16);
+  --sans: "Studio Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Studio Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+.gallery {
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 30px 26px 70px;
+}
+.gallery-head h1 {
+  margin: 0;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.gallery-head p {
+  margin: 8px 0 0;
+  max-width: 760px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.theme-section {
+  margin-top: 28px;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--paper);
+}
+.theme-section[data-theme="dark"] {
+  background: #111317;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #f7f6f2;
+}
+.theme-section > h2 {
+  margin: 0 0 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.theme-section[data-theme="dark"] > h2 { color: #9aa0ac; }
+.row { margin-top: 18px; }
+.row:first-of-type { margin-top: 14px; }
+.row-title {
+  margin: 0 0 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.theme-section[data-theme="dark"] .row-title { color: #9aa0ac; }
+.stage {
+  position: relative;
+  height: 280px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+.theme-section[data-theme="dark"] .stage {
+  background: #111317;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.stage canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.row[data-kind="spatial"] .stage { height: 300px; }
+.row[data-kind="tactile"] .stage { height: 420px; }
+.fault-section {
+  margin-top: 28px;
+  padding: 22px;
+  border: 1px dashed #ef4444;
+  border-radius: 18px;
+}
+.fault-section > h2 {
+  margin: 0 0 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #ef4444;
+}
+.fault-section .row-title { color: #ef4444; }
+@media (max-width: 700px) {
+  .gallery { padding: 18px 14px 52px; }
+  .gallery-head h1 { font-size: 19px; }
+  .theme-section, .fault-section { padding: 14px; border-radius: 14px; }
+  .stage { height: 230px; }
+  .row[data-kind="spatial"] .stage { height: 240px; }
+  .row[data-kind="tactile"] .stage { height: 240px; }
+}
+</style>
+</head>
+<body>
+<main class="gallery" id="gallery" aria-label="Visualize kit gallery">
+  <header class="gallery-head">
+    <h1>Visualize kit gallery</h1>
+    <p>Engine A's machine primitives, the six general 3D parts and Engine C's five tactile primitives, mounted in light and dark. The palette check runs over every mounted stage.</p>
+  </header>
+</main>
+<script src="gallery.js"></script>
+</body>
+</html>
