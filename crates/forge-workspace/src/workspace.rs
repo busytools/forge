@@ -135,15 +135,20 @@ impl Drop for SpawnRollback {
 }
 
 /// Whether a batch creates an account: one of its edits is a
-/// `display_name` naming an account the loaded config does not declare.
-/// Checked from the batch alone, which is what the candidate's refusal
-/// anchoring needs to know.
+/// `display_name` whose value equals the path's name segment and names an
+/// account the loaded config does not declare. The predicate mirrors
+/// `settings_write`'s own (`created_account_name`), which the writer
+/// re-derives because `apply` must stand alone; this copy is what the
+/// candidate's refusal anchoring needs to know.
 fn creates_account(config: &LoadedConfig, edits: &[SettingsEditRequest]) -> bool {
     edits.iter().any(|edit| {
         edit.pattern == "accounts[].display_name"
             && crate::settings_write::match_pattern(&edit.pattern, &edit.key_path)
                 .and_then(|names| names.into_iter().next())
-                .is_some_and(|name| !config.accounts.iter().any(|held| held.display_name == name))
+                .is_some_and(|name| {
+                    edit.value.as_ref().and_then(serde_json::Value::as_str) == Some(name.as_str())
+                        && !config.accounts.iter().any(|held| held.display_name == name)
+                })
     })
 }
 
@@ -5232,11 +5237,12 @@ impl Workspace {
                             "usage_poll fetch rate-limited by Anthropic; sub-second Retry-After is treated as 'no hint' and we back off exponentially"
                         }
                         forge_gateway::UsageFetchStatus::Expired
-                        | forge_gateway::UsageFetchStatus::Unauthorized => auth_repair_hint(
-                            self.accounts
-                                .auth(&key.0)
-                                .unwrap_or(forge_primitives::account::AccountAuth::Token),
-                        ),
+                        | forge_gateway::UsageFetchStatus::Unauthorized => {
+                            // The probe's own snapshot, not the state map: a
+                            // reload can move the map between the probe and
+                            // this log.
+                            auth_repair_hint(forge_gateway::auth_for(provider, &env))
+                        }
                         forge_gateway::UsageFetchStatus::NetworkFailed => {
                             "usage_poll fetch failed with network error; will retry on next tick"
                         }

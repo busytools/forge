@@ -247,13 +247,16 @@ impl Tool for Set {
          that one call (`base_url` too for `codex`, `openrouter` and `zai`, which require \
          it); an `anthropic` account may carry a `base_url` to reach an \
          Anthropic-compatible endpoint, and the gateway forwards that account's child \
-         traffic there. Optional per-account keys - `accounts.<name>.model_slugs.<model>`, \
-         `accounts.<name>.model_aliases.<model>` and `accounts.<name>.env.<KEY>` - ride the \
-         same write. Adding `<name>` to `orgs.<org>.accounts` (or `fallback_accounts`) in \
-         that write makes the account usable, so creation and its org attach are one save \
-         and one approval. The approval card shows the account token masked, and approving \
-         still writes the value you sent. The whole batch is validated by the catalogue and \
-         the loader \
+         traffic there. A new account's name may not extend another account's: \
+         `accounts.Stargate.env.*` beside a declared `Stargate` is refused, because those \
+         paths also read as `Stargate`'s own env keys. Optional per-account keys - \
+         `accounts.<name>.model_slugs.<model>`, `accounts.<name>.model_aliases.<model>` and \
+         `accounts.<name>.env.<KEY>` - ride the same write. Adding `<name>` to \
+         `orgs.<org>.accounts` (or `fallback_accounts`) in that write makes the account \
+         usable; the list is replaced whole, so resend the org's current names with the new \
+         one appended. Creation and its org attach are one save and one approval. The \
+         approval card shows the account token masked, and approving still writes the value \
+         you sent. The whole batch is validated by the catalogue and the loader \
          first - an unknown key, a wrong type, a save that changes nothing, or a result the \
          loader would refuse is refused naming what failed before anything is asked - and \
          then ALWAYS held for the reader's approval: the write parks in the dock with every \
@@ -687,6 +690,8 @@ mod tests {
             "`accounts.<name>.models`",
             "in that one call",
             "`base_url` too for `codex`, `openrouter` and `zai`, which require it",
+            "A new account's name may not extend another account's",
+            "the list is replaced whole",
         ] {
             assert!(description.contains(needed), "the description states {needed}: {description}");
         }

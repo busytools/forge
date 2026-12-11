@@ -88,15 +88,20 @@ struct EditSpec {
     allowed: &'static [&'static str],
     required: bool,
     group: &'static str,
+    /// The key holds a credential, so its value never rides an approval ask.
+    /// A property of the catalogued key, never of the path string: an env
+    /// key that happens to end in `token` is not a secret.
+    secret: bool,
 }
 
 const TEXT: EditSpec =
-    EditSpec { kind: EditKind::String, allowed: &[], required: false, group: "" };
+    EditSpec { kind: EditKind::String, allowed: &[], required: false, group: "", secret: false };
 const NUMBER: EditSpec =
-    EditSpec { kind: EditKind::Number, allowed: &[], required: false, group: "" };
+    EditSpec { kind: EditKind::Number, allowed: &[], required: false, group: "", secret: false };
 const BOOLEAN: EditSpec =
-    EditSpec { kind: EditKind::Bool, allowed: &[], required: false, group: "" };
-const LIST: EditSpec = EditSpec { kind: EditKind::List, allowed: &[], required: false, group: "" };
+    EditSpec { kind: EditKind::Bool, allowed: &[], required: false, group: "", secret: false };
+const LIST: EditSpec =
+    EditSpec { kind: EditKind::List, allowed: &[], required: false, group: "", secret: false };
 
 const PERMISSION_MODES: &[&str] =
     &["default", "acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"];
@@ -115,15 +120,26 @@ const DICTATE_CONTEXTS: &[&str] = &["general", "email"];
 const PROVIDERS: &[&str] = &["anthropic", "codex", "openrouter", "zai"];
 
 const fn named(spec: EditSpec, group: &'static str) -> EditSpec {
-    EditSpec { kind: spec.kind, allowed: spec.allowed, required: spec.required, group }
+    EditSpec {
+        kind: spec.kind,
+        allowed: spec.allowed,
+        required: spec.required,
+        group,
+        secret: spec.secret,
+    }
 }
 
 const fn choice(allowed: &'static [&'static str]) -> EditSpec {
-    EditSpec { kind: EditKind::Enum, allowed, required: false, group: "" }
+    EditSpec { kind: EditKind::Enum, allowed, required: false, group: "", secret: false }
 }
 
 const fn required(mut spec: EditSpec) -> EditSpec {
     spec.required = true;
+    spec
+}
+
+const fn secret(mut spec: EditSpec) -> EditSpec {
+    spec.secret = true;
     spec
 }
 
@@ -133,7 +149,8 @@ const fn required(mut spec: EditSpec) -> EditSpec {
 fn edit_spec(path: &str) -> EditSpec {
     match path {
         // accounts
-        "accounts[].display_name" | "accounts[].token" => named(required(TEXT), "account"),
+        "accounts[].display_name" => named(required(TEXT), "account"),
+        "accounts[].token" => named(secret(required(TEXT)), "account"),
         "accounts[].provider" => named(required(choice(PROVIDERS)), "account"),
         "accounts[].base_url" | "accounts[].model_slugs.*" | "accounts[].env.*" => {
             named(TEXT, "account")
@@ -1569,6 +1586,9 @@ pub(crate) struct SettingsTarget {
     pub class: EffectClass,
     pub edit: SettingsEdit,
     pub current: serde_json::Value,
+    /// The catalogue says this key holds a credential, so a write's approval
+    /// ask carries a placeholder rather than the value.
+    pub secret: bool,
 }
 
 /// The document row a concrete path names, or `None` when the path is no
@@ -1585,6 +1605,7 @@ pub(crate) fn target(document: &SettingsDocument, path: &str) -> Option<Settings
                 class: key.class,
                 edit: key.edit.clone(),
                 current: key.value.clone(),
+                secret: edit_spec(&key.pattern).secret,
             });
         }
     }
@@ -1666,6 +1687,7 @@ pub(crate) fn resolve_target(
             class: key.class,
             edit: edit_wire(edit_spec(key.path)),
             current: serde_json::Value::Null,
+            secret: edit_spec(key.path).secret,
         };
         if best.as_ref().is_none_or(|(best_literals, _)| literals > *best_literals) {
             best = Some((literals, found));

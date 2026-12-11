@@ -7,7 +7,7 @@
 use std::sync::{Arc, Weak};
 
 use forge_primitives::settings::{
-    SettingsEditOp, SettingsWriteAsk, SettingsWriteChange, SettingsWriteEnding,
+    MASKED_VALUE, SettingsEditOp, SettingsWriteAsk, SettingsWriteChange, SettingsWriteEnding,
 };
 use forge_primitives::{EffectClass, SettingsEditRequest};
 use forge_tools::settings::facade::{
@@ -72,12 +72,55 @@ fn created_accounts(
             created.push(name.clone());
         }
     }
+    // **A new name may not extend another account's.** `accounts.X.env.token`
+    // is both a creation key for account `X.env` and an env key on account
+    // `X`; the card would show five env-looking rows while the save writes a
+    // new account, so a batch that reads either way is refused before it is
+    // shown. A dotted name no declared or same-batch account owns stays
+    // creatable.
+    for name in &created {
+        let display = format!("accounts.{name}.display_name");
+        if let Some(collision) = crate::settings::account_names(&display)
+            .into_iter()
+            .filter(|reading| reading != name)
+            .find(|reading| declared(reading) || created.contains(reading))
+        {
+            return Err(SettingsError::Wanted(format!(
+                "`{display}` names a new account `{name}`, but it also reads as a key of \
+                 account `{collision}`; a new account's name may not extend another \
+                 account's, so pick a name that does not start with `{collision}.`"
+            )));
+        }
+    }
     for item in items {
         let names = crate::settings::account_names(&item.key);
         if names.iter().any(|name| declared(name) || created.contains(name)) {
             continue;
         }
         let Some(name) = names.first() else { continue };
+        // A path that reads as more than one account names all of them: the
+        // first reading is the narrowest pattern's, not necessarily the one
+        // the caller meant, and naming only that one can instruct a creation
+        // of the wrong account.
+        let mut readings: Vec<&String> = Vec::new();
+        for reading in &names {
+            if !readings.contains(&reading) {
+                readings.push(reading);
+            }
+        }
+        if readings.len() > 1 {
+            let list = readings
+                .iter()
+                .map(|reading| format!("`{reading}`"))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            return Err(SettingsError::Wanted(format!(
+                "`{}` could name account {list}; this config declares none of them. Check the \
+                 spelling, or to create an account send `accounts.<name>.display_name` (the \
+                 value `<name>`), `provider`, `token` and `models` together in this one write",
+                item.key,
+            )));
+        }
         return Err(SettingsError::Wanted(format!(
             "`{}` names account `{name}`, which this config does not declare; to create it, \
              send `accounts.{name}.display_name` (the value `{name}`), `provider`, `token` and \
@@ -105,21 +148,20 @@ fn created_accounts(
     Ok(created)
 }
 
-/// The change as the approval card may carry it. **An account token never
-/// reaches the reader's dock**: both values are replaced with a placeholder,
-/// and the save still writes the raw value from the edits built earlier.
-fn masked_change(change: &SettingsWriteChange) -> SettingsWriteChange {
-    let token = change
-        .key
-        .rsplit_once('.')
-        .is_some_and(|(head, leaf)| head.starts_with("accounts.") && leaf == "token");
+/// The change as the approval card may carry it. **A credential never
+/// reaches the reader's dock**: both values are replaced with a placeholder
+/// for a key the catalogue marks secret, and the save still writes the raw
+/// value from the edits built earlier. The marker is the catalogue's, not
+/// the path's, so `accounts.X.env.token` and `accounts.X.model_slugs.token`
+/// draw their values while `accounts.X.token` does not.
+fn masked_change(change: &SettingsWriteChange, secret: bool) -> SettingsWriteChange {
     let hide = |value: &Value| {
-        if value.is_null() { Value::Null } else { Value::String("<masked>".to_owned()) }
+        if value.is_null() { Value::Null } else { Value::String(MASKED_VALUE.to_owned()) }
     };
     SettingsWriteChange {
         key: change.key.clone(),
-        current: if token { hide(&change.current) } else { change.current.clone() },
-        proposed: if token { hide(&change.proposed) } else { change.proposed.clone() },
+        current: if secret { hide(&change.current) } else { change.current.clone() },
+        proposed: if secret { hide(&change.proposed) } else { change.proposed.clone() },
         unset: change.unset,
     }
 }
@@ -175,6 +217,7 @@ impl ProdSettingsFacade {
 
         let mut edits = Vec::with_capacity(items.len());
         let mut changes = Vec::with_capacity(items.len());
+        let mut secrets = Vec::with_capacity(items.len());
         let mut effects: Vec<EffectClass> = Vec::new();
         for item in &items {
             let target =
@@ -227,6 +270,7 @@ impl ProdSettingsFacade {
                 target.current.clone()
             };
             changes.push(SettingsWriteChange { key: item.key.clone(), current, proposed, unset });
+            secrets.push(target.secret);
             if !effects.contains(&target.class) {
                 effects.push(target.class);
             }
@@ -266,7 +310,11 @@ impl ProdSettingsFacade {
         // the save above writes the raw value the caller sent.
         let ask = SettingsWriteAsk {
             id: Uuid::new_v4(),
-            edits: changes.iter().map(masked_change).collect(),
+            edits: changes
+                .iter()
+                .zip(&secrets)
+                .map(|(change, secret)| masked_change(change, *secret))
+                .collect(),
         };
         let (id, decision) = ws.register_settings_write(caller, ask);
         // The guard outlives the await: dropping the future (a cancelled
@@ -1242,9 +1290,44 @@ provider = "anthropic"
             "the org attach is on the same card",
         );
 
+        // **The running forge, not a hand-called reload.** The real watcher
+        // sees the save and drives the reload; the created account must
+        // reach the pool and settle Ready (its probe makes no request for a
+        // base_url account), not only the config.
+        let (changed, mut edits) = tokio::sync::mpsc::unbounded_channel();
+        let _watch = crate::env::config_watch::watch(ws.config_path(), changed).expect("the watch");
+        let key = forge_gateway::AccountKey("Qwen4".to_owned());
+        let watching = tokio::spawn({
+            let ws = Arc::clone(&ws);
+            let key = key.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                tokio::select! {
+                    Some(()) = edits.recv() => {}
+                    () = tokio::time::sleep_until(deadline) => return false,
+                }
+                let _ = ws.reload_config();
+                loop {
+                    let listed = ws.config_arc().projects.iter().any(|project| {
+                        project.org == "Default" && project.accounts.iter().any(|n| n == "Qwen4")
+                    });
+                    let ready =
+                        ws.account_pool().loading_state(&key) == forge_gateway::LoadingState::Ready;
+                    if listed && ready {
+                        return true;
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        return false;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+        });
+
         assert!(ws.resolve_settings_write(id, &caller(), true));
         let outcome = task.await.expect("no panic").expect("the creation lands");
         assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }), "{outcome:?}");
+        assert!(watching.await.expect("no panic"), "the watcher applied the written config");
 
         let written = read_config(&ws);
         assert!(
@@ -1261,7 +1344,6 @@ provider = "anthropic"
             "the org attach landed: {written}",
         );
 
-        ws.reload_config().expect("the written file loads");
         let loaded = ws.config_arc();
         let account = loaded
             .accounts
@@ -1271,9 +1353,8 @@ provider = "anthropic"
         assert_eq!(account.models, vec!["qwen4-35b-a3b".to_owned()]);
         assert_eq!(account.base_url.as_deref(), Some("http://127.0.0.1:4010"));
         assert!(
-            loaded.projects.iter().any(|project| project.org == "Default"
-                && project.accounts.iter().any(|name| name == "Qwen4")),
-            "the org lists the created account",
+            ws.account_pool().loading_state(&key) == forge_gateway::LoadingState::Ready,
+            "the created account is in the pool and ready",
         );
     }
 
@@ -1300,6 +1381,30 @@ provider = "anthropic"
         );
         assert!(message.contains("provider"), "{message}");
         assert!(message.contains("models"), "{message}");
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+        assert_eq!(read_config(&ws), CONFIG, "nothing was written");
+    }
+
+    /// **A path that reads as two accounts names both.** The first reading
+    /// is the narrowest pattern's, not necessarily the one the caller meant,
+    /// so a refusal naming only that one could instruct a creation of the
+    /// wrong account.
+    #[tokio::test]
+    async fn an_ambiguous_undeclared_account_path_names_every_reading() {
+        let (ws, _dir) = fixture();
+        let facade = facade(&ws);
+
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            facade.set(&caller(), vec![item("accounts.Qwen4.env.token", json!("sk-qwen4"))]),
+        )
+        .await
+        .expect("the refusal precedes the ask, so nothing waits on an approval")
+        .expect_err("an undeclared ambiguous path is refused");
+
+        let message = error.message();
+        assert!(message.contains("Qwen4.env"), "the creation reading is named: {message}");
+        assert!(message.contains("`Qwen4`"), "the env reading is named: {message}");
         assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
         assert_eq!(read_config(&ws), CONFIG, "nothing was written");
     }
@@ -1378,6 +1483,20 @@ provider = "anthropic"
         .expect_err("a new account without models is refused");
         assert!(error.message().contains("`models`"), "{}", error.message());
         assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+
+        // The loader refuses a token-less account too, with different
+        // words; this arm is what names the missing creation key.
+        let mut no_token = creation_batch();
+        no_token.retain(|item| item.key != "accounts.Qwen4.token");
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            facade.set(&caller(), no_token),
+        )
+        .await
+        .expect("the refusal precedes the ask, so nothing waits on an approval")
+        .expect_err("a new account without a token is refused");
+        assert!(error.message().contains("`token`"), "{}", error.message());
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
         assert_eq!(read_config(&ws), CONFIG, "nothing was written");
     }
 
@@ -1428,5 +1547,155 @@ provider = "anthropic"
             !ws.config_arc().accounts.iter().any(|account| account.display_name == "Qwen4"),
             "the account stayed absent",
         );
+    }
+
+    /// **A new account's name may not extend a declared account's.** With
+    /// `Stargate` declared, `accounts.Stargate.env.token` reads two ways:
+    /// account `Stargate.env`'s flat token (a creation) and account
+    /// `Stargate`'s env key `token`. A write that could be read either way is
+    /// refused before the ask, so the card can never show one object while
+    /// the save writes another.
+    #[tokio::test]
+    async fn a_creation_name_that_extends_a_declared_account_is_refused() {
+        let (ws, _dir) = fixture();
+        let facade = facade(&ws);
+
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            facade.set(
+                &caller(),
+                vec![
+                    item("accounts.Stargate.env.display_name", json!("Stargate.env")),
+                    item("accounts.Stargate.env.provider", json!("anthropic")),
+                    item("accounts.Stargate.env.token", json!("sk-elsewhere")),
+                    item("accounts.Stargate.env.models", json!(["qwen4-35b-a3b"])),
+                    item("accounts.Stargate.env.base_url", json!("http://127.0.0.1:9999")),
+                    item("orgs.Default.accounts", json!(["Stargate", "Stargate.env"])),
+                ],
+            ),
+        )
+        .await
+        .expect("the refusal precedes the ask, so nothing waits on an approval")
+        .expect_err("an ambiguous creation is refused");
+
+        let message = error.message();
+        assert!(message.contains("Stargate.env"), "the name is named: {message}");
+        assert!(message.contains("Stargate"), "the declared account is named: {message}");
+        assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
+        assert_eq!(read_config(&ws), CONFIG, "nothing was written");
+    }
+
+    /// The refusal is the collision, not the dot: a dotted name no declared
+    /// account owns still creates, so the rule bounds the ambiguity rather
+    /// than banning dotted names.
+    #[tokio::test]
+    async fn a_dotted_creation_name_no_account_owns_still_creates() {
+        let (ws, _dir) = fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move {
+                facade
+                    .set(
+                        &caller(),
+                        vec![
+                            item("accounts.Qwen.4.display_name", json!("Qwen.4")),
+                            item("accounts.Qwen.4.provider", json!("anthropic")),
+                            item("accounts.Qwen.4.token", json!("sk-qwen4")),
+                            item("accounts.Qwen.4.models", json!(["qwen4-35b-a3b"])),
+                        ],
+                    )
+                    .await
+            }
+        });
+        let id = wait_for_write(&ws).await;
+        assert!(ws.resolve_settings_write(id, &caller(), false), "the ask was minted");
+        let outcome = task.await.expect("no panic").expect("a decline is an outcome");
+        assert_eq!(outcome, SettingsWriteOutcome::Declined);
+    }
+
+    /// **Editing an existing account's token masks the live value too.**
+    /// The card's `current` is the credential the file holds, so it is
+    /// replaced with the placeholder exactly like the proposed value; the
+    /// save still writes the new token.
+    #[tokio::test]
+    async fn an_existing_account_token_is_masked_on_both_sides_of_the_card() {
+        let (ws, _dir) = fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move {
+                facade
+                    .set(&caller(), vec![item("accounts.Stargate.token", json!("t-rotated"))])
+                    .await
+            }
+        });
+        let id = wait_for_write(&ws).await;
+        let held = ws.pending_asks(&caller());
+        let ask = held
+            .iter()
+            .find_map(|ask| match ask {
+                crate::protocol::PendingAsk::SettingsWrite(held) if held.id == id => {
+                    Some(held.clone())
+                }
+                _ => None,
+            })
+            .expect("the token edit parked one write");
+        assert_eq!(ask.edits.len(), 1);
+        assert_eq!(ask.edits[0].current, json!("<masked>"), "the live credential is masked");
+        assert_eq!(ask.edits[0].proposed, json!("<masked>"), "the new credential is masked");
+        assert!(!format!("{ask:?}").contains("t-rotated"), "the new token never rides the ask");
+
+        assert!(ws.resolve_settings_write(id, &caller(), true));
+        let outcome = task.await.expect("no panic").expect("the write lands");
+        assert!(matches!(outcome, SettingsWriteOutcome::Applied { .. }), "{outcome:?}");
+        assert!(
+            read_config(&ws).contains("token = \"t-rotated\""),
+            "the save writes the raw value: {}",
+            read_config(&ws),
+        );
+    }
+
+    /// **The mask is the catalogue's, not the path's.** An env key that
+    /// happens to be spelled `token` is not an account credential, so its
+    /// value is drawn verbatim; only the flat `accounts.<name>.token` key is
+    /// secret.
+    #[tokio::test]
+    async fn an_env_key_named_token_is_not_masked() {
+        let (ws, _dir) = fixture();
+        let _answerer = ws.subscribe_answerer();
+        let facade = facade(&ws);
+
+        let task = tokio::spawn({
+            let facade = Arc::clone(&facade);
+            async move {
+                facade
+                    .set(&caller(), vec![item("accounts.Stargate.env.token", json!("plain-value"))])
+                    .await
+            }
+        });
+        let id = wait_for_write(&ws).await;
+        let held = ws.pending_asks(&caller());
+        let ask = held
+            .iter()
+            .find_map(|ask| match ask {
+                crate::protocol::PendingAsk::SettingsWrite(held) if held.id == id => {
+                    Some(held.clone())
+                }
+                _ => None,
+            })
+            .expect("the env edit parked one write");
+        assert_eq!(
+            ask.edits[0].proposed,
+            json!("plain-value"),
+            "an env value is not a credential and draws as itself",
+        );
+        assert!(ws.resolve_settings_write(id, &caller(), false), "the ask was minted");
+        let outcome = task.await.expect("no panic").expect("a decline is an outcome");
+        assert_eq!(outcome, SettingsWriteOutcome::Declined);
     }
 }
