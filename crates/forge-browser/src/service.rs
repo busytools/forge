@@ -1,11 +1,13 @@
-//! The server's browser fleet: one host and one driver per open profile.
+//! The server's browser fleet: one host per org profile, one driver per slot
+//! that holds a tab.
 //!
 //! **Every browser is the server's.** A profile is a cache directory and a
-//! name; opening one spawns its CEF host (the bundle beside the server) and
-//! the vendored Playwright driver attached to that host's endpoint. The
-//! frames the host encodes are published as the newest value per profile, so
-//! a viewer attaching at any moment is served the latest page rather than a
-//! queue, and exactly one viewer holds the controller role that input obeys.
+//! name; opening one spawns its CEF host (the bundle beside the server), and
+//! a slot's first page call attaches its own vendored Playwright driver to
+//! that host's endpoint, scoped to the slot's one page. The frames the host
+//! encodes are published as the newest value per tab, so a viewer attaching
+//! at any moment is served the latest page rather than a queue, and exactly
+//! one viewer holds that tab's controller role that input obeys.
 
 #![allow(unsafe_code, reason = "statvfs reads the disk's free space through libc")]
 
@@ -13,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -39,6 +41,7 @@ use crate::{channel, engine, osr, veto};
 
 /// What one call knows about the browser it looked up, and the page it drives.
 struct Driven {
+    /// The slot driver's generation, for clears aimed at that driver.
     generation: u64,
     pid: u32,
     port: u16,
@@ -175,6 +178,11 @@ const TAB_EVENT_BOUND: Duration = Duration::from_secs(10);
 /// cannot be mistaken for it.
 static TAB_REQUESTS: AtomicU64 = AtomicU64::new(1);
 
+/// The first id a driver-raised chooser ask carries. **The host's own CEF
+/// asks are minted below it**, so an answer can tell which door raised the
+/// picker it is answering.
+const DRIVER_ASK_BASE: u64 = 1 << 32;
+
 /// How long a call waits for the profile's turn before it is refused in
 /// words. **Not derived from the call budget**: it only has to outlast one
 /// call, and a fixed value keeps a test-attribution change from moving a
@@ -231,6 +239,10 @@ pub struct BrowserService {
     rows: Mutex<HashMap<String, watch::Sender<BrowserTabList>>>,
     /// Tabs a parked hand-off is waiting on the person in, by session.
     holds: Mutex<HashSet<(SessionSlot, u16)>>,
+    /// **Held tabs whose occupant was replaced while the ask was parked**:
+    /// `/new` retires the session that held one, so its resolution takes the
+    /// tab with it, as a seat that ended does.
+    handoff_replaced: Mutex<HashSet<(SessionSlot, u16)>>,
     /// The sessions a sweep last saw alive, so a hand-off resolving after its
     /// owner went can tell the difference.
     live: Mutex<HashSet<SessionSlot>>,
@@ -306,6 +318,7 @@ impl BrowserService {
             idle: Mutex::new(None),
             rows: Mutex::new(HashMap::new()),
             holds: Mutex::new(HashSet::new()),
+            handoff_replaced: Mutex::new(HashSet::new()),
             live: Mutex::new(HashSet::new()),
             ended_slots: Mutex::new(HashSet::new()),
             where_viewing: Mutex::new(HashMap::new()),
@@ -378,9 +391,9 @@ impl BrowserService {
     ///
     /// **A popup has no tool call behind it.** A person clicking a sign-in
     /// button asks this service for nothing, so a birth that waited for the
-    /// next call would leave the strip unchanged and the tab undriveable;
-    /// this pass is what turns the host's `TabCreated` into a row, a pushed
-    /// list and a tab a session can be driven on.
+    /// next call would leave the strip unchanged and the window unreachable;
+    /// this pass is what turns the host's `TabCreated` into a person window
+    /// on a pushed list.
     pub fn start_pairing(self: &Arc<Self>) {
         if self.pairing_started.swap(true, Ordering::AcqRel) {
             return;
@@ -403,17 +416,11 @@ impl BrowserService {
                 let key = request.key.clone();
                 let profile = service.profiles.lock().await.get(&key).cloned();
                 let Some(profile) = profile else { continue };
-                let (driver, port) = {
-                    let state = profile.state.lock().await;
-                    (
-                        state.driver.as_ref().map(Arc::clone),
-                        state.host.as_ref().map(|host| host.port),
-                    )
-                };
-                // **A pass with no driver yet is retried while the birth is
-                // live**, or a birth that arrived before the driver did waits
+                let port = { profile.state.lock().await.host.as_ref().map(|host| host.port) };
+                // **A pass with no host yet is retried while the birth is
+                // live**, or a birth that arrived before the host did waits
                 // for a call that never comes.
-                let (Some(driver), Some(port)) = (driver, port) else {
+                let Some(port) = port else {
                     defer_unread_tab_events(&profile).await;
                     if popup_birth_waits(&profile) {
                         tokio::time::sleep(POPUP_PAIR_EVERY).await;
@@ -421,19 +428,24 @@ impl BrowserService {
                     }
                     continue;
                 };
-                // **One turn per profile, like a call's**: a pairing pass and
-                // a call never pair against each other's listing.
+                // **A pass reads the host's page list and the registry**, so
+                // no slot's call turn is taken: the pass and a call never
+                // share a driver, and each of the pass's registry writes is
+                // its own short lock.
                 let outcome = {
-                    let _turn = profile.call_lock.lock().await;
                     let deadline = tokio::time::Instant::now() + PAIR_BOUND;
                     tokio::time::timeout(
                         PAIR_BOUND,
                         service.reconcile(
                             &profile,
-                            &driver,
                             port,
                             deadline,
-                            ReconcilePass { first: !request.warned },
+                            ReconcilePass {
+                                first: !request.warned,
+                                tab: request.tab,
+                                opener: Some(request.opener),
+                                url: request.url.clone(),
+                            },
                         ),
                     )
                     .await
@@ -472,6 +484,15 @@ impl BrowserService {
                 // spend its whole bound on a single listing and a fixed
                 // short window would expire before the birth was paired.
                 if retry && popup_birth_waits(&profile) {
+                    tokio::time::sleep(POPUP_PAIR_EVERY).await;
+                    let _ = service.pairing.send(request);
+                    continue;
+                }
+                // **A paired window the list has not named gets a few more
+                // passes**: its document starts after the birth, and the
+                // strip should not keep drawing `about:blank` under it.
+                if unnamed_window(&profile, request.tab) && request.refreshes < 3 {
+                    request.refreshes += 1;
                     tokio::time::sleep(POPUP_PAIR_EVERY).await;
                     let _ = service.pairing.send(request);
                 }
@@ -558,7 +579,7 @@ impl BrowserService {
         let gate = self.gate(key.as_str());
         let _held = gate.lock().await;
         let profile = self.entry_locked(seat).await?;
-        profile.ensure(&self.root, self.stack()).await?;
+        profile.ensure(seat).await?;
         // **No identity repair on this path.** Attach opens a profile too, and
         // a just-installed driver that has gone wedged would hold the
         // profile gate for a listing's whole bound; the call and watch paths
@@ -592,8 +613,15 @@ impl BrowserService {
     {
         let driver: Arc<dyn TabDriver> = Arc::new(driver);
         let profile = self.entry(seat).await.expect("the profile entry");
+        profile
+            .seed_driver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(seat.clone(), Arc::clone(&driver));
+        *profile.shared_seed.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::clone(&driver));
         let mut state = profile.state.lock().await;
-        state.driver = Some(driver);
+        state.install_driver(seat, driver, "");
         drop(state);
         // A test's re-install is a new fake host under the same entry, so an
         // end from the previous test step does not refuse the next call.
@@ -663,12 +691,11 @@ impl BrowserService {
             nav: Mutex::new(HashMap::new()),
             failures: watch::channel(None).0,
             files: watch::channel(None).0,
-            playwright_ask: Mutex::new(None),
-            next_file_ask: AtomicU64::new(1 << 32),
+            slot_choosers: Mutex::new(HashMap::new()),
+            next_file_ask: AtomicU64::new(DRIVER_ASK_BASE),
+            staged: AtomicU64::new(0),
             file_decision: AsyncMutex::new(()),
             rebuild: AsyncMutex::new(()),
-            chooser_ledger: Mutex::new(ChooserLedger::default()),
-            chooser_answer: Mutex::new(None),
             downloads: broadcast::channel(DOWNLOAD_BACKLOG).0,
             audio: broadcast::channel(64).0,
             recorded: watch::channel(None).0,
@@ -682,12 +709,12 @@ impl BrowserService {
             tabs: Mutex::new(TabRegistry::default()),
             dialogs: Mutex::new(HashMap::new()),
             boot: Mutex::new(None),
-            focused: Mutex::new(None),
             editable_focus: Mutex::new(HashMap::new()),
             controls: Mutex::new(HashMap::new()),
             viewers: Mutex::new(HashMap::new()),
             views: Mutex::new(HashMap::new()),
-            call_lock: AsyncMutex::new(()),
+            call_locks: Mutex::new(HashMap::new()),
+            adopt_turn: AsyncMutex::new(()),
             host_tab_events: AsyncMutex::new(None),
             deferred_tab_events: Mutex::new(Vec::new()),
             pairing: self.pairing.clone(),
@@ -696,15 +723,20 @@ impl BrowserService {
             ended: AtomicBool::new(false),
             up: AtomicBool::new(false),
             restarted: AtomicBool::new(false),
-            mute_dropped: AtomicBool::new(false),
+            mute_dropped: Mutex::new(HashSet::new()),
             host_generation: AtomicU64::new(0),
             names: Arc::clone(&self.names),
-            host_suspect: Mutex::new(None),
+            host_suspect: Mutex::new(HashMap::new()),
+            creating: AtomicUsize::new(0),
             launching: AtomicBool::new(false),
             last_launch_failure: Mutex::new(None),
             launch_mark: AtomicU64::new(0),
             #[cfg(test)]
             successor: Mutex::new(None),
+            #[cfg(test)]
+            seed_driver: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            shared_seed: Mutex::new(None),
             rows: self.rows_sender(key.as_str()),
         });
         profiles.insert(key.as_str().to_owned(), Arc::clone(&profile));
@@ -805,6 +837,7 @@ impl BrowserService {
         self.stopped.store(true, Ordering::Release);
         let profiles: Vec<(String, Arc<Profile>)> = self.profiles.lock().await.drain().collect();
         self.holds.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.handoff_replaced.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.where_viewing.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.live.lock().unwrap_or_else(PoisonError::into_inner).clear();
         let mut left = Vec::new();
@@ -910,6 +943,44 @@ impl BrowserService {
             for tab in doomed {
                 self.orphan_tab(&profile, tab).await;
             }
+            // **A seat that is gone takes its per-slot entries with it**:
+            // its call turn, its chooser state and its dead-page cooldown
+            // would otherwise accumulate one entry per thread label for the
+            // process's life.
+            let gone: Vec<SessionSlot> = {
+                let mut names: HashSet<SessionSlot> = profile
+                    .call_locks
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .keys()
+                    .cloned()
+                    .collect();
+                names.extend(profile.choosers().keys().cloned());
+                names.extend(
+                    profile
+                        .mute_dropped
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .iter()
+                        .cloned(),
+                );
+                names.extend(
+                    profile
+                        .host_suspect
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .keys()
+                        .cloned(),
+                );
+                names.extend(profile.state.lock().await.stale_since.keys().cloned());
+                names
+                    .into_iter()
+                    .filter(|seat| !seats.contains(seat) || ended.contains(seat))
+                    .collect()
+            };
+            for seat in gone {
+                profile.forget_slot(&seat).await;
+            }
             self.publish_rows(&profile.key).await;
         }
     }
@@ -927,22 +998,29 @@ impl BrowserService {
         let Ok(profile) = self.find(key.as_str()).await else { return };
         let doomed: Vec<u16> = {
             let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
-            tabs.numbers()
+            // **The holds and the replaced markers are one decision**: a
+            // resolution landing between the partition and the marker would
+            // miss the replacement and leave a second row with the successor.
+            let holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut replaced = self.handoff_replaced.lock().unwrap_or_else(PoisonError::into_inner);
+            let (doomed, held): (Vec<u16>, Vec<u16>) = tabs
+                .numbers()
                 .into_iter()
                 .filter(|tab| tabs.owner(*tab) == Some(seat))
-                .filter(|tab| {
-                    !self
-                        .holds
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .contains(&(seat.clone(), *tab))
-                })
-                .collect()
+                .partition(|tab| !holds.contains(&(seat.clone(), *tab)));
+            // **A held tab whose occupant was replaced goes at resolution**:
+            // the session that held it went, so its Done takes the tab with
+            // it, and the successor's own tab stays the slot's only one.
+            replaced.extend(held.into_iter().map(|tab| (seat.clone(), tab)));
+            doomed
         };
         for tab in doomed {
             self.orphan_tab(&profile, tab).await;
         }
         profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).forget_current(seat);
+        // **The retired occupant's per-slot entries go with it**; the
+        // successor's first call mints its own.
+        profile.forget_slot(seat).await;
         self.publish_rows(key.as_str()).await;
     }
 
@@ -972,7 +1050,17 @@ impl BrowserService {
                 return Err(Self::tabs_refusal(&profile, seat, &why));
             }
         };
-        self.holds.lock().unwrap_or_else(PoisonError::into_inner).insert((seat.clone(), tab));
+        {
+            // **The hold and the marker are one decision**, in the order the
+            // sweep and a resolution use: holds, then markers. **A successor
+            // that starts its own ask on this page owns it now**: the
+            // replacement marker was the ended occupant's, and this fresh
+            // hold resolves on its own answer.
+            let mut holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut replaced = self.handoff_replaced.lock().unwrap_or_else(PoisonError::into_inner);
+            replaced.remove(&(seat.clone(), tab));
+            holds.insert((seat.clone(), tab));
+        }
         self.publish_rows(key.as_str()).await;
         Ok(tab)
     }
@@ -981,7 +1069,14 @@ impl BrowserService {
     /// resolution for anything else is stale (its host ended, or it was
     /// already resolved) and touches nothing.
     pub async fn hand_off_finished(&self, seat: &SessionSlot, tab: u16) {
-        if !self.holds.lock().unwrap_or_else(PoisonError::into_inner).remove(&(seat.clone(), tab)) {
+        // **The hold and the replaced marker are read as one decision**: a
+        // `/new` landing between the two would miss its own marker.
+        let (resolved, replaced) = {
+            let mut holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut replaced = self.handoff_replaced.lock().unwrap_or_else(PoisonError::into_inner);
+            (holds.remove(&(seat.clone(), tab)), replaced.remove(&(seat.clone(), tab)))
+        };
+        if !resolved {
             return;
         }
         let Ok(key) = self.profile_for(seat) else { return };
@@ -1002,7 +1097,7 @@ impl BrowserService {
             let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
             live.contains(seat)
         };
-        let gone = ended || !live;
+        let gone = ended || !live || replaced;
         if gone {
             self.orphan_tab(&profile, tab).await;
         }
@@ -1065,27 +1160,37 @@ impl BrowserService {
             return Err(refusal);
         }
         // **A queued call is a call the session is waiting on.** The wait for
-        // the profile's turn is bounded by its own constant, and a session
-        // that spent it in the queue is refused in words instead of silently
-        // running long.
-        let _serial = tokio::time::timeout(CALL_QUEUE_BOUND, profile.call_lock.lock())
-            .await
-            .map_err(|_| {
-                format!(
-                    "the browser is busy: this call waited {} for its turn on profile '{}'",
-                    driver::duration_words(CALL_QUEUE_BOUND),
-                    profile.key,
-                )
-            })?;
+        // the slot's turn is bounded by its own constant, and a session that
+        // spent it in the queue is refused in words instead of silently
+        // running long. **One turn per slot**: two slots drive two pages.
+        let turn = profile.call_lock(seat);
+        let _serial = tokio::time::timeout(CALL_QUEUE_BOUND, turn.lock()).await.map_err(|_| {
+            format!(
+                "the browser is busy: this call waited {} for its turn on profile '{}'",
+                driver::duration_words(CALL_QUEUE_BOUND),
+                profile.key,
+            )
+        })?;
         // **Every `browser_file_upload` is a chooser decision**, including
         // its cancel form with no paths: both answer the MCP's captured
         // chooser, so both take the lock, the refusal and the ledger. The
-        // decision is begun here and held through the driver call, so a
-        // chooser cannot surface between the refusal and the answer.
-        let decision = begin_upload(&profile, upload.as_ref()).await?;
+        // gate is taken here for the early refusal, released for a driver
+        // start (which is not a chooser decision, and the lock is not
+        // reentrant), and taken again before the driver call that answers
+        // the chooser.
+        let early = begin_upload(&profile, seat, upload.as_ref()).await?;
+        // **The staged files are this call's own**: two slots' drivers can
+        // be answered at once now, and a shared staging directory would let
+        // one call's clear delete the other's files mid-flight.
+        let mut staging = StagedUploads(None);
         let args = match upload.as_ref() {
             Some(UploadRequest::Answer(paths)) => {
-                let staged = stage_agent_uploads(&profile.dir.join("uploads"), paths)?;
+                let dir = profile.upload_call_dir();
+                // **The directory is this call's from before its files are
+                // written**: a partial write fails out with the guard's
+                // removal, not with the copies left behind.
+                staging.0 = Some(dir.clone());
+                let staged = stage_agent_uploads(&dir, paths)?;
                 let mut args = args;
                 if let Some(fields) = args.as_object_mut() {
                     fields.insert("paths".to_owned(), json!(staged));
@@ -1094,24 +1199,14 @@ impl BrowserService {
             }
             Some(UploadRequest::Cancel) | None => args,
         };
-        // **The state lock is only for the lookup.** A call drives a page for
-        // seconds, and holding it across that would block an attach, a
-        // teardown or the idle sweep for the whole of it. **The call names
-        // the host it drove**, so a failure is diagnosed against the browser
-        // that was there rather than whatever replaced it. A test profile has
-        // a driver and no host, and answers no host identity.
-        let (mut driver, generation, pid, port) = {
+        // **The host's identity a call names, so a failure is diagnosed
+        // against the browser that was there rather than whatever replaced
+        // it.** The driver is the slot's own and is ensured after its tab
+        // exists; a test profile has a driver and no host.
+        let (pid, port) = {
             let state = profile.state.lock().await;
-            let Some(driver) = state.driver.as_ref() else {
-                return Err(format!("the browser for '{}' is not up", profile.key));
-            };
             let host = state.host.as_ref();
-            (
-                Arc::clone(driver),
-                captured_generation(&state),
-                host.map_or(0, |host| host.pid),
-                host.map_or(0, |host| host.port),
-            )
+            (host.map_or(0, |host| host.pid), host.map_or(0, |host| host.port))
         };
         // **The identity a tab-leak report reads**, so a call's browser is
         // answerable after the fact even when the profile name is not enough.
@@ -1132,30 +1227,34 @@ impl BrowserService {
         // drive and every retry spend it rather than a fresh budget each, so
         // a mute call answers by name inside one budget.
         let deadline = tokio::time::Instant::now() + budget;
-        let (tab, created) = match tool {
+        let (tab, created, driver, generation, decision) = match tool {
             "browser_tabs" => {
-                // **A create's own death is settled here**: this path never
-                // reaches `after_failure`, so a host it marked would
-                // otherwise stay up for every retry to fail against.
-                let outcome = self.tabs_tool(&profile, seat, &mut driver, args, deadline).await;
-                drop(decision);
+                // **A page list that did not answer marks the host**: the
+                // create leg reads the host's own list, and this path never
+                // reaches `after_failure`, so the decision is released before
+                // the host is settled.
+                let outcome = self.tabs_tool(&profile, seat, args, deadline).await;
+                drop(early);
                 return match outcome {
                     Ok(parts) => {
                         // **A host that answered is not suspect any more**,
                         // the same clear the page path makes.
-                        *profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                        profile
+                            .host_suspect
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(seat);
                         Ok(parts)
                     }
                     Err(why) => {
-                        // **A second mute on this path takes the same end as
-                        // the others**, refusing by name when another
-                        // session's tab is on the host: the create-plus-
-                        // navigate leg can wedge a page with no page call
-                        // behind it, so the flag is read here too.
+                        // **The driver this arm drove is let go when it
+                        // muted**: a shared host must not hand the next
+                        // call the same wedged child, and only a second
+                        // mute on a fresh driver is the host's pages.
                         if crate::driver::timed_out(&why)
-                            && Self::drop_dead_driver(&profile, generation, &why).await
+                            && Self::drop_slot_driver(&profile, seat, &why).await
                         {
-                            Self::mark_host_suspect(&profile, generation).await;
+                            Self::mark_host_suspect(&profile, seat).await;
                             if let Some(answer) = self.end_marked_host(&profile, seat, &why).await {
                                 return Err(answer);
                             }
@@ -1165,19 +1264,62 @@ impl BrowserService {
                 };
             }
             "browser_close" => return self.close_current_tab(&profile, seat).await,
-            _ => match self.ensure_tab(&profile, seat, &mut driver, deadline, generation).await {
-                Ok(tab) => tab,
-                Err(why) => {
-                    // **A listing that found the host wedged marks it for
-                    // ending**; the decision is released first, so an upload
-                    // never waits on its own lock through this task.
-                    if crate::driver::timed_out(&why) {
-                        Self::drop_dead_driver(&profile, generation, &why).await;
+            _ => {
+                // **A driver start is not a chooser decision.** The early
+                // gate is released here; the table and the driver below can
+                // take the lock themselves, and the gate is taken again
+                // before the call that answers a chooser.
+                drop(early);
+                let (tab, created) = match self.ensure_tab(&profile, seat, deadline).await {
+                    Ok(tab) => tab,
+                    Err(why) => {
+                        // **A listing that found the host wedged marks it for
+                        // ending**.
+                        if crate::driver::timed_out(&why) {
+                            Self::mark_host_suspect(&profile, seat).await;
+                        }
+                        return Err(self.settle_suspect(&profile, seat, why).await);
                     }
-                    drop(decision);
-                    return Err(self.settle_suspect(&profile, seat, why).await);
-                }
-            },
+                };
+                // **The tab exists before its driver attaches**: CEF does
+                // not report a browser created after a driver attached to
+                // that driver's context, so the slot's driver is scoped to a
+                // page that is already there.
+                let target = {
+                    profile
+                        .tabs
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .target(tab)
+                        .filter(|target| !target.is_empty())
+                        .map(str::to_owned)
+                };
+                let Some(target) = target else {
+                    // **The row is held open, not pruned**: a page the
+                    // listing could not name is not a closed tab.
+                    profile
+                        .tabs
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .mark_unresolved(tab);
+                    return Err(format!(
+                        "tab {tab}'s page is not named by the browser, so the tab was left open. \
+                         Call browser_tabs to see it, or open a new tab."
+                    ));
+                };
+                let (driver, generation) =
+                    match self.ensure_driver(&profile, seat, &target, deadline).await {
+                        Ok(found) => found,
+                        Err(why) => {
+                            return Err(self.settle_suspect(&profile, seat, why).await);
+                        }
+                    };
+                // **The gate is taken again before the driver call**: a
+                // picker that opened while the driver started is refused
+                // here rather than answered by the agent.
+                let decision = begin_upload(&profile, seat, upload.as_ref()).await?;
+                (tab, created, driver, generation, decision)
+            }
         };
         // **The challenge probe is one fixed page script**, so it reaches the
         // driver as the evaluate it is; upstream has no tool that answers it.
@@ -1187,11 +1329,15 @@ impl BrowserService {
         let retry_args = args.clone();
         let (tab, outcome) =
             self.drive(&profile, &driver, tab, Drive { tool: driver_tool, args, deadline }).await;
+        // **The staged files live exactly as long as the call**: the driver
+        // has read them by the time its answer lands, and the guard removes
+        // them here or on any early return above.
+        drop(staging);
         // **The agent answered a chooser the driver had not reported yet.**
         // One event is owed to this answer, so it is consumed rather than
         // asking a person for a chooser that no longer exists.
         if let Some(upload) = upload.as_ref() {
-            note_upload_finished(&profile, upload, outcome.is_ok());
+            note_upload_finished(&profile, seat, upload, outcome.is_ok());
         }
         // **The who-answers decision ends with the driver call.** The failure
         // handling below takes `file_decision` itself to clear a dead driver's
@@ -1210,10 +1356,10 @@ impl BrowserService {
         match outcome {
             Ok(mut parts) => {
                 // **A host that answered is not suspect any more.**
-                *profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner).remove(seat);
                 // **A page call that answered is the browser working**: the
                 // next mute is the first again, not a second.
-                profile.mute_dropped.store(false, Ordering::Release);
+                profile.mute_dropped.lock().unwrap_or_else(PoisonError::into_inner).remove(seat);
                 if challenge {
                     parts = challenge_result(parts);
                 }
@@ -1238,23 +1384,31 @@ impl BrowserService {
         }
     }
 
-    /// The host a driver generation serves right now, as the identity an end
-    /// is aimed at. **A rebuild can start a new host**, so this is read after
-    /// the install rather than from the call's own lookup.
-    async fn live_host(profile: &Arc<Profile>, generation: u64) -> Option<HostIdentity> {
-        profile.state.lock().await.host.as_ref().map(|host| HostIdentity {
-            pid: host.pid,
-            port: host.port,
-            generation,
-        })
+    /// The host serving this profile right now, as the identity an end is
+    /// aimed at. **A rebuild can start a new host**, so this is read after
+    /// the install rather than from the call's own lookup. **The identity is
+    /// the process and its port**: a successor has its own pid, and a driver
+    /// install in between is not a new host.
+    async fn live_host(profile: &Arc<Profile>) -> Option<HostIdentity> {
+        profile
+            .state
+            .lock()
+            .await
+            .host
+            .as_ref()
+            .map(|host| HostIdentity { pid: host.pid, port: host.port })
     }
 
     /// **A host a fresh driver cannot list is marked for the call's own
     /// failure path to end.** It is named by pid and port, so a successor
     /// started in between is not taken for it (#2573).
-    async fn mark_host_suspect(profile: &Arc<Profile>, generation: u64) {
-        if let Some(host) = Self::live_host(profile, generation).await {
-            *profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner) = Some(host);
+    async fn mark_host_suspect(profile: &Arc<Profile>, seat: &SessionSlot) {
+        if let Some(host) = Self::live_host(profile).await {
+            profile
+                .host_suspect
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(seat.clone(), host);
         }
     }
 
@@ -1265,23 +1419,65 @@ impl BrowserService {
     /// can reach here while an upload holds it, and waiting would deadlock
     /// the profile.
     ///
-    /// **Answers whether a driver was already dropped since the last page
-    /// call answered.** A fresh driver that mutes too is not the driver's
-    /// fault, so the caller ends the host, or is refused by name when another
-    /// session's tab is on it, instead of paying budget after budget.
-    async fn drop_dead_driver(profile: &Arc<Profile>, generation: u64, why: &str) -> bool {
-        let mut state = profile.state.lock().await;
-        if state.driver_generation != generation || state.driver.is_none() {
-            return false;
+    /// **Answers whether the slot's driver was already dropped since its
+    /// last page call answered.** A fresh driver that mutes too is not the
+    /// driver's fault, so the caller ends the host, or is refused by name
+    /// when another session's tab is on it, instead of paying budget after
+    /// budget.
+    async fn drop_dead_driver(
+        profile: &Arc<Profile>,
+        seat: &SessionSlot,
+        generation: u64,
+        why: &str,
+    ) -> bool {
+        {
+            let mut state = profile.state.lock().await;
+            if !state.driver_matches(seat, generation) {
+                return false;
+            }
+            tracing::warn!(
+                event_name = "browser_driver_dropped",
+                profile = %profile.key,
+                seat = ?seat,
+                "the slot's driver stopped answering; the next call starts a fresh one: {why}"
+            );
+            state.drivers.remove(seat);
         }
-        tracing::warn!(
-            event_name = "browser_driver_dropped",
-            profile = %profile.key,
-            "the driver stopped answering; the next call starts a fresh one: {why}"
-        );
-        state.driver = None;
-        profile.clear_chooser_state();
-        profile.mute_dropped.swap(true, Ordering::AcqRel)
+        profile.clear_chooser_state(seat);
+        let second = {
+            let mut mute = profile.mute_dropped.lock().unwrap_or_else(PoisonError::into_inner);
+            !mute.insert(seat.clone())
+        };
+        profile.republish_rows().await;
+        second
+    }
+
+    /// Let the slot's driver go whatever generation it carries. **For a path
+    /// that knows the child is unusable but not which install it was**: the
+    /// popup keep, where the attach itself failed.
+    async fn drop_slot_driver(profile: &Arc<Profile>, seat: &SessionSlot, why: &str) -> bool {
+        {
+            let mut state = profile.state.lock().await;
+            if state.drivers.remove(seat).is_none() {
+                return false;
+            }
+            tracing::warn!(
+                event_name = "browser_driver_dropped",
+                profile = %profile.key,
+                seat = ?seat,
+                "the slot's driver is let go; the next call starts a fresh one: {why}"
+            );
+        }
+        profile.clear_chooser_state(seat);
+        // **Answers whether a drop since the seat's last success already
+        // happened**: a fresh driver that mutes too is the host's pages, not
+        // the driver's, so the caller may end the host.
+        let second = {
+            let mut mute = profile.mute_dropped.lock().unwrap_or_else(PoisonError::into_inner);
+            !mute.insert(seat.clone())
+        };
+        profile.republish_rows().await;
+        second
     }
 
     /// End the host a failure path already marked as wedged, if one is
@@ -1292,7 +1488,8 @@ impl BrowserService {
         seat: &SessionSlot,
         why: &str,
     ) -> Option<String> {
-        let suspect = profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner).take()?;
+        let suspect =
+            profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner).remove(seat)?;
         let (host, why) = self.end_dead_host(profile, seat, suspect, why).await;
         Some(dead_host_answer(profile, host, &why))
     }
@@ -1307,7 +1504,13 @@ impl BrowserService {
         seat: &SessionSlot,
         why: String,
     ) -> String {
-        let suspect = profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner).take();
+        // **Only a death-class failure spends a mark**: an ordinary tool
+        // error on a host that has answered since must not end it.
+        if !crate::driver::died(&why) {
+            return why;
+        }
+        let suspect =
+            profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner).remove(seat);
         let Some(drove) = suspect else { return why };
         let (host, why) = self.end_dead_host(profile, seat, drove, &why).await;
         dead_host_answer(profile, host, &why)
@@ -1324,16 +1527,30 @@ impl BrowserService {
         &self,
         profile: &Arc<Profile>,
         seat: &SessionSlot,
-        driver: &mut Arc<dyn TabDriver>,
         deadline: tokio::time::Instant,
-        _generation: u64,
     ) -> Result<(u16, bool), String> {
         if let Some(tab) = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).current(seat)
         {
             return Ok((tab, false));
         }
-        let boot = profile.boot.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some((number, target)) = boot {
+        // **The create turn is taken before anything else is read, and the
+        // wait is bounded by the caller's deadline.** Every acquisition of
+        // this turn is bounded, so an attach queued behind another profile's
+        // create answers in words instead of stalling its connection.
+        let _turn = adopt_turn_within(profile, deadline, left(deadline)).await?;
+        // **A tab may have appeared while this caller waited for the turn**:
+        // another viewer of the same seat created one, and a seat has one
+        // tab, so the turn's holder answers with it rather than adopting a
+        // second page beside it.
+        if let Some(tab) = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).current(seat)
+        {
+            return Ok((tab, false));
+        }
+        // **The boot marker is taken under the turn and given back unless it
+        // is consumed**: a caller that did not adopt leaves the page it names
+        // to whoever does, instead of stranding it with no row and no marker.
+        let boot = BootRestore::take(profile);
+        if let Some((number, target)) = boot.marked() {
             let port = {
                 let state = profile.state.lock().await;
                 state.host.as_ref().map(|host| host.port)
@@ -1348,9 +1565,12 @@ impl BrowserService {
                         current: true,
                     }
                 }),
-                // A test service has no host and no page list: the fake
-                // driver is the tab source.
-                None => driver.tabs_within(left(deadline)).await?.into_iter().next(),
+                // A test service has no host and no page list: a fake driver
+                // the slot already carries is the tab source.
+                None => match self.slot_driver(profile, seat).await {
+                    Some(driver) => driver.tabs_within(left(deadline)).await?.into_iter().next(),
+                    None => None,
+                },
             };
             if let Some(first) = first {
                 let target = if target.is_empty() { first.target } else { target };
@@ -1361,40 +1581,277 @@ impl BrowserService {
                     &first.title,
                     &first.url,
                 );
-                return adopted.map(|number| (number, true));
+                let number = adopted?;
+                boot.adopted();
+                return Ok((number, true));
             }
+            // **No boot page to adopt, so the create happens under this same
+            // turn**: releasing it here would let a second caller mint the
+            // seat's tab between the two decisions. **The marker is consumed
+            // before the create**, because the page it names is gone and a
+            // caller cancelled mid-create must not put a stale marker back:
+            // the create adopts the host's next birth, whose number the
+            // marker never names.
+            boot.adopted();
+            let number = self.create_tab_under_turn(profile, seat, deadline).await?;
+            return Ok((number, true));
         }
-        let number = self.create_tab(profile, seat, driver, left(deadline)).await?;
+        let number = self.create_tab_under_turn(profile, seat, deadline).await?;
         Ok((number, true))
     }
 
-    /// Create one tab, blank, through the host, and pair it with its page
-    /// target. **A URL is a navigation after the tab is armed**, never part of
-    /// its creation: the passkey veto must be in front of the first document.
-    async fn create_tab(
+    /// The slot's installed driver, when one is there and still running.
+    async fn slot_driver(
         &self,
         profile: &Arc<Profile>,
         seat: &SessionSlot,
-        driver: &mut Arc<dyn TabDriver>,
-        bound: Duration,
-    ) -> Result<u16, String> {
-        let deadline = tokio::time::Instant::now() + bound;
-        if !driver.is_running() {
-            return Err(format!("the browser driver for '{}' is not running", profile.key));
+    ) -> Option<Arc<dyn TabDriver>> {
+        let state = profile.state.lock().await;
+        state
+            .driver(seat)
+            .filter(|slot| slot.driver.is_running())
+            .map(|slot| Arc::clone(&slot.driver))
+    }
+
+    /// **The slot's driver, attached to the one page it may drive.** A
+    /// driver is started only after the slot's tab exists - CEF does not
+    /// report a browser created after a driver attached to that driver's
+    /// context - and it is scoped to the tab's page target, so the bundle
+    /// detaches every other target before it can mute this slot (row
+    /// 0b2fdf19).
+    async fn ensure_driver(
+        &self,
+        profile: &Arc<Profile>,
+        seat: &SessionSlot,
+        target: &str,
+        deadline: tokio::time::Instant,
+    ) -> Result<(Arc<dyn TabDriver>, u64), String> {
+        {
+            let state = profile.state.lock().await;
+            // **A driver found not running is named before it is replaced**
+            // (rule 20): a child that died takes every later call with it,
+            // and without this line the operator sees only the tool
+            // failures. The seat and the page it served are the identity.
+            if let Some(slot) = state.driver(seat)
+                && !slot.driver.is_running()
+            {
+                tracing::warn!(
+                    event_name = "browser_driver_dead",
+                    profile = %profile.key,
+                    seat = ?seat,
+                    target = %target,
+                    "the slot's driver is not running; the next call starts a fresh one"
+                );
+            }
+            // **A test profile's fake carries no target**: it is the whole
+            // browser and its listing is the tab source, so it serves any
+            // target a test adopts from it.
+            if let Some(slot) = state.driver(seat)
+                && slot.driver.is_running()
+                && (slot.target == target || slot.target.is_empty())
+            {
+                return Ok((Arc::clone(&slot.driver), slot.generation));
+            }
+            // **A driver on another target is a tab that closed**: the row
+            // is gone, so the child goes before its replacement starts.
+            if state
+                .driver(seat)
+                .is_some_and(|slot| !slot.target.is_empty() && slot.target != target)
+            {
+                drop(state);
+                profile.release_driver(seat).await;
+            }
         }
-        // A test service has no host and no page targets; the fake driver is
-        // the tab source, and the test pushes the target it expects before
-        // calling.
+        // **A test's next driver is the successor or the seed it installed**,
+        // even over a test host: the fake is the whole browser there, so the
+        // production start is never the test's path.
+        #[cfg(test)]
+        {
+            let successor = profile.successor.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let replacement =
+                successor.map(|successor| successor()).or_else(|| profile.seed_for(seat));
+            if let Some(fresh) = replacement {
+                let mut state = profile.state.lock().await;
+                let generation = state.install_driver(seat, Arc::clone(&fresh), target);
+                drop(state);
+                profile.republish_rows().await;
+                return Ok((fresh, generation));
+            }
+            if profile.state.lock().await.host.is_none() {
+                return Err(format!(
+                    "the fake driver for '{}' is not installed on this slot",
+                    profile.key
+                ));
+            }
+        }
+        let port = {
+            let state = profile.state.lock().await;
+            state
+                .host
+                .as_ref()
+                .map(|host| host.port)
+                .ok_or_else(|| format!("the browser for '{}' is not up", profile.key))?
+        };
+        let node = driver::node_path(self.stack());
+        let cli = driver::cli_path(self.stack());
+        // **A stack vendored before this build is refused by name**: its
+        // driver would attach to every target and mute on a foreign popup,
+        // the exact defect this cut repairs, with nothing saying why.
+        driver::check_slot_guard(self.stack())?;
+        let endpoint = engine::endpoint(port);
+        let ordinal = self.names.fetch_add(1, Ordering::Relaxed);
+        let chooser_socket = chooser_socket_path(&profile.dir, profile.id, ordinal)?;
+        let chooser_name = profile.next_member_name("browser_chooser");
+        let handshake = left(deadline).min(driver::START_TIMEOUT);
+        let driver = driver::Driver::start_within(
+            &node,
+            &cli,
+            &endpoint,
+            target,
+            &self.root.join("output"),
+            &chooser_socket,
+            self.supervisor(),
+            &chooser_name,
+            handshake,
+        )
+        .await
+        .map_err(|why| {
+            tracing::warn!(
+                event_name = "browser_driver_start_failed",
+                profile = %profile.key,
+                seat = ?seat,
+                port,
+                "the browser driver did not start: {why}"
+            );
+            why
+        })?;
+        // **A replaced driver's chooser goes with it, and the swap is one
+        // chooser decision.** An ask's id belongs to a driver that no longer
+        // exists, and a queued chooser from that generation must not publish
+        // after this clear; `driver_chooser` holds the same decision, so the
+        // clear, the new answer and the install are atomic against it.
+        let decision = profile.file_decision.lock().await;
+        profile.clear_chooser_state(seat);
+        let mut notices = driver.notices();
+        let driver = Arc::new(driver);
+        {
+            let calls: Arc<dyn ChooserAnswer> = driver.clone();
+            profile.choosers().entry(seat.clone()).or_default().answer = Some(calls);
+        }
+        let tab_driver: Arc<dyn TabDriver> = driver;
+        let generation = {
+            let mut state = profile.state.lock().await;
+            state.install_driver(seat, Arc::clone(&tab_driver), target)
+        };
+        // **Every notice is this slot's**: a chooser and a dialog answer are
+        // raised by, and answered through, one child. The tab is read from
+        // the page the child was scoped to when the notice arrives. **The
+        // reader is spawned before the decision drops and before any await**:
+        // a call cancelled at the next suspension would leave a running
+        // driver whose broadcasts nothing reads, and the reuse path would
+        // never spawn one for it.
+        let this = Arc::clone(profile);
+        let slot = seat.clone();
+        tokio::spawn(async move {
+            loop {
+                match notices.recv().await {
+                    Ok(notice) => {
+                        // **The notice belongs to the page the child was
+                        // scoped to**, which is where a parked hand-off's
+                        // tab is found even after the seat's current pointer
+                        // cleared; the current tab is the fallback.
+                        let scoped = {
+                            let state = this.state.lock().await;
+                            state.driver(&slot).map(|slot| slot.target.clone())
+                        };
+                        let tab = {
+                            let tabs = this.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+                            scoped
+                                .as_deref()
+                                .filter(|target| !target.is_empty())
+                                .and_then(|target| tabs.number_of(target))
+                                .or_else(|| tabs.current(&slot))
+                                .unwrap_or(0)
+                        };
+                        match notice {
+                            driver::DriverNotice::File(chooser) => {
+                                this.driver_chooser(chooser, &slot, generation, tab).await;
+                            }
+                            driver::DriverNotice::Dialog(answer) => {
+                                this.dialog_answer(answer, &slot, generation, tab).await;
+                            }
+                        }
+                    }
+                    // **A lagged reader keeps reading**: the newest chooser
+                    // still matters, and a dropped event is not a closed
+                    // channel.
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(
+                            "a browser profile's chooser reader fell behind (event_name \
+                             browser_chooser_lagged, profile {}, seat {:?}, skipped {skipped})",
+                            this.key,
+                            slot,
+                        );
+                        this.chooser_lagged(&slot, skipped).await;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        drop(decision);
+        // **A fresh child flips the strip's dot back on at once**, rather
+        // than waiting for the next open or the idle sweep.
+        profile.republish_rows().await;
+        let tab = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).current(seat);
+        if let Some(tab) = tab {
+            self.watch_nav(profile, tab, port).await;
+        }
+        Ok((tab_driver, generation))
+    }
+
+    /// One tab through the host with the profile's create turn already held:
+    /// **the caller owns the decision to create, this makes the tab**.
+    /// **Creates serialise per profile**: the page a create adopts is chosen
+    /// by its birth's place among new pages, which two creates running
+    /// together would shift under each other; the turn stays held across the
+    /// host's birth and its page pairing, and every caller bounds its wait on
+    /// it by the call's own deadline. **A URL is a navigation after the tab
+    /// is armed**, never part of its creation: the passkey veto must be in
+    /// front of the first document.
+    async fn create_tab_under_turn(
+        &self,
+        profile: &Arc<Profile>,
+        seat: &SessionSlot,
+        deadline: tokio::time::Instant,
+    ) -> Result<u16, String> {
+        // **A create in flight turns the pairing pass's orphan prune off**:
+        // the page it asks for is named by the host before its row exists.
+        let _creating = profile.begin_create();
+        // A test service has no host and no page targets; a fake driver the
+        // slot already carries is the tab source, and the test pushes the
+        // target it expects before calling.
         #[cfg(test)]
         if profile.state.lock().await.host.is_none() {
+            let Some(driver) = self.slot_driver(profile, seat).await else {
+                return Err(format!(
+                    "the fake driver for '{}' is not installed on this slot",
+                    profile.key
+                ));
+            };
+            if !driver.is_running() {
+                return Err(format!("the browser driver for '{}' is not running", profile.key));
+            }
             let tabs = driver.tabs_within(left(deadline)).await?;
             let newest =
                 tabs.last().ok_or_else(|| "the fake driver has no tab to adopt".to_owned())?;
-            // The fake's listing order is its creation order, so the newest
-            // tab's host number is the list's length.
-            let number = u16::try_from(tabs.len())
-                .map_err(|_| "the fake driver has more tabs than a tab number holds".to_owned())?;
-            return profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).adopt(
+            // **The fake's numbers follow the real host's rule**: a number
+            // once used is never handed out again, so a create after a close
+            // takes the next free one rather than the list's length.
+            let mut registry = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(number) = registry.fresh_number() else {
+                return Err("the fake driver has used every tab number".to_owned());
+            };
+            return registry.adopt(
                 number,
                 seat.clone(),
                 &newest.target,
@@ -1465,6 +1922,27 @@ impl BrowserService {
             loop {
                 while let Ok(event) = queue.try_recv() {
                     let _ = collect_event(event, generation, request, &mut events, &mut ours_at);
+                    // **Once this call's birth is read, later events stay in
+                    // the channel for their own waiters**: draining them
+                    // would park another create's birth in the deferred list.
+                    if ours_at.is_some() {
+                        break;
+                    }
+                }
+                // **A birth another reader carried off is still this
+                // call's**: a pairing pass or an overlapping create can move
+                // it to the deferred list between this call's TabNew and
+                // this lock.
+                if ours_at.is_none()
+                    && let Some(entry) = take_deferred_birth(profile, request)
+                {
+                    let _ = collect_event(
+                        (entry.generation, entry.event),
+                        generation,
+                        request,
+                        &mut events,
+                        &mut ours_at,
+                    );
                 }
                 // **The birth may have arrived through either read.** The
                 // recv below sets `ours_at` too, so the loop tests it rather
@@ -1525,25 +2003,11 @@ impl BrowserService {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        // **This one call needs a driver installed AFTER the tab's birth**: a
-        // CEF page created after a driver attached is invisible to it, so the
-        // recovery generation guard must not hand back a pre-birth driver
-        // here. The rebuild lock is held the same way `recover_driver` holds
-        // it.
-        let (fresh, fresh_generation) = {
-            let _rebuilding = profile.rebuild.lock().await;
-            self.install_fresh_driver_locked(profile).await?
-        };
-        *driver = Arc::clone(&fresh);
-        if let Err(why) = fresh.tabs_within(left(deadline)).await {
-            // **A fresh driver that cannot list means the host's pages are
-            // wedged**, and this create never reaches a listing recovery: the
-            // call's failure path ends the host instead.
-            if driver::died(&why) {
-                Self::mark_host_suspect(profile, fresh_generation).await;
-            }
-            return Err(why);
-        }
+        // **No driver is started here**: the slot's driver is attached after
+        // this create returns, scoped to the page target the host's list
+        // names below. A CEF page created after a driver attached is
+        // invisible to that driver's context, which is why the tab is made
+        // first and the driver second.
         // **The host's own page list names the tab it just made.** The
         // browser answers this with a renderer stopped, so a create cannot
         // be held by one (#2732).
@@ -1569,6 +2033,19 @@ impl BrowserService {
         };
         let Some(requested) = requested else {
             defer_events(profile, &mut events, None);
+            // **The host made a tab whose page never appeared**: close it
+            // by the number its birth carried, or it stands in the host
+            // unnamed and unclosable until the host idles out.
+            if number != 0 {
+                let input = {
+                    let state = profile.state.lock().await;
+                    state.host.as_ref().map(|host| host.input.clone())
+                };
+                if let Some(input) = input {
+                    let _ =
+                        input.send(input::host_line(&input::HostInput::TabClose { tab: number }));
+                }
+            }
             return Err(format!(
                 "the browser's new tab did not appear in its page list (profile '{}')",
                 profile.key
@@ -1617,19 +2094,41 @@ impl BrowserService {
         &self,
         profile: &Arc<Profile>,
         seat: &SessionSlot,
-        driver: &mut Arc<dyn TabDriver>,
         args: Value,
         deadline: tokio::time::Instant,
     ) -> Result<Vec<BrowserPart>, String> {
         let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
         match action {
+            // **A listing creates nothing.** It is the one tool that answers
+            // with no tab open ("your first page call opens one").
             "list" => self.refresh_rows(profile).await,
             "new" => {
-                let number = self.create_tab(profile, seat, driver, left(deadline)).await?;
-                if let Some(url) =
-                    args.get("url").and_then(Value::as_str).filter(|url| !url.is_empty())
+                // **One slot, one tab, decided under the create turn.** A
+                // caller that read "no tab" before another create landed
+                // must not mint a second page beside it, so the check is
+                // re-read with the turn held and the create shares it.
+                let turn = adopt_turn_within(profile, deadline, left(deadline)).await?;
+                if let Some(tab) =
+                    profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).current(seat)
                 {
-                    self.select_tab(profile, driver, number, left(deadline)).await?;
+                    return Err(format!(
+                        "this session already has its tab ({tab}); close it with browser_close \
+                         before opening another"
+                    ));
+                }
+                let number = self.create_tab_under_turn(profile, seat, deadline).await?;
+                drop(turn);
+                let url = args.get("url").and_then(Value::as_str).filter(|url| !url.is_empty());
+                let target = profile
+                    .tabs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .target(number)
+                    .filter(|target| !target.is_empty())
+                    .map(str::to_owned);
+                if let (Some(url), Some(target)) = (url, target) {
+                    let (driver, _generation) =
+                        self.ensure_driver(profile, seat, &target, deadline).await?;
                     driver
                         .call_within("browser_navigate", json!({ "url": url }), left(deadline))
                         .await?;
@@ -1651,14 +2150,16 @@ impl BrowserService {
             }
             "close" => {
                 let target = tool_tab(&args)?;
+                // **The row is closed by `orphan_tab`**, which is where the
+                // close and the slot's driver release are one step: closing
+                // it here first would leave the close with no owner to
+                // release.
                 let closed = {
-                    let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+                    let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
                     match tabs.owned_target(seat, target) {
                         Ok(tab) => {
                             let (title, url) = tabs.title_url(tab).unwrap_or_default();
-                            let (title, url) = (title.to_owned(), url.to_owned());
-                            tabs.close(tab);
-                            Ok((tab, title, url))
+                            Ok((tab, title.to_owned(), url.to_owned()))
                         }
                         Err(why) => Err(why),
                     }
@@ -1739,7 +2240,10 @@ impl BrowserService {
         seat: &SessionSlot,
         tab: u16,
     ) -> Result<(), String> {
-        profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).close_owned(seat, tab)?;
+        // **The row is closed by `orphan_tab`**, which is where the close and
+        // the slot's driver release are one step: closing it here first would
+        // leave the close with no owner to release.
+        profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).owned(seat, tab)?;
         self.orphan_tab(profile, tab).await;
         Ok(())
     }
@@ -1748,8 +2252,6 @@ impl BrowserService {
     /// host-end path comes through here or through `teardown`**, so a number
     /// that dies with its host never keeps a row.
     async fn orphan_tab(&self, profile: &Arc<Profile>, tab: u16) {
-        // The host this number belongs to: a replacement restarts at one.
-        let generation = profile.host_generation.load(Ordering::Acquire);
         let input = {
             let state = profile.state.lock().await;
             state.host.as_ref().map(|host| host.input.clone())
@@ -1757,12 +2259,31 @@ impl BrowserService {
         if let Some(input) = input {
             let _ = input.send(input::host_line(&input::HostInput::TabClose { tab }));
         }
-        profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).close(tab);
+        let (owner, person, target) = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            let person = tabs.is_person(tab);
+            let target = tabs.target(tab).map(str::to_owned).unwrap_or_default();
+            (tabs.close(tab), person, target)
+        };
         profile.forget_tab(tab);
-        // **A closed tab is not the one the history watch follows**: left
-        // focused, it would spend a driver round trip every 500 ms on a page
-        // that no longer exists.
-        profile.unfocus(generation, tab);
+        // **A closed tab's history watch goes with it**: left standing, it
+        // would spend a driver round trip every 500 ms on a page that no
+        // longer exists.
+        profile.stop_nav(tab).await;
+        // **A host ask dies with the row that raised it, on every close
+        // path**: the host reader's close already does this
+        // (`finish_closed_tab`), and the service's own close must not leave
+        // a picker nobody can answer on the person's watch.
+        profile.dismiss_host_ask(tab).await;
+        // **An agent tab's close releases its slot's driver**: the child is
+        // scoped to that page target and no page waits on it. A person
+        // window's close takes no driver: its opener's child is on another
+        // page. **Only a driver scoped to this tab goes with it**: a parked
+        // hand-off's tab can close after its seat's successor took the
+        // driver onto its own page, and that child is not this row's.
+        if !person && let Some(owner) = owner {
+            profile.release_driver_for(&owner, &target).await;
+        }
         let leaving: Vec<u64> = self
             .where_viewing
             .lock()
@@ -1847,7 +2368,7 @@ impl BrowserService {
         (tab, outcome)
     }
 
-    /// Drop the profile's driver and attach a fresh one to the same host.
+    /// Drop the slot's driver and attach a fresh one to the same page.
     ///
     /// **The generation is checked under the rebuild lock**: a driver
     /// installed since the caller's lookup is not this call's to clear, and
@@ -1855,43 +2376,30 @@ impl BrowserService {
     async fn recover_driver(
         &self,
         profile: &Arc<Profile>,
+        seat: &SessionSlot,
         generation: u64,
+        tab: u16,
     ) -> Result<(Arc<dyn TabDriver>, u64), String> {
         let _rebuilding = profile.rebuild.lock().await;
         {
             let state = profile.state.lock().await;
-            if state.driver_generation != generation {
+            if let Some(slot) = state.driver(seat)
+                && slot.generation != generation
+            {
                 // **A newer driver is handed back, never cleared**: it is not
                 // this call's, and the caller's retry can use it.
-                let current = state.driver.as_ref().map(Arc::clone).ok_or_else(|| {
-                    format!("a newer browser driver for '{}' is not running", profile.key)
-                })?;
-                return Ok((current, state.driver_generation));
+                return Ok((Arc::clone(&slot.driver), slot.generation));
             }
         }
-        // A test service has no host to start a driver against; a successor
-        // stands in for the replacement, and without one the fake stays.
-        #[cfg(test)]
-        {
-            let successor = profile.successor.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(successor) = successor {
-                let fresh = successor();
-                let generation = {
-                    let mut state = profile.state.lock().await;
-                    state.driver_generation = installed_generation(&state);
-                    state.driver = Some(Arc::clone(&fresh));
-                    state.driver_generation
-                };
-                return Ok((fresh, generation));
-            }
-            let state = profile.state.lock().await;
-            if state.host.is_none()
-                && let Some(driver) = state.driver.as_ref()
-            {
-                return Ok((Arc::clone(driver), state.driver_generation));
-            }
-        }
-        self.install_fresh_driver_locked(profile).await
+        let target = profile
+            .tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .target(tab)
+            .filter(|target| !target.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("tab {tab} is not open or its page is not named"))?;
+        self.install_fresh_driver_locked(profile, seat, &target).await
     }
 
     /// The replacement itself; **the caller holds `profile.rebuild`**. Answers
@@ -1900,41 +2408,49 @@ impl BrowserService {
     async fn install_fresh_driver_locked(
         &self,
         profile: &Arc<Profile>,
+        seat: &SessionSlot,
+        target: &str,
     ) -> Result<(Arc<dyn TabDriver>, u64), String> {
-        {
-            let mut state = profile.state.lock().await;
-            state.driver = None;
+        // **A closed entry is never brought back under a caller that kept
+        // it**, the same refusal `ensure` gives a production profile.
+        if profile.ended.load(Ordering::Acquire) {
+            return Err(format!("the browser profile '{}' was closed; open it again", profile.key));
         }
-        // A test service has no host to start a driver against; a successor
-        // stands in for the install when a test leaves one.
+        // **A test's replacement is the successor or the seed it installed**,
+        // even over a test host: only a profile with neither and no host is
+        // the fake's own refusal.
         #[cfg(test)]
         {
             let successor = profile.successor.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(successor) = successor {
-                let fresh = successor();
+            let replacement =
+                successor.map(|successor| successor()).or_else(|| profile.seed_for(seat));
+            if let Some(fresh) = replacement {
                 let generation = {
                     let mut state = profile.state.lock().await;
-                    state.driver = Some(Arc::clone(&fresh));
-                    state.driver_generation = installed_generation(&state);
-                    state.driver_generation
+                    state.install_driver(seat, Arc::clone(&fresh), target)
                 };
+                profile.republish_rows().await;
                 return Ok((fresh, generation));
             }
+            if profile.state.lock().await.host.is_none() {
+                return Err(format!(
+                    "the fake driver for '{}' has no successor installed",
+                    profile.key
+                ));
+            }
         }
-        profile.ensure(&self.root, self.stack()).await?;
+        // **The old child goes before the new one attaches**: a driver still
+        // holding its CDP connection would sit beside its replacement, and
+        // nothing would close it.
+        profile.release_driver(seat).await;
+        profile.ensure(seat).await?;
         // The host can die between a stale page and its rebuild; that rebuild
         // starts a new host, and the old one's hand-offs must not outlive it.
         if profile.restarted.swap(false, Ordering::AcqRel) {
             self.forget_holds(&profile.key);
         }
-        let (driver, generation) = {
-            let state = profile.state.lock().await;
-            let driver = state.driver.as_ref().map(Arc::clone).ok_or_else(|| {
-                format!("the browser driver for '{}' did not come back", profile.key)
-            })?;
-            (driver, state.driver_generation)
-        };
-        Ok((driver, generation))
+        let deadline = tokio::time::Instant::now() + driver::CALL_TIMEOUT;
+        self.ensure_driver(profile, seat, target, deadline).await
     }
 
     /// Adopt every popup the host opened since the last pass, then close the
@@ -1946,35 +2462,52 @@ impl BrowserService {
     async fn reconcile(
         &self,
         profile: &Arc<Profile>,
-        driver: &Arc<dyn TabDriver>,
         port: u16,
-        deadline: tokio::time::Instant,
+        _deadline: tokio::time::Instant,
         pass: ReconcilePass,
     ) -> bool {
         // **A reconcile in flight across a host death must not write its
         // events back over the empty list** the death just made. The
         // generation names the host this pass is pairing for.
         let generation = profile.host_generation.load(Ordering::Acquire);
-        let mut listing = match driver.tabs_within(left(deadline)).await {
-            Ok(listing) => listing,
-            Err(why) => {
-                if pass.warns() {
-                    tracing::warn!(
-                        event_name = "browser_reconcile_unlisted",
-                        profile = %profile.key,
-                        "a popup's pairing pass could not list the driver's tabs: {why}"
-                    );
-                } else {
-                    tracing::debug!(
-                        event_name = "browser_reconcile_unlisted",
-                        profile = %profile.key,
-                        "a popup's pairing pass could not list the driver's tabs: {why}"
-                    );
-                }
-                self.publish_rows(&profile.key).await;
-                return false;
+        // **The host's own page list is the pairing source.** A popup is the
+        // host's tab; no slot's driver attaches to it, so no driver can list
+        // it - and the old pass that restarted one to see a popup is what
+        // made each retry open another tab.
+        let Some(pages) = spawn::page_list_of(port).await else {
+            if pass.warns() {
+                tracing::warn!(
+                    event_name = "browser_reconcile_unlisted",
+                    profile = %profile.key,
+                    tab = pass.tab,
+                    opener = ?pass.opener,
+                    url = %pass.url,
+                    "a popup's pairing pass could not read the host's page list"
+                );
+            } else {
+                tracing::debug!(
+                    event_name = "browser_reconcile_unlisted",
+                    profile = %profile.key,
+                    tab = pass.tab,
+                    opener = ?pass.opener,
+                    url = %pass.url,
+                    "a popup's pairing pass could not read the host's page list"
+                );
             }
+            self.publish_rows(&profile.key).await;
+            return false;
         };
+        let listing = pages
+            .into_iter()
+            .enumerate()
+            .map(|(index, page)| crate::tabs::DriverTab {
+                index,
+                target: page.id,
+                title: page.title,
+                url: page.url,
+                current: false,
+            })
+            .collect::<Vec<_>>();
         // **The events this pass takes are held, not owned.** The pairing pass
         // that runs here is bounded by a timeout, and a listing that never
         // returns cancels the future with the births in hand; dropping them
@@ -1997,34 +2530,26 @@ impl BrowserService {
             }
         }
         let events = held.events.clone().unwrap_or_default();
-        let mut unmatched = {
+        let unmatched = {
             let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
-            pair_tab_events(&mut tabs, &listing, events, generation)
-        };
-        if unmatched.iter().any(|entry| matches!(&entry.event, HostEvent::TabCreated { .. })) {
-            // **A CEF browser the host created after the driver attached is
-            // not reported to that driver's context**, so a popup is only a
-            // tab to a driver that attached after it existed. A fresh one
-            // enumerates the context's pages.
-            //
-            // **A re-pair needs a driver start's worth of budget left**: the
-            // start alone would overrun the call's one budget, and the pairing
-            // pass pairs the birth on its next turn instead.
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining >= driver::START_TIMEOUT {
-                let driver_generation = { profile.state.lock().await.driver_generation };
-                if let Ok((fresh, _generation)) =
-                    self.recover_driver(profile, driver_generation).await
-                    && let Ok(fresh_listing) = fresh.tabs_within(left(deadline)).await
+            let creating = profile.creating.load(Ordering::Acquire) != 0;
+            let unmatched =
+                pair_tab_events(&mut tabs, &listing, events, generation, &profile.key, creating);
+            // **Every row follows the host's list**, so a window adopted
+            // before its document started takes its real address on the next
+            // pass like any tab a call refreshes.
+            let numbers = tabs.numbers();
+            for page in &listing {
+                if let Some(number) = numbers
+                    .iter()
+                    .copied()
+                    .find(|tab| tabs.target(*tab) == Some(page.target.as_str()))
                 {
-                    unmatched = {
-                        let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
-                        pair_tab_events(&mut tabs, &fresh_listing, unmatched, generation)
-                    };
-                    listing = fresh_listing;
+                    tabs.update(number, &page.title, &page.url);
                 }
             }
-        }
+            unmatched
+        };
         // **An event read from a receiver that has since been replaced goes
         // back for the next pass rather than away** (rule 25); that pass
         // pairs it with its own generation. Only a death with no successor
@@ -2059,7 +2584,19 @@ impl BrowserService {
                     "a tab's page could not be named, so no page is closed as an orphan"
                 );
             }
-            closed_as_orphans(&tabs, &listing, boot_pending)
+            // **A create in flight turns the prune off**: the page it asks
+            // for is named by the host before its row exists, and closing
+            // it would take the tab a call is waiting for.
+            if profile.creating.load(Ordering::Acquire) != 0 {
+                tracing::debug!(
+                    event_name = "browser_reconcile_creating",
+                    profile = %profile.key,
+                    "a tab is being created, so no page is closed as an orphan"
+                );
+                Vec::new()
+            } else {
+                closed_as_orphans(&tabs, &listing, boot_pending)
+            }
         };
         for target in orphaned {
             // **A host replaced during this pass is not this pass's to
@@ -2088,33 +2625,22 @@ impl BrowserService {
         true
     }
 
-    /// The listing a tool answers with, one line per tab: **the page id first,
-    /// then the marker, title and link, then the owner.** The number the
-    /// strip draws is not printed: it restarts with every host, so it names
-    /// nothing a caller may keep.
+    /// The listing a tool answers with: **the caller's own tab and nothing
+    /// else**, as `your tab:` and one `- {page id}: [title](url)` line. The
+    /// host's number is not printed: it restarts with every host, so it
+    /// names nothing a caller may keep.
     fn render_tabs(profile: &Profile, seat: &SessionSlot) -> String {
         let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
-        let current = tabs.current(seat);
-        let numbers = tabs.numbers();
-        if numbers.is_empty() {
-            return "no tabs are open".to_owned();
-        }
-        numbers
-            .iter()
-            .map(|number| {
-                let marker = if current == Some(*number) { "(current) " } else { "" };
-                let owner = match tabs.owner(*number) {
-                    Some(owner) if owner == seat => "you".to_owned(),
-                    Some(owner) => owner.display(),
-                    None => String::new(),
-                };
-                let target = tabs.target(*number).unwrap_or_default();
-                let address = if target.is_empty() { "(page not named yet)" } else { target };
-                let (title, url) = tabs.title_url(*number).unwrap_or_default();
-                format!("- {address}: {marker}[{title}]({url}) - {owner}")
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        // **A session sees its own tab and nothing else.** The profile's
+        // other rows are other slots' pages and the person's windows, and
+        // neither is a session's to name.
+        let Some(tab) = tabs.current(seat) else {
+            return "no tab is open for this session; the first page call opens one".to_owned();
+        };
+        let target = tabs.target(tab).unwrap_or_default();
+        let address = if target.is_empty() { "(page not named yet)" } else { target };
+        let (title, url) = tabs.title_url(tab).unwrap_or_default();
+        format!("your tab:\n- {address}: [{title}]({url})")
     }
 
     /// The line a tab close answers with, before the tabs that remain. **The
@@ -2148,50 +2674,29 @@ impl BrowserService {
         format!("{why}\nThe tabs open now:\n{}", Self::render_tabs(profile, seat))
     }
 
-    /// Select one tab in the driver by its target id.
-    async fn select_tab(
-        &self,
-        profile: &Arc<Profile>,
-        driver: &Arc<dyn TabDriver>,
-        tab: u16,
-        bound: Duration,
-    ) -> Result<(), String> {
-        let target = profile
-            .tabs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .target(tab)
-            .filter(|target| !target.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| format!("tab {tab} is not open or its page is not named"))?;
-        driver.select(&target, bound).await?;
-        self.focus(profile, tab).await;
-        Ok(())
-    }
-
-    /// The profile's current page follows the tab the last call drove. **A
-    /// moved page restarts the history watch**, which is bound to the old
-    /// target's connection.
+    /// **The tab's own history watch starts here** if it is not running:
+    /// the watch is bound to its tab, so a call on the tab is what arms it.
     async fn focus(&self, profile: &Arc<Profile>, tab: u16) {
-        let changed = {
-            let mut focused = profile.focused.lock().unwrap_or_else(PoisonError::into_inner);
-            let changed = *focused != Some(tab);
-            *focused = Some(tab);
-            changed
+        let port = {
+            let state = profile.state.lock().await;
+            state.host.as_ref().map(|host| host.port)
         };
-        if changed {
-            self.restart_nav(profile).await;
+        if let Some(port) = port {
+            self.watch_nav(profile, tab, port).await;
         }
     }
 
-    async fn restart_nav(&self, profile: &Arc<Profile>) {
+    /// **One history watch per tab**, started on the tab's first call and
+    /// left alone after. Two slots drive two pages, so a watch that moved
+    /// with the last focused tab would describe one page with the other's
+    /// clicks.
+    async fn watch_nav(&self, profile: &Arc<Profile>, tab: u16, port: u16) {
         let mut state = profile.state.lock().await;
-        if let Some(watch) = state.nav_watch.take() {
-            watch.abort();
+        if state.nav_watches.get(&tab).is_some_and(|watch| !watch.is_finished()) {
+            return;
         }
-        if let Some(port) = state.host.as_ref().map(|host| host.port) {
-            state.nav_watch = Some(start_nav_watch(Arc::clone(profile), port));
-        }
+        let watch = start_nav_watch(Arc::clone(profile), port, tab);
+        state.nav_watches.insert(tab, watch);
     }
 
     /// The host encodes only while some tab has a viewer.
@@ -2231,12 +2736,12 @@ impl BrowserService {
     ) -> Result<Vec<BrowserPart>, String> {
         let Driven { generation, pid, port, tab, deadline, .. } = driven;
         let Call { tool, reported, args } = call;
-        let drove = HostIdentity { pid, port, generation };
+        let drove = HostIdentity { pid, port };
         let why = match outcome {
             Ok(parts) => {
                 let mut state = profile.state.lock().await;
-                if state.driver_generation == generation {
-                    state.stale_since = None;
+                if state.driver_matches(seat, generation) {
+                    state.stale_since.remove(seat);
                 }
                 return Ok(parts);
             }
@@ -2245,8 +2750,11 @@ impl BrowserService {
         // **A host a listing found wedged is ended here**, on the path that
         // can take the chooser decision without waiting on this same call.
         // The marker names the host; a successor started since is not taken
-        // for it (#2573).
-        if let Some(answer) = self.end_marked_host(profile, seat, &why).await {
+        // for it (#2573). **Only a death-class failure spends the mark**: an
+        // ordinary tool error on a host that answered since must not end it.
+        if driver::died(&why)
+            && let Some(answer) = self.end_marked_host(profile, seat, &why).await
+        {
             return Err(answer);
         }
         let again = Call { tool, reported, args };
@@ -2257,8 +2765,8 @@ impl BrowserService {
             // **A fresh driver whose page call is mute too is the host's
             // pages**: the host is ended so the next call starts a new one,
             // unless another session's page would go with it.
-            if Self::drop_dead_driver(profile, generation, &why).await {
-                Self::mark_host_suspect(profile, generation).await;
+            if Self::drop_dead_driver(profile, seat, generation, &why).await {
+                Self::mark_host_suspect(profile, seat).await;
                 if let Some(answer) = self.end_marked_host(profile, seat, &why).await {
                     return Err(answer);
                 }
@@ -2290,13 +2798,22 @@ impl BrowserService {
         let host_up = spawn::probe(port).await;
         let _decision = profile.file_decision.lock().await;
         let mut state = profile.state.lock().await;
-        let alive = state.driver.as_ref().is_some_and(|driver| driver.is_running());
+        let alive = state.driver(seat).is_some_and(|slot| slot.driver.is_running());
         // **A host the state no longer names is not this call's to blame.**
         // The call captured its identity before the state moved on - the door
         // ended it, or a successor was started - so a sentence here would
-        // describe a host this call no longer drives.
+        // describe a host this call no longer drives. **The identity is the
+        // process and its port**: a successor has its own pid.
         let ours = state.host.as_ref().is_some_and(|host| host.pid == pid && host.port == port);
-        if ours && clear_if_dead(&mut state, generation, alive && host_up, profile) && !host_up {
+        // **A driver install since the call's lookup is not this call's to
+        // end over** (#2573): the slot's newer driver may already find the
+        // host healthy, so the call leaves it standing.
+        let still_ours = state.driver(seat).is_none_or(|slot| slot.generation == generation);
+        // **A driver built against a browser that is gone is dropped.**
+        if !alive && !host_up && state.drivers.remove(seat).is_some() {
+            profile.clear_chooser_state(seat);
+        }
+        if ours && !host_up && still_ours {
             if !holders.is_empty() {
                 log_shared_host(profile, pid, port, &holders, true, &why);
                 let host = DeadHost::Shared { pid, port, holders, wedged: true };
@@ -2341,22 +2858,24 @@ impl BrowserService {
         now: Instant,
     ) -> (DeadHost, String) {
         let _decision = profile.file_decision.lock().await;
-        // **A popup inside its window is not a host's fault, its page named
-        // or not**: the attach waits on a target the host itself starts, and
-        // ending the browser would take the page the person signed in from:
-        // the driver goes and the next call attaches a fresh one.
+        // **A host with the person's window open is kept, not blamed**: the
+        // scoped driver detaches the window's target at once and drives only
+        // its own page, so the popup is not what timed the attach out -
+        // ending the browser would take the page the person signed in from,
+        // and that is the reason to keep it. The driver goes and the next
+        // call attaches a fresh one.
         if attach_blocked_by_popup(profile, why, now) {
             tracing::debug!(
                 event_name = "browser_host_kept_for_popup",
                 profile = %profile.key,
-                "a driver attach timed out while a popup is open or its page waits; the host is \
-                 kept and the next call attaches a fresh driver"
+                "a driver attach timed out with a person window open or waiting; the host is \
+                 kept so the window survives, and the next call attaches a fresh driver"
             );
             // **The driver that could not attach goes with the keep**: an
             // installed one whose transport is still open would be reused by
             // the next call, which would pay the same timeout without the
             // popup being any likelier to answer.
-            Self::drop_dead_driver(profile, drove.generation, why).await;
+            Self::drop_slot_driver(profile, seat, why).await;
             return (DeadHost::KeptForPopup, why.to_owned());
         }
         // **Only the timeout a popup explains carries its window.** A tool's
@@ -2376,15 +2895,12 @@ impl BrowserService {
         let mut tail = String::new();
         let host = {
             let mut state = profile.state.lock().await;
-            // **Only the host this call drove is ended**, and only while the
-            // driver it drove is still the one installed: a successor host is
-            // not this call's, and neither is a newer driver on the same host
-            // (#2573).
+            // **Only the host this call drove is ended**, and only while it
+            // is still the host installed: a successor is not this call's
+            // (#2573). **The identity is the process and its port**, so a
+            // successor that reused the freed port is told apart by its pid.
             match state.host.as_ref().map(|host| (host.pid, host.port)) {
-                Some((pid, port))
-                    if pid == drove.pid
-                        && port == drove.port
-                        && state.driver_generation == drove.generation => {}
+                Some((pid, port)) if pid == drove.pid && port == drove.port => {}
                 Some(_) => return (DeadHost::NotOurs, why),
                 None => return (DeadHost::AlreadyGone, why),
             }
@@ -2395,13 +2911,12 @@ impl BrowserService {
                     why,
                 );
             }
-            state.driver = None;
+            // **Every slot's driver was this host's child**, so the host's
+            // end takes them all, with their choosers and history watches.
+            state.clear_drivers();
             state.cdp.clear();
             state.cdp_events.clear();
-            if let Some(watch) = state.nav_watch.take() {
-                watch.abort();
-            }
-            profile.clear_chooser_state();
+            profile.clear_all_choosers();
             let host = state.host.take();
             if let Some(host) = host.as_ref() {
                 profile.up.store(false, Ordering::Release);
@@ -2469,10 +2984,9 @@ impl BrowserService {
         profile: &Arc<Profile>,
         seat: &SessionSlot,
         drove: HostIdentity,
-        fresh_generation: u64,
         why: String,
     ) -> String {
-        let rebuilt = Self::live_host(profile, fresh_generation).await.unwrap_or(drove);
+        let rebuilt = Self::live_host(profile).await.unwrap_or(drove);
         let (host, why) = self.end_dead_host(profile, seat, rebuilt, &why).await;
         dead_host_answer(profile, host, &why)
     }
@@ -2505,77 +3019,73 @@ impl BrowserService {
             let mut state = profile.state.lock().await;
             // **A newer driver is not this call's to clear.** The call drove
             // the generation it captured at its lookup; a driver installed
-            // since then is serving the profile now.
-            if state.driver_generation != generation {
+            // since then is serving the slot now. **A slot with none is not a
+            // newer one**: an earlier failed rebuild left it open for the
+            // cooldown below to answer.
+            if state.driver(seat).is_some_and(|slot| slot.generation != generation) {
                 log_rebuild(profile, reported, "not this call's generation", why);
                 return Err(dead_driver_answer(DeadDriverOutcome::NotRepeated {
                     tool: reported,
                     why,
                 }));
             }
-            if let Some(at) = state.stale_since
+            if let Some(at) = state.stale_since.get(seat)
                 && at.elapsed() < REBUILD_COOLDOWN
             {
                 log_rebuild(profile, reported, "not rebuilt again yet", why);
                 return Err(dead_page_answer(DeadPageOutcome::Cooling));
             }
             // **The stale driver's ask and handle go with it**, and the slot
-            // is let go before the fresh one starts: clearing the held slot
-            // alone leaves this call's own `Arc` holding the child and its
-            // CDP connection open while the new driver attaches beside it.
-            state.driver = None;
-            profile.clear_chooser_state();
+            // is let go before the fresh one starts: the call's own `Arc`
+            // must not hold the child and its CDP connection open while the
+            // new driver attaches beside it.
+            state.drivers.remove(seat);
         }
-        if let Err(cannot) = profile.ensure(&self.root, self.stack()).await {
-            profile.state.lock().await.stale_since = Some(Instant::now());
-            log_rebuild(profile, reported, "rebuild failed", why);
-            return Err(dead_page_answer(DeadPageOutcome::RebuildFailed { why: &cannot }));
-        }
-        let (fresh, fresh_generation) = {
-            let state = profile.state.lock().await;
-            (state.driver.as_ref().map(Arc::clone), state.driver_generation)
+        // **The dot follows the driver out**, so a rebuild that fails does
+        // not leave the strip claiming a connection no call can use.
+        profile.republish_rows().await;
+        profile.clear_chooser_state(seat);
+        // **The retry drives the same page by its target.** Selecting
+        // without one would drive whatever the fresh driver calls current -
+        // another session's tab - so a row with no target makes no call at
+        // all.
+        let target = profile
+            .tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .target(tab)
+            .filter(|target| !target.is_empty())
+            .map(str::to_owned);
+        let Some(target) = target else {
+            log_rebuild(profile, reported, "rebuilt, the tab has no target", why);
+            return Err(dead_page_answer(DeadPageOutcome::TabGone { tab }));
         };
-        let Some(fresh) = fresh else {
-            profile.state.lock().await.stale_since = Some(Instant::now());
-            log_rebuild(profile, reported, "rebuild left no driver", why);
-            return Err(dead_page_answer(DeadPageOutcome::RebuildFailed {
-                why: "the rebuilt driver did not come up",
-            }));
-        };
-        if repeatable(tool, reported, args) {
-            // **The retry selects the same page by its target.** Selecting
-            // without one would drive whatever the fresh driver calls current
-            // - another session's tab - so a row with no target makes no call
-            // at all.
-            let target = profile
-                .tabs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .target(tab)
-                .filter(|target| !target.is_empty())
-                .map(str::to_owned);
-            let Some(target) = target else {
-                log_rebuild(profile, reported, "rebuilt, the tab has no target", why);
-                return Err(dead_page_answer(DeadPageOutcome::TabGone { tab }));
+        let (fresh, _fresh_generation) =
+            match self.install_fresh_driver_locked(profile, seat, &target).await {
+                Ok(fresh) => fresh,
+                Err(cannot) => {
+                    profile.state.lock().await.stale_since.insert(seat.clone(), Instant::now());
+                    log_rebuild(profile, reported, "rebuild failed", why);
+                    return Err(dead_page_answer(DeadPageOutcome::RebuildFailed { why: &cannot }));
+                }
             };
+        if repeatable(tool, reported, args) {
             if let Err(cannot) = fresh.select(&target, left(deadline)).await {
                 if driver::died(&cannot) {
-                    return Err(self
-                        .end_rebuilt_host(profile, seat, drove, fresh_generation, cannot)
-                        .await);
+                    return Err(self.end_rebuilt_host(profile, seat, drove, cannot).await);
                 }
-                profile.state.lock().await.stale_since = Some(Instant::now());
+                profile.state.lock().await.stale_since.insert(seat.clone(), Instant::now());
                 log_rebuild(profile, reported, "rebuilt, selection failed", why);
                 return Err(dead_page_answer(DeadPageOutcome::RetryFailed { why: &cannot }));
             }
             return match fresh.call_within(tool, args.clone(), left(deadline)).await {
                 Ok(parts) => {
-                    profile.state.lock().await.stale_since = None;
+                    profile.state.lock().await.stale_since.remove(seat);
                     log_rebuild(profile, reported, "rebuilt, call retried and answered", why);
                     Ok(parts)
                 }
                 Err(retry_why) => {
-                    profile.state.lock().await.stale_since = Some(Instant::now());
+                    profile.state.lock().await.stale_since.insert(seat.clone(), Instant::now());
                     log_rebuild(profile, reported, "rebuilt, retried call failed", why);
                     // **No second rebuild in this call**: the repeated
                     // failure is handed back, not met with another driver
@@ -2609,8 +3119,9 @@ impl BrowserService {
         {
             let state = profile.state.lock().await;
             // **A newer driver is not this call's to clear**: the call drove
-            // the generation it captured at its lookup.
-            if state.driver_generation != generation {
+            // the generation it captured at its lookup. A slot with none is
+            // the replacement's to install.
+            if state.driver(seat).is_some_and(|slot| slot.generation != generation) {
                 return Err(why.to_owned());
             }
         }
@@ -2618,9 +3129,13 @@ impl BrowserService {
             event_name = "browser_driver_replaced",
             profile = %profile.key,
             tool = reported,
+            seat = ?seat,
             "the call found its driver dead; a fresh one is attached: {why}"
         );
-        let (fresh, fresh_generation) = match self.recover_driver(profile, generation).await {
+        let (fresh, _fresh_generation) = match self
+            .recover_driver(profile, seat, generation, tab)
+            .await
+        {
             Ok(fresh) => fresh,
             Err(cannot) => {
                 // **A replacement that cannot start leaves the host suspect**:
@@ -2648,15 +3163,13 @@ impl BrowserService {
         };
         if let Err(cannot) = fresh.select(&target, left(deadline)).await {
             if driver::died(&cannot) {
-                return Err(self
-                    .end_rebuilt_host(profile, seat, drove, fresh_generation, cannot)
-                    .await);
+                return Err(self.end_rebuilt_host(profile, seat, drove, cannot).await);
             }
             return Err(dead_driver_answer(DeadDriverOutcome::RetryFailed { why: &cannot }));
         }
         match fresh.call_within(tool, args.clone(), left(deadline)).await {
             Ok(parts) => {
-                profile.state.lock().await.stale_since = None;
+                profile.state.lock().await.stale_since.remove(seat);
                 Ok(parts)
             }
             Err(retry_why) => {
@@ -2665,12 +3178,14 @@ impl BrowserService {
         }
     }
 
-    /// Attach a viewer to one tab: its newest frame, the tab's viewer state,
-    /// and the profile's key and tab for the calls that follow.
+    /// Attach a viewer to one row (a tab or a person window): its newest
+    /// frame, the row's viewer state, and the profile's key and tab for the
+    /// calls that follow.
     ///
-    /// `tab` of `None` is the asking seat's current tab, else the profile's
-    /// first. Attaching also asks the host for a full-quality frame, so a
-    /// viewer joining mid-run draws a crisp page first.
+    /// `tab` of `None` resolves the asking seat's own tab: its current one,
+    /// else the profile's unadopted boot tab, else a tab created for it.
+    /// Attaching also asks the host for a full-quality frame, so a viewer
+    /// joining mid-run draws a crisp page first.
     pub async fn attach(
         &self,
         viewer: u64,
@@ -2724,15 +3239,17 @@ impl BrowserService {
         } else if let Some(tab) = tab {
             tab
         } else {
-            let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
-            tabs.current(seat).or_else(|| tabs.numbers().first().copied()).ok_or_else(|| {
-                format!("the browser profile '{}' has no tab to show yet", profile.key)
-            })?
+            // **A no-tab attach starts the seat's own tab** rather than
+            // falling through to the profile's first row, which can belong
+            // to another slot: a badge opened on an unused browser is a
+            // door, not a refusal.
+            let deadline = tokio::time::Instant::now() + driver::CALL_TIMEOUT;
+            self.ensure_tab(&profile, seat, deadline).await.map(|(tab, _)| tab)?
         };
         let exists =
             profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).target(tab).is_some();
         if !exists {
-            return Err(format!("tab {tab} is not open"));
+            return Err(format!("the tab or window {tab} is not open"));
         }
         // **One tab at a time per viewer**: a surface that moved leaves the
         // tab it was on, and a role it held there goes with it. **The same
@@ -2827,6 +3344,10 @@ impl BrowserService {
                 viewers.retain(|_, watchers| !watchers.is_empty());
             }
             let mut released = false;
+            // **Only a role the departing viewer held cancels its ask**: a
+            // watcher leaving a tab someone else is driving must not take
+            // that person's picker with it.
+            let mut cancelled: HashSet<u16> = HashSet::new();
             {
                 let mut controls = profile.controls.lock().unwrap_or_else(PoisonError::into_inner);
                 let held: Vec<u16> = controls
@@ -2837,6 +3358,7 @@ impl BrowserService {
                 for tab in held {
                     controls.remove(&tab);
                     left.insert(tab);
+                    cancelled.insert(tab);
                     released = true;
                     tracing::debug!(
                         event_name = "browser_role_released",
@@ -2847,12 +3369,12 @@ impl BrowserService {
                     );
                 }
             }
-            if released {
+            for tab in left {
                 // **The person driving it is gone**: a chooser they were
                 // being asked is not the next viewer's to answer.
-                profile.cancel_files().await;
-            }
-            for tab in left {
+                if cancelled.contains(&tab) {
+                    profile.cancel_files_on(tab).await;
+                }
                 profile.publish_view(tab);
             }
             if removed || released {
@@ -2975,14 +3497,14 @@ impl BrowserService {
     pub async fn take_control(&self, profile: &str, tab: u16, viewer: u64) -> Result<(), String> {
         let profile = self.find(profile).await?;
         if profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).target(tab).is_none() {
-            return Err(format!("tab {tab} is not open"));
+            return Err(format!("the tab or window {tab} is not open"));
         }
         // **A role change and the chooser it cancels are one decision**: a
         // chooser event cannot read the old controller and publish after the
         // role has moved.
         let _decision = profile.file_decision.lock().await;
         profile.controls.lock().unwrap_or_else(PoisonError::into_inner).insert(tab, (viewer, 0));
-        profile.cancel_files().await;
+        profile.cancel_files_on(tab).await;
         profile.publish_view(tab);
         // **A person driving a tab is using it**, so the strip says so.
         self.publish_rows(&profile.key).await;
@@ -3013,7 +3535,7 @@ impl BrowserService {
                     viewer,
                     "a viewer gave the controller role up",
                 );
-                profile.cancel_files().await;
+                profile.cancel_files_on(tab).await;
                 profile.publish_view(tab);
                 // The tab is nobody's to drive now, so it is idle again.
                 self.publish_rows(&profile.key).await;
@@ -3159,12 +3681,11 @@ impl BrowserService {
             }
         }
         if profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).target(tab).is_none() {
-            return Err(format!("tab {tab} is not open"));
+            return Err(format!("the tab or window {tab} is not open"));
         }
-        // **The person's own input re-focuses their tab.** Another session's
-        // call focuses its own, and the history watch follows the focused
-        // tab; without this the arrows freeze on a tab the person is not
-        // looking at.
+        // **The person's own input arms their tab's watch.** The history
+        // watch is bound to its tab; without this, a tab the person starts
+        // watching has no clock until an agent call drives it.
         self.focus(&profile, tab).await;
         let (input, port) = {
             let state = profile.state.lock().await;
@@ -3228,7 +3749,7 @@ impl BrowserService {
     ) -> Result<(), String> {
         let profile = self.find(profile).await?;
         if profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).target(tab).is_none() {
-            return Err(format!("tab {tab} is not open"));
+            return Err(format!("the tab or window {tab} is not open"));
         }
         // **The answer is one chooser decision**, so a role change or an
         // agent's upload cannot interleave between the check and the driver
@@ -3269,20 +3790,33 @@ impl BrowserService {
             }
             Vec::new()
         } else {
-            let dir = profile.dir.join("uploads");
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = profile.answer_call_dir();
             write_uploads(&dir, &files)?
         };
         // **The driver's chooser is answered through the tool that owns it**;
         // the CEF host's dialog is the fallback for a browser with no driver.
-        let playwright = profile
-            .playwright_ask
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some_and(|held| held == id);
+        // **The ask belongs to the slot that owns the tab**, and its own
+        // child is the one that answers: another slot's driver answers a
+        // different page.
+        let seat = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).owner(tab).cloned();
+        let Some(seat) = seat else {
+            return Err(format!("the tab or window {tab} is not open"));
+        };
+        let playwright =
+            profile.choosers().get(&seat).and_then(|slot| slot.ask).is_some_and(|held| held == id);
+        // **An ask in the driver's range that its slot no longer holds is a
+        // driver that went**: a dead-driver drop clears the slot entry
+        // without the chooser decision (its own doc says so), so an answer
+        // in flight can find the published ask still standing. Handing the
+        // host an id it never minted would report success the person never
+        // got; the host's own CEF asks are minted below the driver range.
+        if !playwright && id >= DRIVER_ASK_BASE {
+            return Err(format!(
+                "the file chooser for id {id} was raised by a driver that is no longer up"
+            ));
+        }
         if playwright {
-            let calls =
-                { profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner).clone() };
+            let calls = { profile.choosers().get(&seat).and_then(|slot| slot.answer.clone()) };
             let Some(calls) = calls else {
                 return Err(format!("the browser driver for '{}' is not up", profile.key));
             };
@@ -3296,7 +3830,7 @@ impl BrowserService {
             // call budget: a wedged driver must not hold a role change out.
             let outcome = calls.call(args, Duration::from_secs(10)).await;
             if outcome.is_ok() {
-                note_surfaced_consumed_by(&profile, 1);
+                note_surfaced_consumed_by(&profile, &seat, 1);
             }
             if let Err(why) = &outcome {
                 tracing::warn!(
@@ -3311,10 +3845,11 @@ impl BrowserService {
                 let _ = calls.call(serde_json::json!({}), Duration::from_secs(5)).await;
             }
             {
-                let mut held =
-                    profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner);
-                if *held == Some(id) {
-                    *held = None;
+                let mut choosers = profile.choosers();
+                if let Some(slot) = choosers.get_mut(&seat)
+                    && slot.ask == Some(id)
+                {
+                    slot.ask = None;
                 }
             }
             if profile.files.borrow().as_ref().map(|ask| ask.id) == Some(id) {
@@ -3565,7 +4100,7 @@ impl BrowserService {
             return Err("this viewer is not the browser's controller".to_owned());
         }
         let LiveTarget::Found(target) = live_target(&profile, tab).await else {
-            return Err(format!("tab {tab} is not open"));
+            return Err(format!("the tab or window {tab} is not open"));
         };
         let mut state = profile.state.lock().await;
         let port = state
@@ -3663,7 +4198,7 @@ impl BrowserService {
             Some(profile) => {
                 let connected = {
                     let state = profile.state.lock().await;
-                    state.driver.as_ref().is_some_and(|driver| driver.is_running())
+                    state.drivers.values().any(|slot| slot.driver.is_running())
                 };
                 let up = profile.up.load(Ordering::Acquire);
                 let touch = *profile.touch.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3731,7 +4266,12 @@ impl BrowserService {
     }
 
     fn forget_holds(&self, key: &str) {
-        self.holds.lock().unwrap_or_else(PoisonError::into_inner).retain(|(seat, _)| {
+        let mut holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut replaced = self.handoff_replaced.lock().unwrap_or_else(PoisonError::into_inner);
+        holds.retain(|(seat, _)| {
+            self.profile_for(seat).is_ok_and(|profile| profile.as_str() != key)
+        });
+        replaced.retain(|(seat, _)| {
             self.profile_for(seat).is_ok_and(|profile| profile.as_str() != key)
         });
     }
@@ -3781,10 +4321,21 @@ pub struct Attachment {
 /// Choosers the driver surfaced that no answer has consumed, and the ones an
 /// agent answered before their event was read. Both are guarded by
 /// `Profile::file_decision`.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct ChooserLedger {
     surfaced: usize,
     pre_answered: usize,
+}
+
+/// One slot's chooser state: **the ask its driver's captured chooser owns,
+/// the ledger its surfaces are counted in, and the handle an answer goes
+/// through**. Kept per slot because a chooser is raised by one child's MCP
+/// and answered by that same child; nothing here may cross slots.
+#[derive(Default)]
+struct SlotChooser {
+    ask: Option<u64>,
+    ledger: ChooserLedger,
+    answer: Option<Arc<dyn ChooserAnswer>>,
 }
 
 type ChooserFuture<'a> =
@@ -3842,11 +4393,18 @@ pub struct Profile {
     failures: watch::Sender<Option<String>>,
     /// A page's file chooser waiting on the person, as it is raised.
     files: watch::Sender<Option<BrowserFileAsk>>,
-    /// The ask the driver's Playwright chooser owns, when one is open.
-    /// **Its ids start above the CEF dialog's small counter**, so an answer
-    /// routes to the path that raised it.
-    playwright_ask: Mutex<Option<u64>>,
+    /// **Each slot's driver owns its own choosers.** A chooser is surfaced
+    /// by one child's MCP, so the ask, the ledger and the answer handle are
+    /// keyed by the seat whose driver raised it; one slot's upload must
+    /// never consume another's credit. The ask ids start above the CEF
+    /// dialog's small counter, so an answer routes to the path that raised
+    /// it.
+    slot_choosers: Mutex<HashMap<SessionSlot, SlotChooser>>,
     next_file_ask: AtomicU64,
+    /// **One staged-upload directory per call.** Two slots' drivers can be
+    /// answered at once, and a shared staging directory would let one call's
+    /// clear delete the other's files.
+    staged: AtomicU64,
     /// **One chooser decision at a time.** A role change, a person's answer
     /// and an agent's upload all decide who answers the same chooser; this
     /// lock spans each check and its driver call, so no two can interleave.
@@ -3856,13 +4414,6 @@ pub struct Profile {
     /// would each pass a stale check, and the second would clear the fresh
     /// driver the first installed.
     rebuild: AsyncMutex<()>,
-    /// Choosers the driver surfaced, and the ones an agent answered before
-    /// their event was read. **An agent's upload answers the oldest
-    /// surfaced chooser**, so one success consumes one surface or, with none
-    /// known yet, is owed one event.
-    chooser_ledger: Mutex<ChooserLedger>,
-    /// The driver call a chooser answer makes, when a driver is up.
-    chooser_answer: Mutex<Option<Arc<dyn ChooserAnswer>>>,
     /// Finished downloads, each announced once to whichever viewer takes it.
     downloads: broadcast::Sender<BrowserDownload>,
     /// The page's own audio, streamed while it plays.
@@ -3886,9 +4437,6 @@ pub struct Profile {
     dialogs: Mutex<HashMap<u16, OpenDialog>>,
     /// The host's boot tab, until a session's first page call adopts it.
     boot: Mutex<Option<(u16, String)>>,
-    /// The tab the driver's current page is, so a chooser and the history
-    /// watch read the right one.
-    focused: Mutex<Option<u16>>,
     /// Each tab's focused node: whether it is editable. **The host's answer,
     /// kept here so a fresh attach carries it**: a page that attaches while a
     /// text field already has focus must raise its keyboard, not wait for the
@@ -3901,10 +4449,16 @@ pub struct Profile {
     viewers: Mutex<HashMap<u16, HashSet<u64>>>,
     /// Each tab's viewer state, published when a role or the count moves.
     views: Mutex<HashMap<u16, watch::Sender<BrowserViewState>>>,
-    /// **One call at a time per profile**, in arrival order: two calls that
-    /// both selected and drove would swap the driver's current page under
-    /// each other.
-    call_lock: AsyncMutex<()>,
+    /// **One call at a time per slot**, in arrival order: each slot drives
+    /// its own page through its own driver, so one slot's slow call never
+    /// holds another's.
+    call_locks: Mutex<HashMap<SessionSlot, Arc<AsyncMutex<()>>>>,
+    /// **One adoption or create at a time per profile.** Creation binding is
+    /// positional - the host's page list and its birth order - and the call
+    /// turns are per slot now, so two seats' first calls could otherwise
+    /// bind one page to two rows (and one driver's target to another's
+    /// page).
+    adopt_turn: AsyncMutex<()>,
     /// The host's own tab births and ends, for the call path that pairs them
     /// with page targets. `None` until a host starts.
     host_tab_events: AsyncMutex<Option<mpsc::UnboundedReceiver<(u64, HostEvent)>>>,
@@ -3931,12 +4485,11 @@ pub struct Profile {
     /// A host this entry lost since the service last looked, so the service
     /// can forget the hand-offs that host held before its numbers come back.
     restarted: AtomicBool,
-    /// A driver was dropped for a mute call and no page call has answered
-    /// since. **An atomic rather than state**, because `host_gone` clears it
-    /// on the paths that already hold the state lock. A second one with a
-    /// fresh driver installed in between is the host's pages, not the
-    /// driver, and the host is ended if the caller alone owns it.
-    mute_dropped: AtomicBool,
+    /// The slots whose driver was dropped for a mute and whose next page
+    /// call has not answered since. **Per slot**: a second mute on one
+    /// slot's fresh driver is that host's pages problem for that slot, and
+    /// the host is ended only when the caller alone owns it.
+    mute_dropped: Mutex<HashSet<SessionSlot>>,
     /// **The identity of the host this profile is on.** Bumped on every
     /// successful launch and again when a host goes, so a tab birth or close
     /// carries the host that reported it; an event from a receiver that was
@@ -3946,11 +4499,18 @@ pub struct Profile {
     /// are minted from it, so a reopened profile never repeats a name an old
     /// incarnation's member still holds.
     names: Arc<AtomicU64>,
-    /// A fresh driver still could not list this profile's pages: the host it
-    /// was listed from is wedged, and is ended on the first path that can
-    /// take `file_decision` without waiting on the call that found it, or is
-    /// left running with its holder named.
-    host_suspect: Mutex<Option<HostIdentity>>,
+    /// A fresh driver still could not list this profile's pages: **the host
+    /// each seat found wedged**, ended on the first path that can take
+    /// `file_decision` without waiting on the call that found it, or left
+    /// running with its holder named. Keyed by seat, because calls now run
+    /// one turn per slot and two slots' findings must not clear or take each
+    /// other's mark.
+    host_suspect: Mutex<HashMap<SessionSlot, HostIdentity>>,
+    /// Tab creations in flight. **The page a create asks for exists before
+    /// its row does**, so the pairing pass's orphan prune reads this and
+    /// closes nothing while a create is out: the unclaimed page it sees may
+    /// be the tab a call is waiting for.
+    creating: AtomicUsize,
     /// **A launch is in flight for this profile.** Set for the whole
     /// `start_host`, so the end-host door can answer "a launch is in
     /// progress" instead of "no host is recorded"; cleared when it succeeds
@@ -3969,6 +4529,16 @@ pub struct Profile {
     /// replacement from a retry of the same fake. One-shot.
     #[cfg(test)]
     successor: Mutex<Option<Successor>>,
+    /// **The fake each seat starts from under test**, keyed by seat: a test
+    /// that drives two seats names one fake per seat, so a seat's replacement
+    /// can never be handed another seat's fake.
+    #[cfg(test)]
+    seed_driver: Mutex<HashMap<SessionSlot, Arc<dyn TabDriver>>>,
+    /// **The last fake a test installed**, for a seat that was never named:
+    /// a test that drives a second seat over the same fake keeps working,
+    /// while a seat with its own entry always gets that one.
+    #[cfg(test)]
+    shared_seed: Mutex<Option<Arc<dyn TabDriver>>>,
     /// **The same rows channel the service publishes on**, so a host's death
     /// can say so at once instead of waiting for a sweep.
     rows: watch::Sender<BrowserTabList>,
@@ -4209,6 +4779,20 @@ fn agent_upload_paths(args: &serde_json::Value) -> Result<Option<Vec<PathBuf>>, 
 enum UploadRequest {
     Answer(Vec<PathBuf>),
     Cancel,
+}
+
+/// The files one call staged, removed when the call ends however it ends.
+/// **A return between staging and the drive is also an end**: an early
+/// refusal leaves the copied files under the profile for the host's life
+/// without this.
+struct StagedUploads(Option<std::path::PathBuf>);
+
+impl Drop for StagedUploads {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 /// Classify one `browser_file_upload` call. The tool's own schema makes
@@ -4521,15 +5105,334 @@ impl Profile {
             .map(|(holder, _)| *holder)
     }
 
-    /// The controller a chooser is put to: the focused tab's when one holds
-    /// it, else the first tab whose role someone took.
-    fn chooser_controller(&self) -> Option<u64> {
-        let focused = *self.focused.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(controller) = focused.and_then(|tab| self.controller(tab)) {
-            return Some(controller);
+    /// Every slot's chooser state, guarded as one map.
+    fn choosers(&self) -> std::sync::MutexGuard<'_, HashMap<SessionSlot, SlotChooser>> {
+        self.slot_choosers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The slot whose driver raised the published ask, when one is open:
+    /// its id is matched against each slot's recorded ask. **An ask that
+    /// names no slot is the host's own CEF dialog.**
+    fn ask_seat(&self, id: u64) -> Option<SessionSlot> {
+        self.choosers().iter().find(|(_, slot)| slot.ask == Some(id)).map(|(seat, _)| seat.clone())
+    }
+
+    /// Publish one chooser ask, **cancelling whatever ask it displaces**:
+    /// one picker is put to the person at a time, and a displaced slot must
+    /// not be left behind a chooser nobody is asked about (the MCP answers
+    /// its choosers in order, so a captured one that is only forgotten
+    /// hangs its page behind it).
+    async fn publish_ask(&self, ask: BrowserFileAsk) {
+        // **The borrow is copied before the awaits**: a watch read guard
+        // cannot cross a suspension point, and the cancel below awaits.
+        let displaced = { self.files.borrow().as_ref().copied() };
+        if let Some(displaced) = displaced {
+            if displaced.id == ask.id {
+                return;
+            }
+            if let Some(seat) = self.ask_seat(displaced.id) {
+                // **A displaced driver chooser is answered through its own
+                // child**, and its ledger is reconciled so a stale credit
+                // cannot feed a later upload.
+                self.choosers().entry(seat.clone()).or_default().ask = None;
+                let cancelled = self.cancel_driver_chooser(&seat, false).await;
+                note_surfaced_consumed_by(self, &seat, cancelled.max(1));
+            } else {
+                // **A displaced host dialog is dismissed by its id**,
+                // otherwise the host keeps the callback and the page stays
+                // blocked behind a picker nobody sees.
+                let state = self.state.lock().await;
+                if let Some(host) = state.host.as_ref()
+                    && let Err(why) =
+                        host.input.send(input::host_line(&crate::input::HostInput::File {
+                            id: displaced.id,
+                            paths: Vec::new(),
+                        }))
+                {
+                    tracing::debug!(
+                        "a displaced file chooser could not be cancelled (event_name \
+                         browser_file_cancel_failed, profile {}, id {}): {why}",
+                        self.key,
+                        displaced.id
+                    );
+                }
+            }
         }
-        let controls = self.controls.lock().unwrap_or_else(PoisonError::into_inner);
-        controls.iter().min_by_key(|(tab, _)| **tab).map(|(_, (holder, _))| *holder)
+        self.files.send_replace(Some(ask));
+    }
+
+    /// Withdraw one published ask, **only while it is still the one the
+    /// person is shown**: an ask another publisher put up meanwhile is not
+    /// this caller's to clear.
+    fn withdraw_ask(&self, id: u64) {
+        self.files.send_modify(|ask| {
+            if ask.as_ref().is_some_and(|ask| ask.id == id) {
+                *ask = None;
+            }
+        });
+    }
+
+    /// The slot's open ask, for a test that reads what its driver published.
+    #[cfg(test)]
+    fn chooser_ask(&self, seat: &SessionSlot) -> Option<u64> {
+        self.choosers().get(seat).and_then(|slot| slot.ask)
+    }
+
+    #[cfg(test)]
+    fn set_chooser_ask(&self, seat: &SessionSlot, id: Option<u64>) {
+        self.choosers().entry(seat.clone()).or_default().ask = id;
+    }
+
+    #[cfg(test)]
+    fn set_chooser_ledger(&self, seat: &SessionSlot, ledger: ChooserLedger) {
+        self.choosers().entry(seat.clone()).or_default().ledger = ledger;
+    }
+
+    #[cfg(test)]
+    fn chooser_ledger(&self, seat: &SessionSlot) -> ChooserLedger {
+        self.choosers().get(seat).map(|slot| slot.ledger.clone()).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    fn set_chooser_answer(&self, seat: &SessionSlot, calls: Option<Arc<dyn ChooserAnswer>>) {
+        self.choosers().entry(seat.clone()).or_default().answer = calls;
+    }
+
+    #[cfg(test)]
+    fn chooser_answer(&self, seat: &SessionSlot) -> Option<Arc<dyn ChooserAnswer>> {
+        self.choosers().get(seat).and_then(|slot| slot.answer.clone())
+    }
+
+    /// A fresh directory for one upload's staged files. **Per call**,
+    /// because two slots' drivers can be answered at once.
+    fn upload_call_dir(&self) -> std::path::PathBuf {
+        self.dir
+            .join("uploads")
+            .join(format!("call-{}", self.staged.fetch_add(1, Ordering::Relaxed)))
+    }
+
+    /// A fresh directory for one answer's files, after the profile's
+    /// previous answer directories go. **Only `answer-` directories are
+    /// cleared**: a slot's staged upload may be live for a call right now.
+    fn answer_call_dir(&self) -> std::path::PathBuf {
+        let uploads = self.dir.join("uploads");
+        if let Ok(entries) = std::fs::read_dir(&uploads) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with("answer-") {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+        uploads.join(format!("answer-{}", self.staged.fetch_add(1, Ordering::Relaxed)))
+    }
+
+    /// The slot's call turn, minted on first use. **Per slot**: each slot
+    /// drives its own page through its own driver.
+    fn call_lock(&self, seat: &SessionSlot) -> Arc<AsyncMutex<()>> {
+        let mut locks = self.call_locks.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(locks.entry(seat.clone()).or_default())
+    }
+
+    /// Mark one tab creation in flight, answering the guard that clears it
+    /// on every exit path the create can take.
+    fn begin_create(&self) -> Creating<'_> {
+        self.creating.fetch_add(1, Ordering::AcqRel);
+        Creating(&self.creating)
+    }
+
+    /// The fake a seat starts from under test: its own install, else the
+    /// last one a test installed (a second seat over the same fake).
+    #[cfg(test)]
+    fn seed_for(&self, seat: &SessionSlot) -> Option<Arc<dyn TabDriver>> {
+        self.seed_driver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(seat)
+            .cloned()
+            .or_else(|| self.shared_seed.lock().unwrap_or_else(PoisonError::into_inner).clone())
+    }
+
+    /// Drop a seat that has ended: its chooser state, its mute, its host mark
+    /// and its dead-page cooldown. **The call turn is kept on purpose** - an
+    /// in-flight call may hold that `Arc`'s guard - so `call_locks` is the
+    /// one map that grows by one small entry per thread label.
+    async fn forget_slot(&self, seat: &SessionSlot) {
+        // **A successor under the same label starts clean whatever the held
+        // tab keeps**: an inherited mute would read as a second one, an
+        // inherited mark is a host's problem the ended occupant found, and
+        // an inherited dead-page cooldown answers the successor's first
+        // stale page with a cooling sentence.
+        self.mute_dropped.lock().unwrap_or_else(PoisonError::into_inner).remove(seat);
+        self.host_suspect.lock().unwrap_or_else(PoisonError::into_inner).remove(seat);
+        self.state.lock().await.stale_since.remove(seat);
+        // **A seat whose driver still lives keeps its chooser state**: a
+        // parked hand-off's tab survives `/new` and the sweep, and its child
+        // can still surface a chooser the person must be asked about. The
+        // entry goes when the held tab finally closes (or with the host).
+        // **The emptiness check and the clear are one decision**: a driver
+        // installing between them would have the answer handle it just set
+        // stripped, leaving its ask unanswered for the slot's life.
+        {
+            let _decision = self.file_decision.lock().await;
+            {
+                let state = self.state.lock().await;
+                if state.driver(seat).is_some() {
+                    return;
+                }
+            }
+            // **The call turn stays**: an in-flight call may hold that
+            // `Arc`'s guard right now, and a successor minting a fresh lock
+            // would run beside it. One small `Arc` per label is the cheaper
+            // cost. **The chooser state goes through its own clear**, which
+            // withdraws a published ask; removing the entry alone would leave
+            // the person answering a picker nobody is behind.
+            self.clear_chooser_state(seat);
+        }
+    }
+
+    /// Whether the seat's driver serves this page: the child's target is the
+    /// row's page, or the test fake that serves every page.
+    async fn driver_scoped_to(&self, owner: &SessionSlot, target: &str) -> bool {
+        self.state
+            .lock()
+            .await
+            .driver(owner)
+            .is_some_and(|slot| slot.target.is_empty() || slot.target == target)
+    }
+
+    /// Let one slot's driver go: the child is killed with its handle, its
+    /// ask and answer go with it, and the tab's history watch stops.
+    async fn release_driver(&self, seat: &SessionSlot) {
+        // **The clear and a fresh install are one decision**: `ensure_driver`
+        // sets the answer handle and installs the driver under
+        // `file_decision`, and a clear landing between the two would strip
+        // the new child's handle for the rest of the slot's life.
+        let _decision = self.file_decision.lock().await;
+        self.release_driver_locked(seat).await;
+    }
+
+    /// Let one slot's driver go **only while it still serves this page**.
+    /// The check and the release are one chooser decision, so a driver
+    /// installed for another page between a close's read and this call is
+    /// spared: a held hand-off's row can close after its seat's successor
+    /// took the driver onto its own page.
+    async fn release_driver_for(&self, seat: &SessionSlot, target: &str) {
+        let _decision = self.file_decision.lock().await;
+        {
+            let state = self.state.lock().await;
+            if state
+                .driver(seat)
+                .is_some_and(|slot| !slot.target.is_empty() && slot.target != target)
+            {
+                return;
+            }
+        }
+        self.release_driver_locked(seat).await;
+    }
+
+    /// The release itself; **the caller holds `file_decision`**.
+    async fn release_driver_locked(&self, seat: &SessionSlot) {
+        let taken = {
+            let mut state = self.state.lock().await;
+            state.take_driver(seat)
+        };
+        // **The slot's chooser state goes even when no driver was installed**:
+        // a call cancelled between setting the answer handle and the install
+        // leaves the chooser map as the child's only owner, and this is the
+        // path that closes it.
+        self.clear_chooser_state(seat);
+        if taken.is_none() {
+            return;
+        }
+        let tab = self.tabs.lock().unwrap_or_else(PoisonError::into_inner).current(seat);
+        if let Some(tab) = tab {
+            self.stop_nav(tab).await;
+        }
+        tracing::debug!(
+            event_name = "browser_driver_released",
+            profile = %self.key,
+            seat = ?seat,
+            "a slot's driver was let go"
+        );
+        self.republish_rows().await;
+    }
+
+    /// Publish the profile's connection bit after a driver-lifecycle change:
+    /// **the strip's dot is a driver fact**, and it must not wait for the
+    /// next call or tab event to flip.
+    async fn republish_rows(&self) {
+        let connected = {
+            let state = self.state.lock().await;
+            state.drivers.values().any(|slot| slot.driver.is_running())
+        };
+        self.rows.send_modify(|list| list.connected = connected);
+    }
+
+    /// A tab's history watch goes with the tab.
+    async fn stop_nav(&self, tab: u16) {
+        let mut state = self.state.lock().await;
+        if let Some(watch) = state.nav_watches.remove(&tab) {
+            watch.abort();
+        }
+    }
+
+    /// Finish a tab the host reported closed: its row, its dialog hold, its
+    /// history watch and - for an agent tab - the seat's driver, whose child
+    /// is scoped to the page that just went. **An already-closed row is a
+    /// no-op**, so the host reader applies the rest after a pairing pass has
+    /// already closed the row through `TabRegistry::close`.
+    async fn finish_closed_tab(&self, tab: u16, generation: u64) {
+        // **A close from a receiver the host replaced is not this profile's
+        // to apply**: its successor's first tab can carry the same number,
+        // and the stale line must not close it.
+        if self.host_generation.load(Ordering::Acquire) != generation {
+            tracing::debug!(
+                "a close from a replaced host is dropped (event_name browser_tab_closed_stale, \
+                 profile {}, tab {tab})",
+                self.key,
+            );
+            return;
+        }
+        let (owner, person, target) = {
+            let mut tabs = self.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            let person = tabs.is_person(tab);
+            let target = tabs.target(tab).map(str::to_owned).unwrap_or_default();
+            (tabs.close(tab), person, target)
+        };
+        // **A dialog dies with its page**, so the tab's hold goes with it
+        // rather than outliving the number the host will never hand out
+        // again.
+        self.dialogs.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab);
+        // **The strip hears it before the viewer does.** A surface showing a
+        // popup hands back from this row removal; a later push races the
+        // tab-closed failure, and the failure wins the screen.
+        self.rows.send_modify(|list| list.rows.retain(|row| row.number != tab));
+        self.forget_tab(tab);
+        self.stop_nav(tab).await;
+        // **A window's host ask dies with it**: nobody is being asked about
+        // a picker raised on a page that is gone.
+        self.dismiss_host_ask(tab).await;
+        // **An agent tab's driver goes with its row**: the child that served
+        // the page that closed, and nothing else would ever let it go. A
+        // person window's close takes no driver: its opener's child is on
+        // another page. **A child scoped to another page is not this row's**
+        // (a held hand-off tab after `/new`).
+        if !person && let Some(owner) = owner {
+            self.release_driver_for(&owner, &target).await;
+        }
+    }
+
+    /// The controller a chooser is put to: **the tab the driver was on when
+    /// it surfaced**, when someone holds that tab's role. The driver answers
+    /// its OWN current tab, so the slot's tab is the one the person must be
+    /// in front of.
+    fn chooser_controller(&self, tab: u16) -> Option<u64> {
+        // **Only the ask's own tab has a controller for it.** The relay
+        // delivers an ask to the viewer of its own tab, so another tab's
+        // controller would publish a picker nobody can answer - and refuse
+        // the agent's upload behind it. With no controller the chooser is
+        // held for the agent, as the caller documents.
+        self.controller(tab)
     }
 
     fn view_for(&self, tab: u16) -> watch::Sender<BrowserViewState> {
@@ -4552,29 +5455,75 @@ impl Profile {
         self.editable_focus.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab);
     }
 
-    /// **A chooser outliving the person who could answer it is cancelled.**
-    /// The ask leaves the watch and the chooser is dismissed - the host's CEF
-    /// dialog when no driver is attached, the driver's own captured chooser
-    /// when it is - so a client that went away, or a role that moved, cannot
-    /// leave the browser holding a chooser nobody is looking at.
-    ///
-    /// **The caller holds `file_decision`**: the role change, the answer and
-    /// the cancel are one chooser decision.
-    async fn cancel_files(&self) {
-        let playwright = self.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(id) = playwright {
-            if self.files.borrow().as_ref().map(|ask| ask.id) == Some(id) {
-                self.files.send_replace(None);
+    /// Cancel the chooser raised on one tab, through whoever raised it: a
+    /// slot's driver chooser is answered through its own child, and a tab
+    /// with no driver (a person window) has only the host's CEF dialog,
+    /// which is dismissed by the id it published. **Only this tab's ask is
+    /// cancelled**: another slot's picker is still that person's to answer.
+    async fn cancel_files_on(&self, tab: u16) {
+        let published = { self.files.borrow().as_ref().copied() };
+        let Some(published) = published else { return };
+        // **A slot's driver chooser is about the tab that seat is on**: a
+        // role change on a person window the seat owns must not withdraw the
+        // seat's own driver chooser raised on its own tab. **A held tab has
+        // no current pointer after `/new`**, so the seat's driver's own
+        // target names the tab it is on.
+        let (row_owner, is_current, target) = {
+            let tabs = self.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            let owner = tabs.owner(tab).cloned();
+            let is_current = owner.as_ref().is_some_and(|owner| tabs.current(owner) == Some(tab));
+            let target = tabs.target(tab).map(str::to_owned).unwrap_or_default();
+            (owner, is_current, target)
+        };
+        let owner = match row_owner {
+            Some(owner) => {
+                if is_current || self.driver_scoped_to(&owner, &target).await {
+                    Some(owner)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        let seat_ask = owner.as_ref().and_then(|owner| {
+            self.choosers().get(owner).and_then(|slot| slot.ask).filter(|id| *id == published.id)
+        });
+        if let (Some(seat), Some(id)) = (owner, seat_ask) {
+            self.files.send_replace(None);
+            {
+                let mut choosers = self.choosers();
+                if let Some(slot) = choosers.get_mut(&seat)
+                    && slot.ask == Some(id)
+                {
+                    slot.ask = None;
+                }
             }
             // **A drain reconciles what it actually cancelled**, so a ledger
             // surface cannot survive the chooser and feed a later upload a
             // stale credit; the open ask itself is at least one.
-            let cancelled = self.cancel_driver_chooser(true).await;
-            note_surfaced_consumed_by(self, cancelled.max(1));
+            let cancelled = self.cancel_driver_chooser(&seat, true).await;
+            note_surfaced_consumed_by(self, &seat, cancelled.max(1));
             return;
         }
-        let ask = self.files.send_replace(None);
-        let Some(ask) = ask else { return };
+        // **The host's own CEF ask is dismissed by the tab that raised it**;
+        // a driver ask on another tab is not this tab's to answer.
+        self.dismiss_host_ask(tab).await;
+    }
+
+    /// Dismiss the host's own CEF ask for one tab, when it is the published
+    /// one: the callback is answered by its id, so the page is not left
+    /// blocked behind a picker nobody sees. **A driver ask is not the
+    /// host's**: it is cancelled through its own child, by the seat that
+    /// owns it.
+    async fn dismiss_host_ask(&self, tab: u16) {
+        let published = { self.files.borrow().as_ref().copied() };
+        let Some(ask) = published.filter(|ask| ask.tab == tab) else { return };
+        if self.ask_seat(ask.id).is_some() {
+            return;
+        }
+        // **Only this ask leaves the watch**: a newer ask published between
+        // the read and the clear is not this tab's to withdraw.
+        self.withdraw_ask(ask.id);
         let state = self.state.lock().await;
         if let Some(host) = state.host.as_ref()
             && let Err(why) = host.input.send(input::host_line(&crate::input::HostInput::File {
@@ -4583,8 +5532,8 @@ impl Profile {
             }))
         {
             tracing::debug!(
-                "a file chooser could not be cancelled (event_name browser_file_cancel_failed, \
-                 profile {}, id {}): {why}",
+                "a host file chooser could not be cancelled (event_name \
+                 browser_file_cancel_failed, profile {}, id {}): {why}",
                 self.key,
                 ask.id
             );
@@ -4598,8 +5547,8 @@ impl Profile {
     /// one pending, and the page then raised no further chooser. A supersede
     /// cancels only the one the ask belonged to, because the chooser that
     /// just surfaced is the one being asked about.
-    async fn cancel_driver_chooser(&self, drain: bool) -> usize {
-        let calls = { self.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner).clone() };
+    async fn cancel_driver_chooser(&self, seat: &SessionSlot, drain: bool) -> usize {
+        let calls = { self.choosers().entry(seat.clone()).or_default().answer.clone() };
         let Some(calls) = calls else { return 0 };
         let rounds = if drain { 8 } else { 1 };
         let mut cancelled = 0;
@@ -4623,44 +5572,72 @@ impl Profile {
         cancelled
     }
 
-    /// **A dead driver's chooser goes with it.** The caller holds
-    /// `file_decision` and the state lock, so the clear cannot wipe a newer
-    /// driver's handle installed in between: the next call starts a fresh
-    /// driver, and no ask may point at the old one.
-    fn clear_chooser_state(&self) {
+    /// **A dead driver's chooser goes with it.** The callers are the drop,
+    /// release and install paths: the install holds `file_decision` (so a
+    /// chooser from the old generation cannot publish behind the clear),
+    /// while the drop and release paths run after the driver is already
+    /// gone, where a late chooser is refused by `driver_matches` or
+    /// withdrawn after its publish. **Removing the entry is not enough**:
+    /// the published ask leaves the watch with it.
+    fn clear_chooser_state(&self, seat: &SessionSlot) {
+        // **The entry is removed, not reset**: an empty slot left behind by
+        // every seat that ever had a driver would accumulate for the
+        // process's life, and nothing reads a defaulted entry.
+        let ask = self.choosers().remove(seat).and_then(|slot| slot.ask);
+        // **Only the ask this slot published leaves the watch**: another
+        // slot's chooser is still that person's to answer. **The check and
+        // the clear are one write**: a publisher may have replaced the ask
+        // between a read and a blind clear.
+        if let Some(id) = ask {
+            self.withdraw_ask(id);
+        }
+    }
+
+    /// **A dead host takes every slot's chooser with it**, because every
+    /// driver was its child.
+    fn clear_all_choosers(&self) {
+        self.choosers().clear();
         self.files.send_replace(None);
-        *self.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner) =
-            ChooserLedger::default();
-        *self.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// **A lagged reader still counts its skipped choosers**: they were
     /// surfaced by the driver, so an agent's answer consumes one instead of
     /// leaving a stale credit that eats the next real ask.
-    async fn chooser_lagged(self: &Arc<Self>, skipped: u64) {
+    async fn chooser_lagged(self: &Arc<Self>, seat: &SessionSlot, skipped: u64) {
         let _decision = self.file_decision.lock().await;
         if !self.ended.load(Ordering::Acquire) && self.up.load(Ordering::Acquire) {
-            note_surfaced_opened(self, usize::try_from(skipped).unwrap_or(usize::MAX));
+            note_surfaced_opened(self, seat, usize::try_from(skipped).unwrap_or(usize::MAX));
         }
     }
 
-    /// One chooser the driver surfaced.
-    ///
-    /// **The controlling person is asked when one holds the role**; a
-    /// watcher is never asked and never cancels it. With no controller the
-    /// chooser waits for an agent's own `browser_file_upload`, which is the
-    /// same MCP tool that owns the captured chooser.
     /// Hand the agent's dialog answer to the host that owns the dialog's CEF
-    /// callback. **The tab is the one the answer was made for**: the MCP
-    /// answers the current tab, and forge's current tab is the focused one,
-    /// read when the notice arrived.
-    async fn dialog_answer(&self, answer: driver::DialogAnswer, tab: u16) {
+    /// callback. **The tab is the one the answer was made for**, read from
+    /// the tab the notice arrived for; no person is asked here and no ask is
+    /// published, so a chooser's contract (on `driver_chooser`) does not
+    /// apply.
+    async fn dialog_answer(
+        &self,
+        answer: driver::DialogAnswer,
+        seat: &SessionSlot,
+        generation: u64,
+        tab: u16,
+    ) {
         if tab == 0 {
             return;
         }
         let input = {
             let state = self.state.lock().await;
+            // **A dialog answer from a replaced driver is dropped**: its tab
+            // is read from the successor, so answering would drive a dialog
+            // on a page this answer never named.
+            if !state.driver_matches(seat, generation) {
+                tracing::debug!(
+                    "a dialog answer from a replaced driver is dropped (event_name \
+                     browser_dialog_stale, profile {})",
+                    self.key
+                );
+                return;
+            }
             state.host.as_ref().map(|host| host.input.clone())
         };
         let Some(input) = input else { return };
@@ -4671,9 +5648,13 @@ impl Profile {
         }));
     }
 
-    async fn file_chooser(
+    /// One chooser the slot's driver surfaced, as the reader hands it over.
+    /// **The tests enter through [`Profile::file_chooser`]**, which names the
+    /// slot from the tab and installs the fake generation it asks for.
+    async fn driver_chooser(
         self: &Arc<Self>,
         chooser: driver::FileChooser,
+        seat: &SessionSlot,
         generation: u64,
         tab: u16,
     ) {
@@ -4685,8 +5666,9 @@ impl Profile {
         }
         // **A chooser from a replaced driver is not published.** Its ask's id
         // belongs to a driver that no longer exists, and answering it would
-        // cancel the next real chooser as that stale id.
-        if self.state.lock().await.driver_generation != generation {
+        // cancel the next real chooser as that stale id. **The generation is
+        // the slot's**: another slot's newer driver is not this one.
+        if !self.state.lock().await.driver_matches(seat, generation) {
             tracing::debug!(
                 "a chooser from a replaced driver is dropped (event_name \
                  browser_file_chooser_stale, profile {})",
@@ -4706,9 +5688,11 @@ impl Profile {
             // this chooser before the tab lost currentness, so the credit is
             // consumed here rather than left to eat the next real chooser.
             {
-                let mut ledger = self.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
-                if ledger.pre_answered > 0 {
-                    ledger.pre_answered -= 1;
+                let mut choosers = self.choosers();
+                if let Some(slot) = choosers.get_mut(seat)
+                    && slot.ledger.pre_answered > 0
+                {
+                    slot.ledger.pre_answered -= 1;
                 }
             }
             tracing::debug!(
@@ -4721,9 +5705,10 @@ impl Profile {
         }
         // **An event the agent already answered is not a person's to see.**
         {
-            let mut ledger = self.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
-            if ledger.pre_answered > 0 {
-                ledger.pre_answered -= 1;
+            let mut choosers = self.choosers();
+            let slot = choosers.entry(seat.clone()).or_default();
+            if slot.ledger.pre_answered > 0 {
+                slot.ledger.pre_answered -= 1;
                 tracing::debug!(
                     "a chooser the agent answered had its event read (event_name \
                      browser_file_chooser_agent, profile {})",
@@ -4731,9 +5716,9 @@ impl Profile {
                 );
                 return;
             }
-            ledger.surfaced += 1;
+            slot.ledger.surfaced += 1;
         }
-        let previous = self.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let previous = self.choosers().entry(seat.clone()).or_default().ask.take();
         if let Some(previous) = previous {
             // **A newer chooser supersedes the older one**: the MCP answers
             // its choosers in order, so the one the panel was opened for is
@@ -4741,8 +5726,8 @@ impl Profile {
             if self.files.borrow().as_ref().map(|ask| ask.id) == Some(previous) {
                 self.files.send_replace(None);
             }
-            let cancelled = self.cancel_driver_chooser(false).await;
-            note_surfaced_consumed_by(self, cancelled.max(1));
+            let cancelled = self.cancel_driver_chooser(seat, false).await;
+            note_surfaced_consumed_by(self, seat, cancelled.max(1));
             // **The cancel can park while the profile goes down**: teardown
             // sets `up` false before it clears, so a chooser that waited
             // here is not published for a host that is gone.
@@ -4750,7 +5735,7 @@ impl Profile {
                 return;
             }
         }
-        let Some(controller) = self.chooser_controller() else {
+        let Some(controller) = self.chooser_controller(tab) else {
             tracing::debug!(
                 "a page's file chooser is held for the agent (event_name \
                  browser_file_chooser_held, profile {})",
@@ -4759,11 +5744,39 @@ impl Profile {
             return;
         };
         let id = self.next_file_ask.fetch_add(1, Ordering::Relaxed);
-        *self.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
         // **The chooser belongs to the tab the driver was on when it
         // surfaced**, captured by the reader rather than read here: a queued
-        // event can otherwise name whichever tab a later call focused.
-        self.files.send_replace(Some(BrowserFileAsk { id, tab, multiple: chooser.multiple }));
+        // event can otherwise name whichever tab a later call drove.
+        self.choosers().entry(seat.clone()).or_default().ask = Some(id);
+        self.publish_ask(BrowserFileAsk { id, tab, multiple: chooser.multiple }).await;
+        // **A clear that landed while this ask was being published wins**:
+        // the slot's driver is gone or replaced (or the profile went down),
+        // so the ask is withdrawn rather than left for an answer that can
+        // only be a no-op against the host.
+        let stale = {
+            let state = self.state.lock().await;
+            !state.driver_matches(seat, generation)
+        };
+        if stale || self.ended.load(Ordering::Acquire) || !self.up.load(Ordering::Acquire) {
+            {
+                let mut choosers = self.choosers();
+                if let Some(slot) = choosers.get_mut(seat)
+                    && slot.ask == Some(id)
+                {
+                    slot.ask = None;
+                }
+            }
+            let published = { self.files.borrow().as_ref().map(|ask| ask.id) };
+            if published == Some(id) {
+                self.files.send_replace(None);
+            }
+            tracing::debug!(
+                "a chooser published into a slot that went away is withdrawn (event_name \
+                 browser_file_chooser_withdrawn, profile {})",
+                self.key,
+            );
+            return;
+        }
         tracing::info!(
             "a page's file chooser went to the controller (event_name browser_file_chooser, \
              profile {}, tab {tab}, id {id}, viewer {controller}, url {})",
@@ -4825,20 +5838,6 @@ impl Profile {
                 true
             }
         });
-    }
-
-    /// Let the focus go when it names `tab`: the history watch follows only a
-    /// page that is there. **The generation is part of the name**: a host
-    /// that was replaced restarts tab numbers at one, so a late close from
-    /// the old host must not unfocus its successor's tab one.
-    fn unfocus(&self, generation: u64, tab: u16) {
-        if self.host_generation.load(Ordering::Acquire) != generation {
-            return;
-        }
-        let mut focused = self.focused.lock().unwrap_or_else(PoisonError::into_inner);
-        if *focused == Some(tab) {
-            *focused = None;
-        }
     }
 
     /// Republish one tab's viewer state: its controller, how many are
@@ -4916,17 +5915,20 @@ impl Profile {
     }
 
     /// Bring the profile's host and driver up, or keep the ones already up.
-    async fn ensure(self: &Arc<Self>, root: &Path, stack: &Path) -> Result<(), String> {
+    async fn ensure(self: &Arc<Self>, seat: &SessionSlot) -> Result<(), String> {
         let mut state = self.state.lock().await;
-        self.ensure_locked(&mut state, root, stack).await
+        self.ensure_locked(&mut state, seat).await
     }
 
     async fn ensure_locked(
         self: &Arc<Self>,
         state: &mut State,
-        root: &Path,
-        stack: &Path,
+        seat: &SessionSlot,
     ) -> Result<(), String> {
+        // **The seat is the test seam's**: a production ensure starts only
+        // the host, and the slot's driver is started by `ensure_driver`.
+        #[cfg(not(test))]
+        let _ = seat;
         // **A closed entry is never brought back under a caller that kept
         // it**: the next call goes through the map and gets a fresh profile.
         if self.ended.load(Ordering::Acquire) {
@@ -4943,17 +5945,26 @@ impl Profile {
         // the same seam a rebuild uses.
         #[cfg(test)]
         {
-            if state.driver.is_none()
-                && let Some(successor) =
-                    self.successor.lock().unwrap_or_else(PoisonError::into_inner).take()
-            {
-                let fresh = successor();
-                state.driver = Some(Arc::clone(&fresh));
-                state.driver_generation = installed_generation(state);
-                return Ok(());
-            }
             if state.host.is_none() {
-                if state.driver.is_some() {
+                if state.driver(seat).is_some() {
+                    return Ok(());
+                }
+                // **The successor comes first**: a test that installed one
+                // means the seat's next driver is the replacement, not the
+                // seed it started from.
+                if let Some(successor) =
+                    self.successor.lock().unwrap_or_else(PoisonError::into_inner).take()
+                {
+                    let fresh = successor();
+                    state.install_driver(seat, Arc::clone(&fresh), "");
+                    return Ok(());
+                }
+                // **A seat's own fake first, else the last one a test
+                // installed**: a second seat over the same fake gets an entry
+                // of its own without stealing the first seat's replacement.
+                let seed = self.seed_for(seat);
+                if let Some(seed) = seed {
+                    state.install_driver(seat, seed, "");
                     return Ok(());
                 }
                 // **A profile that never started falls through to the real
@@ -4978,110 +5989,11 @@ impl Profile {
             state.host = Some(host);
             self.up.store(true, Ordering::Release);
         }
-        if let Some(driver) = state.driver.as_ref()
-            && driver.is_running()
-        {
-            self.watch_nav(state);
-            return Ok(());
-        }
-        state.driver = None;
-        // **A replaced driver's chooser goes with it.** Its ask's id belongs
-        // to a driver that no longer exists, and the next real chooser would
-        // be cancelled as that stale id. The clear is synchronous, before
-        // the new driver's reader starts, so it cannot wipe a fresh ask.
-        self.clear_chooser_state();
-        let Some(host) = state.host.as_ref() else {
-            return Err(format!("the browser for '{}' is not up", self.key));
-        };
-        let node = driver::node_path(stack);
-        let cli = driver::cli_path(stack);
-        let endpoint = engine::endpoint(host.port);
-        let chooser_socket = chooser_socket_path(&self.dir, self.id)?;
-        let chooser_name = self.next_member_name("browser_chooser");
-        let driver = Driver::start(
-            &node,
-            &cli,
-            &endpoint,
-            &root.join("output"),
-            &chooser_socket,
-            self.supervisor.clone(),
-            &chooser_name,
-        )
-        .await
-        .map_err(|why| {
-            tracing::warn!(
-                "the browser driver did not start (event_name browser_driver_start_failed, \
-                     profile {}, port {}): {why}",
-                self.key,
-                host.port,
-            );
-            why
-        })?;
-        let driver = Arc::new(driver);
-        // **A chooser answer rides this driver's MCP call**, and the race
-        // tests replace this handle with a gated one.
-        let calls: Arc<dyn ChooserAnswer> = driver.clone();
-        *self.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
-        // **Every notice the driver surfaces is the profile's to answer**: a
-        // page's chooser, or the agent's answer to a page's dialog. The task
-        // ends when the driver is replaced: its sender is dropped with the
-        // Arc, and `recv` then closes.
-        let mut notices = driver.notices();
-        let this = Arc::clone(self);
-        let generation = installed_generation(state);
-        state.driver_generation = generation;
-        tokio::spawn(async move {
-            loop {
-                match notices.recv().await {
-                    Ok(notice) => {
-                        // **The tab and the driver are captured when the
-                        // notice arrives**: by the time a queued event runs,
-                        // `focused` may belong to another tab and this reader
-                        // may belong to a replaced driver.
-                        let tab = this
-                            .focused
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .unwrap_or(0);
-                        match notice {
-                            driver::DriverNotice::File(chooser) => {
-                                this.file_chooser(chooser, generation, tab).await;
-                            }
-                            driver::DriverNotice::Dialog(answer) => {
-                                this.dialog_answer(answer, tab).await;
-                            }
-                        }
-                    }
-                    // **A lagged reader keeps reading**: the newest chooser
-                    // still matters, and a dropped event is not a closed
-                    // channel.
-                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                        tracing::warn!(
-                            "a browser profile's chooser reader fell behind (event_name \
-                             browser_chooser_lagged, profile {}, skipped {skipped})",
-                            this.key,
-                        );
-                        this.chooser_lagged(skipped).await;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
-        state.driver = Some(driver);
-        self.watch_nav(state);
+        // **The host is all this ensures.** A slot's driver is started by
+        // `ensure_driver` once its tab exists; nothing here attaches to a
+        // page.
         Ok(())
     }
-
-    /// Start the page's navigation watch for this host, once.
-    fn watch_nav(self: &Arc<Self>, state: &mut State) {
-        if state.nav_watch.as_ref().is_some_and(|watch| !watch.is_finished()) {
-            return;
-        }
-        if let Some(port) = state.host.as_ref().map(|host| host.port) {
-            state.nav_watch = Some(start_nav_watch(Arc::clone(self), port));
-        }
-    }
-
     /// Watch the host's pid for its life: a death is said once, and the
     /// profile's state is cleared only while this host is still the one
     /// installed.
@@ -5135,9 +6047,7 @@ impl Profile {
                     {
                         return;
                     }
-                    *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                    *profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner) =
-                        ChooserLedger::default();
+                    profile.clear_all_choosers();
                     profile.up.store(false, Ordering::Release);
                     // **A dead host's chooser and its staged files go with
                     // it** before anything is said about the death.
@@ -5411,6 +6321,7 @@ impl Profile {
                                 opener,
                                 url: url.clone(),
                                 warned: false,
+                                refreshes: 0,
                             });
                         }
                     }
@@ -5420,23 +6331,12 @@ impl Profile {
                              tab {tab})"
                         );
                         if let Some(profile) = profile.upgrade() {
-                            profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).close(tab);
-                            // **A dialog dies with its page**, so the tab's
-                            // hold goes with it rather than outliving the
-                            // number the host will never hand out again.
-                            profile
-                                .dialogs
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .remove(&tab);
-                            // **The strip hears it before the viewer does.**
-                            // A surface showing a popup hands back from this
-                            // row removal; a later push races the tab-closed
-                            // failure, and the failure wins the screen.
-                            profile.rows.send_modify(|list| {
-                                list.rows.retain(|row| row.number != tab);
-                            });
-                            profile.forget_tab(tab);
+                            // **The row, its dialog hold, its watch and -
+                            // for an agent tab - the seat's driver go
+                            // together**: the child is scoped to the page
+                            // that just closed, and nothing else would ever
+                            // let it go.
+                            profile.finish_closed_tab(tab, generation).await;
                         }
                         let _ = tab_sender.send((generation, HostEvent::TabClosed { tab }));
                     }
@@ -5456,7 +6356,20 @@ impl Profile {
                             "a page asked for a file (event_name browser_file_dialog, \
                              profile {key}, tab {tab}, id {id}, multiple {multiple})"
                         );
-                        profile.files.send_replace(Some(BrowserFileAsk { id, tab, multiple }));
+                        // **A host dialog supersedes a driver's ask the same
+                        // way one driver's ask supersedes another's**: the
+                        // one picker the person sees is the newest, and the
+                        // ask it displaces is cancelled rather than lost.
+                        profile.publish_ask(BrowserFileAsk { id, tab, multiple }).await;
+                        // **A teardown that takes no chooser decision can
+                        // land inside the displaced ask's cancel**: a picker
+                        // for a profile that just went down must not stand
+                        // on the person's watch.
+                        if profile.ended.load(Ordering::Acquire)
+                            || !profile.up.load(Ordering::Acquire)
+                        {
+                            profile.withdraw_ask(id);
+                        }
                     }
                     HostEvent::JsDialog { tab, dialog, message, state } => {
                         // **A page's own dialog is information, not a warning**
@@ -5564,13 +6477,13 @@ impl Profile {
     /// left on one of those numbers must not survive to close its successor,
     /// which is why the service is told to forget this host's holds.
     fn host_gone(&self) {
-        // **A new browser is a new silence**: the flag is about the host that
-        // went, and a fresh one's first mute must not be taken for a second.
-        self.mute_dropped.store(false, Ordering::Release);
-        *self.host_suspect.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        // **A new browser is a new silence**: the flags are about the host
+        // that went, and a fresh one's first mute must not be taken for a
+        // second.
+        self.mute_dropped.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.host_suspect.lock().unwrap_or_else(PoisonError::into_inner).clear();
         *self.tabs.lock().unwrap_or_else(PoisonError::into_inner) = TabRegistry::default();
         *self.boot.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.focused.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.controls.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.viewers.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.views.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -5648,16 +6561,12 @@ impl Profile {
         // state lock and the order is decision then state; a queued chooser
         // event is refused by `up`/`ended` before it can publish.
         self.files.send_replace(None);
-        *self.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner) =
-            ChooserLedger::default();
-        *self.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        state.driver = None;
+        self.clear_all_choosers();
+        // **Every slot's driver was this host's child**, so they all go,
+        // with their history watches.
+        state.clear_drivers();
         state.cdp.clear();
         state.cdp_events.clear();
-        if let Some(watch) = state.nav_watch.take() {
-            watch.abort();
-        }
         if let Some(host) = state.host.take() {
             let reader = host.reader;
             // **A host that had already gone is not an end**, and its status
@@ -5734,9 +6643,7 @@ impl Profile {
         self.nav.lock().unwrap_or_else(PoisonError::into_inner).clear();
         // **Nothing of a gone browser's chooser or its staged files stays.**
         self.files.send_replace(None);
-        *self.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner) =
-            ChooserLedger::default();
+        self.clear_all_choosers();
         let _ = std::fs::remove_dir_all(self.dir.join("uploads"));
     }
 }
@@ -5763,8 +6670,17 @@ enum LiveTarget {
 /// the endpoint could not read is not a gone page: the registry's own answer
 /// stands.
 async fn live_target(profile: &Arc<Profile>, tab: u16) -> LiveTarget {
-    let target =
-        profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).target(tab).map(str::to_owned);
+    let (present, target) = {
+        let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+        (tabs.contains(tab), tabs.target(tab).map(str::to_owned))
+    };
+    // **A row that is gone takes its watch with it**: the host close and the
+    // pairing pass remove rows without going through the service's close, and
+    // a watch that kept probing a number the host never reuses would spend a
+    // round trip every 500 ms for the life of the host.
+    if !present {
+        return LiveTarget::Gone;
+    }
     let Some(target) = target.filter(|target| !target.is_empty()) else {
         return LiveTarget::Unknown;
     };
@@ -5814,6 +6730,11 @@ const POPUP_TAB_KEEP: Duration = Duration::from_secs(5 * 60);
 /// debug rather than repeating one line per attempt.
 struct ReconcilePass {
     first: bool,
+    /// The window this pass pairs, so an unlisted pass names it rather than
+    /// only its profile.
+    tab: u16,
+    opener: Option<u16>,
+    url: String,
 }
 
 impl ReconcilePass {
@@ -5834,29 +6755,40 @@ struct PairingRequest {
     /// Whether this request's first unlisted pass has already warned, so its
     /// retries stay at debug.
     warned: bool,
+    /// **Extra passes spent naming a paired window's address**: a window the
+    /// host opened at a bridged address arrives with no url, and the host's
+    /// list names it once its document starts. Bounded, so a page that never
+    /// starts costs a few passes and no more.
+    refreshes: u8,
 }
 
-/// Watch the focused tab's own navigations and publish the bar's arrows.
+/// A person window whose row the host has not named yet: paired, but with
+/// neither a title nor an address. **The list names it once its first
+/// document starts**, and a pass re-reads the list.
+fn unnamed_window(profile: &Arc<Profile>, tab: u16) -> bool {
+    let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+    tabs.is_person(tab)
+        && tabs.title_url(tab).is_some_and(|(title, url)| {
+            title.is_empty() && (url.is_empty() || url == "about:blank")
+        })
+}
+
+/// Watch one tab's own navigations and publish the bar's arrows.
 ///
 /// **The page navigates without anyone asking**: a link click, a redirect
 /// and a fragment change all move the history, so the bar reads this watch
-/// rather than the next input's answer. The events that count are
-/// [`input::history_event`]'s; a read that fails is no news, because the
-/// frame may not be attached yet and greyed arrows are worse than the last
-/// pair standing.
-fn start_nav_watch(profile: Arc<Profile>, port: u16) -> tokio::task::JoinHandle<()> {
+/// rather than the next input's answer. **The watch is bound to its tab**:
+/// two slots drive two pages, and a watch that moved with the last focused
+/// tab would describe one page with the other's clicks. The events that
+/// count are [`input::history_event`]'s; a read that fails is no news,
+/// because the frame may not be attached yet and greyed arrows are worse
+/// than the last pair standing.
+fn start_nav_watch(profile: Arc<Profile>, port: u16, tab: u16) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        // The host this watch belongs to: a replacement restarts at tab one.
-        let generation = profile.host_generation.load(Ordering::Acquire);
-        'watch: loop {
+        loop {
             if profile.ended.load(Ordering::Acquire) {
                 return;
             }
-            let focused = *profile.focused.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(tab) = focused else {
-                tokio::time::sleep(NAV_RETRY).await;
-                continue;
-            };
             let target = match live_target(&profile, tab).await {
                 LiveTarget::Found(target) => target,
                 // **A page the driver no longer lists is not retried**: each
@@ -5870,7 +6802,6 @@ fn start_nav_watch(profile: Arc<Profile>, port: u16) -> tokio::task::JoinHandle<
                         tab,
                         "the history watch's page is gone; it stops rather than retrying"
                     );
-                    profile.unfocus(generation, tab);
                     return;
                 }
                 LiveTarget::Unknown => {
@@ -5909,12 +6840,6 @@ fn start_nav_watch(profile: Arc<Profile>, port: u16) -> tokio::task::JoinHandle<
             // arrows on the attach that led here.
             let mut last: Option<BrowserNavState> = None;
             while let Some(event) = events.recv().await {
-                // **The focused tab may have moved** under this connection;
-                // the watch follows it rather than publishing another tab's
-                // history.
-                if *profile.focused.lock().unwrap_or_else(PoisonError::into_inner) != Some(tab) {
-                    continue 'watch;
-                }
                 let method = event.get("method").and_then(Value::as_str).unwrap_or_default();
                 if let Some(frame) = input::navigated_frame_id(&event) {
                     main_frame = Some(frame.to_owned());
@@ -5939,7 +6864,7 @@ fn start_nav_watch(profile: Arc<Profile>, port: u16) -> tokio::task::JoinHandle<
                 profile.publish_nav(tab, nav);
             }
             // The page's connection closed (a tab change, a dying renderer):
-            // follow the focused page target again.
+            // watch the same page again after the reconnect.
             if profile.ended.load(Ordering::Acquire) {
                 return;
             }
@@ -6007,7 +6932,7 @@ async fn send_page_command(
         .unwrap_or_else(PoisonError::into_inner)
         .target(tab)
         .map(str::to_owned)
-        .ok_or_else(|| format!("tab {tab} is not open"))?;
+        .ok_or_else(|| format!("the tab or window {tab} is not open"))?;
     let mut state = profile.state.lock().await;
     match send_page(&mut state, port, &target, method, params.clone()).await {
         Ok(()) => Ok(()),
@@ -6036,39 +6961,105 @@ async fn call_page(
     page_cdp(state, port, target).await?.call(method, params, None).await
 }
 
+/// One slot's driver: the vendored MCP child, scoped to the one page target
+/// its tab has, and the generation a call aims its clears at.
+struct SlotDriver {
+    driver: Arc<dyn TabDriver>,
+    generation: u64,
+    /// The page target this driver may attach to. **A driver is never reused
+    /// for another target**: the bundle detaches every page that is not this
+    /// one, so a slot that closes its tab and opens another takes a fresh
+    /// child.
+    target: String,
+}
+
 /// What a profile holds once it is up.
 #[derive(Default)]
 struct State {
     host: Option<ActiveHost>,
-    driver: Option<Arc<dyn TabDriver>>,
-    /// Bumped whenever a driver is installed, so a call's dead-driver clear
-    /// cannot wipe a newer driver's handle started in between.
+    /// **One driver per slot.** Each attaches to its own tab's page target
+    /// and detaches every other target before it can become a page
+    /// (`FORGE_BROWSER_TARGET`, read by the bundle's `FORGE_SLOT_TARGET`
+    /// guard), so a foreign page can never mute another slot's calls (row
+    /// 0b2fdf19).
+    drivers: HashMap<SessionSlot, SlotDriver>,
+    /// Bumped whenever any slot's driver is installed, so a call's
+    /// dead-driver clear cannot wipe a newer install in between.
     driver_generation: u64,
-    /// When this profile last rebuilt its driver after a dead page context;
-    /// the cooldown stops a browser that stays dead costing a driver start
-    /// on every call.
-    stale_since: Option<Instant>,
+    /// Each slot's last dead-page rebuild; the cooldown stops a browser that
+    /// stays dead costing a driver start on every call.
+    stale_since: HashMap<SessionSlot, Instant>,
     /// The input connection to each page target, keyed by the target id so a
     /// tab switch opens the new target's connection rather than reusing the
     /// old one.
     cdp: HashMap<String, Cdp>,
     cdp_events: HashMap<String, Events>,
-    /// The focused tab's navigation watch: the bar's arrows after a link
-    /// click.
-    nav_watch: Option<tokio::task::JoinHandle<()>>,
+    /// Each driven tab's history watch: the bar's arrows after a link click.
+    /// **One per tab**: two slots drive two pages, and a watch following
+    /// "the last focused tab" would describe one page with the other's
+    /// clicks.
+    nav_watches: HashMap<u16, tokio::task::JoinHandle<()>>,
+}
+
+impl State {
+    /// The slot's driver, when one is installed.
+    fn driver(&self, seat: &SessionSlot) -> Option<&SlotDriver> {
+        self.drivers.get(seat)
+    }
+
+    /// Whether the slot's installed driver is the generation a call drove.
+    fn driver_matches(&self, seat: &SessionSlot, generation: u64) -> bool {
+        self.drivers.get(seat).is_some_and(|slot| slot.generation == generation)
+    }
+
+    /// Install one slot's driver and answer the generation it took. **The
+    /// counter is the profile's**, so a clear aimed at any older generation
+    /// can never match an install that replaced it.
+    fn install_driver(
+        &mut self,
+        seat: &SessionSlot,
+        driver: Arc<dyn TabDriver>,
+        target: &str,
+    ) -> u64 {
+        self.driver_generation = next_generation(self);
+        let generation = self.driver_generation;
+        self.drivers
+            .insert(seat.clone(), SlotDriver { driver, generation, target: target.to_owned() });
+        generation
+    }
+
+    /// Take one slot's driver out, for a close, a death or a replacement.
+    fn take_driver(&mut self, seat: &SessionSlot) -> Option<SlotDriver> {
+        self.drivers.remove(seat)
+    }
+
+    /// **A host's death takes every slot's driver and history watch with
+    /// it.**
+    fn clear_drivers(&mut self) {
+        self.drivers.clear();
+        for (_, watch) in self.nav_watches.drain() {
+            watch.abort();
+        }
+    }
 }
 
 /// Whether an agent's upload is refused because the person's picker is open.
 /// Called under `file_decision`, so the decision cannot move under it.
-fn agent_upload_refused(profile: &Profile) -> bool {
-    profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+/// **The slot's own ask is the gate**: another slot's picker does not refuse
+/// this slot's upload.
+fn agent_upload_refused(profile: &Profile, seat: &SessionSlot) -> bool {
+    profile.choosers().get(seat).and_then(|slot| slot.ask).is_some()
 }
 
 /// The refusal an agent's upload meets while the person's picker is open.
 /// **The form does not matter**: an answer and the schema's cancel both
 /// answer the captured chooser. Called under `file_decision`.
-fn upload_gate(upload: Option<&UploadRequest>, profile: &Profile) -> Result<(), String> {
-    if upload.is_none() || !agent_upload_refused(profile) {
+fn upload_gate(
+    upload: Option<&UploadRequest>,
+    profile: &Profile,
+    seat: &SessionSlot,
+) -> Result<(), String> {
+    if upload.is_none() || !agent_upload_refused(profile, seat) {
         return Ok(());
     }
     Err("the client's picker is open for this page's file chooser, so the agent's upload is \
@@ -6080,11 +7071,12 @@ fn upload_gate(upload: Option<&UploadRequest>, profile: &Profile) -> Result<(), 
 /// refusal. The guard is returned so the driver call runs inside it.
 async fn begin_upload<'a>(
     profile: &'a Profile,
+    seat: &SessionSlot,
     upload: Option<&UploadRequest>,
 ) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>, String> {
     let Some(upload) = upload else { return Ok(None) };
     let decision = profile.file_decision.lock().await;
-    upload_gate(Some(upload), profile)?;
+    upload_gate(Some(upload), profile, seat)?;
     Ok(Some(decision))
 }
 
@@ -6092,34 +7084,15 @@ async fn begin_upload<'a>(
 /// the chooser consumes one surface, or owes one event. The form does not
 /// matter; only a call that reached the MCP counts. Called under
 /// `file_decision`.
-fn note_upload_finished(profile: &Profile, _upload: &UploadRequest, ok: bool) {
+fn note_upload_finished(profile: &Profile, seat: &SessionSlot, _upload: &UploadRequest, ok: bool) {
     if ok {
-        note_agent_answered(profile);
+        note_agent_answered(profile, seat);
     }
 }
 
-/// **A dead driver's clear only when it is still the installed generation.**
-/// The generation is bumped on every install, so a clear aimed at a dead
-/// driver cannot wipe a newer driver's handle started in between.
-fn clear_if_dead(state: &mut State, generation: u64, alive: bool, profile: &Profile) -> bool {
-    if alive || state.driver_generation != generation {
-        return false;
-    }
-    state.driver = None;
-    profile.clear_chooser_state();
-    true
-}
-
-/// The generation a call drives: the one installed when it looked the driver
-/// up. A driver installed after this is not the one the call saw, so a clear
-/// or rebuild aimed at this call must not touch it.
-fn captured_generation(state: &State) -> u64 {
-    state.driver_generation
-}
-
-/// The generation a fresh install takes: one past the current, so a clear
-/// aimed at the old one can never match the new driver.
-fn installed_generation(state: &State) -> u64 {
+/// The generation an install moves past, kept so the counter's wrap is a
+/// defined one: a clear aimed at any older generation can never match.
+fn next_generation(state: &State) -> u64 {
     state.driver_generation.wrapping_add(1)
 }
 
@@ -6198,15 +7171,16 @@ enum DeadPageOutcome<'a> {
 
 /// **The host a call drove, as the identity a late failure may end.** A host
 /// is a process, not a counter: `driver_generation` bumps on a driver install
-/// and says nothing about a host started beside it, so a guard on it alone
-/// could take a successor's host and leak the process (#2573). The driver
-/// generation is part of the identity too: a driver installed on the same
-/// host after the call looked it up is not the one that call drove.
+/// and says nothing about a host started beside it, so the identity is the
+/// pid and the port, and a guard on a counter alone could take a successor's
+/// host and leak the process (#2573). **The driver generation is a separate
+/// guard**: `settle_suspect`'s `still_ours` checks it, because a driver
+/// installed on the same host after the call looked it up is not the one that
+/// call drove.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct HostIdentity {
     pid: u32,
     port: u16,
-    generation: u64,
 }
 
 /// What became of a host a call tried to end.
@@ -6447,42 +7421,114 @@ fn log_rebuild(profile: &Profile, tool: &str, outcome: &str, why: &str) {
 /// The agent's upload answered the oldest surfaced chooser: consume its
 /// surface, or owe one event when no chooser has surfaced yet.
 /// Called under `file_decision`.
-fn note_agent_answered(profile: &Profile) {
-    let mut ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
-    if ledger.surfaced > 0 {
-        ledger.surfaced -= 1;
+fn note_agent_answered(profile: &Profile, seat: &SessionSlot) {
+    let mut choosers = profile.choosers();
+    let slot = choosers.entry(seat.clone()).or_default();
+    if slot.ledger.surfaced > 0 {
+        slot.ledger.surfaced -= 1;
     } else {
-        ledger.pre_answered += 1;
+        slot.ledger.pre_answered += 1;
     }
 }
 
 /// `count` choosers were surfaced, or a lagged reader skipped that many.
 /// Called under `file_decision`.
-fn note_surfaced_opened(profile: &Profile, count: usize) {
-    let mut ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
-    ledger.surfaced = ledger.surfaced.saturating_add(count);
+fn note_surfaced_opened(profile: &Profile, seat: &SessionSlot, count: usize) {
+    let mut choosers = profile.choosers();
+    let slot = choosers.entry(seat.clone()).or_default();
+    slot.ledger.surfaced = slot.ledger.surfaced.saturating_add(count);
 }
 
 /// `count` surfaced choosers are consumed, by a person's answer or a drain.
 /// Called under `file_decision`.
-fn note_surfaced_consumed_by(profile: &Profile, count: usize) {
-    let mut ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
-    ledger.surfaced = ledger.surfaced.saturating_sub(count);
+fn note_surfaced_consumed_by(profile: &Profile, seat: &SessionSlot, count: usize) {
+    let mut choosers = profile.choosers();
+    let slot = choosers.entry(seat.clone()).or_default();
+    slot.ledger.surfaced = slot.ledger.surfaced.saturating_sub(count);
 }
 
 /// The driver's chooser socket: **a short path in a private directory**,
 /// because a Unix socket's address is limited to about 104 bytes and the
 /// profile's own directory is deep under app-support; the pid keeps two
 /// forge instances apart.
-fn chooser_socket_path(profile_dir: &Path, profile: u16) -> Result<PathBuf, String> {
+fn chooser_socket_path(profile_dir: &Path, profile: u16, ordinal: u64) -> Result<PathBuf, String> {
     Ok(channel::private_dir(profile_dir)?
-        .join(format!("chooser-{}-{profile}.sock", std::process::id())))
+        .join(format!("chooser-{}-{profile}-{ordinal}.sock", std::process::id())))
 }
 
 /// What is left of a call's budget - at least enough to send the call, so a
 /// spent budget answers a timeout rather than a silent skip.
 fn left(deadline: tokio::time::Instant) -> Duration {
     deadline.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_millis(1))
+}
+
+/// The profile's create turn, bounded by the caller's own deadline: a create
+/// stuck behind another's whole bound answers in words rather than sitting
+/// silent past its budget.
+async fn adopt_turn_within(
+    profile: &Arc<Profile>,
+    deadline: tokio::time::Instant,
+    bound: Duration,
+) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+    tokio::time::timeout_at(deadline, profile.adopt_turn.lock()).await.map_err(|_| {
+        format!(
+            "the browser is busy: this call waited {} for the profile's tab creation",
+            driver::duration_words(bound),
+        )
+    })
+}
+
+/// The boot marker a caller took under its create turn, **put back unless the
+/// caller adopted it**. The marker names the host's first page; a caller that
+/// read it and then failed (or found the seat's tab appeared while it waited)
+/// must not strand that page with no row and no marker.
+struct BootRestore<'a> {
+    profile: &'a Arc<Profile>,
+    boot: Option<(u16, String)>,
+}
+
+impl<'a> BootRestore<'a> {
+    /// Take the marker under the held create turn.
+    fn take(profile: &'a Arc<Profile>) -> Self {
+        let boot = profile.boot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        Self { profile, boot }
+    }
+
+    /// The page the marker names, for the caller to adopt.
+    fn marked(&self) -> Option<(u16, String)> {
+        self.boot.clone()
+    }
+
+    /// The caller consumed the marker: it adopted the page, or found the page
+    /// gone and made a fresh tab.
+    fn adopted(mut self) {
+        self.boot = None;
+    }
+}
+
+impl Drop for BootRestore<'_> {
+    fn drop(&mut self) {
+        let Some(boot) = self.boot.take() else { return };
+        // **A page that is already a row is not restored**: a create that
+        // adopted before this caller was cancelled (a dropped connection, a
+        // shutdown) made the marker's number live, and putting it back would
+        // refuse every later adoption of that number against the seat's own
+        // tab.
+        let adopted = self
+            .profile
+            .tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .target(boot.0)
+            .is_some();
+        if adopted {
+            return;
+        }
+        let mut slot = self.profile.boot.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(boot);
+        }
+    }
 }
 
 /// The page a create made, out of the page targets that appeared while it
@@ -6500,6 +7546,16 @@ fn choose_new_page(pages: &[spawn::PageTarget], ours: usize) -> Option<&spawn::P
         return blank.first().copied();
     }
     pages.get(pages.len().saturating_sub(1 + ours))
+}
+
+/// One tab creation in flight on a profile, cleared on every exit path by
+/// its `Drop`. **The pairing pass closes nothing while one is out.**
+struct Creating<'a>(&'a AtomicUsize);
+
+impl Drop for Creating<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// The pages reconcile closes: every page target the registry does not know,
@@ -6564,6 +7620,21 @@ fn defer_events(profile: &Profile, events: &mut Vec<(u64, HostEvent)>, skip: Opt
     profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).extend(kept);
 }
 
+/// Take this call's own birth out of the deferred list, when another drain
+/// carried it there first. **A birth belongs to the call that asked for its
+/// request id**: an overlapping create or a pairing pass may have parked it,
+/// and the wait that owns the request is the only reader that can use it.
+fn take_deferred_birth(profile: &Profile, request: u64) -> Option<DeferredTabEvent> {
+    let mut deferred = profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = deferred.iter().position(|entry| {
+        matches!(
+            &entry.event,
+            HostEvent::TabCreated { request: Some(asked), .. } if *asked == request
+        )
+    })?;
+    Some(deferred.remove(at))
+}
+
 /// **Move births a pass never read into the deferred list**, so the keep and
 /// the retry can see them. A pass that failed or outlasted its bound never
 /// reached the queue; draining it here leaves rule 25 intact, because the
@@ -6625,8 +7696,9 @@ fn popup_past_keep_cause(why: &str) -> String {
 /// The sentence a call answers with when a popup keeps its host up.
 fn popup_kept_host_answer(why: &str) -> String {
     format!(
-        "{why}\nthe browser is kept: a popup is open inside its keep window or its page is not \
-         named yet, so the next call attaches a fresh driver"
+        "{why}\nthe browser is kept: a person window is open inside its keep window or its page \
+         is not named yet, and ending the host would close it. The next call attaches a fresh \
+         driver"
     )
 }
 
@@ -6695,6 +7767,8 @@ fn pair_tab_events(
     listing: &[crate::tabs::DriverTab],
     events: Vec<DeferredTabEvent>,
     generation: u64,
+    key: &str,
+    holding: bool,
 ) -> Vec<DeferredTabEvent> {
     let mut unmatched = Vec::new();
     for entry in events {
@@ -6707,6 +7781,7 @@ fn pair_tab_events(
         if event_generation < generation {
             tracing::debug!(
                 event_name = "browser_tab_event_stale_generation",
+                profile = %key,
                 event_generation,
                 generation,
                 "a tab event from a replaced host is dropped"
@@ -6722,6 +7797,24 @@ fn pair_tab_events(
                 tabs.close(tab);
             }
             HostEvent::TabCreated { tab, opener, url, request } => {
+                // **A birth that names a request belongs to the call that
+                // asked for it**: a create parks its birth in this list or
+                // the channel while it waits, and this pass can take either
+                // before that call reads it. Consuming it here would time
+                // out a call the birth was the only answer to; it stays,
+                // and the age retain below drops it once no create can
+                // still be waiting. **No birth is paired while a create is
+                // in flight**: the create's own page is unclaimed until its
+                // row lands, and this pass's fallback would take it for a
+                // popup. The pass that follows the create pairs it.
+                if holding || request.is_some() {
+                    unmatched.push(DeferredTabEvent {
+                        generation: event_generation,
+                        deferred_at,
+                        event: HostEvent::TabCreated { tab, opener, url, request },
+                    });
+                    continue;
+                }
                 if tabs.target(tab).is_some() {
                     continue;
                 }
@@ -6749,7 +7842,30 @@ fn pair_tab_events(
                     continue;
                 };
                 if let Some(opener) = opener {
-                    let _ = tabs.create_under(opener, tab, &row.target, &row.title, &row.url);
+                    // **The address the popup asked for is the best name a
+                    // row has before its document starts**: the host's birth
+                    // carries it, and a blank page in the list would leave
+                    // the person's window named `about:blank`.
+                    let url = if row.url.is_empty() || row.url == "about:blank" {
+                        url.as_str()
+                    } else {
+                        row.url.as_str()
+                    };
+                    if let Err(why) = tabs.create_under(opener, tab, &row.target, &row.title, url) {
+                        // **A birth the registry refuses is named, not
+                        // dropped in silence**: the opener closed in the same
+                        // window, or the number is retired, and the pass's
+                        // own prune then closes the page this row was for.
+                        tracing::debug!(
+                            event_name = "browser_tab_birth_refused",
+                            profile = %key,
+                            tab,
+                            opener,
+                            target = %row.target,
+                            url = %url,
+                            "a popup birth the registry refused is dropped: {why}"
+                        );
+                    }
                 }
             }
             other => {
@@ -6763,10 +7879,16 @@ fn pair_tab_events(
     }
     // **A close and a birth can arrive in one pass**, the birth first. The
     // close answers the birth, so it is dropped here rather than kept for a
-    // page the tab will never have.
+    // page the tab will never have. **A requested birth outlives no
+    // create's wait**: past that bound the call that asked for it gave up,
+    // and keeping the entry would park one per lost call for the process's
+    // life.
+    let now = tokio::time::Instant::now();
     unmatched.retain(|entry| {
         !(entry.generation == generation
             && matches!(&entry.event, HostEvent::TabCreated { tab, .. } if tabs.was_closed(*tab)))
+            && (now.saturating_duration_since(entry.deferred_at) <= TAB_EVENT_BOUND
+                || !matches!(&entry.event, HostEvent::TabCreated { request: Some(_), .. }))
     });
     unmatched
 }
@@ -6849,12 +7971,11 @@ mod tests {
 
     use super::{
         BrowserService, Call, ChooserAnswer, ChooserFuture, ChooserLedger, DeadDriverOutcome,
-        DeadHost, DeadPageOutcome, DeferredTabEvent, Driven, HostEnd, Profile, ReconcilePass,
-        State, UploadRequest, agent_upload_paths, agent_upload_refused, begin_upload,
-        captured_generation, clear_if_dead, dead_driver_answer, dead_host_answer, dead_page_answer,
-        death_cause, device_pixels, file_name, installed_generation, note_agent_answered,
-        note_dialog, note_surfaced_opened, note_upload_finished, owner_size, pair_tab_events,
-        stage_agent_uploads, upload_request, window_dimension, write_uploads,
+        DeadHost, DeadPageOutcome, DeferredTabEvent, Driven, HostEnd, Profile, State,
+        UploadRequest, agent_upload_paths, agent_upload_refused, begin_upload, dead_driver_answer,
+        dead_host_answer, dead_page_answer, death_cause, device_pixels, file_name,
+        note_agent_answered, note_dialog, note_surfaced_opened, note_upload_finished, owner_size,
+        pair_tab_events, stage_agent_uploads, upload_request, window_dimension, write_uploads,
     };
     use crate::control::JsDialogState;
     use forge_primitives::SessionSlot;
@@ -7023,6 +8144,59 @@ mod tests {
         profile.files.send_replace(Some(BrowserFileAsk { id: 6, tab: 1, multiple: false }));
         service.detach(7).await;
         assert!(profile.files.borrow().is_none(), "and when the controller detaches");
+
+        // **A watcher's departure is not the controller's**: the picker the
+        // person in front of the tab is answering stands.
+        service.take_control("TestOrg/default", tab, 7).await.expect("the role moves back");
+        profile
+            .viewers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(tab)
+            .or_default()
+            .insert(9);
+        profile.files.send_replace(Some(BrowserFileAsk { id: 7, tab: 1, multiple: false }));
+        service.detach(9).await;
+        assert!(
+            profile.files.borrow().is_some(),
+            "a watcher leaving leaves the controller's ask standing",
+        );
+    }
+
+    /// **An ask in the driver's range with no slot entry is a driver that
+    /// went**: the answer is refused rather than handed to the host with an
+    /// id it never minted, while the host's own CEF asks keep their fallback.
+    #[tokio::test]
+    async fn a_driver_ask_with_no_slot_is_refused() {
+        use crate::service::DRIVER_ASK_BASE;
+        use forge_primitives::browser::BrowserFileAsk;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        let tab = seed_tab(&profile, &seat);
+        // **The driver's ask is still published, its slot entry is gone**,
+        // the state a dead-driver drop leaves behind.
+        profile.files.send_replace(Some(BrowserFileAsk {
+            id: DRIVER_ASK_BASE + 5,
+            tab,
+            multiple: false,
+        }));
+        let refused = service
+            .answer_files("TestOrg/default", tab, DRIVER_ASK_BASE + 5, Vec::new())
+            .await
+            .expect_err("a driver that went cannot be answered");
+        assert!(refused.contains("raised by a driver that is no longer up"), "{refused}");
+
+        // **A host-minted id keeps the host fallback**: below the driver
+        // range, an ask with no slot entry is CEF's own dialog.
+        profile.files.send_replace(Some(BrowserFileAsk { id: 11, tab, multiple: false }));
+        let host = service
+            .answer_files("TestOrg/default", tab, 11, Vec::new())
+            .await
+            .expect_err("there is no host in this test");
+        assert!(host.contains("the browser for"), "the host path is reached: {host}");
     }
 
     /// **An answer from another tab is refused.** The ask names its tab; a
@@ -7121,7 +8295,8 @@ mod tests {
         assert!(
             parts.iter().any(|part| matches!(
                 part,
-                forge_primitives::browser::BrowserPart::Text { text } if text.contains("(current)")
+                forge_primitives::browser::BrowserPart::Text { text }
+                    if text.contains("your tab:") && text.contains("- T1: ")
             )),
             "the adopted tab is drawn: {parts:?}",
         );
@@ -7287,7 +8462,7 @@ mod tests {
         }
     }
 
-    fn page_list_body(pages: &[(&str, &str, &str)]) -> String {
+    pub(super) fn page_list_body(pages: &[(&str, &str, &str)]) -> String {
         let rows: Vec<serde_json::Value> = pages
             .iter()
             .map(|(id, url, title)| json!({"id": id, "url": url, "title": title, "type": "page"}))
@@ -7295,7 +8470,7 @@ mod tests {
         serde_json::to_string(&rows).expect("a page list body")
     }
 
-    /// **A watch whose focused page is gone stops asking.** The old retry
+    /// **A watch whose page is gone stops asking.** The old retry
     /// listed the driver every 500 ms; a closed tab is now a page the
     /// browser's own list does not carry, so the watch lets its focus go
     /// rather than probing for ever (#2581).
@@ -7312,7 +8487,7 @@ mod tests {
         let pages = StubEndpoint::start(&[("T1", "http://a/", "one")]);
         attach_host_port(&service, &seat, dir.path(), pages.port).await;
 
-        let watch = start_nav_watch(Arc::clone(&profile), pages.port);
+        let watch = start_nav_watch(Arc::clone(&profile), pages.port, 1);
         tokio::time::sleep(super::NAV_RETRY * 2).await;
         assert!(!watch.is_finished(), "a listed page keeps the watch on its clock");
 
@@ -7325,12 +8500,41 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(
-            *profile.focused.lock().unwrap_or_else(PoisonError::into_inner),
-            None,
-            "a watch whose page is gone lets the focus go",
-        );
-        assert!(watch.is_finished(), "and it stops looking");
+        assert!(watch.is_finished(), "a watch whose page is gone stops looking");
+    }
+
+    /// **A watch whose row is closed stops with it.** A host close or a pairing
+    /// pass removes the row without the service's own close path; the watch
+    /// must not spend a probe every 500 ms on a number the host never hands
+    /// out again.
+    #[tokio::test(start_paused = true)]
+    async fn a_nav_watch_stops_when_its_row_is_closed() {
+        use super::start_nav_watch;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let profile = service.find("O/default").await.expect("the profile");
+        let pages = StubEndpoint::start(&[("T1", "http://a/", "one")]);
+        attach_host_port(&service, &seat, dir.path(), pages.port).await;
+
+        let watch = start_nav_watch(Arc::clone(&profile), pages.port, 1);
+        tokio::time::sleep(super::NAV_RETRY * 2).await;
+        assert!(!watch.is_finished(), "a listed row keeps the watch on its clock");
+
+        // **The row goes without the service's close**: the host closed it,
+        // or a pairing pass did.
+        profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).close(1);
+        for _ in 0..8 {
+            tokio::time::sleep(super::NAV_RETRY).await;
+            tokio::task::yield_now().await;
+            if watch.is_finished() {
+                break;
+            }
+        }
+        assert!(watch.is_finished(), "a closed row's watch stops rather than probing");
     }
 
     /// **A fresh driver that still times out ends the host.** A host kept on
@@ -7380,7 +8584,7 @@ mod tests {
             .expect_err("a mute selection drops its driver for the next call");
         assert!(first.contains("the driver did not answer"), "{first}");
         assert!(
-            profile.state.lock().await.driver.is_none(),
+            profile.state.lock().await.drivers.is_empty(),
             "the mute driver was let go, not replaced inside the spent budget"
         );
         assert!(successor.selected().is_empty(), "the replacement waited for the next call");
@@ -7403,9 +8607,8 @@ mod tests {
     /// left it: an identity to end, plus the ring name the test unlinks.
     async fn install_test_host(profile: &Arc<Profile>, port: u16) -> (super::HostIdentity, String) {
         let ring_name = format!("/forge-test-host-{}-{port}", std::process::id());
-        let generation = {
+        {
             let mut state = profile.state.lock().await;
-            let generation = state.driver_generation;
             let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
             let (input, _input_rx) = std::sync::mpsc::channel();
             state.host = Some(crate::spawn::ActiveHost {
@@ -7417,9 +8620,8 @@ mod tests {
                 reader: None,
                 monitor: None,
             });
-            generation
-        };
-        (super::HostIdentity { pid: std::process::id(), port, generation }, ring_name)
+        }
+        (super::HostIdentity { pid: std::process::id(), port }, ring_name)
     }
 
     /// **A timeout never ends a host another session's page is open on.** Two
@@ -7515,14 +8717,18 @@ mod tests {
             tabs.adopt(1, seat.clone(), "T1", "", "").expect("the first tab");
             tabs.adopt(2, seat.clone(), "T2", "", "").expect("the second tab");
         }
-        *profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner) = Some(drove);
+        profile
+            .host_suspect
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(seat.clone(), drove);
         let why = crate::driver::did_not_answer("browser_snapshot", Duration::from_secs(90));
         let refused = service
             .after_failure(
                 &profile,
                 &seat,
                 Driven {
-                    generation: drove.generation,
+                    generation: slot_generation(&profile, &seat).await,
                     pid: drove.pid,
                     port: drove.port,
                     tab: 1,
@@ -7562,14 +8768,18 @@ mod tests {
         // The seat is gone; its tab is still a page, and the sweep that
         // closes it has not run yet.
         service.session_ended(&thread);
-        *profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner) = Some(drove);
+        profile
+            .host_suspect
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(orchestrator.clone(), drove);
         let why = crate::driver::did_not_answer("browser_snapshot", Duration::from_secs(90));
         let refused = service
             .after_failure(
                 &profile,
                 &orchestrator,
                 Driven {
-                    generation: drove.generation,
+                    generation: slot_generation(&profile, &orchestrator).await,
                     pid: drove.pid,
                     port: drove.port,
                     tab: 1,
@@ -7615,7 +8825,7 @@ mod tests {
                 &profile,
                 &orchestrator,
                 Driven {
-                    generation: drove.generation,
+                    generation: slot_generation(&profile, &orchestrator).await,
                     pid: drove.pid,
                     port: drove.port,
                     tab: 1,
@@ -7659,12 +8869,13 @@ mod tests {
             .expect("the thread's tab");
         // The profile is closed, so no replacement driver can start.
         profile.ended.store(true, Ordering::Release);
+        let generation = slot_generation(&profile, &orchestrator).await;
 
         let refused = service
             .replace_dead_driver(
                 &profile,
                 &orchestrator,
-                drove.generation,
+                generation,
                 drove,
                 1,
                 Call { tool: "browser_snapshot", reported: "browser_snapshot", args: &json!({}) },
@@ -7719,7 +8930,7 @@ mod tests {
         };
         // The host the call looked up is not the one standing after the
         // rebuild, the shape a start behind a dead host leaves.
-        let drove = super::HostIdentity { pid: std::process::id(), port: 9411, generation };
+        let drove = super::HostIdentity { pid: std::process::id(), port: 9411 };
 
         let refused = service
             .replace_dead_driver(
@@ -7741,11 +8952,12 @@ mod tests {
         crate::osr::Ring::unlink(&ring_name);
     }
 
-    /// **A host with no boot tab is ended from the create it wedges.** A
-    /// create installs its own driver and lists with it; a listing that dies
-    /// there is a wedged host, and this path never reaches a listing recovery.
+    /// **A create whose tab never appears in the host's page list is refused
+    /// by name, and the host stands.** Nothing on the create path starts or
+    /// replaces a driver any more: the tab is made through the host, and a
+    /// list that cannot name it is the refusal, not a wedge to end.
     #[tokio::test]
-    async fn a_create_whose_fresh_driver_cannot_list_ends_the_host() {
+    async fn a_create_whose_tab_never_appears_is_refused_and_keeps_the_host() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let seat = SessionSlot::orchestrator("O", "p");
@@ -7791,118 +9003,32 @@ mod tests {
                     ))
                     .expect("the birth is reported");
             }
+            requests
         });
 
         let refused = service
             .call(&seat, "browser_tabs", json!({ "action": "new" }))
             .await
-            .expect_err("a host no fresh driver can list is ended, not retried for ever");
-        host.await.expect("the host's birth is answered");
+            .expect_err("a tab the host never lists is refused");
+        let requests = host.await.expect("the host's birth is answered");
 
-        assert!(refused.contains("stopped answering"), "{refused}");
-        assert!(profile.state.lock().await.host.is_none(), "the wedged host was taken down");
-        crate::osr::Ring::unlink(&ring_name);
-    }
-
-    /// **A create whose fresh driver cannot attach while a popup waits keeps
-    /// the host and lets that driver go.** The create path installs its own
-    /// driver; the keep's drop is what stops the next call reusing it.
-    #[tokio::test]
-    async fn a_create_that_cannot_attach_while_a_popup_waits_keeps_the_host() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        let wedged = FakeDriver::with_blank("T1");
-        let successor = FakeDriver::with_blank("T1");
-        successor.attach_timeout_on_listing();
-        service
-            .install_fake_with_successor(&seat, wedged, move || {
-                Arc::new(successor.clone()) as Arc<dyn crate::driver::TabDriver>
-            })
-            .await;
-        let profile = service.find("O/default").await.expect("the profile");
-        let ring_name = format!("/forge-create-keep-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, requests) = std::sync::mpsc::channel();
-        let (events, births) = tokio::sync::mpsc::unbounded_channel();
-        *profile.host_tab_events.lock().await = Some(births);
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port: 9,
-            ring: Arc::new(ring),
-            profile: dir.path().join("host-create-keep"),
-            input,
-            reader: None,
-            monitor: None,
-        });
-        let generation = profile.host_generation.load(Ordering::Acquire);
-        // The popup's birth the host reported, still waiting for its page.
-        profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).push(
-            DeferredTabEvent::now(
-                generation,
-                crate::control::HostEvent::TabCreated {
-                    tab: 2,
-                    opener: Some(1),
-                    url: "https://auth/".to_owned(),
-                    request: None,
-                },
-            ),
-        );
-        let host = tokio::task::spawn_blocking(move || {
-            if let Ok(line) = requests.recv_timeout(Duration::from_secs(10))
-                && let Some(crate::input::HostInput::TabNew { request, .. }) =
-                    crate::input::parse_host_line(&line)
-            {
-                events
-                    .send((
-                        generation,
-                        crate::control::HostEvent::TabCreated {
-                            tab: 1,
-                            opener: None,
-                            url: String::new(),
-                            request,
-                        },
-                    ))
-                    .expect("the birth is reported");
-            }
-        });
-
-        let refused = service
-            .call(&seat, "browser_tabs", json!({ "action": "new" }))
-            .await
-            .expect_err("a create whose driver cannot attach answers its reason");
-        host.await.expect("the host's birth is answered");
-
-        assert!(refused.contains("the browser is kept"), "{refused}");
-        assert!(profile.state.lock().await.host.is_some(), "the host stands");
         assert!(
-            profile.state.lock().await.driver.is_none(),
-            "the driver that could not attach is let go"
+            refused.contains("did not appear in its page list"),
+            "the refusal names the host's list: {refused}"
         );
+        // **The page the create asked for is closed**: a tab whose page
+        // never appeared would otherwise stand unnamed in the host.
+        let close =
+            requests.recv_timeout(Duration::from_secs(10)).expect("the create's own tab is closed");
+        assert!(
+            matches!(
+                crate::input::parse_host_line(&close),
+                Some(crate::input::HostInput::TabClose { tab: 1 })
+            ),
+            "the create closes the tab its birth named: {close}"
+        );
+        assert!(profile.state.lock().await.host.is_some(), "the host stands");
         crate::osr::Ring::unlink(&ring_name);
-    }
-
-    /// **A late close from the old host leaves its successor's tab one
-    /// alone.** A host death clears the focus and restarts tab numbers, so a
-    /// close aimed at the old host must not unfocus the new one's tab.
-    #[tokio::test]
-    async fn a_close_from_the_old_host_leaves_the_successors_focus() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
-        let profile = service.find("O/default").await.expect("the profile");
-        let old_host = profile.host_generation.load(Ordering::Acquire);
-        profile.host_generation.fetch_add(1, Ordering::AcqRel);
-
-        profile.unfocus(old_host, 1);
-
-        assert_eq!(
-            *profile.focused.lock().unwrap_or_else(PoisonError::into_inner),
-            Some(1),
-            "a close from the old host does not unfocus the successor's tab one",
-        );
     }
 
     /// **A finished watch is replaced by the next start.** The Gone path ends
@@ -7927,25 +9053,32 @@ mod tests {
         while !finished.is_finished() {
             tokio::task::yield_now().await;
         }
-        let mut state = profile.state.lock().await;
-        state.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port: pages.port,
-            ring: Arc::new(ring),
-            profile: dir.path().join("profile"),
-            input,
-            reader: None,
-            monitor: None,
-        });
-        state.nav_watch = Some(finished);
+        {
+            let mut state = profile.state.lock().await;
+            state.host = Some(crate::spawn::ActiveHost {
+                pid: std::process::id(),
+                port: pages.port,
+                ring: Arc::new(ring),
+                profile: dir.path().join("profile"),
+                input,
+                reader: None,
+                monitor: None,
+            });
+            state.nav_watches.insert(1, finished);
+        }
 
         let before = pages.hits();
-        profile.watch_nav(&mut state);
+        service.watch_nav(&profile, 1, pages.port).await;
         assert!(
-            state.nav_watch.as_ref().is_some_and(|watch| !watch.is_finished()),
+            profile
+                .state
+                .lock()
+                .await
+                .nav_watches
+                .get(&1)
+                .is_some_and(|watch| !watch.is_finished()),
             "a finished watch is replaced by a fresh one",
         );
-        drop(state);
 
         let mut probed = false;
         for _ in 0..20 {
@@ -8034,6 +9167,106 @@ mod tests {
         assert!(!fresh.selected().is_empty(), "the successor replaced the dropped driver");
     }
 
+    /// **A browser_tabs create whose navigate mutes lets its driver go**, so a
+    /// host another slot holds is not left with the same wedged child for the
+    /// next call. The first mute drops the child; only a second mute on a
+    /// fresh driver is the host's pages.
+    #[tokio::test]
+    async fn a_muted_create_in_browser_tabs_drops_the_slot_driver() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        let wedged = FakeDriver::with_blank("T1");
+        wedged.timeout_every_page_call();
+        service.install_fake(&seat, wedged).await;
+        let profile = service.find("O/default").await.expect("the profile");
+
+        let refused = service
+            .call(&seat, "browser_tabs", json!({ "action": "new", "url": "http://x/" }))
+            .await
+            .expect_err("the create's navigate is the one driver call it makes");
+        assert!(refused.contains("the driver did not answer"), "{refused}");
+        assert!(
+            profile.state.lock().await.driver(&seat).is_none(),
+            "the wedged child is let go, not handed to the next call",
+        );
+    }
+
+    /// **A driver found dead is named at WARN before it is replaced.** A child
+    /// that died takes every later call with it; the operator sees which seat
+    /// and page it served, not only the tool failures.
+    #[tokio::test]
+    async fn a_dead_driver_is_named_before_it_is_replaced() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        let fake = FakeDriver::with_blank("T1");
+        service.install_fake(&seat, fake.clone()).await;
+        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+
+        fake.dies();
+        let caught = Caught::default();
+        let subscriber = tracing_subscriber::registry().with(caught.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        service
+            .call(&seat, "browser_snapshot", json!({}))
+            .await
+            .expect("the seat's own fake replaces the dead child");
+        drop(guard);
+
+        let records = records(&caught);
+        assert!(
+            records.iter().any(|(level, fields)| *level == tracing::Level::WARN
+                && fields.contains("browser_driver_dead")
+                && fields.contains(&format!("seat={seat:?}"))),
+            "a dead driver is a WARN naming its seat: {records:?}",
+        );
+    }
+
+    /// **A driver death flips the strip's dot without waiting for a call.**
+    /// The published list's connection bit is a driver fact, and a seat whose
+    /// child died must not read "connected" until its next call.
+    #[tokio::test]
+    async fn a_driver_drop_republishes_the_connection_bit() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let profile = service.find("O/default").await.expect("the profile");
+        assert!(profile.rows.subscribe().borrow().connected, "the running fake reads connected");
+
+        let generation = slot_generation(&profile, &seat).await;
+        BrowserService::drop_dead_driver(&profile, &seat, generation, "the test's mute").await;
+
+        let mut rows = profile.rows.subscribe();
+        let flipped = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if !rows.borrow_and_update().connected {
+                    break;
+                }
+                rows.changed().await.expect("the profile lives");
+            }
+        })
+        .await;
+        assert!(flipped.is_ok(), "the drop republished a disconnected list");
+
+        // **A fresh install flips it back on without waiting for an open or
+        // the sweep.**
+        service.call(&seat, "browser_snapshot", json!({})).await.expect("the seed replaces it");
+        let mut rows = profile.rows.subscribe();
+        let back = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if rows.borrow_and_update().connected {
+                    break;
+                }
+                rows.changed().await.expect("the profile lives");
+            }
+        })
+        .await;
+        assert!(back.is_ok(), "an install republishes the connected bit");
+    }
+
     /// **A mute call answers with its own named timeout and lets the driver
     /// go.** Its listings still answer, as the measured srcdoc wedge does, so
     /// only the page call spends the budget; a replacement or a retry would
@@ -8066,7 +9299,7 @@ mod tests {
             "the caller's own tool, not a listing: {refused}"
         );
         assert!(
-            profile.state.lock().await.driver.is_none(),
+            profile.state.lock().await.drivers.is_empty(),
             "the mute driver was let go for the next call"
         );
         assert!(fresh.selected().is_empty(), "no second budget was spent on the successor");
@@ -8173,109 +9406,6 @@ mod tests {
         crate::osr::Ring::unlink(&next_ring_name);
     }
 
-    /// **A popup's re-pair spends the call's own deadline, not a fresh
-    /// budget.** The first listing answers; the birth it cannot pair installs
-    /// a fresh driver, and every listing after that must be bounded by what
-    /// the call has left rather than by `CALL_TIMEOUT`.
-    #[tokio::test]
-    async fn a_popup_repair_spends_the_calls_deadline() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        // The listing that runs first names no page, so the birth stays
-        // unmatched and the re-pair runs.
-        let installed = FakeDriver::default();
-        let seen = installed.clone();
-        let successor = FakeDriver::with_blank("T1");
-        let fresh = successor.clone();
-        service
-            .install_fake_with_successor(&seat, installed, move || {
-                Arc::new(successor.clone()) as Arc<dyn crate::driver::TabDriver>
-            })
-            .await;
-        let profile = service.find("O/default").await.expect("the profile");
-        let generation = profile.host_generation.load(Ordering::Acquire);
-        profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).push(
-            DeferredTabEvent::now(
-                generation,
-                crate::control::HostEvent::TabCreated {
-                    tab: 2,
-                    opener: Some(1),
-                    url: "u".to_owned(),
-                    request: None,
-                },
-            ),
-        );
-        let driver: Arc<dyn crate::driver::TabDriver> = Arc::new(seen);
-        // **Enough for a start and a little more**: every listing after the
-        // install must still be bounded by this, not by `CALL_TIMEOUT`.
-        let budget = crate::driver::START_TIMEOUT + Duration::from_secs(1);
-
-        service
-            .reconcile(
-                &profile,
-                &driver,
-                9,
-                tokio::time::Instant::now() + budget,
-                ReconcilePass { first: true },
-            )
-            .await;
-
-        let bounds = fresh.bounds();
-        assert!(!bounds.is_empty(), "the fresh driver listed for the popup");
-        assert!(
-            bounds.iter().all(|bound| *bound <= budget),
-            "the re-pair's listings spent the call's deadline, not a fresh budget: {bounds:?}",
-        );
-    }
-
-    /// **A popup re-pair with less than a driver start left is skipped.**
-    /// Installing one would overrun the call's one budget by the start
-    /// itself; the birth goes back for the pairing pass instead.
-    #[tokio::test]
-    async fn a_popup_repair_is_skipped_when_the_budget_is_short() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        let installed = FakeDriver::default();
-        let seen = installed.clone();
-        let successor = FakeDriver::with_blank("T1");
-        let fresh = successor.clone();
-        service
-            .install_fake_with_successor(&seat, installed, move || {
-                Arc::new(successor.clone()) as Arc<dyn crate::driver::TabDriver>
-            })
-            .await;
-        let profile = service.find("O/default").await.expect("the profile");
-        let generation = profile.host_generation.load(Ordering::Acquire);
-        profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).push(
-            DeferredTabEvent::now(
-                generation,
-                crate::control::HostEvent::TabCreated {
-                    tab: 2,
-                    opener: Some(1),
-                    url: "u".to_owned(),
-                    request: None,
-                },
-            ),
-        );
-        let driver: Arc<dyn crate::driver::TabDriver> = Arc::new(seen.clone());
-
-        // Well under a driver start, and well over the first listing.
-        service
-            .reconcile(
-                &profile,
-                &driver,
-                9,
-                tokio::time::Instant::now() + Duration::from_secs(1),
-                ReconcilePass { first: true },
-            )
-            .await;
-
-        assert_eq!(seen.listings(), 1, "the pass still listed once");
-        assert_eq!(fresh.listings(), 0, "no driver was installed with less than a start left");
-    }
-
     /// **A driver whose initialise times out is replaced on this call**, not
     /// left for a person or another agent to restart the browser. **A
     /// navigate is not repeated after the attach timeout** - though it was
@@ -8316,7 +9446,8 @@ mod tests {
             panic!("the successor was never installed");
         };
         let profile = service.find("O/default").await.expect("the profile");
-        let installed = profile.state.lock().await.driver.as_ref().map(Arc::clone);
+        let installed =
+            profile.state.lock().await.drivers.get(&seat).map(|slot| Arc::clone(&slot.driver));
         assert!(
             installed.is_some_and(|driver| Arc::ptr_eq(&driver, &successor_driver)),
             "the successor replaced the wedged driver",
@@ -8465,7 +9596,7 @@ mod tests {
         let ring_name = format!("/forge-not-ended-{}", std::process::id());
         let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
         let (input, _input_rx) = std::sync::mpsc::channel();
-        let generation = {
+        {
             let mut state = profile.state.lock().await;
             state.host = Some(crate::spawn::ActiveHost {
                 pid: std::process::id(),
@@ -8476,9 +9607,8 @@ mod tests {
                 reader: None,
                 monitor: None,
             });
-            state.driver_generation
-        };
-        let drove = super::HostIdentity { pid: std::process::id(), port, generation };
+        }
+        let drove = super::HostIdentity { pid: std::process::id(), port };
 
         let why = "a listing timed out";
         let caught = Caught::default();
@@ -8518,7 +9648,7 @@ mod tests {
         let ring_name = format!("/forge-successor-{}", std::process::id());
         let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
         let (input, _input_rx) = std::sync::mpsc::channel();
-        let successor = super::HostIdentity { pid: std::process::id(), port: 9, generation: 0 };
+        let successor = super::HostIdentity { pid: std::process::id(), port: 9 };
         profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
             pid: successor.pid,
             port: successor.port,
@@ -8531,8 +9661,7 @@ mod tests {
 
         // **Its boot marker is the successor's too**, not this call's to take.
         *profile.boot.lock().unwrap_or_else(PoisonError::into_inner) = Some((1, "T1".to_owned()));
-        let stale =
-            super::HostIdentity { pid: successor.pid + 1, port: successor.port + 1, generation: 0 };
+        let stale = super::HostIdentity { pid: successor.pid + 1, port: successor.port + 1 };
         let (host, _why) = service.end_dead_host(&profile, &seat, stale, "a delayed timeout").await;
 
         assert!(matches!(host, DeadHost::NotOurs), "the successor is not this call's to end");
@@ -8550,8 +9679,7 @@ mod tests {
 
         // **A successor usually reuses the freed port and differs only by
         // pid**: the pid alone must be enough to refuse it.
-        let same_port =
-            super::HostIdentity { pid: successor.pid + 1, port: successor.port, generation: 0 };
+        let same_port = super::HostIdentity { pid: successor.pid + 1, port: successor.port };
         let (host, _why) =
             service.end_dead_host(&profile, &seat, same_port, "a delayed timeout").await;
         assert!(matches!(host, DeadHost::NotOurs), "a same-port successor is not this call's");
@@ -8559,10 +9687,10 @@ mod tests {
         crate::osr::Ring::unlink(&ring_name);
     }
 
-    /// **A newer driver on the same host is not this call's to end either.**
-    /// The identity carries the driver generation the call drove: an install
-    /// that landed after it makes the host NotOurs, and the newer driver is
-    /// left in place (#2573's first half).
+    /// **A newer driver on the same host is not this call's to end over.**
+    /// The call carries the driver generation it drove: an install that
+    /// landed after it keeps the host up, and the newer driver is left in
+    /// place (#2573's first half).
     #[tokio::test]
     async fn a_late_failure_with_a_newer_driver_keeps_the_host() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -8583,16 +9711,39 @@ mod tests {
             reader: None,
             monitor: None,
         });
-        // The call looked the browser up at generation 0; a successor driver
-        // is installed on the same host since.
-        let drove = super::HostIdentity { pid: std::process::id(), port: 9, generation: 0 };
-        profile.state.lock().await.driver_generation = 7;
+        // **The call looked the browser up at the installed generation; a
+        // successor driver is installed on the same host since.**
+        let (drove_generation, newer_generation) = {
+            let mut state = profile.state.lock().await;
+            let installed = state.driver(&seat).map_or(0, |slot| slot.generation);
+            let newer = state.install_driver(&seat, Arc::new(FakeDriver::with_blank("T1")), "T1");
+            (installed, newer)
+        };
+        assert_ne!(drove_generation, newer_generation);
 
-        let (host, _why) = service.end_dead_host(&profile, &seat, drove, "a delayed timeout").await;
+        let refused = service
+            .after_failure(
+                &profile,
+                &seat,
+                Driven {
+                    generation: drove_generation,
+                    pid: std::process::id(),
+                    port: 9,
+                    tab: 1,
+                    deadline: tokio::time::Instant::now() + Duration::from_secs(1),
+                },
+                Call { tool: "browser_snapshot", reported: "browser_snapshot", args: &json!({}) },
+                Err("the page said no".to_owned()),
+            )
+            .await
+            .expect_err("the call still fails");
 
-        assert!(matches!(host, DeadHost::NotOurs), "a newer driver's host is not this call's");
+        assert!(refused.contains("the page said no"), "{refused}");
         assert!(profile.state.lock().await.host.is_some(), "the host is still serving");
-        assert!(profile.state.lock().await.driver.is_some(), "and its newer driver is untouched");
+        assert!(
+            !profile.state.lock().await.drivers.is_empty(),
+            "and its newer driver is untouched"
+        );
         crate::osr::Ring::unlink(&ring_name);
     }
 
@@ -8615,37 +9766,14 @@ mod tests {
         let profile = service.find("O/default").await.expect("the profile");
         profile.state.lock().await.driver_generation = 5;
 
-        let (kept, _generation) =
-            service.recover_driver(&profile, 4).await.expect("the current driver is handed back");
+        let (kept, _generation) = service
+            .recover_driver(&profile, &seat, 4, 1)
+            .await
+            .expect("the current driver is handed back");
 
         let rows = kept.tabs_within(Duration::from_secs(1)).await.expect("the fake lists");
         assert_eq!(rows[0].target, "T1", "the current driver, not the successor");
         assert_eq!(replacement.listings(), 0, "the successor was never installed");
-    }
-
-    /// **Closing the focused tab lets the focus go.** A focus left on it
-    /// would keep the history watch driving a page that no longer exists.
-    #[tokio::test]
-    async fn closing_the_focused_tab_clears_the_focus() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
-        let seat = SessionSlot::orchestrator("O", "p");
-        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
-        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
-        let profile = service.find("O/default").await.expect("the profile");
-        assert_eq!(
-            *profile.focused.lock().unwrap_or_else(PoisonError::into_inner),
-            Some(1),
-            "the call focused its tab",
-        );
-
-        service.call(&seat, "browser_close", json!({})).await.expect("the tab closes");
-
-        assert_eq!(
-            *profile.focused.lock().unwrap_or_else(PoisonError::into_inner),
-            None,
-            "a closed tab is not the one the history watch follows",
-        );
     }
 
     /// **A close's answer names the tab it closed before the tabs that
@@ -8689,15 +9817,16 @@ mod tests {
             Some("The tabs open now:"),
             "the remaining listing follows the closed line: {text}",
         );
-        assert!(
-            text.contains("- T9: [Google Ads](https://ads.example/) - O/p/orchestrator"),
-            "the other session's row is still named, with its owner: {text}",
+        assert_eq!(
+            lines.get(2).copied(),
+            Some("no tab is open for this session; the first page call opens one"),
+            "the listing names only the caller's own tab: {text}",
         );
     }
 
     /// **Each tab's arrows are its own.** A history published for tab 1 is
     /// not the state a viewer on tab 2 follows: one profile-wide watch showed
-    /// the focused tab's history on every viewer's bar.
+    /// a single tab's history on every viewer's bar.
     #[tokio::test]
     async fn a_tabs_history_is_its_own_watch() {
         use forge_primitives::browser::BrowserNavState;
@@ -8771,10 +9900,7 @@ mod tests {
             profile.files.borrow().is_none(),
             "no controller: the chooser is held for the agent's upload",
         );
-        assert!(
-            profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
-            "and no person is asked",
-        );
+        assert!(profile.chooser_ask(&seat).is_none(), "and no person is asked");
 
         service.take_control("TestOrg/default", tab, 7).await.expect("the role moves");
         profile
@@ -8792,15 +9918,12 @@ mod tests {
             .expect("the controller is asked for the chooser");
         assert!(!ask.multiple, "the page's own mode");
         assert!(ask.id >= 1 << 32, "a driver ask never shares CEF's ids: {}", ask.id);
-        assert_eq!(
-            *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner),
-            Some(ask.id),
-        );
+        assert_eq!(profile.chooser_ask(&seat), Some(ask.id));
 
         service.release_control("TestOrg/default", tab, 7).await;
         assert!(profile.files.borrow().is_none(), "the ask leaves with the role it was asked for");
         assert!(
-            profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
+            profile.chooser_ask(&seat).is_none(),
             "and the driver's chooser is not answered again",
         );
     }
@@ -8821,9 +9944,13 @@ mod tests {
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
         service.take_control("TestOrg/default", tab, 7).await.expect("the role");
-        // The profile's installed driver is generation 2; the chooser below
-        // was read from the driver generation 1 replaced.
-        profile.state.lock().await.driver_generation = 2;
+        // The slot's installed driver is generation 2; the chooser below was
+        // read from the driver generation 1 that was replaced.
+        {
+            let mut state = profile.state.lock().await;
+            state.driver_generation = 1;
+            state.install_driver(&seat, Arc::new(FakeDriver::with_blank("T1")), "T1");
+        }
 
         let chooser =
             || FileChooser { multiple: false, current: true, url: "http://x/".to_owned() };
@@ -8890,10 +10017,246 @@ mod tests {
             "the newer ask stands",
         );
         assert_eq!(
-            *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner),
+            profile.chooser_ask(&seat),
             Some(second.id),
             "and it is still the driver's chooser",
         );
+    }
+
+    /// **A person window's host chooser is cancelled with its role.** A window
+    /// has no driver, so its published ask is the host's own CEF dialog; it
+    /// is dismissed by that tab when the person gives control up, and an ask
+    /// published for another tab is not that window's to clear.
+    #[tokio::test]
+    async fn a_person_windows_departure_cancels_its_own_cef_ask() {
+        use forge_primitives::browser::BrowserFileAsk;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        let opener = seed_tab(&profile, &seat);
+        let window = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.create_under(opener, 2, "T2", "sign in", "http://b/").expect("the person window")
+        };
+        profile.up.store(true, Ordering::Release);
+        service.take_control("TestOrg/default", window, 7).await.expect("the role moves");
+
+        // **An ask on another tab is not this window's to clear.**
+        profile.files.send_replace(Some(BrowserFileAsk { id: 10, tab: opener, multiple: false }));
+        service.release_control("TestOrg/default", window, 7).await;
+        assert_eq!(
+            profile.files.borrow().as_ref().map(|ask| ask.id),
+            Some(10),
+            "the opener's ask stands when the window's role goes",
+        );
+
+        // **The window's own ask goes with its role**: nobody is being asked
+        // about a dialog the person has walked away from.
+        profile.files.send_replace(Some(BrowserFileAsk { id: 11, tab: window, multiple: false }));
+        service.take_control("TestOrg/default", window, 7).await.expect("the role returns");
+        service.release_control("TestOrg/default", window, 7).await;
+        assert!(profile.files.borrow().is_none(), "the window's ask is cancelled with its role");
+    }
+
+    /// A driver call a test can count, for the supersede's own child.
+    #[derive(Clone, Default)]
+    struct CountedAnswer(Arc<AtomicUsize>);
+
+    impl ChooserAnswer for CountedAnswer {
+        fn call(&self, _args: serde_json::Value, _bound: Duration) -> ChooserFuture<'_> {
+            let calls = Arc::clone(&self.0);
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::AcqRel);
+                Ok(Vec::new())
+            })
+        }
+    }
+
+    /// **Two slots' choosers do not collide on the one picker.** The second
+    /// ask published supersedes the first slot's, the displaced slot's ask
+    /// is cleared, and its driver's captured chooser is answered through
+    /// its own child rather than left hanging behind its page.
+    #[tokio::test]
+    async fn a_second_slots_chooser_supersedes_the_first_and_cancels_its_child() {
+        use crate::driver::FileChooser;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let a = SessionSlot::orchestrator("TestOrg", "proj");
+        let b = SessionSlot::thread("TestOrg", "proj", "w");
+        let profile = service.entry(&a).await.expect("a profile entry");
+        let tab_a = seed_tab(&profile, &a);
+        let tab_b = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.adopt(2, b.clone(), "T2", "", "about:blank").expect("the worker's tab")
+        };
+        profile.up.store(true, Ordering::Release);
+        service.take_control("TestOrg/default", tab_a, 7).await.expect("the author's role");
+        service.take_control("TestOrg/default", tab_b, 8).await.expect("the worker's role");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let answer: Arc<dyn ChooserAnswer> = Arc::new(CountedAnswer(Arc::clone(&calls)));
+        profile.set_chooser_answer(&a, Some(answer));
+
+        profile
+            .file_chooser(
+                FileChooser { multiple: false, current: true, url: "http://a/".to_owned() },
+                0,
+                tab_a,
+            )
+            .await;
+        let first = profile.files.borrow().as_ref().copied().expect("the author's ask");
+        profile
+            .file_chooser(
+                FileChooser { multiple: false, current: true, url: "http://b/".to_owned() },
+                0,
+                tab_b,
+            )
+            .await;
+        let second = profile.files.borrow().as_ref().copied().expect("the worker's ask");
+        assert_ne!(first.id, second.id, "the second slot is a new ask");
+        assert_eq!(second.tab, tab_b, "the newest ask is the one the person sees");
+        assert_eq!(profile.chooser_ask(&a), None, "the displaced slot's ask is cleared");
+        assert_eq!(profile.chooser_ask(&b), Some(second.id), "the newer slot holds the picker");
+        assert_eq!(
+            calls.load(Ordering::Acquire),
+            1,
+            "the displaced chooser was answered through its own child",
+        );
+    }
+
+    /// **A seat's replacement fake is its own, not the last one installed.**
+    /// The fixture seeds one fake per seat; when the author's driver is dropped,
+    /// its next ensure must give it the author's fake rather than the worker's
+    /// fake and page.
+    #[tokio::test]
+    async fn a_seats_replacement_fake_is_its_own() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let a = SessionSlot::orchestrator("O", "p");
+        let b = SessionSlot::thread("O", "p", "w");
+        let author_fake = FakeDriver::with_blank("T1");
+        let author_seen = author_fake.clone();
+        let worker_fake = FakeDriver::with_blank("T2");
+        let worker_seen = worker_fake.clone();
+        service.install_fake(&a, author_fake).await;
+        service.call(&a, "browser_snapshot", json!({})).await.expect("the author's tab");
+        service.install_fake(&b, worker_fake).await;
+        let profile = service.find("O/default").await.expect("the profile");
+
+        // **The author's driver is dropped the way a mute drops it**, and its
+        // next call must be served by its own fake.
+        profile.state.lock().await.drivers.remove(&a);
+        service.call(&a, "browser_snapshot", json!({})).await.expect("the author answers again");
+        assert!(
+            author_seen.selected().contains(&"T1".to_owned()),
+            "the author's own fake served the replacement: {:?}",
+            author_seen.selected(),
+        );
+        assert!(
+            worker_seen.selected().is_empty(),
+            "the worker's fake was never handed the author's page: {:?}",
+            worker_seen.selected(),
+        );
+    }
+
+    /// **A chooser published while its slot is cleared is withdrawn.** The
+    /// publish can wait on a displaced slot's cancel; a drop landing in that
+    /// wait must not leave an ask the host never issued.
+    #[tokio::test]
+    async fn a_chooser_published_into_a_cleared_slot_is_withdrawn() {
+        use crate::driver::FileChooser;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let a = SessionSlot::orchestrator("TestOrg", "proj");
+        let b = SessionSlot::thread("TestOrg", "proj", "w");
+        let profile = service.entry(&a).await.expect("a profile entry");
+        let tab_a = seed_tab(&profile, &a);
+        let tab_b = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.adopt(2, b.clone(), "T2", "", "about:blank").expect("the worker's tab")
+        };
+        profile.up.store(true, Ordering::Release);
+        service.take_control("TestOrg/default", tab_a, 7).await.expect("the author's role");
+        service.take_control("TestOrg/default", tab_b, 8).await.expect("the worker's role");
+        let gate = Arc::new(GatedAnswer { entered: Notify::new(), release: Notify::new() });
+        let calls: Arc<dyn ChooserAnswer> = gate.clone();
+        profile.set_chooser_answer(&a, Some(calls));
+
+        profile
+            .file_chooser(
+                FileChooser { multiple: false, current: true, url: "http://a/".to_owned() },
+                0,
+                tab_a,
+            )
+            .await;
+        assert!(profile.files.borrow().is_some(), "the author's ask is published");
+
+        let publishing = {
+            let profile = Arc::clone(&profile);
+            tokio::spawn(async move {
+                profile
+                    .file_chooser(
+                        FileChooser { multiple: false, current: true, url: "http://b/".to_owned() },
+                        0,
+                        tab_b,
+                    )
+                    .await;
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(2), gate.entered.notified())
+            .await
+            .expect("the displaced cancel starts");
+        // **The worker's driver goes while its publish waits** on the
+        // author's cancel.
+        let generation = {
+            let state = profile.state.lock().await;
+            state.driver(&b).expect("the worker's driver").generation
+        };
+        BrowserService::drop_dead_driver(&profile, &b, generation, "the test's mute").await;
+        gate.release.notify_waiters();
+        publishing.await.expect("the publish joins");
+
+        assert!(profile.files.borrow().is_none(), "the withdrawn ask is not left for the person");
+        assert_eq!(profile.chooser_ask(&b), None, "and the slot keeps no ask");
+    }
+
+    /// **Another tab's controller is not this ask's.** A chooser on a tab
+    /// nobody controls is held for the agent, never published where its own
+    /// viewer cannot see it and never displacing a picker on another tab.
+    #[tokio::test]
+    async fn a_chooser_on_an_uncontrolled_tab_is_held_for_the_agent() {
+        use crate::driver::FileChooser;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let a = SessionSlot::orchestrator("TestOrg", "proj");
+        let b = SessionSlot::thread("TestOrg", "proj", "w");
+        let profile = service.entry(&a).await.expect("a profile entry");
+        let tab_a = seed_tab(&profile, &a);
+        let tab_b = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.adopt(2, b.clone(), "T2", "", "about:blank").expect("the worker's tab")
+        };
+        profile.up.store(true, Ordering::Release);
+        service.take_control("TestOrg/default", tab_b, 8).await.expect("the worker's role");
+
+        profile
+            .file_chooser(
+                FileChooser { multiple: false, current: true, url: "http://a/".to_owned() },
+                0,
+                tab_a,
+            )
+            .await;
+        assert!(profile.files.borrow().is_none(), "no picker is published to another tab's viewer");
+        assert_eq!(profile.chooser_ask(&a), None, "and the author's slot keeps no ask");
+        assert!(
+            !super::agent_upload_refused(&profile, &a),
+            "the author's own upload is not refused by an ask nobody was asked",
+        );
+        let _ = tab_b;
     }
 
     /// **An agent's upload is refused while the person's picker is open**,
@@ -8919,9 +10282,9 @@ mod tests {
             )
             .await;
 
-        assert!(agent_upload_refused(&profile), "the person's picker is open");
+        assert!(agent_upload_refused(&profile, &seat), "the person's picker is open");
         service.release_control("TestOrg/default", tab, 7).await;
-        assert!(!agent_upload_refused(&profile), "the release closes the refusal");
+        assert!(!agent_upload_refused(&profile, &seat), "the release closes the refusal");
     }
 
     /// **A chooser the agent already answered is not put to the person.**
@@ -8940,7 +10303,7 @@ mod tests {
         profile.up.store(true, Ordering::Release);
         service.take_control("TestOrg/default", tab, 7).await.expect("the role moves");
 
-        note_agent_answered(&profile);
+        note_agent_answered(&profile, &seat);
         profile
             .file_chooser(
                 FileChooser { multiple: false, current: true, url: "http://x/".to_owned() },
@@ -8950,7 +10313,7 @@ mod tests {
             .await;
         assert!(profile.files.borrow().is_none(), "the owed event is consumed, not asked");
         {
-            let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            let ledger = profile.chooser_ledger(&seat);
             assert_eq!((ledger.surfaced, ledger.pre_answered), (0, 0));
         }
 
@@ -8987,12 +10350,12 @@ mod tests {
             )
             .await;
         {
-            let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            let ledger = profile.chooser_ledger(&seat);
             assert_eq!(ledger.surfaced, 1, "the event was read and is the agent's to answer");
         }
-        note_agent_answered(&profile);
+        note_agent_answered(&profile, &seat);
         {
-            let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            let ledger = profile.chooser_ledger(&seat);
             assert_eq!((ledger.surfaced, ledger.pre_answered), (0, 0), "the surface is consumed");
         }
 
@@ -9046,12 +10409,12 @@ mod tests {
             )
             .await;
 
-        let refused = begin_upload(&profile, Some(&UploadRequest::Cancel))
+        let refused = begin_upload(&profile, &seat, Some(&UploadRequest::Cancel))
             .await
             .expect_err("the cancel form is refused too");
         assert!(refused.contains("picker"), "{refused}");
         service.release_control("TestOrg/default", tab, 7).await;
-        let guard = begin_upload(&profile, Some(&UploadRequest::Cancel))
+        let guard = begin_upload(&profile, &seat, Some(&UploadRequest::Cancel))
             .await
             .expect("the cancel form is allowed")
             .expect("and it holds the decision lock");
@@ -9061,7 +10424,7 @@ mod tests {
         );
         drop(guard);
         assert!(
-            begin_upload(&profile, None).await.expect("not an upload").is_none(),
+            begin_upload(&profile, &seat, None).await.expect("not an upload").is_none(),
             "a call that is not an upload is not gated",
         );
     }
@@ -9081,7 +10444,7 @@ mod tests {
         profile.up.store(true, Ordering::Release);
         let gate = Arc::new(GatedAnswer { entered: Notify::new(), release: Notify::new() });
         let calls: Arc<dyn ChooserAnswer> = gate.clone();
-        *profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
+        profile.set_chooser_answer(&seat, Some(calls));
         service.take_control("TestOrg/default", tab, 7).await.expect("the role moves");
         profile
             .file_chooser(
@@ -9146,7 +10509,7 @@ mod tests {
         profile.up.store(true, Ordering::Release);
         let gate = Arc::new(GatedAnswer { entered: Notify::new(), release: Notify::new() });
         let calls: Arc<dyn ChooserAnswer> = gate.clone();
-        *profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
+        profile.set_chooser_answer(&seat, Some(calls));
         service.take_control("TestOrg/default", tab, 7).await.expect("the role moves");
         profile
             .file_chooser(
@@ -9181,8 +10544,8 @@ mod tests {
             profile.files.borrow().is_none(),
             "the waiting chooser does not publish after the teardown",
         );
-        assert!(profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).is_none(),);
-        let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(profile.chooser_ask(&seat).is_none());
+        let ledger = profile.chooser_ledger(&seat);
         assert_eq!((ledger.surfaced, ledger.pre_answered), (0, 0));
     }
 
@@ -9199,7 +10562,7 @@ mod tests {
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
         let calls: Arc<dyn ChooserAnswer> = Arc::new(InstantAnswer);
-        *profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
+        profile.set_chooser_answer(&seat, Some(calls));
         service.take_control("TestOrg/default", tab, 7).await.expect("the role moves");
         profile
             .file_chooser(
@@ -9211,11 +10574,11 @@ mod tests {
         assert!(profile.files.borrow().is_some());
         // Two more surfaces than the open ask: a drain that consumed a
         // constant one would leave them behind and fail the assertion below.
-        note_surfaced_opened(&profile, 2);
+        note_surfaced_opened(&profile, &seat, 2);
 
         service.release_control("TestOrg/default", tab, 7).await;
         {
-            let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            let ledger = profile.chooser_ledger(&seat);
             assert_eq!((ledger.surfaced, ledger.pre_answered), (0, 0), "the drain consumed it");
         }
 
@@ -9262,9 +10625,9 @@ mod tests {
             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => skipped,
             other => panic!("a full channel lags, got {other:?}"),
         };
-        profile.chooser_lagged(skipped).await;
+        profile.chooser_lagged(&seat, skipped).await;
 
-        let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        let ledger = profile.chooser_ledger(&seat);
         assert_eq!(ledger.surfaced, 1, "the skipped chooser is counted");
         assert_eq!(ledger.pre_answered, 0);
     }
@@ -9282,7 +10645,7 @@ mod tests {
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
         let calls: Arc<dyn ChooserAnswer> = Arc::new(InstantAnswer);
-        *profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
+        profile.set_chooser_answer(&seat, Some(calls));
         service.take_control("TestOrg/default", tab, 7).await.expect("the role moves");
         profile
             .file_chooser(
@@ -9298,11 +10661,10 @@ mod tests {
             .await
             .expect("the answer lands");
 
-        let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        let ledger = profile.chooser_ledger(&seat);
         assert_eq!((ledger.surfaced, ledger.pre_answered), (0, 0), "the answer consumed it");
-        drop(ledger);
         assert!(profile.files.borrow().is_none());
-        assert!(profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).is_none());
+        assert!(profile.chooser_ask(&seat).is_none());
     }
 
     /// **An agent's cancel consumes a surface like an answer**, and a failed
@@ -9314,15 +10676,15 @@ mod tests {
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
 
-        note_surfaced_opened(&profile, 1);
-        note_upload_finished(&profile, &UploadRequest::Cancel, false);
+        note_surfaced_opened(&profile, &seat, 1);
+        note_upload_finished(&profile, &seat, &UploadRequest::Cancel, false);
         {
-            let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            let ledger = profile.chooser_ledger(&seat);
             assert_eq!(ledger.surfaced, 1, "a failed call does not consume");
         }
-        note_upload_finished(&profile, &UploadRequest::Cancel, true);
+        note_upload_finished(&profile, &seat, &UploadRequest::Cancel, true);
         {
-            let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            let ledger = profile.chooser_ledger(&seat);
             assert_eq!(ledger.surfaced, 0, "the cancel consumes its surface");
         }
     }
@@ -9338,31 +10700,24 @@ mod tests {
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
-        *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(5);
-        *profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner) =
-            ChooserLedger { surfaced: 2, pre_answered: 1 };
+        profile.set_chooser_ask(&seat, Some(5));
+        profile.set_chooser_ledger(&seat, ChooserLedger { surfaced: 2, pre_answered: 1 });
         let calls: Arc<dyn ChooserAnswer> = Arc::new(InstantAnswer);
-        *profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
+        profile.set_chooser_answer(&seat, Some(calls));
 
         {
             let _decision = profile.file_decision.lock().await;
             let _state = profile.state.lock().await;
-            profile.clear_chooser_state();
+            profile.clear_chooser_state(&seat);
         }
 
         assert!(profile.files.borrow().is_none(), "the ask is cleared");
-        assert!(
-            profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
-            "the driver's id is cleared",
-        );
+        assert!(profile.chooser_ask(&seat).is_none(), "the driver's id is cleared");
         {
-            let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            let ledger = profile.chooser_ledger(&seat);
             assert_eq!((ledger.surfaced, ledger.pre_answered), (0, 0));
         }
-        assert!(
-            profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
-            "the dead driver's handle is cleared",
-        );
+        assert!(profile.chooser_answer(&seat).is_none(), "the dead driver's handle is cleared");
     }
 
     /// **A dead driver's clear spares a newer driver.** The generation is
@@ -9377,42 +10732,41 @@ mod tests {
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
-        *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(5);
-        *profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner) =
-            ChooserLedger { surfaced: 1, pre_answered: 0 };
+        profile.set_chooser_ask(&seat, Some(5));
+        profile.set_chooser_ledger(&seat, ChooserLedger { surfaced: 1, pre_answered: 0 });
         let calls: Arc<dyn ChooserAnswer> = Arc::new(InstantAnswer);
-        *profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
+        profile.set_chooser_answer(&seat, Some(calls));
 
-        // A newer driver installed after the call's lookup: generation 2.
-        let mut state = State { driver_generation: 2, ..Default::default() };
-        assert!(
-            !clear_if_dead(&mut state, 1, false, &profile),
-            "a newer generation is not the dead one",
-        );
+        // A driver installed after the call's lookup.
+        let generation = {
+            let mut state = profile.state.lock().await;
+            state.install_driver(&seat, Arc::new(FakeDriver::with_blank("T1")), "T1")
+        };
+        // **A clear aimed at an older generation spares the live one**, and
+        // the live generation's own clear takes its ask and handle with it.
+        assert!(!BrowserService::drop_dead_driver(&profile, &seat, generation - 1, "stale").await);
         assert!(profile.files.borrow().is_some(), "the newer driver's ask survives");
-        assert!(
-            profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
-            "and its handle survives",
-        );
-
-        // The same generation, dead: cleared. A live driver is left alone.
-        let mut state = State { driver_generation: 1, ..Default::default() };
-        assert!(clear_if_dead(&mut state, 1, false, &profile), "the dead generation is cleared");
-        assert!(profile.files.borrow().is_none());
-        assert!(profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner).is_none());
-        assert!(!clear_if_dead(&mut state, 1, true, &profile), "a live driver is not cleared");
+        assert!(profile.chooser_answer(&seat).is_some(), "and its handle survives");
+        BrowserService::drop_dead_driver(&profile, &seat, generation, "dead").await;
+        assert!(profile.files.borrow().is_none(), "the dead generation's ask is cleared");
+        assert!(profile.chooser_answer(&seat).is_none(), "and its handle with it");
+        assert!(profile.state.lock().await.drivers.is_empty(), "the dead driver is let go");
     }
 
     /// **The generation a call captures is the one installed at its lookup**,
     /// and an install takes the next one, so a clear aimed at the old
     /// generation can never match the driver that replaced it.
     #[test]
-    fn a_capture_and_an_install_are_adjacent_generations() {
+    fn an_install_moves_one_generation_past_and_the_counter_wraps() {
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let mut state = State { driver_generation: 7, ..Default::default() };
-        assert_eq!(captured_generation(&state), 7, "a call carries the installed generation");
-        assert_eq!(installed_generation(&state), 8, "an install moves one past it");
+        let generation = state.install_driver(&seat, Arc::new(FakeDriver::with_blank("T1")), "T1");
+        assert_eq!(generation, 8, "an install moves one past the counter");
+        assert!(state.driver_matches(&seat, 8), "the slot carries the new generation");
+        assert!(!state.driver_matches(&seat, 7), "and never the one before it");
         state.driver_generation = u64::MAX;
-        assert_eq!(installed_generation(&state), 0, "the counter wraps rather than panicking");
+        let wrapped = state.install_driver(&seat, Arc::new(FakeDriver::with_blank("T1")), "T1");
+        assert_eq!(wrapped, 0, "the counter wraps rather than panicking");
     }
 
     /// **A dead page's rebuild is guarded by the generation the call drove.**
@@ -9430,13 +10784,18 @@ mod tests {
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.up.store(true, Ordering::Release);
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
-        *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(5);
-        *profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner) =
-            ChooserLedger { surfaced: 1, pre_answered: 0 };
+        profile.set_chooser_ask(&seat, Some(5));
+        profile.set_chooser_ledger(&seat, ChooserLedger { surfaced: 1, pre_answered: 0 });
         let calls: Arc<dyn ChooserAnswer> = Arc::new(InstantAnswer);
-        *profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
-        // A newer driver is installed: generation 2.
-        profile.state.lock().await.driver_generation = 2;
+        profile.set_chooser_answer(&seat, Some(calls));
+        // **A driver is installed at generation 2**, and the tab it drives
+        // exists: the stale call below carries generation 1.
+        {
+            let mut state = profile.state.lock().await;
+            state.driver_generation = 1;
+            state.install_driver(&seat, Arc::new(FakeDriver::with_blank("T1")), "T1");
+        }
+        seed_tab(&profile, &seat);
 
         let why = service
             .after_failure(
@@ -9463,10 +10822,7 @@ mod tests {
             "a stale call is handed back as not repeated, under the caller's name: {why}",
         );
         assert!(profile.files.borrow().is_some(), "the newer driver's ask survives");
-        assert!(
-            profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
-            "and its handle survives",
-        );
+        assert!(profile.chooser_answer(&seat).is_some(), "and its handle survives");
 
         // The same generation: the rebuild clears the dead driver's chooser
         // state through the decision lock, then cannot start a driver because
@@ -9490,10 +10846,7 @@ mod tests {
             .expect_err("a closed profile cannot rebuild");
         assert!(why.contains("could not be rebuilt"), "{why}");
         assert!(profile.files.borrow().is_none(), "the dead driver's ask is cleared");
-        assert!(
-            profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
-            "and its handle with it",
-        );
+        assert!(profile.chooser_answer(&seat).is_none(), "and its handle with it");
         let again = service
             .after_failure(
                 &profile,
@@ -9615,9 +10968,9 @@ mod tests {
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.up.store(true, Ordering::Release);
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
-        *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(5);
+        profile.set_chooser_ask(&seat, Some(5));
         let calls: Arc<dyn ChooserAnswer> = Arc::new(InstantAnswer);
-        *profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
+        profile.set_chooser_answer(&seat, Some(calls));
         profile.state.lock().await.driver_generation = 1;
 
         // The rebuild parks on the file decision this test holds; while it
@@ -9625,7 +10978,12 @@ mod tests {
         let held = profile.file_decision.lock().await;
         let bump = async {
             tokio::task::yield_now().await;
-            profile.state.lock().await.driver_generation = 2;
+            // **A newer driver actually installs**, at generation 2.
+            {
+                let mut state = profile.state.lock().await;
+                state.driver_generation = 1;
+                state.install_driver(&seat, Arc::new(FakeDriver::with_blank("T1")), "T1");
+            }
             drop(held);
         };
         let no_args = json!({});
@@ -9651,10 +11009,7 @@ mod tests {
             "the newer generation hands the call back as not repeated: {why}",
         );
         assert!(profile.files.borrow().is_some(), "the newer driver's ask survives");
-        assert!(
-            profile.chooser_answer.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
-            "and its handle survives",
-        );
+        assert!(profile.chooser_answer(&seat).is_some(), "and its handle survives");
     }
 
     /// **A background chooser consumes an owed event.** The agent may have
@@ -9671,8 +11026,7 @@ mod tests {
         let tab = seed_tab(&profile, &seat);
         profile.up.store(true, Ordering::Release);
         service.take_control("TestOrg/default", tab, 7).await.expect("the role moves");
-        *profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner) =
-            ChooserLedger { surfaced: 0, pre_answered: 1 };
+        profile.set_chooser_ledger(&seat, ChooserLedger { surfaced: 0, pre_answered: 1 });
 
         profile
             .file_chooser(
@@ -9686,7 +11040,7 @@ mod tests {
             )
             .await;
         {
-            let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            let ledger = profile.chooser_ledger(&seat);
             assert_eq!(
                 (ledger.surfaced, ledger.pre_answered),
                 (0, 0),
@@ -9738,7 +11092,7 @@ mod tests {
         service.detach(7).await;
         assert!(profile.files.borrow().is_none(), "the open ask leaves with the controller");
         assert!(
-            profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
+            profile.chooser_ask(&seat).is_none(),
             "and the driver's chooser is not answered again",
         );
 
@@ -9778,9 +11132,9 @@ mod tests {
             )
             .await;
         assert!(profile.files.borrow().is_none(), "the background tab is not asked");
-        assert!(profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).is_none(),);
+        assert!(profile.chooser_ask(&seat).is_none());
         {
-            let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            let ledger = profile.chooser_ledger(&seat);
             assert_eq!((ledger.surfaced, ledger.pre_answered), (0, 0), "and it is not counted");
         }
 
@@ -9844,19 +11198,15 @@ mod tests {
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         let profile = service.entry(&seat).await.expect("a profile entry");
         profile.files.send_replace(Some(BrowserFileAsk { id: 5, tab: 1, multiple: false }));
-        *profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner) = Some(5);
-        *profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner) =
-            ChooserLedger { surfaced: 1, pre_answered: 0 };
+        profile.set_chooser_ask(&seat, Some(5));
+        profile.set_chooser_ledger(&seat, ChooserLedger { surfaced: 1, pre_answered: 0 });
 
         let mut state = State::default();
         profile.teardown(&mut state, Some(HostEnd::Idle), "").await;
 
         assert!(profile.files.borrow().is_none(), "the ask is cleared");
-        assert!(
-            profile.playwright_ask.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
-            "the driver's chooser is cleared",
-        );
-        let ledger = profile.chooser_ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(profile.chooser_ask(&seat).is_none(), "the driver's chooser is cleared");
+        let ledger = profile.chooser_ledger(&seat);
         assert_eq!((ledger.surfaced, ledger.pre_answered), (0, 0));
     }
 
@@ -10131,6 +11481,29 @@ mod tests {
         assert!(refused.contains("8 MiB"), "{refused}");
     }
 
+    /// **Each upload call stages in its own directory, and an answer's
+    /// clear leaves it alone.** Two slots' drivers can be answered at once,
+    /// so a shared staging directory would let one call's clear delete the
+    /// other's files mid-flight.
+    #[tokio::test]
+    async fn each_upload_call_stages_in_its_own_directory() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        let staged = profile.upload_call_dir();
+        assert_ne!(staged, profile.upload_call_dir(), "each call stages in its own directory");
+        std::fs::create_dir_all(staged.join("0")).expect("the call's directory");
+        std::fs::write(staged.join("0/f.txt"), b"x").expect("the staged file");
+
+        let answer = profile.answer_call_dir();
+        assert!(staged.join("0/f.txt").exists(), "the answer's clear leaves the staging alone");
+        std::fs::create_dir_all(&answer).expect("the answer's directory");
+        let _next = profile.answer_call_dir();
+        assert!(!answer.exists(), "the previous answer directory goes");
+        assert!(staged.join("0/f.txt").exists(), "and the staging still stands");
+    }
+
     /// **An agent's upload is bounded before a browser is opened.** A path
     /// past the cap, a directory, a relative path and an unreadable path are
     /// refused in words; the staging copies a good file beside the profile
@@ -10183,7 +11556,7 @@ mod tests {
     #[test]
     fn a_hosts_death_names_its_cause() {
         use std::os::unix::process::ExitStatusExt as _;
-        assert_eq!(death_cause(Some(std::process::ExitStatus::from_raw(15 << 8))), "exit code 15",);
+        assert_eq!(death_cause(Some(std::process::ExitStatus::from_raw(15 << 8))), "exit code 15");
         assert_eq!(death_cause(Some(std::process::ExitStatus::from_raw(9))), "signal 9");
         assert_eq!(death_cause(None), "exit status not ours to read");
     }
@@ -10709,6 +12082,182 @@ mod tests {
         assert!(why.contains("1:"), "and the tabs that are open now: {why}");
     }
 
+    /// **Two viewers that arrive together on a seat with no tab share its one
+    /// tab.** A badge double-click, or two surfaces opening the same seat,
+    /// calls `attach(None)` twice at once; the slot's tab is created once and
+    /// both viewers land on it.
+    ///
+    /// **The race is the create turn being decided by each caller's own
+    /// earlier read**: both read "no tab", both wait for the profile's
+    /// `adopt_turn`, and the loser creates a second tab unless it re-reads
+    /// after the turn. The fake's page source is a host's - every create
+    /// request answers its own page, and the listing yields for it - so the
+    /// second caller really reaches the turn while the first holds it and
+    /// has a second page to mint, instead of colliding on the first one's
+    /// target and passing by refusal.
+    #[tokio::test]
+    async fn two_cold_attaches_share_the_seats_one_tab() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path().join("browser");
+        let service = BrowserService::at(root.clone(), root.join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let driver = FakeDriver::default();
+        driver.grows_a_page_per_listing(&["T1", "T2"]);
+        service.install_fake(&seat, driver).await;
+
+        let (one, two) =
+            tokio::join!(service.attach(1, &seat, None), service.attach(2, &seat, None),);
+        let one = one.expect("the first viewer attaches");
+        let two = two.expect("the second viewer attaches");
+        assert_eq!(one.tab, 1, "the viewer lands on the seat's first tab");
+        assert_eq!(two.tab, 1, "and the second viewer shares it");
+        let rows = service.tabs(&seat).await.expect("the rows").rows;
+        assert_eq!(rows.len(), 1, "one seat, one tab: {rows:?}");
+        assert_eq!(rows[0].owner, seat, "the tab belongs to the asking seat");
+    }
+
+    /// **A `browser_tabs new` racing a cold attach does not mint a second
+    /// tab.** The `new` arm used to decide "this seat has no tab" before it
+    /// queued on the profile's create turn: an `attach(None)` that won the
+    /// turn created the seat's tab while the `new` call was still waiting,
+    /// and the loser then created another page and adopted it over the seat.
+    /// The decision is re-read under the turn, so the loser refuses with the
+    /// one-tab answer and the attach's row stays the seat's.
+    ///
+    /// **The fake grows one page per create**, the way a host answers each
+    /// `TabNew`: the losing caller has a real second page to adopt, so the
+    /// test reds on the seat's one-tab rule rather than on a target
+    /// collision.
+    #[tokio::test]
+    async fn a_new_tab_racing_an_attach_does_not_mint_a_second() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path().join("browser");
+        let service = BrowserService::at(root.clone(), root.join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let driver = FakeDriver::default();
+        driver.grows_a_page_per_listing(&["T1", "T2"]);
+        service.install_fake(&seat, driver).await;
+        let profile = service.find("TestOrg/default").await.expect("the profile");
+        // **The attach is already parked on the turn when the `new` call
+        // arrives**, so it is the one the turn is granted to when it frees;
+        // the `new` call has then read the registry before the tab existed,
+        // which is exactly the stale decision the turn must invalidate.
+        let turn = profile.adopt_turn.lock().await;
+        let attached = {
+            let service = Arc::clone(&service);
+            let seat = seat.clone();
+            tokio::spawn(async move { service.attach(1, &seat, None).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!attached.is_finished(), "the attach waits on the profile's create turn");
+        let opened = {
+            let service = Arc::clone(&service);
+            let seat = seat.clone();
+            tokio::spawn(async move {
+                service.call(&seat, "browser_tabs", json!({ "action": "new" })).await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!opened.is_finished(), "the new-tab call waits on the same turn");
+        drop(turn);
+        let attachment = attached.await.expect("the attach joins").expect("the attach lands");
+        let refused =
+            opened.await.expect("the call joins").expect_err("the new-tab call is refused");
+        assert!(
+            refused.contains("already has its tab"),
+            "the one-tab refusal, not a second row: {refused}",
+        );
+        assert_eq!(
+            profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).current(&seat),
+            Some(attachment.tab),
+            "the seat keeps the tab the attach made",
+        );
+        let rows = service.tabs(&seat).await.expect("the rows").rows;
+        assert_eq!(rows.len(), 1, "one seat, one tab: {rows:?}");
+    }
+
+    /// **A cold attach that loses the boot race adopts the tab that won.**
+    /// The boot marker names the host's first page, and reading it before
+    /// the create turn stranded that page whenever another caller created
+    /// the seat's tab while this attach waited. The marker is read only
+    /// under the turn and after the re-read, so an attach that finds a tab
+    /// answers it and leaves the marker for the seat that does adopt it.
+    #[tokio::test]
+    async fn a_cold_attach_reuses_a_tab_adopted_while_it_waited() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path().join("browser");
+        let service = BrowserService::at(root.clone(), root.join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        service
+            .install_fake_with_boot(&seat, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .await;
+        let profile = service.find("TestOrg/default").await.expect("the profile");
+        let turn = profile.adopt_turn.lock().await;
+        let attached = {
+            let service = Arc::clone(&service);
+            let seat = seat.clone();
+            tokio::spawn(async move { service.attach(1, &seat, None).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!attached.is_finished(), "the attach waits on the profile's create turn");
+        // **Another caller's path adopts the seat's tab while the attach
+        // waits** - the row a create beside it would have made. The boot
+        // page the marker names is now the seat's, so the waiting attach
+        // must answer that row rather than mint one of its own.
+        profile
+            .tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .adopt(1, seat.clone(), "T1", "", "about:blank")
+            .expect("the racing adoption");
+        drop(turn);
+        let attachment = attached.await.expect("the attach joins").expect("the attach lands");
+        assert_eq!(attachment.tab, 1, "the attach answers the tab adopted while it waited");
+        let rows = service.tabs(&seat).await.expect("the rows").rows;
+        assert_eq!(rows.len(), 1, "one seat, one tab: {rows:?}");
+        assert_eq!(
+            *profile.boot.lock().unwrap_or_else(PoisonError::into_inner),
+            Some((1, "T1".to_owned())),
+            "the boot marker was not this attach's to consume",
+        );
+    }
+
+    /// **A boot marker naming a page that is already a row is not restored.**
+    /// A caller cancelled after its create adopted (a dropped connection, a
+    /// shutdown) must not put the marker back: its number is live, and a
+    /// restored marker would refuse every later adoption against the seat's
+    /// own tab.
+    #[tokio::test]
+    async fn a_boot_marker_naming_an_adopted_page_is_not_restored() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let root = dir.path().join("browser");
+        let service = BrowserService::at(root.clone(), root.join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        service
+            .install_fake_with_boot(&seat, FakeDriver::with_blank("T1"), (1, "T1".to_owned()))
+            .await;
+        let profile = service.find("TestOrg/default").await.expect("the profile");
+        profile
+            .tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .adopt(1, seat.clone(), "T1", "", "about:blank")
+            .expect("the racing adoption");
+        // **A caller that took the marker and was cancelled** restores it on
+        // its way out - unless the page it names is already a row.
+        {
+            let boot = super::BootRestore::take(&profile);
+            assert_eq!(boot.marked(), Some((1, "T1".to_owned())), "the marker was taken");
+        }
+        assert_eq!(
+            *profile.boot.lock().unwrap_or_else(PoisonError::into_inner),
+            None,
+            "an adopted page is never restored as a marker",
+        );
+        let attachment = service.attach(1, &seat, None).await.expect("a later attach lands");
+        assert_eq!(attachment.tab, 1, "the seat's tab is still the one the adoption made");
+    }
+
     /// **A re-attach of the same viewer to the same tab keeps its role, and
     /// a different viewer's take still moves it.** A surface that opens twice
     /// (or asks again for the tab it is already on) is one viewer on one
@@ -10983,8 +12532,7 @@ mod tests {
             "the idle pass closed it",
         );
 
-        let why =
-            profile.ensure(&service.root, service.stack()).await.expect_err("the ended entry");
+        let why = profile.ensure(&seat).await.expect_err("the ended entry");
         assert!(why.contains("closed"), "the caller is told to open it again: {why}");
         let again = service.entry(&seat).await.expect("a fresh entry");
         assert!(!Arc::ptr_eq(&profile, &again), "the next call answers a new entry");
@@ -11222,12 +12770,64 @@ mod tests {
 
     /// One tab on a profile a test made by hand, so the viewer and chooser
     /// tests can name the tab their roles and asks belong to.
+    /// The slot's installed driver generation, or 0 when none is installed.
+    pub(super) async fn slot_generation(profile: &Arc<Profile>, seat: &SessionSlot) -> u64 {
+        profile.state.lock().await.driver(seat).map_or(0, |slot| slot.generation)
+    }
+
     pub(crate) fn seed_tab(profile: &Arc<Profile>, seat: &SessionSlot) -> u16 {
         let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
         if tabs.target(1).is_some() {
             return 1;
         }
         tabs.adopt(1, seat.clone(), "T1", "", "about:blank").expect("the test's tab")
+    }
+
+    /// **The chooser tests enter here.** The production entry names the slot
+    /// its driver belongs to and drops a chooser from a generation the slot
+    /// no longer has; a test's chooser has no reader behind it, so this names
+    /// the slot from the tab (else the fixture's orchestrator) and installs
+    /// the fake generation the call claims - a swapped child is exactly the
+    /// case the generation guard exists for.
+    impl Profile {
+        async fn file_chooser(
+            self: &Arc<Self>,
+            chooser: crate::driver::FileChooser,
+            requested: u64,
+            tab: u16,
+        ) {
+            let seat = {
+                let tabs = self.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+                tabs.owner(tab).cloned()
+            }
+            .unwrap_or_else(|| SessionSlot::orchestrator("TestOrg", "proj"));
+            // **A fixture that names no tab means the seat's own**: the ask
+            // is about the tab its driver is on, which is what the
+            // production reader captures.
+            let tab = if tab == 0 {
+                self.tabs.lock().unwrap_or_else(PoisonError::into_inner).current(&seat).unwrap_or(0)
+            } else {
+                tab
+            };
+            let installed = {
+                let state = self.state.lock().await;
+                state.driver(&seat).map(|slot| slot.generation)
+            };
+            // **A call that names no generation is the fixture's own**: it
+            // takes the installed one, or installs a fake at the counter's
+            // next value. A call that names one is the stale-generation
+            // case and is passed through for the production check to judge.
+            let generation = match installed {
+                Some(generation) if requested == 0 => generation,
+                _ if requested > 0 => requested,
+                _ => {
+                    let mut state = self.state.lock().await;
+                    let fresh: Arc<dyn super::TabDriver> = Arc::new(FakeDriver::with_blank("T1"));
+                    state.install_driver(&seat, fresh, "T1")
+                }
+            };
+            self.driver_chooser(chooser, &seat, generation, tab).await;
+        }
     }
 
     /// The measured `initializeServer` line (#2534), so a fake can answer it
@@ -11240,6 +12840,11 @@ mod tests {
     #[derive(Clone, Default)]
     pub(crate) struct FakeDriver {
         tabs: Arc<Mutex<Vec<crate::tabs::DriverTab>>>,
+        /// **A real host makes a page for each create request.** A listing
+        /// takes the next target off this queue and appends it, so two
+        /// creates over one fake see the two pages a host would make rather
+        /// than both re-reading the first one's.
+        births: Arc<Mutex<std::collections::VecDeque<String>>>,
         selected: Arc<Mutex<Vec<String>>>,
         /// One listing that fails like a driver whose page outlived its
         /// renderer, so the recovery path has a real caller.
@@ -11270,6 +12875,8 @@ mod tests {
         timed_calls: Arc<std::sync::atomic::AtomicBool>,
         /// Every page call answers the driver's plain failure.
         fail_calls: Arc<std::sync::atomic::AtomicBool>,
+        /// The child has exited, as a crashed driver's does.
+        dead: Arc<std::sync::atomic::AtomicBool>,
         /// Every selection answers the driver's own timeout, as a driver
         /// stuck on a wedged page does.
         slow_select: Arc<std::sync::atomic::AtomicBool>,
@@ -11300,6 +12907,16 @@ mod tests {
             });
         }
 
+        /// **Each create request is answered with its own page**, the way the
+        /// host makes one per `TabNew`: the next listing appends the next
+        /// target. A race test's losing create therefore has a second page
+        /// to adopt, instead of colliding on the winner's target and passing
+        /// by refusal rather than by the seat's one-tab rule.
+        pub(crate) fn grows_a_page_per_listing(&self, targets: &[&str]) {
+            let mut births = self.births.lock().expect("the births");
+            births.extend(targets.iter().map(|target| (*target).to_owned()));
+        }
+
         fn selected(&self) -> Vec<String> {
             self.selected.lock().expect("the selections").clone()
         }
@@ -11307,16 +12924,6 @@ mod tests {
         /// How many listings this fake has answered so far.
         fn listings(&self) -> usize {
             self.listings.load(Ordering::Acquire)
-        }
-
-        /// Every bound this fake's listings were given.
-        fn bounds(&self) -> Vec<Duration> {
-            self.bounds.lock().expect("the bounds").clone()
-        }
-
-        /// The fake's next listing answers the stale-page error once.
-        pub(crate) fn stale_once(&self) {
-            self.stale_once.store(true, Ordering::Release);
         }
 
         /// The fake's next page call answers the stale-page error once.
@@ -11328,12 +12935,6 @@ mod tests {
         /// this same fake cannot pass, so only a real replacement can.
         pub(crate) fn timeout_every_listing(&self) {
             self.slow_listing.store(true, Ordering::Release);
-        }
-
-        /// **Every** listing answers the attach timeout, as a driver that
-        /// cannot initialize against a host with a popup target does.
-        pub(crate) fn attach_timeout_on_listing(&self) {
-            self.attach_listing.store(true, Ordering::Release);
         }
 
         /// **Every** selection answers the driver's own timeout: a retry on
@@ -11356,6 +12957,11 @@ mod tests {
         /// Every upload answers the driver's plain failure.
         fn fail_uploads(&self) {
             self.fail_upload.store(true, Ordering::Release);
+        }
+
+        /// The child has exited, as a crashed driver's has.
+        fn dies(&self) {
+            self.dead.store(true, Ordering::Release);
         }
 
         /// Every page call answers the driver's plain failure.
@@ -11471,8 +13077,14 @@ mod tests {
             url: "u".to_owned(),
             request: None,
         };
-        let waiting =
-            pair_tab_events(&mut tabs, &[], vec![DeferredTabEvent::now(1, event.clone())], 1);
+        let waiting = pair_tab_events(
+            &mut tabs,
+            &[],
+            vec![DeferredTabEvent::now(1, event.clone())],
+            1,
+            "O/default",
+            false,
+        );
         assert_eq!(waiting.len(), 1, "no page, no adoption");
         assert_eq!(waiting[0].event, event, "the birth is held as it arrived");
         let listing = [crate::tabs::DriverTab {
@@ -11482,7 +13094,7 @@ mod tests {
             url: "u".to_owned(),
             current: true,
         }];
-        let waiting = pair_tab_events(&mut tabs, &listing, waiting, 1);
+        let waiting = pair_tab_events(&mut tabs, &listing, waiting, 1, "O/default", false);
         assert!(waiting.is_empty(), "the next pass adopts it");
         assert_eq!(tabs.target(2), Some("T2"));
         assert_eq!(tabs.owner(2), Some(&seat), "the opener's owner");
@@ -11491,8 +13103,14 @@ mod tests {
         // names tab 2, which generation 1 holds; a generation-0 close is
         // refused, so the guard is what keeps it.
         let stale = crate::control::HostEvent::TabClosed { tab: 2 };
-        let waiting =
-            pair_tab_events(&mut tabs, &listing, vec![DeferredTabEvent::now(0, stale)], 1);
+        let waiting = pair_tab_events(
+            &mut tabs,
+            &listing,
+            vec![DeferredTabEvent::now(0, stale)],
+            1,
+            "O/default",
+            false,
+        );
         assert!(waiting.is_empty(), "a stale close is dropped, not re-deferred");
         assert_eq!(tabs.target(2), Some("T2"), "the live tab survives the stale close");
 
@@ -11505,6 +13123,8 @@ mod tests {
             &listing,
             vec![DeferredTabEvent::now(2, successor.clone())],
             1,
+            "O/default",
+            false,
         );
         assert_eq!(waiting.len(), 1, "a newer generation is re-deferred, not paired or dropped");
         assert_eq!(waiting[0].generation, 2, "the successor's generation is kept");
@@ -11558,6 +13178,27 @@ mod tests {
                             (reading '_page')"
                     .to_owned());
             }
+            // **A create request waits for its page like a real one.** The
+            // page appears and the listing yields before answering, so a
+            // second caller reaches the profile's adopt turn while this
+            // create still holds it - the interleaving the tab decision must
+            // survive. Only a fake a test asked to grow pages does this, so
+            // no other test's scheduling moves.
+            let born = { self.births.lock().expect("the births").pop_front() };
+            if let Some(target) = born {
+                {
+                    let mut tabs = self.tabs.lock().expect("the tabs");
+                    let index = tabs.len();
+                    tabs.push(crate::tabs::DriverTab {
+                        index,
+                        target,
+                        title: String::new(),
+                        url: "about:blank".to_owned(),
+                        current: true,
+                    });
+                }
+                tokio::task::yield_now().await;
+            }
             Ok(self.tabs.lock().expect("the tabs").clone())
         }
 
@@ -11599,7 +13240,7 @@ mod tests {
         }
 
         fn is_running(&self) -> bool {
-            true
+            !self.dead.load(Ordering::Acquire)
         }
     }
 
@@ -11705,6 +13346,8 @@ mod tests {
         tabs: Arc<Mutex<Vec<crate::tabs::DriverTab>>>,
         in_flight: Arc<std::sync::atomic::AtomicUsize>,
         peak: Arc<std::sync::atomic::AtomicUsize>,
+        /// How long each page call holds its turn.
+        delay: Duration,
     }
 
     #[async_trait::async_trait]
@@ -11731,7 +13374,7 @@ mod tests {
             // Well inside the test bound: overlap is proved by the counters,
             // so a loaded runner's scheduling cost must not read as a queue
             // timeout on the second call.
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            tokio::time::sleep(self.delay).await;
             self.in_flight.fetch_sub(1, Ordering::AcqRel);
             Ok(vec![BrowserPart::Text { text: "ok".to_owned() }])
         }
@@ -11765,6 +13408,7 @@ mod tests {
             }])),
             in_flight: Arc::clone(&in_flight),
             peak: Arc::clone(&peak),
+            delay: Duration::from_millis(30),
         };
         service.install_fake(&seat, driver).await;
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
@@ -11778,6 +13422,75 @@ mod tests {
         assert_eq!(peak.load(Ordering::Acquire), 1, "the calls never overlapped");
     }
 
+    /// **Creates take a profile-wide turn.** Their binding is positional,
+    /// so two seats' first calls serialise here while their ordinary calls
+    /// stay per slot.
+    #[tokio::test]
+    async fn creates_wait_for_the_profiles_adopt_turn() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        let profile = service.find("O/default").await.expect("the profile");
+        let turn = profile.adopt_turn.lock().await;
+        let call = {
+            let service = Arc::clone(&service);
+            let seat = seat.clone();
+            tokio::spawn(async move {
+                service.call(&seat, "browser_tabs", json!({ "action": "new" })).await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!call.is_finished(), "the create waits for the profile's adopt turn");
+        drop(turn);
+        call.await.expect("the call joins").expect("the create answers once the turn frees");
+    }
+
+    /// **Two slots' calls do not take turns on each other.** The call turn is
+    /// per slot, so a slow call on one seat never holds another seat's page:
+    /// the guard against a profile-wide lock coming back. **The clock is
+    /// paused so the wait is the code's, not the runner's** (#2579): a loaded
+    /// machine cannot spend the headroom and read as a queue refusal.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_call_on_one_slot_does_not_hold_another() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let author = SessionSlot::orchestrator("O", "p");
+        let worker = SessionSlot::thread("O", "p", "w");
+        let slow = SlowDriver {
+            tabs: Arc::new(Mutex::new(vec![crate::tabs::DriverTab {
+                index: 0,
+                target: "T1".to_owned(),
+                title: String::new(),
+                url: "about:blank".to_owned(),
+                current: true,
+            }])),
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            peak: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            delay: Duration::from_millis(600),
+        };
+        service.install_fake(&author, slow).await;
+        service.install_fake(&worker, FakeDriver::with_blank("T2")).await;
+        service.call(&author, "browser_snapshot", json!({})).await.expect("the author's tab");
+        service.call(&worker, "browser_snapshot", json!({})).await.expect("the worker's tab");
+
+        let slow_call = {
+            let service = Arc::clone(&service);
+            let author = author.clone();
+            tokio::spawn(async move { service.call(&author, "browser_snapshot", json!({})).await })
+        };
+        // **The worker answers while the author is still inside its call.**
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            service.call(&worker, "browser_snapshot", json!({})),
+        )
+        .await
+        .expect("the worker's call is not held by the author's slow one")
+        .expect("the worker's call answers");
+        slow_call.await.expect("the slow call joins").expect("the author's call answers");
+    }
+
     /// **A call that cannot get its turn is refused in words.** The wait is
     /// bounded, and the refusal names the wait rather than hanging the turn.
     #[tokio::test]
@@ -11787,7 +13500,8 @@ mod tests {
         let seat = SessionSlot::orchestrator("O", "p");
         service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
         let profile = service.entry(&seat).await.expect("the profile entry");
-        let held = profile.call_lock.lock().await;
+        let turn = profile.call_lock(&seat);
+        let held = turn.lock().await;
 
         let refused =
             service.call(&seat, "browser_snapshot", json!({})).await.expect_err("the call is busy");
@@ -11798,6 +13512,23 @@ mod tests {
         );
         drop(held);
         service.call(&seat, "browser_snapshot", json!({})).await.expect("the turn comes back");
+    }
+
+    /// **A staged call's directory goes however the call ends.** The files
+    /// are copied before the tab and the driver are ensured, and every
+    /// refusal between the copy and the drive is an end too: without the
+    /// guard the copies outlive the call on the profile's disk.
+    #[test]
+    fn a_staged_uploads_guard_removes_its_directory_when_dropped() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let staged = dir.path().join("uploads").join("call-7");
+        std::fs::create_dir_all(&staged).expect("the staging dir");
+        std::fs::write(staged.join("file"), b"the page's file").expect("a staged file");
+
+        drop(super::StagedUploads(Some(staged.clone())));
+
+        assert!(!staged.exists(), "the guard removes the directory it staged");
+        assert!(dir.path().exists(), "and only that directory");
     }
 
     /// **A failed upload does not wedge the profile.** An upload holds the
@@ -11822,6 +13553,14 @@ mod tests {
         .await
         .expect("the failed upload answers rather than deadlocking");
         assert!(upload.is_err(), "the driver's failure is the call's");
+
+        // **The failed call left no staged copies**: its own directory is an
+        // end of the call however the call ends, early return or failed drive.
+        let profile = service.find("O/default").await.expect("the profile");
+        let leftovers: Vec<std::ffi::OsString> = std::fs::read_dir(profile.dir.join("uploads"))
+            .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+            .unwrap_or_default();
+        assert!(leftovers.is_empty(), "no staged call directory survives: {leftovers:?}");
 
         let control = tokio::time::timeout(
             Duration::from_secs(5),
@@ -11890,6 +13629,196 @@ mod tests {
             !rows.iter().any(|row| row.number == thread_tab),
             "it closes once the owner is gone"
         );
+    }
+
+    /// **A swept seat's per-slot entries go with it.** A thread's label is
+    /// unique per spawn; a long-lived server that kept one call turn and one
+    /// chooser entry per label would grow for its whole life.
+    #[tokio::test]
+    async fn a_swept_seat_leaves_no_per_slot_entry() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let thread = SessionSlot::thread("O", "p", "w");
+        service.install_fake(&thread, FakeDriver::with_blank("T1")).await;
+        service.call(&thread, "browser_snapshot", json!({})).await.expect("the thread's tab");
+        let profile = service.find("O/default").await.expect("the profile");
+        profile.set_chooser_ledger(&thread, ChooserLedger::default());
+        profile.state.lock().await.stale_since.insert(thread.clone(), std::time::Instant::now());
+        profile.mute_dropped.lock().unwrap_or_else(PoisonError::into_inner).insert(thread.clone());
+        profile
+            .host_suspect
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(thread.clone(), super::HostIdentity { pid: 1, port: 2 });
+        assert!(!profile.call_locks.lock().unwrap_or_else(PoisonError::into_inner).is_empty());
+
+        // **The sweep sees a fleet without the thread**, so it is gone for
+        // good: its chooser state and cooldown go, and its call turn stays
+        // because a live call may still hold that lock's guard.
+        service.sweep_sessions(&[], 1).await;
+        assert!(
+            profile.call_locks.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&thread),
+            "the call turn is kept: an in-flight call may hold its guard",
+        );
+        assert!(profile.choosers().is_empty(), "the chooser entry is gone");
+        assert!(profile.state.lock().await.stale_since.is_empty(), "the cooldown is gone");
+        assert!(
+            !profile.mute_dropped.lock().unwrap_or_else(PoisonError::into_inner).contains(&thread),
+            "an inherited mute is gone",
+        );
+        assert!(
+            profile
+                .host_suspect
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&thread)
+                .is_none(),
+            "an inherited host mark is gone",
+        );
+    }
+
+    /// **A parked hand-off's tab keeps its seat's chooser state.** `/new` on
+    /// the seat retires the occupant, but the held tab's driver lives, so
+    /// its child can still raise a chooser the person must be asked about.
+    #[tokio::test]
+    async fn a_held_tabs_seat_keeps_its_chooser_state() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        service.hand_off_started(&seat, "T1").await.expect("the tab is held");
+        let profile = service.find("O/default").await.expect("the profile");
+        profile.set_chooser_ledger(&seat, ChooserLedger::default());
+        // **The ended occupant's marks are not the successor's**: a mute, a
+        // host mark and a dead-page cooldown all start clean even though the
+        // held tab keeps the driver.
+        profile.state.lock().await.stale_since.insert(seat.clone(), std::time::Instant::now());
+        profile.mute_dropped.lock().unwrap_or_else(PoisonError::into_inner).insert(seat.clone());
+        profile
+            .host_suspect
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(seat.clone(), super::HostIdentity { pid: 1, port: 2 });
+
+        service.replace_seat(&seat).await;
+        assert!(
+            profile.state.lock().await.driver(&seat).is_some(),
+            "the held tab keeps its driver",
+        );
+        assert!(profile.choosers().get(&seat).is_some(), "and its chooser state");
+        assert!(
+            profile.state.lock().await.stale_since.is_empty(),
+            "the dead-page cooldown is the ended occupant's",
+        );
+        assert!(
+            !profile.mute_dropped.lock().unwrap_or_else(PoisonError::into_inner).contains(&seat),
+            "an inherited mute is gone",
+        );
+        assert!(
+            profile
+                .host_suspect
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&seat)
+                .is_none(),
+            "an inherited host mark is gone",
+        );
+    }
+
+    /// **A held tab whose occupant was replaced goes when Done lands**, and
+    /// the successor's own tab stands: `/new` retires the session that held
+    /// it, so the resolution takes the tab with it, and the successor's
+    /// driver is not the closed row's to release.
+    #[tokio::test]
+    async fn a_replaced_seats_held_tab_goes_when_done_lands() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let thread = SessionSlot::thread("O", "p", "w");
+        service.install_fake(&thread, FakeDriver::with_blank("T1")).await;
+        service.call(&thread, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        service.hand_off_started(&thread, "T1").await.expect("the tab is held");
+        // **The occupant is retired and its successor opens its own tab**,
+        // which is where the seat's driver now lives; the fake carries the
+        // target a production install scopes it to.
+        service.replace_seat(&thread).await;
+        let profile = service.find("O/default").await.expect("the profile");
+        {
+            let mut state = profile.state.lock().await;
+            state.install_driver(&thread, Arc::new(FakeDriver::with_blank("T2")), "T2");
+        }
+        service.call(&thread, "browser_snapshot", json!({})).await.expect("the successor's tab");
+        assert!(
+            profile.state.lock().await.driver(&thread).is_some(),
+            "the successor has its driver"
+        );
+
+        service.hand_off_finished(&thread, 1).await;
+
+        let rows = service.tabs(&thread).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "the held tab went, the successor's stands: {rows:?}");
+        assert_eq!(rows[0].number, 2, "the successor's own tab");
+        assert!(
+            profile.state.lock().await.driver(&thread).is_some(),
+            "the successor's driver is not the closed row's to release",
+        );
+    }
+
+    /// **A host close of a held tab spares the successor's driver.** The
+    /// held row went, but the child now on the seat serves its own page;
+    /// releasing it would kill a live driver, its picker and its watch.
+    #[tokio::test]
+    async fn a_host_close_of_a_held_tab_spares_the_successors_driver() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let thread = SessionSlot::thread("O", "p", "w");
+        service.install_fake(&thread, FakeDriver::with_blank("T1")).await;
+        service.call(&thread, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        service.hand_off_started(&thread, "T1").await.expect("the tab is held");
+        service.replace_seat(&thread).await;
+        let profile = service.find("O/default").await.expect("the profile");
+        {
+            let mut state = profile.state.lock().await;
+            state.install_driver(&thread, Arc::new(FakeDriver::with_blank("T2")), "T2");
+        }
+        service.call(&thread, "browser_snapshot", json!({})).await.expect("the successor's tab");
+
+        let generation = profile.host_generation.load(Ordering::Acquire);
+        profile.finish_closed_tab(1, generation).await;
+
+        assert!(
+            profile.state.lock().await.driver(&thread).is_some(),
+            "the successor's driver is not the closed held row's to release",
+        );
+        let rows = service.tabs(&thread).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "the held row went, the successor's stands: {rows:?}");
+        assert_eq!(rows[0].number, 2, "the successor's own tab");
+    }
+
+    /// **A held tab's driver ask is still cancellable by its role.** After
+    /// `/new` the seat's current pointer is cleared, but its driver is still
+    /// on the tab, so a role change on it drains its own child.
+    #[tokio::test]
+    async fn a_held_tabs_driver_ask_is_cancelled_by_its_role() {
+        use forge_primitives::browser::BrowserFileAsk;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        service.hand_off_started(&seat, "T1").await.expect("the tab is held");
+        service.take_control("TestOrg/default", 1, 7).await.expect("the role is taken");
+        let profile = service.find("TestOrg/default").await.expect("the profile");
+        profile.set_chooser_ask(&seat, Some(9));
+        profile.files.send_replace(Some(BrowserFileAsk { id: 9, tab: 1, multiple: false }));
+        service.replace_seat(&seat).await;
+
+        service.release_control("TestOrg/default", 1, 7).await;
+
+        let withdrawn = profile.files.borrow().is_none();
+        assert!(withdrawn, "the held tab's ask is withdrawn with its role");
+        assert_eq!(profile.chooser_ask(&seat), None, "and its chooser entry is cleared");
     }
 
     /// **The rows say how the profile is doing and when it closes.** A strip
@@ -12478,17 +14407,239 @@ mod tests {
             .expect("the orchestrator's tab");
 
         let text = BrowserService::render_tabs(&profile, &thread);
-        let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[0].starts_with("- T1: (current) "), "the page id addresses the row: {text}");
-        assert!(lines[0].ends_with(" - you"), "and reads as the caller's: {text}");
+        assert!(text.contains("- T1: "), "the page id addresses the row: {text}");
+        assert!(!text.contains("T2"), "another slot's tab is not named to this one: {text}");
+        assert!(!text.contains("O/p/orchestrator"), "and neither is its owner: {text}");
         assert!(
             !text.contains("- 1: ") && !text.contains("- 2: "),
             "the host's number is never printed as an address: {text}",
         );
-        assert!(
-            lines.iter().any(|line| line.contains("O/p/orchestrator")),
-            "the other row names its owner"
+    }
+
+    /// **One slot, one tab, one driver.** A second seat's first call gets its
+    /// own tab and its own driver, and neither seat's driver ever sees the
+    /// other's page: each call selects its own target.
+    #[tokio::test]
+    async fn each_slot_drives_its_own_tab_and_driver() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let author = SessionSlot::orchestrator("O", "p");
+        let worker = SessionSlot::thread("O", "p", "w");
+        let author_driver = FakeDriver::with_blank("TA");
+        let worker_driver = FakeDriver::with_blank("TB");
+        service.install_fake(&author, author_driver.clone()).await;
+        service.install_fake(&worker, worker_driver.clone()).await;
+
+        service.call(&author, "browser_snapshot", json!({})).await.expect("the author's call");
+        service.call(&worker, "browser_snapshot", json!({})).await.expect("the worker's call");
+
+        let profile = service.find("O/default").await.expect("the profile");
+        let (author_tab, worker_tab) = {
+            let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            (tabs.current(&author), tabs.current(&worker))
+        };
+        assert!(author_tab.is_some() && worker_tab.is_some(), "each seat has its own tab");
+        assert_ne!(author_tab, worker_tab, "the tabs are not the same row");
+        assert_eq!(
+            author_driver.selected(),
+            vec!["TA".to_owned()],
+            "the author drove only its page"
         );
+        assert_eq!(
+            worker_driver.selected(),
+            vec!["TB".to_owned()],
+            "the worker drove only its page"
+        );
+
+        // **The strip still sees the profile's whole tab set**, one row per
+        // seat, each owned by the seat that drives it.
+        let rows = service.tabs(&author).await.expect("rows").rows;
+        assert_eq!(rows.len(), 2, "one row per seat: {rows:?}");
+        assert!(rows.iter().any(|row| row.owner == author));
+        assert!(rows.iter().any(|row| row.owner == worker));
+
+        // **A page id is one slot's own**: the worker cannot select or close
+        // the author's tab by naming its page id.
+        let refusal = service
+            .call(&worker, "browser_tabs", json!({ "action": "select", "tab": "TA" }))
+            .await
+            .expect_err("another slot's page is not this slot's to drive");
+        assert!(refusal.contains("belongs to"), "{refusal}");
+    }
+
+    /// **A slot finds one tab, and its close releases only its own driver.**
+    /// The second tab it asks for is refused by name; the close takes its tab
+    /// and its driver, and the other seat keeps both.
+    #[tokio::test]
+    async fn a_slot_finds_one_tab_and_its_close_releases_only_its_driver() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let author = SessionSlot::orchestrator("O", "p");
+        let worker = SessionSlot::thread("O", "p", "w");
+        service.install_fake(&author, FakeDriver::with_blank("TA")).await;
+        service.install_fake(&worker, FakeDriver::with_blank("TB")).await;
+        service.call(&author, "browser_snapshot", json!({})).await.expect("the author's call");
+        service.call(&worker, "browser_snapshot", json!({})).await.expect("the worker's call");
+
+        let refused = service
+            .call(&author, "browser_tabs", json!({ "action": "new" }))
+            .await
+            .expect_err("a second tab for one slot is refused");
+        assert!(refused.contains("already has its tab"), "{refused}");
+
+        service.call(&author, "browser_close", json!({})).await.expect("the author closes");
+        let profile = service.find("O/default").await.expect("the profile");
+        let state = profile.state.lock().await;
+        assert!(state.driver(&author).is_none(), "the author's driver goes with its tab");
+        assert!(state.driver(&worker).is_some(), "the worker's driver is untouched");
+        drop(state);
+        let rows = service.tabs(&worker).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "the worker's tab remains: {rows:?}");
+        assert_eq!(rows[0].owner, worker);
+    }
+
+    /// **An attach with no tab starts the seat's one tab.** A browser badge
+    /// opened on a slot that has not used the browser yet is a door, not a
+    /// refusal: the same ensure a page call makes, and a second attach
+    /// reuses the tab rather than starting another.
+    #[tokio::test]
+    async fn an_attach_with_no_tab_starts_the_seats_one_tab() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::with_blank("TA")).await;
+
+        let first = service.attach(7, &seat, None).await.expect("the attach starts a tab");
+        let profile = service.find("O/default").await.expect("the profile");
+        {
+            let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(
+                tabs.current(&seat),
+                Some(first.tab),
+                "the seat's current is the tab it was shown",
+            );
+            assert_eq!(tabs.target(first.tab), Some("TA"), "and it is the fake's page");
+        }
+
+        let rows = service.tabs(&seat).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "the attach made exactly one tab: {rows:?}");
+        assert_eq!(rows[0].number, first.tab, "the row is the tab it answered");
+        assert_eq!(rows[0].owner, seat, "owned by the seat that attached");
+
+        let second = service.attach(8, &seat, None).await.expect("a second attach reuses");
+        assert_eq!(second.tab, first.tab, "the same tab is answered");
+        let rows = service.tabs(&seat).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "and no second tab was made: {rows:?}");
+    }
+
+    /// **An attach with no tab never lands on another slot's tab.** The
+    /// profile's first tab belongs to the other seat; this seat's own ensure
+    /// starts its own tab instead of falling through to that row.
+    #[tokio::test]
+    async fn an_attach_with_no_tab_never_lands_on_another_slots_tab() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let author = SessionSlot::orchestrator("O", "p");
+        let worker = SessionSlot::thread("O", "p", "w");
+        service.install_fake(&author, FakeDriver::with_blank("TA")).await;
+        service.install_fake(&worker, FakeDriver::with_blank("TB")).await;
+        service
+            .call(&author, "browser_snapshot", json!({}))
+            .await
+            .expect("the author's tab is adopted");
+        let profile = service.find("O/default").await.expect("the profile");
+        let authors = profile
+            .tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .current(&author)
+            .expect("the author's tab");
+
+        let attached =
+            service.attach(7, &worker, None).await.expect("the worker's attach starts its own tab");
+        assert_ne!(attached.tab, authors, "the attach did not land on the author's tab");
+        let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(tabs.current(&worker), Some(attached.tab), "it is the worker's own current");
+        assert_eq!(tabs.target(attached.tab), Some("TB"), "sourced from the worker's fake");
+    }
+
+    /// **A popup is a person's window**: a row under the page that opened it,
+    /// never a session's current tab, never reachable by the agent's tools,
+    /// and drawn as the person's row for the strip.
+    #[tokio::test]
+    async fn a_popup_is_a_person_window_no_session_can_drive() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let profile = service.find("O/default").await.expect("the profile");
+
+        let popup = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            let opener = tabs.current(&seat).expect("the seat's tab");
+            let popup =
+                tabs.create_under(opener, 2, "P2", "Sign in", "https://auth/").expect("the popup");
+            assert!(tabs.is_person(popup), "a popup is a person's window");
+            assert_eq!(tabs.current(&seat), Some(opener), "the session stays on its tab");
+            let refusal = tabs
+                .owned_target(&seat, "P2")
+                .expect_err("a person window is not the session's to drive");
+            assert!(refusal.contains("belongs to the person"), "{refusal}");
+            popup
+        };
+
+        let rows = service.tabs(&seat).await.expect("rows").rows;
+        let person = rows.iter().find(|row| row.number == popup).expect("the popup row");
+        assert!(person.person, "the strip draws it as the person's");
+        assert_eq!(person.opener, Some(1), "with the tab that opened it");
+        assert_eq!(person.owner, seat, "and the seat whose page raised it, for the sweep");
+
+        // **The agent's listing names only its own tab**, never the window.
+        let text = BrowserService::render_tabs(&profile, &seat);
+        assert!(!text.contains("P2"), "the agent's listing never names the popup: {text}");
+
+        // **The tool surface carries the same refusal**: a caller naming the
+        // window's page id is told whose it is rather than driven onto it.
+        for action in ["select", "close"] {
+            let refused = service
+                .call(&seat, "browser_tabs", json!({ "action": action, "tab": "P2" }))
+                .await
+                .expect_err("the person's window is not the session's to drive");
+            assert!(refused.contains("belongs to the person"), "{refused}");
+        }
+    }
+
+    /// **A vanished row is refused as a row, not as a tab.** The bar holds a
+    /// number whose kind only the live registry could still name; a person
+    /// window that closed between the read and the pick must not come back
+    /// to the person as `tab 2`.
+    #[tokio::test]
+    async fn a_vanished_window_is_not_refused_as_a_tab() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        seed_tab(&profile, &seat);
+        let window = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.create_under(1, 2, "T2", "sign in", "http://b/").expect("the person window")
+        };
+        profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).close(window);
+
+        let Err(attach) = service.attach(9, &seat, Some(window)).await else {
+            panic!("the row is gone");
+        };
+        assert!(attach.contains("the tab or window 2 is not open"), "{attach}");
+        let control =
+            service.take_control("O/default", window, 9).await.expect_err("the row is gone");
+        assert!(control.contains("the tab or window 2 is not open"), "{control}");
+        let answer = service
+            .answer_files("O/default", window, 4, Vec::new())
+            .await
+            .expect_err("the row is gone");
+        assert!(answer.contains("the tab or window 2 is not open"), "{answer}");
     }
 
     /// **A stale page id on the tool surface answers with the tabs open now**,
@@ -12510,7 +14661,7 @@ mod tests {
             .expect_err("an id no tab carries is refused");
         assert!(refused.starts_with("no tab has the page id 'GONE'"), "{refused}");
         assert!(refused.contains("The tabs open now:"), "{refused}");
-        assert!(refused.contains("- T1: (current) "), "the caller's own tab is in it: {refused}");
+        assert!(refused.contains("- T1: "), "the caller's own tab is in it: {refused}");
 
         let closed = service
             .call(&orchestrator, "browser_tabs", json!({ "action": "close", "tab": "GONE" }))
@@ -12526,14 +14677,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let orchestrator = SessionSlot::orchestrator("O", "p");
-        let driver = FakeDriver::with_blank("T1");
-        service.install_fake(&orchestrator, driver.clone()).await;
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service.call(&orchestrator, "browser_snapshot", json!({})).await.expect("the first tab");
-        driver.push_target("T2");
-        service
-            .call(&orchestrator, "browser_tabs", json!({ "action": "new" }))
-            .await
-            .expect("the second tab");
 
         let selected = service
             .call(&orchestrator, "browser_tabs", json!({ "action": "select", "tab": "T1" }))
@@ -12547,7 +14692,7 @@ mod tests {
             })
             .unwrap_or_default();
         assert!(
-            text.lines().any(|line| line.starts_with("- T1: (current) ")),
+            text.lines().any(|line| line.starts_with("- T1: ")),
             "the selected tab is the current one: {text}",
         );
 
@@ -12565,17 +14710,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let orchestrator = SessionSlot::orchestrator("O", "p");
-        let driver = FakeDriver::with_blank("T1");
-        service.install_fake(&orchestrator, driver.clone()).await;
+        service.install_fake(&orchestrator, FakeDriver::with_blank("T1")).await;
         service.call(&orchestrator, "browser_snapshot", json!({})).await.expect("the first tab");
-        driver.push_target("T2");
-        service
-            .call(&orchestrator, "browser_tabs", json!({ "action": "new" }))
-            .await
-            .expect("the second tab");
 
         let closed = service
-            .call(&orchestrator, "browser_tabs", json!({ "action": "close", "tab": "T2" }))
+            .call(&orchestrator, "browser_tabs", json!({ "action": "close", "tab": "T1" }))
             .await
             .expect("the page id closes its tab");
         let text = closed
@@ -12585,10 +14724,161 @@ mod tests {
                 forge_primitives::browser::BrowserPart::Image { .. } => None,
             })
             .unwrap_or_default();
-        assert!(!text.contains("T2"), "the closed tab is gone from the listing: {text}");
-        assert!(text.contains("T1"), "and the other tab stays: {text}");
+        assert!(
+            text.starts_with("closed tab 1 on profile 'O/default'"),
+            "the answer opens with the tab it closed: {text}",
+        );
+        assert!(
+            text.contains("no tab is open for this session"),
+            "and the listing says the slot has none: {text}",
+        );
         let rows = service.tabs(&orchestrator).await.expect("rows").rows;
-        assert_eq!(rows.len(), 1, "one tab is left: {rows:?}");
+        assert!(rows.is_empty(), "the slot's tab is gone: {rows:?}");
+        // **The close released the slot's driver, not just its row**: the
+        // child is scoped to the page that no longer exists, and nothing
+        // else would ever let it go.
+        let profile = service.entry(&orchestrator).await.expect("a profile entry");
+        assert!(
+            profile.state.lock().await.driver(&orchestrator).is_none(),
+            "browser_tabs close releases the slot's driver",
+        );
+
+        // **Closing released the slot**: the next page call opens a fresh tab.
+        service
+            .call(&orchestrator, "browser_snapshot", json!({}))
+            .await
+            .expect("the next call opens a tab");
+        let rows = service.tabs(&orchestrator).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "one tab again: {rows:?}");
+    }
+
+    /// **A host-reported close takes the seat's driver with the row.** The host
+    /// closing an agent's tab (the page closed itself) leaves the slot's child
+    /// scoped to a page that no longer exists; nothing else would let it go.
+    /// A person window's close takes no driver: its opener's child is on
+    /// another page.
+    #[tokio::test]
+    async fn a_host_closed_agent_tab_releases_its_slots_driver() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let profile = service.find("O/default").await.expect("the profile");
+        assert!(profile.state.lock().await.driver(&seat).is_some(), "the call started the driver");
+
+        let generation = profile.host_generation.load(Ordering::Acquire);
+        profile.finish_closed_tab(1, generation).await;
+        assert!(
+            profile.state.lock().await.driver(&seat).is_none(),
+            "the host's close released the slot's driver",
+        );
+        assert!(
+            profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).current(&seat).is_none(),
+            "and the row went with it",
+        );
+    }
+
+    /// **A close from a replaced host is dropped.** Its successor's first
+    /// tab can carry the same number, and a stale line must not close the
+    /// successor's live row, its watch or its driver.
+    #[tokio::test]
+    async fn a_close_from_a_replaced_host_is_dropped() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let profile = service.find("O/default").await.expect("the profile");
+        let stale = profile.host_generation.load(Ordering::Acquire);
+        // The successor bumps the generation; its own tab 1 is the call's row.
+        profile.host_generation.fetch_add(1, Ordering::AcqRel);
+
+        profile.finish_closed_tab(1, stale).await;
+        assert!(
+            profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).current(&seat).is_some(),
+            "the successor's tab stands",
+        );
+        assert!(
+            profile.state.lock().await.driver(&seat).is_some(),
+            "and its driver was not released",
+        );
+    }
+
+    /// **A person window's close dismisses its own host ask, not the
+    /// owner's driver chooser.** The window's picker dies with it; the
+    /// seat's own ask on its own tab stands.
+    #[tokio::test]
+    async fn a_person_windows_close_dismisses_only_its_own_ask() {
+        use forge_primitives::browser::BrowserFileAsk;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        let opener = seed_tab(&profile, &seat);
+        let (first, second) = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                tabs.create_under(opener, 2, "T2", "sign in", "http://b/")
+                    .expect("the first window"),
+                tabs.create_under(opener, 3, "T3", "consent", "http://c/")
+                    .expect("the second window"),
+            )
+        };
+        profile.up.store(true, Ordering::Release);
+        service.take_control("TestOrg/default", first, 7).await.expect("the role moves");
+
+        // **The opener tab's own host ask stands through a window's close**:
+        // the dismissal is the closing tab's, never the profile's single
+        // watch. Its id is host-minted (below the driver range), so the
+        // driver-owner check cannot be what spares it.
+        profile.set_chooser_ask(&seat, Some(40));
+        profile.files.send_replace(Some(BrowserFileAsk { id: 11, tab: opener, multiple: false }));
+        let generation = profile.host_generation.load(Ordering::Acquire);
+        profile.finish_closed_tab(first, generation).await;
+        assert_eq!(
+            profile.files.borrow().as_ref().map(|ask| ask.id),
+            Some(11),
+            "the opener's host ask stands when a window closes",
+        );
+        assert_eq!(profile.chooser_ask(&seat), Some(40), "and its driver ask");
+
+        // **The window's own host ask goes with it**: nobody is being asked
+        // about a picker raised on a page that is gone.
+        profile.files.send_replace(Some(BrowserFileAsk { id: 12, tab: second, multiple: false }));
+        profile.finish_closed_tab(second, generation).await;
+        assert!(profile.files.borrow().is_none(), "the window's own ask is dismissed");
+        assert_eq!(profile.chooser_ask(&seat), Some(40), "the seat's driver ask still stands");
+    }
+
+    /// **A person window's close takes no driver and leaves no row.** The
+    /// window's opener keeps its own tab and its child, which is scoped to
+    /// that page; only the window's row goes.
+    #[tokio::test]
+    async fn a_person_windows_close_takes_no_driver_and_leaves_no_row() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        let opener = seed_tab(&profile, &seat);
+        assert!(profile.state.lock().await.driver(&seat).is_some(), "the opener has a driver");
+        let window = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.create_under(opener, 2, "T2", "sign in", "http://b/").expect("the person window")
+        };
+
+        let generation = profile.host_generation.load(Ordering::Acquire);
+        profile.finish_closed_tab(window, generation).await;
+
+        assert!(
+            profile.state.lock().await.driver(&seat).is_some(),
+            "a person window's close takes no driver: its opener's child is on another page",
+        );
+        let tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(!tabs.contains(window), "the window's row went with it");
+        assert_eq!(tabs.current(&seat), Some(opener), "the opener's own tab stands");
     }
 
     /// **The tab close inside `browser_tabs` answers with the tab it ended
@@ -12624,7 +14914,7 @@ mod tests {
             "the answer opens with the tab it closed: {text}",
         );
         assert!(
-            text.contains("- T2: (current) [two](http://b/) - you"),
+            text.contains("- T2: [two](http://b/)"),
             "the listing that remains follows it: {text}",
         );
     }
@@ -12820,48 +15110,47 @@ mod tests {
 #[cfg(test)]
 mod server_guards {
     use super::tests::{
-        ATTACH_TIMEOUT, Caught, FakeDriver, ended, foreign_browser_endpoint, records, saw, seed_tab,
+        ATTACH_TIMEOUT, Caught, FakeDriver, ended, foreign_browser_endpoint, page_list_body,
+        records, saw, seed_tab, slot_generation,
     };
     use super::{
         BrowserService, Call, DeferredTabEvent, Driven, LaunchFailure, Profile, ReconcilePass,
         launch_error, pair_tab_events,
     };
     use crate::control::HostEvent;
-    use crate::driver::TabDriver;
-    use crate::tabs::DriverTab;
     use forge_primitives::SessionSlot;
     use forge_primitives::browser::BrowserPart;
-    use serde_json::{Value, json};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
     use tracing_subscriber::layer::SubscriberExt as _;
 
-    /// One row of a driver's listing.
-    fn row(index: u16, target: &str) -> DriverTab {
-        DriverTab {
-            index: usize::from(index - 1),
-            target: target.to_owned(),
-            title: String::new(),
-            url: "about:blank".to_owned(),
-            current: index == 1,
-        }
+    /// One request a pairing test's host answers.
+    enum Reply {
+        /// A page list, as `/json/list` serves it: `(id, url, title)`.
+        Pages(Vec<(&'static str, &'static str, &'static str)>),
+        /// An empty 200, for a close.
+        Ok,
+        /// Hold the connection open without answering: a host stuck mid-read.
+        Hang,
     }
 
-    /// A host endpoint that records every `GET /json/close/<target>` it is sent
-    /// and answers with an empty body, so the caller returns instead of timing
-    /// out. `on_close` is told the 1-based number of each close as it lands.
-    fn close_endpoint(on_close: impl Fn(usize) + Send + 'static) -> (u16, Arc<Mutex<Vec<String>>>) {
+    /// A host endpoint for the pairing tests: `answer(path, count)` says what
+    /// the n-th request gets, and every path is logged. **Bounded**, so the
+    /// thread ends with the test's requests rather than holding the listener
+    /// open for the life of the process.
+    fn host_endpoint(
+        mut answer: impl FnMut(&str, usize) -> Reply + Send + 'static,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a test port");
         let port = listener.local_addr().expect("an address").port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         std::thread::spawn(move || {
-            // Bounded, so the thread ends with the test's closes rather than
-            // holding the listener open for the life of the process.
-            for _ in 0..8 {
+            for _ in 0..32 {
                 let Ok((mut stream, _)) = listener.accept() else { return };
-                let mut buf = [0_u8; 1024];
+                let mut buf = [0_u8; 2048];
                 let read = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..read]).to_string();
                 let path = request
@@ -12872,79 +15161,49 @@ mod server_guards {
                     .to_owned();
                 let count = {
                     let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
-                    log.push(path);
+                    log.push(path.clone());
                     log.len()
                 };
-                on_close(count);
-                let _ = std::io::Write::write_all(
-                    &mut stream,
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
-                );
+                match answer(&path, count) {
+                    Reply::Pages(pages) => {
+                        let body = page_list_body(&pages);
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = std::io::Write::write_all(&mut stream, answer.as_bytes());
+                    }
+                    Reply::Ok => {
+                        let _ = std::io::Write::write_all(
+                            &mut stream,
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+                        );
+                    }
+                    Reply::Hang => {
+                        // **The client's read blocks until its own bound**:
+                        // hold the stream open and let the test cancel it.
+                        std::thread::sleep(Duration::from_secs(10));
+                    }
+                }
             }
         });
         (port, seen)
-    }
-
-    /// A driver whose listing is fixed, with an optional one-shot generation
-    /// bump: what a host death during the pass looks like to `reconcile`.
-    struct ListingDriver {
-        listing: Vec<DriverTab>,
-        bump: Option<(Arc<Profile>, u64)>,
-        bumped: AtomicBool,
-    }
-
-    #[async_trait::async_trait]
-    impl TabDriver for ListingDriver {
-        async fn tabs_within(&self, _bound: Duration) -> Result<Vec<DriverTab>, String> {
-            if let Some((profile, by)) = &self.bump
-                && !self.bumped.swap(true, Ordering::AcqRel)
-            {
-                profile.host_generation.fetch_add(*by, Ordering::AcqRel);
-            }
-            Ok(self.listing.clone())
-        }
-
-        async fn select(&self, _target: &str, _bound: Duration) -> Result<(), String> {
-            Ok(())
-        }
-
-        async fn call_within(
-            &self,
-            _tool: &str,
-            _args: Value,
-            _bound: Duration,
-        ) -> Result<Vec<BrowserPart>, String> {
-            Ok(Vec::new())
-        }
-
-        fn is_running(&self) -> bool {
-            true
-        }
-    }
-
-    fn driver(listing: Vec<DriverTab>, bump: Option<(Arc<Profile>, u64)>) -> Arc<dyn TabDriver> {
-        Arc::new(ListingDriver { listing, bump, bumped: AtomicBool::new(false) })
     }
 
     /// A service and the profile its guards run against: a seat installed with
     /// an empty listing, so the registry starts with no rows of its own.
     async fn profile_for_test(service: &BrowserService) -> Arc<Profile> {
         let seat = SessionSlot::orchestrator("O", "p");
-        service
-            .install_fake(
-                &seat,
-                ListingDriver { listing: Vec::new(), bump: None, bumped: AtomicBool::new(false) },
-            )
-            .await;
+        service.install_fake(&seat, FakeDriver::default()).await;
         service.find("O/default").await.expect("the profile")
     }
 
     /// **An event deferred while the host is dying goes back for the next
-    /// pass.** The pass takes the deferred list from the listing and then
-    /// drains the queue; holding the queue parks it between the two. If the
-    /// generation moved under it, what it did not pair is added back rather
-    /// than replacing the list, so the event another path deferred meanwhile
-    /// is not wiped.
+    /// pass.** The pass takes the deferred list and then drains the queue;
+    /// holding the queue parks it between the two. If the generation moved
+    /// under it, what it did not pair is added back rather than replacing the
+    /// list, so the event another path deferred meanwhile is not wiped.
     #[tokio::test]
     async fn a_reconcile_that_lost_its_host_keeps_an_event_deferred_under_it() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -12952,7 +15211,25 @@ mod server_guards {
         let profile = profile_for_test(&service).await;
         let generation = profile.host_generation.load(Ordering::Acquire);
         let queue = profile.host_tab_events.lock().await;
-        let listing = driver(Vec::new(), Some((Arc::clone(&profile), 1)));
+        // **The host moves under the pass**: its page list bumps the
+        // generation, as a successor's first read would.
+        let moving = Arc::clone(&profile);
+        let (port, _seen) = host_endpoint(move |path, _count| {
+            if path == "/json/list" {
+                moving.host_generation.fetch_add(1, Ordering::AcqRel);
+                Reply::Pages(Vec::new())
+            } else {
+                Reply::Ok
+            }
+        });
+        // **The sentinel is what makes the race deterministic**: it leaves
+        // the deferred list only when the pass takes it, so waiting for the
+        // list to empty places the test between the take and the drain.
+        profile
+            .deferred_tab_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(DeferredTabEvent::now(generation, HostEvent::TabClosed { tab: 98 }));
         let pass = {
             let service = Arc::clone(&service);
             let profile = Arc::clone(&profile);
@@ -12960,15 +15237,28 @@ mod server_guards {
                 service
                     .reconcile(
                         &profile,
-                        &listing,
-                        9,
+                        port,
                         tokio::time::Instant::now() + super::PAIR_BOUND,
-                        ReconcilePass { first: true },
+                        ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
                     )
                     .await
             })
         };
-        tokio::task::yield_now().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let taken = profile
+                    .deferred_tab_events
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_empty();
+                if taken {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the pass took the deferred list");
         profile
             .deferred_tab_events
             .lock()
@@ -12999,7 +15289,22 @@ mod server_guards {
         let profile = profile_for_test(&service).await;
         let generation = profile.host_generation.load(Ordering::Acquire);
         let queue = profile.host_tab_events.lock().await;
-        let listing = driver(Vec::new(), None);
+        // **One host throughout**: the page list is empty and the generation
+        // never moves.
+        let (port, _seen) =
+            host_endpoint(
+                |path, _count| {
+                    if path == "/json/list" { Reply::Pages(Vec::new()) } else { Reply::Ok }
+                },
+            );
+        // **The sentinel is what makes the race deterministic**: it leaves
+        // the deferred list only when the pass takes it, so waiting for the
+        // list to empty places the test between the take and the drain.
+        profile
+            .deferred_tab_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(DeferredTabEvent::now(generation, HostEvent::TabClosed { tab: 98 }));
         let pass = {
             let service = Arc::clone(&service);
             let profile = Arc::clone(&profile);
@@ -13007,15 +15312,28 @@ mod server_guards {
                 service
                     .reconcile(
                         &profile,
-                        &listing,
-                        9,
+                        port,
                         tokio::time::Instant::now() + super::PAIR_BOUND,
-                        ReconcilePass { first: true },
+                        ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
                     )
                     .await
             })
         };
-        tokio::task::yield_now().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let taken = profile
+                    .deferred_tab_events
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_empty();
+                if taken {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the pass took the deferred list");
         profile
             .deferred_tab_events
             .lock()
@@ -13073,6 +15391,7 @@ mod server_guards {
             opener: 1,
             url: "about:blank".to_owned(),
             warned: false,
+            refreshes: 0,
         });
         // Long enough for several retries at the pair cadence to run.
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -13094,67 +15413,44 @@ mod server_guards {
             pairing[1..].iter().all(|(level, _)| *level == tracing::Level::DEBUG),
             "the retries stay at debug: {pairing:?}"
         );
+        // **The WARN names the window it could not pair**, not only the
+        // profile.
+        let fields = &pairing[0].1;
+        for needle in ["tab=2", "opener=Some(1)", "url=about:blank"] {
+            assert!(fields.contains(needle), "the warning carries `{needle}`: {fields}");
+        }
         for (_, fields) in &pairing {
             assert!(
-                fields.contains("did not answer browser_tabs"),
-                "every record carries the driver's reason: {fields}"
+                fields.contains("could not read the host's page list"),
+                "every record names the host read: {fields}"
             );
         }
         crate::osr::Ring::unlink(&ring);
     }
 
-    /// A driver that lists once and then goes mute: what a pairing pass sees
-    /// when a popup's page is a beat late and the driver wedges after it.
-    struct ListsThenMute {
-        listing: Vec<DriverTab>,
-        listed: AtomicBool,
-    }
-
-    #[async_trait::async_trait]
-    impl TabDriver for ListsThenMute {
-        async fn tabs_within(&self, bound: Duration) -> Result<Vec<DriverTab>, String> {
-            if self.listed.swap(true, Ordering::AcqRel) {
-                return Err(crate::driver::did_not_answer("browser_tabs", bound));
-            }
-            Ok(self.listing.clone())
-        }
-
-        async fn select(&self, _target: &str, _bound: Duration) -> Result<(), String> {
-            Ok(())
-        }
-
-        async fn call_within(
-            &self,
-            _tool: &str,
-            _args: Value,
-            _bound: Duration,
-        ) -> Result<Vec<BrowserPart>, String> {
-            Ok(Vec::new())
-        }
-
-        fn is_running(&self) -> bool {
-            true
-        }
-    }
-
     /// **A pass that listed is not a warning.** A popup whose page is a beat
     /// late makes the first pass list fine and leave its birth deferred; the
-    /// WARN belongs to the later pass that cannot list, so `warned` must be
-    /// set by a warning rather than by every pass.
+    /// WARN belongs to the later pass that cannot read the host's page list,
+    /// so `warned` must be set by a warning rather than by every pass.
     #[tokio::test(start_paused = true)]
     async fn a_pairing_pass_that_lists_once_still_warns_when_it_goes_mute() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let seat = SessionSlot::orchestrator("O", "p");
-        service
-            .install_fake_with_successor(&seat, FakeDriver::with_blank("T1"), || {
-                Arc::new(ListsThenMute { listing: Vec::new(), listed: AtomicBool::new(false) })
-                    as Arc<dyn TabDriver>
-            })
-            .await;
-        let profile = service.find("O/default").await.expect("the profile");
+        let profile = profile_for_test(&service).await;
         seed_tab(&profile, &seat);
-        let (_, ring) = install_host(&profile, dir.path(), 24).await;
+        // **A host that answers its first page list and then only an empty
+        // 200**: the first pass lists, the retries cannot.
+        let (port, _seen) = host_endpoint(|path, count| {
+            if path != "/json/list" {
+                Reply::Ok
+            } else if count == 1 {
+                Reply::Pages(vec![("T1", "about:blank", "")])
+            } else {
+                Reply::Ok
+            }
+        });
+        let (_, ring) = install_host(&profile, dir.path(), port).await;
         // The popup's birth is still waiting: the first listing holds only
         // the tab the registry already knows, so the pass lists, pairs
         // nothing and is retried.
@@ -13180,6 +15476,7 @@ mod server_guards {
             opener: 1,
             url: "about:blank".to_owned(),
             warned: false,
+            refreshes: 0,
         });
         // Long enough for several retries at the pair cadence to run.
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -13203,6 +15500,12 @@ mod server_guards {
             pairing[1..].iter().all(|(level, _)| *level == tracing::Level::DEBUG),
             "the retries stay at debug: {pairing:?}"
         );
+        // **The WARN names the window it could not pair**, not only the
+        // profile.
+        let fields = &pairing[0].1;
+        for needle in ["tab=2", "opener=Some(1)", "url=about:blank"] {
+            assert!(fields.contains(needle), "the warning carries `{needle}`: {fields}");
+        }
         crate::osr::Ring::unlink(&ring);
     }
 
@@ -13234,25 +15537,30 @@ mod server_guards {
             ))
             .expect("the birth is queued");
 
-        // **The driver recovery is the pass's slow step**, and it takes this
-        // lock first: holding it parks the pass where a slow recovery would,
-        // with the births already taken.
-        let rebuilding = profile.rebuild.lock().await;
-        let listing = driver(Vec::new(), None);
+        // **The host read is the pass's slow step**: a host that accepts and
+        // never answers parks the pass with the births already its own, and
+        // the test's timeout cancels it there.
+        let (port, _seen) =
+            host_endpoint(
+                |path, _count| {
+                    if path == "/json/list" { Reply::Hang } else { Reply::Ok }
+                },
+            );
         let pass = tokio::time::timeout(
             Duration::from_millis(250),
             service.reconcile(
                 &profile,
-                &listing,
-                9,
+                port,
                 tokio::time::Instant::now() + super::PAIR_BOUND,
-                ReconcilePass { first: true },
+                ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
             ),
         )
         .await;
-        drop(rebuilding);
         assert!(pass.is_err(), "the pass was not the cancelled one the test means to pin");
 
+        // **The producer's own deferral is what runs after a cancelled
+        // pass**, so the birth is visible to the retry rather than eaten.
+        super::defer_unread_tab_events(&profile).await;
         let deferred =
             profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).clone();
         assert!(
@@ -13261,6 +15569,611 @@ mod server_guards {
                 .any(|entry| matches!(&entry.event, HostEvent::TabCreated { tab: 2, .. })),
             "a cancelled pass ate the popup's birth: {deferred:?}"
         );
+    }
+
+    /// **A pairing pass closes no page while a create is in flight.** The
+    /// page a create asks for is named by the host before its row exists,
+    /// and a pass that pruned in that window would take the tab another
+    /// call is waiting for. The control shows the same page pruned when no
+    /// create is out.
+    #[tokio::test]
+    async fn a_pairing_pass_leaves_an_in_creation_page_alone() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        let profile = profile_for_test(&service).await;
+        seed_tab(&profile, &seat);
+        let (port, seen) = host_endpoint(|path, _count| {
+            if path == "/json/list" {
+                Reply::Pages(vec![("T1", "http://a/", "one"), ("T9", "about:blank", "")])
+            } else {
+                Reply::Ok
+            }
+        });
+        let closes = || {
+            seen.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|path| path.starts_with("/json/close/"))
+                .count()
+        };
+        let pass = || {
+            service.reconcile(
+                &profile,
+                port,
+                tokio::time::Instant::now() + super::PAIR_BOUND,
+                ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
+            )
+        };
+
+        // **The control**: with no create in flight, the page nothing claims
+        // is pruned.
+        assert!(pass().await, "the pass listed");
+        assert_eq!(closes(), 1, "the control prunes the unclaimed page");
+
+        // **A create in flight**: the same page is left alone, because it
+        // may be the tab the call is waiting on.
+        let creating = profile.begin_create();
+        assert!(pass().await, "the pass listed");
+        assert_eq!(closes(), 1, "a create in flight turns the prune off");
+        drop(creating);
+    }
+
+    /// **A birth that names a create's request is left for that call.** A
+    /// pairing pass can take the deferred list or the channel before the
+    /// create reads its own birth; consuming it here would time the call
+    /// out. Only once the create's own event bound has passed can no call
+    /// still be waiting, and the entry is dropped then.
+    #[tokio::test]
+    async fn a_pairing_pass_leaves_a_creates_birth_for_its_owner() {
+        use crate::service::TAB_EVENT_BOUND;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        let profile = profile_for_test(&service).await;
+        seed_tab(&profile, &seat);
+        let (port, _seen) = host_endpoint(|path, _count| {
+            if path == "/json/list" {
+                Reply::Pages(vec![("T1", "http://a/", "one"), ("T9", "about:blank", "")])
+            } else {
+                Reply::Ok
+            }
+        });
+        let generation = profile.host_generation.load(Ordering::Acquire);
+        let fresh = DeferredTabEvent::now(
+            generation,
+            HostEvent::TabCreated {
+                tab: 9,
+                opener: None,
+                url: "about:blank".to_owned(),
+                request: Some(42),
+            },
+        );
+        // **A requested birth older than any create's wait has no owner**:
+        // the call that asked for it gave up, so the entry goes.
+        let stale = DeferredTabEvent {
+            generation,
+            deferred_at: tokio::time::Instant::now() - TAB_EVENT_BOUND - Duration::from_secs(1),
+            event: HostEvent::TabCreated {
+                tab: 10,
+                opener: None,
+                url: "about:blank".to_owned(),
+                request: Some(41),
+            },
+        };
+        profile
+            .deferred_tab_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend([fresh, stale]);
+
+        service
+            .reconcile(
+                &profile,
+                port,
+                tokio::time::Instant::now() + super::PAIR_BOUND,
+                ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
+            )
+            .await;
+
+        let deferred =
+            profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            deferred.iter().any(|entry| matches!(
+                &entry.event,
+                HostEvent::TabCreated { tab: 9, request: Some(42), .. }
+            )),
+            "a fresh birth for a create's request stays for its owner: {deferred:?}",
+        );
+        assert!(
+            !deferred
+                .iter()
+                .any(|entry| matches!(&entry.event, HostEvent::TabCreated { tab: 10, .. })),
+            "a requested birth past every create's wait is dropped: {deferred:?}",
+        );
+        assert!(
+            profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).target(9).is_none(),
+            "the pass pairs no row for a birth a create owns",
+        );
+    }
+
+    /// **A pass pairs no birth while a create is in flight.** The create's
+    /// own page is unclaimed until its row lands, and the pass's fallback
+    /// would otherwise take it for a popup - the person's window and the
+    /// session's tab mixed up. The pass after the create pairs it.
+    #[tokio::test]
+    async fn a_pairing_pass_pairs_no_birth_while_a_create_is_in_flight() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        let profile = profile_for_test(&service).await;
+        seed_tab(&profile, &seat);
+        let (port, _seen) = host_endpoint(|path, _count| {
+            if path == "/json/list" {
+                Reply::Pages(vec![("T1", "http://a/", "one"), ("P2", "about:blank", "")])
+            } else {
+                Reply::Ok
+            }
+        });
+        let generation = profile.host_generation.load(Ordering::Acquire);
+        profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).push(
+            DeferredTabEvent::now(
+                generation,
+                HostEvent::TabCreated {
+                    tab: 2,
+                    opener: Some(1),
+                    url: "about:blank".to_owned(),
+                    request: None,
+                },
+            ),
+        );
+        let pass = || {
+            service.reconcile(
+                &profile,
+                port,
+                tokio::time::Instant::now() + super::PAIR_BOUND,
+                ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
+            )
+        };
+
+        let creating = profile.begin_create();
+        pass().await;
+        assert!(
+            profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).target(2).is_none(),
+            "the page a create may be claiming is not paired as a popup's",
+        );
+        let deferred =
+            profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            deferred
+                .iter()
+                .any(|entry| matches!(&entry.event, HostEvent::TabCreated { tab: 2, .. })),
+            "the birth waits for the pass after the create: {deferred:?}",
+        );
+
+        // **The next pass pairs it**, now that no create is claiming a page.
+        drop(creating);
+        pass().await;
+        assert_eq!(
+            profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).target(2),
+            Some("P2"),
+            "the pass after the create pairs the birth",
+        );
+    }
+
+    /// **A create claims its own birth even when another drain moved it to
+    /// the deferred list.** Creates now overlap across slots; the older one
+    /// drains the shared event queue and can park the younger one's birth,
+    /// and the younger call must still find it rather than time out with an
+    /// unowned page in the host.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_create_claims_a_birth_another_drain_deferred() {
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::default()).await;
+        let profile = service.find("O/default").await.expect("the profile");
+        let (input, requests) = std::sync::mpsc::channel();
+        // **The sender stays alive**: a closed channel would end the wait.
+        let (_events, births) = tokio::sync::mpsc::unbounded_channel();
+        *profile.host_tab_events.lock().await = Some(births);
+        // **The page appears only after the birth is answered**, the way the
+        // host's page target does.
+        let up = Arc::new(AtomicBool::new(false));
+        let listed = Arc::clone(&up);
+        let (port, _seen) = host_endpoint(move |path, _count| {
+            if path == "/json/list" && listed.load(Ordering::Acquire) {
+                Reply::Pages(vec![("T1", "http://a/", "one")])
+            } else if path == "/json/list" {
+                Reply::Pages(vec![])
+            } else {
+                Reply::Ok
+            }
+        });
+        let ring_name = format!("/forge-deferred-birth-{}", std::process::id());
+        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
+        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
+            pid: std::process::id(),
+            port,
+            ring: Arc::new(ring),
+            profile: dir.path().join("host-deferred"),
+            input,
+            reader: None,
+            monitor: None,
+        });
+        let generation = profile.host_generation.load(Ordering::Acquire);
+
+        let call = {
+            let service = Arc::clone(&service);
+            let seat = seat.clone();
+            tokio::spawn(async move {
+                service.call(&seat, "browser_tabs", json!({ "action": "new" })).await
+            })
+        };
+        // **The host's TabNew carries the request id**, and this test answers
+        // that request through the deferred list the way an overlapping
+        // create or a pairing pass would.
+        let line =
+            tokio::task::spawn_blocking(move || requests.recv_timeout(Duration::from_secs(10)))
+                .await
+                .expect("the host read joins")
+                .expect("the host is sent a TabNew");
+        let request = match crate::input::parse_host_line(&line) {
+            Some(crate::input::HostInput::TabNew { request: Some(request), .. }) => request,
+            other => panic!("the host was not asked for a tab: {other:?}"),
+        };
+        profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).push(
+            DeferredTabEvent::now(
+                generation,
+                HostEvent::TabCreated {
+                    tab: 1,
+                    opener: None,
+                    url: String::new(),
+                    request: Some(request),
+                },
+            ),
+        );
+        up.store(true, Ordering::Release);
+
+        call.await
+            .expect("the call joins")
+            .expect("the create answers with the birth another drain deferred");
+        let rows = service.tabs(&seat).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "the requested tab is adopted: {rows:?}");
+        assert_eq!(rows[0].url, "http://a/", "named by the page the host lists");
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **A foreign birth already waiting is not the create's own.** A popup
+    /// the host reported before a create asked for its tab sits in the event
+    /// queue; the create drains it to the deferred list rather than counting
+    /// it among the births its request owns, adopts the page its own birth
+    /// names, and leaves the foreign birth for the pass that pairs it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_create_adopts_its_own_page_and_defers_a_foreign_birth() {
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::default()).await;
+        let profile = service.find("O/default").await.expect("the profile");
+        let (input, requests) = std::sync::mpsc::channel();
+        // **The sender stays alive**: a closed channel would end the wait.
+        let (events, births) = tokio::sync::mpsc::unbounded_channel();
+        *profile.host_tab_events.lock().await = Some(births);
+        // **The page appears only after the birth is answered**, the way the
+        // host's page target does.
+        let up = Arc::new(AtomicBool::new(false));
+        let listed = Arc::clone(&up);
+        let (port, _seen) = host_endpoint(move |path, _count| {
+            if path == "/json/list" && listed.load(Ordering::Acquire) {
+                Reply::Pages(vec![("T1", "http://a/", "one")])
+            } else if path == "/json/list" {
+                Reply::Pages(vec![])
+            } else {
+                Reply::Ok
+            }
+        });
+        let ring_name = format!("/forge-foreign-birth-{}", std::process::id());
+        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
+        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
+            pid: std::process::id(),
+            port,
+            ring: Arc::new(ring),
+            profile: dir.path().join("host-foreign"),
+            input,
+            reader: None,
+            monitor: None,
+        });
+        let generation = profile.host_generation.load(Ordering::Acquire);
+        // **A birth another request already owns**, as a popup reported
+        // before this create asked for its own tab would leave it.
+        events
+            .send((
+                generation,
+                HostEvent::TabCreated {
+                    tab: 9,
+                    opener: Some(1),
+                    url: "http://popup/".to_owned(),
+                    request: Some(u64::MAX),
+                },
+            ))
+            .expect("the foreign birth is queued");
+
+        let call = {
+            let service = Arc::clone(&service);
+            let seat = seat.clone();
+            tokio::spawn(async move {
+                service.call(&seat, "browser_tabs", json!({ "action": "new" })).await
+            })
+        };
+        // **The host's TabNew carries the request id**, and the test answers
+        // that request alone.
+        let line =
+            tokio::task::spawn_blocking(move || requests.recv_timeout(Duration::from_secs(10)))
+                .await
+                .expect("the host read joins")
+                .expect("the host is sent a TabNew");
+        let request = match crate::input::parse_host_line(&line) {
+            Some(crate::input::HostInput::TabNew { request: Some(request), .. }) => request,
+            other => panic!("the host was not asked for a tab: {other:?}"),
+        };
+        assert_ne!(request, u64::MAX, "the foreign request id is not this call's");
+        // **The call's own birth, under its own request id.**
+        events
+            .send((
+                generation,
+                HostEvent::TabCreated {
+                    tab: 1,
+                    opener: None,
+                    url: String::new(),
+                    request: Some(request),
+                },
+            ))
+            .expect("the birth is queued");
+        up.store(true, Ordering::Release);
+
+        call.await.expect("the call joins").expect("the create answers with its own birth");
+        let rows = service.tabs(&seat).await.expect("rows").rows;
+        assert_eq!(
+            rows.len(),
+            1,
+            "the create adopts its own page, not the foreign birth: {rows:?}"
+        );
+        assert_eq!(rows[0].number, 1, "the number its own birth carried");
+        assert_eq!(rows[0].url, "http://a/", "named by the page the host lists");
+        let deferred =
+            profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            deferred.iter().any(|entry| matches!(
+                &entry.event,
+                HostEvent::TabCreated { tab: 9, request: Some(u64::MAX), .. }
+            )),
+            "the foreign birth is deferred for its own pass: {deferred:?}"
+        );
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **A popup birth that arrives before the create's own is counted
+    /// first**, as the host's adoption order delivers it: the create picks
+    /// its own page (the newer one) and the popup birth waits for its pass.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_create_picks_its_own_page_when_a_popup_birth_arrives_first() {
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::default()).await;
+        let profile = service.find("O/default").await.expect("the profile");
+        let (input, requests) = std::sync::mpsc::channel();
+        // **The sender stays alive**: a closed channel would end the wait.
+        let (events, births) = tokio::sync::mpsc::unbounded_channel();
+        *profile.host_tab_events.lock().await = Some(births);
+        let up = Arc::new(AtomicBool::new(false));
+        let listed = Arc::clone(&up);
+        let (port, _seen) = host_endpoint(move |path, _count| {
+            if path == "/json/list" && listed.load(Ordering::Acquire) {
+                // **Newest first, as the engine lists them**: the requested
+                // tab made its page after the popup it admitted.
+                Reply::Pages(vec![("T1", "about:blank", ""), ("P2", "about:blank", "")])
+            } else if path == "/json/list" {
+                Reply::Pages(vec![])
+            } else {
+                Reply::Ok
+            }
+        });
+        let ring_name = format!("/forge-popup-first-{}", std::process::id());
+        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
+        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
+            pid: std::process::id(),
+            port,
+            ring: Arc::new(ring),
+            profile: dir.path().join("host-popup-first"),
+            input,
+            reader: None,
+            monitor: None,
+        });
+        let generation = profile.host_generation.load(Ordering::Acquire);
+
+        let call = {
+            let service = Arc::clone(&service);
+            let seat = seat.clone();
+            tokio::spawn(async move {
+                service.call(&seat, "browser_tabs", json!({ "action": "new" })).await
+            })
+        };
+        let line =
+            tokio::task::spawn_blocking(move || requests.recv_timeout(Duration::from_secs(10)))
+                .await
+                .expect("the host read joins")
+                .expect("the host is sent a TabNew");
+        let request = match crate::input::parse_host_line(&line) {
+            Some(crate::input::HostInput::TabNew { request: Some(request), .. }) => request,
+            other => panic!("the host was not asked for a tab: {other:?}"),
+        };
+        // **The popup's birth first, then the create's own**, the order the
+        // host's hold flushes in.
+        events
+            .send((
+                generation,
+                HostEvent::TabCreated {
+                    tab: 2,
+                    opener: Some(1),
+                    url: String::new(),
+                    request: None,
+                },
+            ))
+            .expect("the popup birth is queued");
+        events
+            .send((
+                generation,
+                HostEvent::TabCreated {
+                    tab: 1,
+                    opener: None,
+                    url: String::new(),
+                    request: Some(request),
+                },
+            ))
+            .expect("the create's birth is queued");
+        up.store(true, Ordering::Release);
+
+        call.await.expect("the call joins").expect("the create answers with its own birth");
+        let rows = service.tabs(&seat).await.expect("rows").rows;
+        assert_eq!(rows.len(), 1, "the create adopts one row: {rows:?}");
+        assert_eq!(rows[0].number, 1, "the number its own birth carried");
+        let target = profile
+            .tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .target(rows[0].number)
+            .map(str::to_owned);
+        assert_eq!(
+            target.as_deref(),
+            Some("T1"),
+            "the create's own page (newest) is the one it adopts",
+        );
+        let deferred =
+            profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            deferred.iter().any(|entry| matches!(
+                &entry.event,
+                HostEvent::TabCreated { tab: 2, opener: Some(1), .. }
+            )),
+            "the popup birth waits for its own pass: {deferred:?}"
+        );
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **A withdraw clears only the ask it names.** A picker another
+    /// publisher put up meanwhile is not the withdrawer's to clear.
+    #[tokio::test]
+    async fn a_withdraw_clears_only_its_own_ask() {
+        use forge_primitives::browser::BrowserFileAsk;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        profile.files.send_replace(Some(BrowserFileAsk { id: 9, tab: 1, multiple: false }));
+
+        profile.withdraw_ask(8);
+        assert_eq!(
+            profile.files.borrow().as_ref().map(|ask| ask.id),
+            Some(9),
+            "another publisher's ask stands",
+        );
+        profile.withdraw_ask(9);
+        assert!(profile.files.borrow().is_none(), "the named ask is withdrawn");
+    }
+
+    /// **A dialog answer from a replaced driver never reaches the successor's
+    /// page.** The notice's tab is read from whatever driver the slot holds
+    /// when it lands, so a stale answer would accept or dismiss a dialog on
+    /// a page the agent never drove.
+    #[tokio::test]
+    async fn a_dialog_answer_from_a_replaced_driver_is_dropped() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        seed_tab(&profile, &seat);
+        let first = {
+            let state = profile.state.lock().await;
+            state.driver(&seat).expect("the fake").generation
+        };
+        // **A successor replaces the driver**, as a rebuild does.
+        let second = {
+            let mut state = profile.state.lock().await;
+            state.install_driver(&seat, Arc::new(FakeDriver::with_blank("T1")), "T1")
+        };
+        assert_ne!(first, second, "the successor is a new generation");
+
+        // **The host's own dialog door**, so the answer's line is readable.
+        let (input, requests) = std::sync::mpsc::channel();
+        let (port, _seen) = host_endpoint(|_path, _count| Reply::Ok);
+        let ring_name = format!("/forge-dialog-stale-{}", std::process::id());
+        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
+        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
+            pid: std::process::id(),
+            port,
+            ring: Arc::new(ring),
+            profile: dir.path().join("host-dialog"),
+            input,
+            reader: None,
+            monitor: None,
+        });
+
+        let answer = || crate::driver::DialogAnswer { accept: true, prompt: None };
+        profile.dialog_answer(answer(), &seat, first, 1).await;
+        assert!(
+            requests.recv_timeout(Duration::from_millis(150)).is_err(),
+            "the stale answer sends the host nothing",
+        );
+
+        profile.dialog_answer(answer(), &seat, second, 1).await;
+        let line = requests.recv_timeout(Duration::from_secs(2)).expect("the live answer lands");
+        match crate::input::parse_host_line(&line) {
+            Some(crate::input::HostInput::Dialog { tab, accept, .. }) => {
+                assert_eq!(tab, 1, "the answer names the driver's tab");
+                assert!(accept, "and carries the agent's answer");
+            }
+            other => panic!("the host was not sent a dialog answer: {other:?}"),
+        }
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **Only a person window with neither a title nor an address waits for
+    /// the host's list to name it.** The refresh passes exist for the blank
+    /// window a bridge opens; a window that already names its page is not
+    /// one, and an agent tab is never one.
+    #[tokio::test]
+    async fn an_unnamed_window_is_a_blank_person_row_only() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        let profile = service.entry(&seat).await.expect("a profile entry");
+        let opener = seed_tab(&profile, &seat);
+        let (blank, named, with_url) = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                tabs.create_under(opener, 2, "T2", "", "about:blank").expect("the blank window"),
+                tabs.create_under(opener, 3, "T3", "Sign in", "http://b/").expect("the named one"),
+                tabs.create_under(opener, 4, "T4", "", "https://auth/").expect("the addressed one"),
+            )
+        };
+        assert!(super::unnamed_window(&profile, blank), "a blank window waits to be named");
+        assert!(!super::unnamed_window(&profile, named), "a titled window is named");
+        assert!(!super::unnamed_window(&profile, with_url), "an addressed window is named");
+        assert!(!super::unnamed_window(&profile, opener), "an agent tab is never a window");
+
+        profile.tabs.lock().unwrap_or_else(PoisonError::into_inner).update(blank, "Sign in", "");
+        assert!(!super::unnamed_window(&profile, blank), "the pass that names it ends the refresh");
     }
 
     /// **A birth for a tab the host has ended is answered, not kept.** A popup
@@ -13273,7 +16186,14 @@ mod server_guards {
         tabs.close(9);
         let birth =
             HostEvent::TabCreated { tab: 9, opener: Some(1), url: "u".to_owned(), request: None };
-        let waiting = pair_tab_events(&mut tabs, &[], vec![DeferredTabEvent::now(1, birth)], 1);
+        let waiting = pair_tab_events(
+            &mut tabs,
+            &[],
+            vec![DeferredTabEvent::now(1, birth)],
+            1,
+            "O/default",
+            false,
+        );
         assert!(waiting.is_empty(), "a birth for a closed tab is dropped: {waiting:?}");
 
         // The control: the same birth for a tab nobody closed waits, with the
@@ -13282,7 +16202,7 @@ mod server_guards {
             HostEvent::TabCreated { tab: 10, opener: Some(1), url: "u".to_owned(), request: None };
         let birth = DeferredTabEvent::now(1, live.clone());
         let stamp = birth.deferred_at;
-        let waiting = pair_tab_events(&mut tabs, &[], vec![birth], 1);
+        let waiting = pair_tab_events(&mut tabs, &[], vec![birth], 1, "O/default", false);
         assert_eq!(waiting.len(), 1, "a birth with no page and no close waits: {waiting:?}");
         assert_eq!(waiting[0].generation, 1, "the birth keeps its generation");
         assert_eq!(waiting[0].event, live, "and its event");
@@ -13298,24 +16218,18 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let seat = SessionSlot::orchestrator("O", "p");
-        let fake = FakeDriver::with_blank("T1");
-        fake.stale_once();
-        fake.push_target("T2");
-        service.install_fake(&seat, fake).await;
-        let profile = service.find("O/default").await.expect("the profile");
+        let profile = profile_for_test(&service).await;
         seed_tab(&profile, &seat);
-        let ring_name = format!("/forge-pair-retry-{}", std::process::id());
-        let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
-        let (input, requests) = std::sync::mpsc::channel();
-        profile.state.lock().await.host = Some(crate::spawn::ActiveHost {
-            pid: std::process::id(),
-            port: 9,
-            ring: Arc::new(ring),
-            profile: dir.path().join("pair-retry"),
-            input,
-            reader: None,
-            monitor: None,
+        // **The first page list is unreadable and the second names the
+        // popup**: what a pass sees when the page is a beat behind the birth.
+        let (port, _seen) = host_endpoint(|path, count| {
+            if path == "/json/list" && count > 1 {
+                Reply::Pages(vec![("P2", "about:blank", "")])
+            } else {
+                Reply::Ok
+            }
         });
+        let (_, ring_name) = install_host(&profile, dir.path(), port).await;
         let generation = profile.host_generation.load(Ordering::Acquire);
         let (births, taken) = tokio::sync::mpsc::unbounded_channel();
         *profile.host_tab_events.lock().await = Some(taken);
@@ -13336,6 +16250,7 @@ mod server_guards {
             opener: 1,
             url: "about:blank".to_owned(),
             warned: false,
+            refreshes: 0,
         });
 
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -13350,7 +16265,6 @@ mod server_guards {
         })
         .await
         .expect("a pass that could not list tried again and paired the popup");
-        drop(requests);
         crate::osr::Ring::unlink(&ring_name);
     }
 
@@ -13380,27 +16294,30 @@ mod server_guards {
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
         let moving = Arc::clone(&profile);
-        let (port, seen) = close_endpoint(move |count| {
-            if count == 1 {
-                moving.host_generation.fetch_add(1, Ordering::AcqRel);
+        let (port, seen) = host_endpoint(move |path, _count| {
+            if path == "/json/list" {
+                Reply::Pages(vec![("A", "about:blank", ""), ("B", "about:blank", "")])
+            } else {
+                if path == "/json/close/A" {
+                    moving.host_generation.fetch_add(1, Ordering::AcqRel);
+                }
+                Reply::Ok
             }
         });
-        let listing = driver(vec![row(1, "A"), row(2, "B")], None);
 
         service
             .reconcile(
                 &profile,
-                &listing,
                 port,
                 tokio::time::Instant::now() + super::PAIR_BOUND,
-                ReconcilePass { first: true },
+                ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
             )
             .await;
 
         let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
         assert_eq!(
             seen,
-            ["/json/close/A"],
+            ["/json/list", "/json/close/A"],
             "a close after the host moved took the successor's page"
         );
     }
@@ -13411,21 +16328,29 @@ mod server_guards {
         let dir = tempfile::tempdir().expect("a temp dir");
         let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
         let profile = profile_for_test(&service).await;
-        let (port, seen) = close_endpoint(|_| {});
-        let listing = driver(vec![row(1, "A"), row(2, "B")], None);
+        let (port, seen) = host_endpoint(|path, _count| {
+            if path == "/json/list" {
+                Reply::Pages(vec![("A", "about:blank", ""), ("B", "about:blank", "")])
+            } else {
+                Reply::Ok
+            }
+        });
 
         service
             .reconcile(
                 &profile,
-                &listing,
                 port,
                 tokio::time::Instant::now() + super::PAIR_BOUND,
-                ReconcilePass { first: true },
+                ReconcilePass { first: true, tab: 1, opener: Some(1), url: String::new() },
             )
             .await;
 
         let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        assert_eq!(seen, ["/json/close/A", "/json/close/B"], "an orphan was left open");
+        assert_eq!(
+            seen,
+            ["/json/list", "/json/close/A", "/json/close/B"],
+            "an orphan was left open"
+        );
     }
 
     /// A host standing on the profile with the pid the test names, so an
@@ -13449,9 +16374,8 @@ mod server_guards {
         monitor: Option<tokio::task::JoinHandle<()>>,
     ) -> (super::HostIdentity, String) {
         let ring_name = format!("/forge-guard-{pid}-{port}");
-        let generation = {
+        {
             let mut state = profile.state.lock().await;
-            let generation = state.driver_generation;
             let ring = crate::osr::Ring::create(&ring_name, 4, 4).expect("a test ring");
             let (input, _input_rx) = std::sync::mpsc::channel();
             state.host = Some(crate::spawn::ActiveHost {
@@ -13463,9 +16387,8 @@ mod server_guards {
                 reader: None,
                 monitor,
             });
-            generation
-        };
-        (super::HostIdentity { pid, port, generation }, ring_name)
+        }
+        (super::HostIdentity { pid, port }, ring_name)
     }
 
     /// A host standing on the profile, as a call that drove it would have left
@@ -13594,10 +16517,11 @@ mod server_guards {
         let _ = service.end_dead_host(&profile, &seat, first, "the first call ends it").await;
         let sentence = profile.failures.borrow().clone();
 
-        // A successor starts on the SAME port - the freed one it reuses - with
-        // its own driver generation and a row of its own.
-        let (_, second_ring) = install_host(&profile, dir.path(), 9).await;
-        profile.state.lock().await.driver_generation += 1;
+        // A successor starts on the SAME port - the freed one it reuses - as
+        // its own process, with a row of its own.
+        let (_, second_ring) =
+            install_host_with_pid(&profile, dir.path(), std::process::id().wrapping_add(1), 9)
+                .await;
         profile
             .tabs
             .lock()
@@ -13664,7 +16588,7 @@ mod server_guards {
         );
         assert!(profile.state.lock().await.host.is_some(), "the host still stands");
         assert!(
-            profile.state.lock().await.driver.is_none(),
+            profile.state.lock().await.drivers.is_empty(),
             "the driver that could not attach is let go, so the next call starts a fresh one"
         );
         let answer = super::dead_host_answer(&profile, host, why);
@@ -14187,7 +17111,7 @@ mod server_guards {
                 &profile,
                 &seat,
                 Driven {
-                    generation: drove.generation,
+                    generation: slot_generation(&profile, &seat).await,
                     pid: drove.pid,
                     port: drove.port,
                     tab: 1,
@@ -14334,7 +17258,7 @@ mod server_guards {
         profile.up.store(true, Ordering::Release);
         let generation = profile.host_generation.load(Ordering::Acquire);
         // The mark a create's fresh driver leaves when its listing times out.
-        BrowserService::mark_host_suspect(&profile, generation).await;
+        BrowserService::mark_host_suspect(&profile, &seat).await;
         profile.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).push(
             DeferredTabEvent::now(
                 generation,
@@ -14354,8 +17278,105 @@ mod server_guards {
         assert!(answer.contains("a fresh driver"), "the answer names the next move: {answer}");
         assert!(profile.state.lock().await.host.is_some(), "the host still stands");
         assert!(
-            profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
+            profile
+                .host_suspect
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&seat)
+                .is_none(),
             "the mark is spent, not left for the next call to end on",
+        );
+        crate::osr::Ring::unlink(&ring);
+    }
+
+    /// **One slot's success clears only its own host mark.** Calls run one
+    /// turn per slot now, so the mark a wedged slot leaves is that slot's to
+    /// spend; another slot answering must not leave the wedged host up for
+    /// the next call to pay again.
+    #[tokio::test]
+    async fn one_slots_success_clears_only_its_own_host_mark() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let a = SessionSlot::orchestrator("O", "p");
+        let b = SessionSlot::thread("O", "p", "w");
+        service.install_fake(&a, FakeDriver::with_blank("T1")).await;
+        service.install_fake(&b, FakeDriver::with_blank("T2")).await;
+        let profile = service.find("O/default").await.expect("the profile");
+        let (_drove, ring) = install_host(&profile, dir.path(), 9).await;
+        profile
+            .tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .adopt(2, b.clone(), "T2", "", "about:blank")
+            .expect("the worker's tab");
+        BrowserService::mark_host_suspect(&profile, &a).await;
+
+        // The worker's own call answers; the author's mark is not its to
+        // clear.
+        service.call(&b, "browser_snapshot", json!({})).await.expect("the worker answers");
+        assert!(
+            profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner).get(&a).is_some(),
+            "the author's mark stands through the worker's success",
+        );
+
+        // The author's own settle spends it.
+        let why = crate::driver::did_not_answer("browser_snapshot", Duration::from_secs(90));
+        let _ = service.settle_suspect(&profile, &a, why).await;
+        assert!(
+            profile.host_suspect.lock().unwrap_or_else(PoisonError::into_inner).get(&a).is_none(),
+            "the mark is spent by its own slot",
+        );
+        crate::osr::Ring::unlink(&ring);
+    }
+
+    /// **An ordinary tool error does not spend a host mark.** The mark
+    /// records a timeout; a host that answers a probe since must not be
+    /// ended because a later call failed for a tool's own reason.
+    #[tokio::test]
+    async fn an_ordinary_failure_does_not_end_a_marked_host() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let service = BrowserService::at(dir.path().to_path_buf(), dir.path().join("stack"));
+        let seat = SessionSlot::orchestrator("O", "p");
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        service.call(&seat, "browser_snapshot", json!({})).await.expect("the tab is adopted");
+        let profile = service.find("O/default").await.expect("the profile");
+        // **The probe finds a live browser**: its answer carries the word a
+        // `/json/version` body does.
+        let (port, _seen) =
+            host_endpoint(|_path, _count| Reply::Pages(vec![("t", "http://x/", "Browser")]));
+        let (drove, ring) = install_host(&profile, dir.path(), port).await;
+        profile
+            .host_suspect
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(seat.clone(), drove);
+        let why = "the element was not found".to_owned();
+        let refused = service
+            .after_failure(
+                &profile,
+                &seat,
+                Driven {
+                    generation: slot_generation(&profile, &seat).await,
+                    pid: drove.pid,
+                    port: drove.port,
+                    tab: 1,
+                    deadline: tokio::time::Instant::now() + Duration::from_secs(1),
+                },
+                Call { tool: "browser_snapshot", reported: "browser_snapshot", args: &json!({}) },
+                Err(why.clone()),
+            )
+            .await
+            .expect_err("an ordinary failure answers as itself");
+        assert!(refused.contains("the element was not found"), "{refused}");
+        assert!(profile.state.lock().await.host.is_some(), "the host stands");
+        assert!(
+            profile
+                .host_suspect
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&seat)
+                .is_some(),
+            "the mark is still the seat's to spend on a death",
         );
         crate::osr::Ring::unlink(&ring);
     }
@@ -14529,7 +17550,7 @@ mod server_guards {
                 &profile,
                 &seat,
                 Driven {
-                    generation: identity.generation,
+                    generation: slot_generation(&profile, &seat).await,
                     pid: identity.pid,
                     port: identity.port,
                     tab: 1,
@@ -15493,8 +18514,9 @@ mod server_guards {
         // The ensure starts a host after the teardown; the stand-in fails it
         // before a launch record can stand in for the death under test.
         crate::spawn::set_test_spawn(Box::new(|_args| Err("the test has no host".to_owned())));
+        let seat = SessionSlot::orchestrator("O", "p");
         let mut state = profile.state.lock().await;
-        let _ = profile.ensure_locked(&mut state, dir.path(), &dir.path().join("stack")).await;
+        let _ = profile.ensure_locked(&mut state, &seat).await;
         drop(state);
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;

@@ -217,7 +217,13 @@ the engine, its driver and every profile live on the SERVER. The install
 `Forge Browser.app` beside forge's machine-local state, and the driver
 stack (`node` and `@playwright/mcp`, about 140 MB) beside it. The vendoring
 needs network access the first time and nothing after that, and prints the
-pins it verified on every run. **The server's browser is macOS-only**: the
+pins it verified on every run. **The driver is patched by forge**
+(`scripts/patch_browser_stack.mjs`): a chooser and dialog surface, a tab
+listing that reads no renderer, a tab selected by its CDP target, and the
+per-slot target scope that keeps a driver on one page. A
+`PLAYWRIGHT_MCP_VERSION` bump moves the pinned excerpts beside that script
+and keeps every patch; the checkers the vendor script runs fail the install
+when one is missing. **The server's browser is macOS-only**: the
 install stages the bundle only on Darwin, and elsewhere its browser tools
 answer the no-host refusal by name. **No browser needs installing**: a
 client built where the server has no engine answers the browser doors with

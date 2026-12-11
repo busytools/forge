@@ -194,8 +194,10 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
   resolved from `forge.toml`), shipped as its own signed `Forge Browser.app`
   beside the server's state so the server never links CEF; the host owns
   the profile's tabs, and the service keeps each session's current tab; the
-  vendored Playwright driver it speaks MCP to over that host's DevTools
-  endpoint; WebP frames per tab over the profile's own local socket,
+  vendored Playwright driver that speaks MCP to the server and CDP to that
+  host's DevTools endpoint, one per session that holds a tab and scoped to
+  that tab's page;
+  WebP frames per tab over the profile's own local socket,
   multiplexed by tab; the org profile store
   under `profiles/<org>/<name>` and its one-time legacy-tree deletion; the
   idle release; and the service the browser tools and every viewer call.

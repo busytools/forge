@@ -289,7 +289,7 @@
   },
   {
     "name": "browser_end_host",
-    "description": "End the browser host this session's profile resolves to and let the next call start a fresh one. Use it when page calls keep failing on a host that browser_tabs can still list, especially after a popup wedged the browser. The profile is the org's, or a project's override, so every session using it loses its tabs, including sessions in other projects; the profile's data is kept. Any orchestrator whose project resolves to that profile can call it - a thread asks its orchestrator instead.",
+    "description": "End the browser host this session's profile resolves to and let the next call start a fresh one. Use it when page calls keep failing on a host that browser_tabs can still list. A popup is not a reason to end the host: a scoped driver detaches it at once and never drives it, and ending the host closes the person's window. The profile is the org's, or a project's override, so every session using it loses its tabs, including sessions in other projects; the profile's data is kept. Any orchestrator whose project resolves to that profile can call it - a thread asks its orchestrator instead.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -469,7 +469,7 @@
   },
   {
     "name": "browser_handle_dialog",
-    "description": "Handle a dialog. A page's dialog is held until it is answered, and every call that would drive that tab is refused until then; this is the way to answer or dismiss it.",
+    "description": "Handle a dialog. A dialog in the calling session's own tab is held until it is answered, and every call that would drive that tab is refused until then; this is the way to answer or dismiss it. A dialog in a person window is not reachable from here.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -739,7 +739,7 @@
   },
   {
     "name": "browser_tabs",
-    "description": "List, create, close, or select a browser tab.",
+    "description": "List, create, close, or select a browser tab. A session has one tab at a time: its first page call opens it, `new` is refused while it exists, and `close` releases it with the session's driver.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -755,7 +755,7 @@
           "description": "Operation to perform"
         },
         "tab": {
-          "description": "The tab's page id, printed first in its row by browser_tabs list. Used for close/select; another session's tab is refused, and an id no tab carries answers with the tabs open now.",
+          "description": "The tab's page id, printed first in its row by browser_tabs list. Used for close/select; another session's tab is refused, an id naming a person window is refused as the person's (the tab tools never name or drive a window), and an id no tab carries answers with the tabs open now.",
           "type": "string"
         },
         "url": {

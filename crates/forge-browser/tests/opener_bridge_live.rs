@@ -1281,8 +1281,8 @@ async fn a_noopener_popup_that_takes_the_name_marker_closes_itself() {
 
 /// **The opener closes first and the popup survives it.** The popup's
 /// `window.opener.closed` flips, its posts are dropped, and its tab stays; the
-/// same fact `TabRegistry` keeps as `is_popup` so an attach timeout still
-/// knows a popup is open.
+/// same fact `TabRegistry` keeps as the row's `person` flag, so an attach
+/// timeout still knows a person window is open.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_popup_whose_opener_closes_first_sees_it_closed_and_survives() {
     let scratch = tempfile::tempdir().expect("a temp dir");

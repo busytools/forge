@@ -91,6 +91,7 @@ async fn every_advertised_browser_tool_is_answered() {
         &node_path(&stack),
         &cli_path(&stack),
         &format!("http://127.0.0.1:{port}"),
+        "",
         &scratch.path().join("output"),
         &chooser,
         None,

@@ -1665,14 +1665,9 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
 .tb-hint { display: inline-flex; align-items: center; gap: 4px; flex: none;
   font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
   white-space: nowrap; }
-/* The picked tab: the bar's one door into the profile's other tabs. A native
-   select, so the keyboard and a finger get their own pickers for free. */
-.tb-pick { max-width: 26ch; min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--ctl) 90%, var(--text)); border-radius: 8px;
-  padding: 3px 6px; background: var(--s3); color: var(--text);
-  font-family: var(--mono); font-size: var(--fs-label); }
-.tb-pick:disabled { opacity: .45; }
-@media (pointer: coarse) { .tb-pick { min-height: 44px; } }
+/* The page the bar shows: a label, not a picker - one slot has one browser
+   instance, so there is nothing to pick between. */
+.tb-shown { color: var(--text); }
 .tb-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .tb-btn { border: 1px solid color-mix(in srgb, var(--ctl) 90%, var(--text));
   border-radius: 8px; padding: 4px 11px;
@@ -1691,6 +1686,7 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
 @media (pointer: coarse), (max-width: 560px) {
   .tb-row { flex-wrap: wrap; row-gap: 4px; }
   .tb-title { flex: 1 1 auto; }
+  .tb-shown { flex-basis: 100%; }
   .tb-acts { margin-left: 0; flex-basis: 100%; flex-wrap: wrap; justify-content: flex-end; }
 }
 /* The page's own history: two arrows beside back to chat. Disabled is the
@@ -2316,77 +2312,9 @@ details.leaf > summary .sg-fig + .arw { margin-left: 8px; }
 .sg-fill { margin-left: auto; display: flex; align-items: center; gap: 12px;
   flex-wrap: wrap; row-gap: 2px; }
 .sg-seg { position: relative; display: inline-flex; margin-left: auto; }
-/* The browser segment, beside it: the same row shape, `bz-` namespaced so the
-   two never collide - the sheet's bare names reach every row that draws one,
-   and a segment reusing another's is a finding, not a shortcut. */
-.bz-seg { position: relative; display: inline-flex; }
-.bz-seg .bz-tog { display: flex; align-items: center; gap: 8px; background: none;
-  border: 1px solid transparent; border-radius: 8px; padding: 1px 8px; cursor: pointer;
-  font: inherit; color: var(--muted); }
-.bz-seg .bz-tog:hover, .bz-seg.open .bz-tog { border-color: var(--line); color: var(--text); }
-.bz-seg .bz-tog .n { font-family: var(--mono); font-size: var(--fs-data); color: var(--dim); }
-.bz-seg .bz-tog .ring { width: 9px; height: 9px; flex: none; }
-.bz-list { position: absolute; right: 0; z-index: 30;
-  max-width: calc(100vw - 26px); max-height: 60vh; overflow-y: auto;
-  background: var(--s2);
-  outline: 1px solid var(--line); outline-offset: -1px; border-radius: 11px;
-  box-shadow: 0 14px 38px rgba(0,0,0,.5); }
-.bz-list::-webkit-scrollbar { width: 8px; }
-.bz-list::-webkit-scrollbar-thumb { background: var(--s3); border-radius: 99px; }
-.bz-list::-webkit-scrollbar-track { background: transparent; }
-.bz-list .bz-state { display: flex; align-items: center; gap: 9px; padding: 8px 13px;
-  border-bottom: 1px solid var(--line); }
-.bz-list .bz-state .tx { color: var(--muted); font-size: var(--fs-data); min-width: 0; }
-.bz-list .bz-state .bz-engine { margin-left: auto; opacity: .8; }
-.bz-list .bz-take { margin-left: auto; flex: none; background: none; cursor: pointer;
-  border: 1px solid var(--ctl); border-radius: 8px; padding: 3px 10px; font: inherit;
-  font-size: var(--fs-label); color: var(--muted); }
-.bz-list .bz-take:hover { color: var(--text); background: var(--s3); }
-/* The row's second button hugs the first: two auto margins split the free
-   space between them and the pair reads as two separate islands. */
-.bz-list .bz-it .bz-take + .bz-take { margin-left: 0; }
-.bz-list .bz-cost { color: var(--dim); font-size: var(--fs-label); padding: 0 13px 8px;
-  border-bottom: 1px solid var(--line); }
-.bz-list .bz-it { display: flex; align-items: center; gap: 9px; padding: 7px 13px;
-  font-size: var(--fs-data); }
-.bz-list .bz-it .ring { width: 9px; height: 9px; flex: none; }
-.bz-list .bz-it .dot { width: 9px; height: 9px; flex: none; }
-.bz-list .bz-it .tx.bz-dialog { color: var(--warn); flex: none; }
-.bz-list .bz-it .ic.bad { color: var(--bad); flex: none; }
-.bz-list .bz-it .nm { color: var(--accent); font-weight: 500; font-family: var(--mono); flex: none; }
-.bz-list .bz-it .tx { color: var(--dim); font-family: var(--mono); min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* **The delete verb, worn apart from close.** Close frees the name and keeps
-   the logins; delete removes them, so it takes the sheet's destructive tone
-   (the `.dock .btn.d` idiom) and goes solid once the row is confirming
-   (`.b-mark.b-fail`'s solid mark). */
-.bz-list .bz-take.bz-del { color: var(--bad);
-  border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
-.bz-list .bz-take.bz-del:hover { color: var(--bad);
-  background: color-mix(in srgb, var(--bad) 12%, transparent); }
-.bz-list .bz-take.bz-del.confirm { color: var(--bg); background: var(--bad);
-  border-color: var(--bad); font-weight: 500; }
-/* The row's own line WRAPS for the tones: it is nowrap for the owner text it
-   usually carries, and a warning, a refusal or a delete's outcome is longer
-   than that - truncated, each loses exactly the words it exists for. */
-.bz-list .bz-it .tx.warn { color: var(--warn); white-space: normal; }
-.bz-list .bz-it .tx.bad { color: var(--bad); white-space: normal; }
-.bz-list .bz-it .tx.ok { color: var(--ok); white-space: normal; }
-@media (pointer: coarse) { .bz-seg .bz-tog, .bz-list .bz-it, .bz-list .bz-take { min-height: 44px; } }
+/* The browser badge's dress lives with the segment (BrowserSegment.svelte):
+   it is the same terminal-style pill and takes no sheet-level row rules. */
 
-/* A narrow window compacts the panel: the same rows, tighter, and never
-   taller than what the window can give it. */
-@media (max-width: 560px) {
-  .bz-list { max-height: 46vh; }
-  .bz-list .bz-state { gap: 7px; padding: 6px 10px; }
-  .bz-list .bz-cost { padding: 0 10px 6px; }
-  .bz-list .bz-it { gap: 7px; padding: 5px 10px; }
-  /* A phone's strip is one chip wide, and the row's title and owner as two
-     nowrap cells truncate each to a few characters. They take a line each;
-     the toggle stays on the first line beside the number. */
-  .bz-list .bz-it { flex-wrap: wrap; }
-  .bz-list .bz-it .tx { order: 1; flex: 1 1 100%; white-space: normal; }
-}
 .sg-seg .sg-tog { display: flex; align-items: center; gap: 8px; background: none;
   border: 1px solid transparent; border-radius: 8px; padding: 1px 8px; cursor: pointer;
   font: inherit; color: var(--muted); text-decoration: none; }
@@ -3203,18 +3131,17 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
 /* The row draws the same chips the strip does, in the row's own dress: a pill
    rather than the strip's hover box, so a dozen of them read as one line of
    doors. */
-.live-row .sg-seg, .live-row .bz-seg { margin-left: 0; }
-.live-row .sg-seg .sg-tog, .live-row .bz-seg .bz-tog {
+.live-row .sg-seg { margin-left: 0; }
+.live-row .sg-seg .sg-tog {
   gap: 6px; padding: 3px 8px; border-radius: 999px; color: var(--dim); }
-.live-row .sg-seg .sg-tog:hover, .live-row .sg-seg.open .sg-tog,
-.live-row .bz-seg .bz-tog:hover, .live-row .bz-seg.open .bz-tog {
+.live-row .sg-seg .sg-tog:hover, .live-row .sg-seg.open .sg-tog {
   border-color: transparent; background: var(--s3); color: var(--text); }
 /* Where a thing waits behind it, the chip says so in its tone: the review
    answer in the accent, a failed process in the bad red. */
-.live-row .live-chip.att .sg-tog, .live-row .live-chip.att .bz-tog { color: var(--hot);
+.live-row .live-chip.att .sg-tog { color: var(--hot);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
-.live-row .live-chip.bad .sg-tog, .live-row .live-chip.bad .bz-tog { color: var(--bad);
+.live-row .live-chip.bad .sg-tog { color: var(--bad);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 50%, transparent); }
 /* The row's own doors: what waits in the body, and the reader's draft when
    the ask holds it. Both are buttons in the row's pill dress, and the ask
@@ -3250,7 +3177,7 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
   border-radius: 11px; box-shadow: 0 14px 38px rgba(0,0,0,.5); }
 .live-panel .lp-seg { display: flex; align-items: center; padding: 0 4px; }
 .live-panel .lp-seg + .lp-seg { border-top: 1px solid var(--line); }
-.live-panel .sg-seg, .live-panel .bz-seg { display: flex; width: 100%; }
+.live-panel .sg-seg { display: flex; width: 100%; }
 .live-panel .sg-tog, .live-panel .bz-tog {
   width: 100%; justify-content: flex-start; padding: 7px 9px; }
 

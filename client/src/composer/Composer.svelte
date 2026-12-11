@@ -1005,11 +1005,38 @@
   );
 
   /**
+   * Whether the viewed page is a person window the ask's page opened, down an
+   * `opener` chain: the surface follows a popup in and the ask stays parked on
+   * the opener, so the page in front of the person is still the ask's.
+   *
+   * **Bounded**, so a list that names a cycle cannot turn the walk into a
+   * loop. A page with no such chain to the ask's tab is not this ask's.
+   */
+  function followsFrom(tab: number): boolean {
+    const viewed = surface.tab;
+    const rows = surface.tabs?.rows ?? [];
+    if (viewed === null) return false;
+    const row = rows.find((one) => one.number === viewed);
+    if (row === undefined || !row.person) return false;
+    let opener: number | null = row.opener;
+    for (let hops = 0; hops < 16; hops += 1) {
+      if (opener === null) return false;
+      if (opener === tab) return true;
+      const parent = rows.find((one) => one.number === opener);
+      opener = parent === undefined ? null : parent.opener;
+    }
+    return false;
+  }
+
+  /**
    * Whether the page is the one the ask asked for: up, on the tab the
-   * hand-off named (or on any, when it named none). **Only then are its
-   * answers offered**, by the bar or by a take's words - Done and Not now are
-   * ways of answering THIS ask, and a page the session did not prepare is not
-   * one. The dock's card asks the same question of its own Open.
+   * hand-off named (or on any, when it named none), or on a person window
+   * that page opened - the surface follows such a window in, and the person
+   * must be able to finish from there rather than close it first. **Only then
+   * are its answers offered**, by the bar or by a take's words - Done and Not
+   * now are ways of answering THIS ask, and a page the session did not
+   * prepare is not one. The dock's card asks the same question of its own
+   * Open.
    *
    * **A failed page keeps them.** The person still has to be able to say the
    * host died rather than the page being wrong - that is what the feedback
@@ -1019,7 +1046,9 @@
   const answering = $derived(
     takeoverAsk !== null &&
       (surface.phase === 'live' || surface.phase === 'failed') &&
-      (takeoverAsk.request.tab === null || surface.tab === takeoverAsk.request.tab),
+      (takeoverAsk.request.tab === null ||
+        surface.tab === takeoverAsk.request.tab ||
+        followsFrom(takeoverAsk.request.tab)),
   );
 
   /**
@@ -2307,6 +2336,7 @@
     <TakeoverBar
       title={takeoverTitle}
       reason={takeoverAsk?.request.reason ?? null}
+      namedTab={takeoverAsk?.request.tab ?? null}
       bind:notes={box.dockDraft}
       take={composer.take}
       phase={rowPhase}

@@ -77,13 +77,15 @@ pub(crate) struct Tab {
     pub(crate) owner: SessionSlot,
     /// When the tab was taken for its owner, as a refusal by name reports it.
     since: Instant,
+    /// **A tab the PERSON owns**: a popup or any new top-level target the
+    /// host opened. No slot's driver drives it - a scoped driver detaches the
+    /// target at once, before a page object exists - and the tab tools cannot
+    /// name it; the person views and drives it through the viewer path.
+    pub(crate) person: bool,
     /// The tab whose page opened this one; `None` for a tab a session owns
-    /// outright. A popup closing hands its session back here.
+    /// outright. **A window closing hands nothing back**: the session never
+    /// left its own tab, and the surface's follow is the client's.
     opener: Option<u16>,
-    /// Whether this tab was opened as a popup. **Kept when `opener` is
-    /// rewritten**: an opener that closes first hands its children `None`,
-    /// and the popup is still a popup while its page is open.
-    is_popup: bool,
     /// The page's CDP target id: the name the browser and the driver share.
     pub(crate) target: String,
     title: String,
@@ -92,10 +94,25 @@ pub(crate) struct Tab {
 }
 
 impl TabRegistry {
-    /// Take the host's tab `number` for `owner`. A number the registry has
-    /// seen before is a refusal: the host never reuses one, so a duplicate
-    /// is a bug in the pairing, not a tab to overwrite.
+    /// Take the host's tab `number` for `owner`, and make it the seat's
+    /// current tab. A number the registry has seen before is a refusal: the
+    /// host never reuses one, so a duplicate is a bug in the pairing, not a
+    /// tab to overwrite.
     pub fn adopt(
+        &mut self,
+        number: u16,
+        owner: SessionSlot,
+        target: &str,
+        title: &str,
+        url: &str,
+    ) -> Result<u16, String> {
+        self.insert(number, owner.clone(), target, title, url)?;
+        self.current.insert(owner, number);
+        Ok(number)
+    }
+
+    /// The row itself, without touching any seat's current tab.
+    fn insert(
         &mut self,
         number: u16,
         owner: SessionSlot,
@@ -109,15 +126,22 @@ impl TabRegistry {
         if self.retired.contains(&number) {
             return Err(format!("tab {number} was already used by this host"));
         }
+        // **One page is one row.** A second row over the same page target
+        // would let two seats drive one page through two drivers; a binding
+        // race fails here loudly instead of sharing it.
+        if !target.is_empty()
+            && let Some((number, _)) = self.tabs.iter().find(|(_, tab)| tab.target == target)
+        {
+            return Err(format!("the page '{target}' is already tab {number}"));
+        }
         self.retired.insert(number);
-        self.current.insert(owner.clone(), number);
         self.tabs.insert(
             number,
             Tab {
                 owner,
                 since: Instant::now(),
+                person: false,
                 opener: None,
-                is_popup: false,
                 target: target.to_owned(),
                 title: title.to_owned(),
                 url: url.to_owned(),
@@ -127,7 +151,12 @@ impl TabRegistry {
         Ok(number)
     }
 
-    /// A tab the page opened: it belongs to whoever owns `opener`.
+    /// A popup or new top-level target the host opened: **a person's window**
+    /// (a row the person owns).
+    /// Its owner is the seat whose page opened it (the strip lists it under
+    /// that seat, and the seat's end closes it), but no driver drives it -
+    /// the seat's scoped driver detaches the target at once - and the tab
+    /// tools cannot name it.
     pub fn create_under(
         &mut self,
         opener: u16,
@@ -139,11 +168,11 @@ impl TabRegistry {
         let owner = self
             .owner(opener)
             .cloned()
-            .ok_or_else(|| format!("the popup's opener tab {opener} is not open"))?;
-        let adopted = self.adopt(number, owner, target, title, url)?;
+            .ok_or_else(|| format!("the popup's opener {opener} is not open"))?;
+        let adopted = self.insert(number, owner, target, title, url)?;
         if let Some(tab) = self.tabs.get_mut(&adopted) {
             tab.opener = Some(opener);
-            tab.is_popup = true;
+            tab.person = true;
         }
         Ok(adopted)
     }
@@ -152,36 +181,24 @@ impl TabRegistry {
     /// flag goes even for a row already gone**: a close landing between a
     /// listing and its mark must not leave the flag on a retired number.
     ///
-    /// **A popup closing hands its session back to the opener.** An OAuth
-    /// popup closes itself the moment it is done, and a session left with no
-    /// tab would open a fresh blank page on its next call instead of the page
-    /// the sign-in started from.
+    /// **Closing changes no session's place**: an agent tab is the only kind
+    /// a session can be on, and a person window was never one. A window
+    /// opened by a window keeps its chain: the rows that named this tab as
+    /// their opener take this tab's own opener, so a middle window closing
+    /// leaves its children pointing at the page still there rather than at a
+    /// number nobody holds.
     pub fn close(&mut self, tab: u16) -> Option<SessionSlot> {
         self.unresolved.remove(&tab);
         // **The number is ended whether or not a row took it**, so a birth
         // still waiting for this tab's page is dropped rather than deferred.
         self.closed.insert(tab);
         let removed = self.tabs.remove(&tab)?;
-        // **A popup opened by a popup keeps its chain.** The row that named
-        // this tab as its opener takes this tab's own opener, so a middle
-        // popup closing leaves the leaf pointing at the page still there
-        // rather than at a number nobody holds.
         for other in self.tabs.values_mut() {
             if other.opener == Some(tab) {
                 other.opener = removed.opener;
             }
         }
-        let opener = removed.opener.filter(|opener| self.tabs.contains_key(opener));
-        match opener {
-            Some(opener) => {
-                for number in self.current.values_mut() {
-                    if *number == tab {
-                        *number = opener;
-                    }
-                }
-            }
-            None => self.current.retain(|_, number| *number != tab),
-        }
+        self.current.retain(|_, number| *number != tab);
         Some(removed.owner)
     }
 
@@ -203,15 +220,6 @@ impl TabRegistry {
     /// answered rather than kept**: nothing will ever list its page.
     pub fn was_closed(&self, tab: u16) -> bool {
         self.closed.contains(&tab)
-    }
-
-    pub fn close_owned(
-        &mut self,
-        session: &SessionSlot,
-        tab: u16,
-    ) -> Result<Option<SessionSlot>, String> {
-        self.owned(session, tab)?;
-        Ok(self.close(tab))
     }
 
     pub fn current(&self, session: &SessionSlot) -> Option<u16> {
@@ -280,6 +288,15 @@ impl TabRegistry {
             .find(|(_, tab)| tab.target == target)
             .map(|(number, tab)| (*number, tab))
             .ok_or_else(|| format!("no tab has the page id '{target}'"))?;
+        // **A person's window is never a session's to drive**, even on the
+        // seat whose page opened it: the popup was surfaced to the person and
+        // a scoped driver detaches the target at once, never driving it.
+        if tab.person {
+            return Err(format!(
+                "the window with page id '{target}' belongs to the person; this session's calls \
+                 drive only its own tab"
+            ));
+        }
         if &tab.owner != session {
             return Err(format!(
                 "the tab with page id '{target}' belongs to {}",
@@ -287,6 +304,18 @@ impl TabRegistry {
             ));
         }
         Ok(number)
+    }
+
+    /// Whether this tab is the person's window (a popup or new target).
+    pub fn is_person(&self, tab: u16) -> bool {
+        self.tabs.get(&tab).is_some_and(|tab| tab.person)
+    }
+
+    /// Whether the registry holds a row for this number. **A number with no
+    /// row is gone, not merely unnamed**: the host never hands it out again,
+    /// so a watch on it has nothing left to describe.
+    pub fn contains(&self, tab: u16) -> bool {
+        self.tabs.contains_key(&tab)
     }
 
     pub fn owner(&self, tab: u16) -> Option<&SessionSlot> {
@@ -337,7 +366,18 @@ impl TabRegistry {
     }
 
     pub(crate) fn owned(&self, session: &SessionSlot, tab: u16) -> Result<&Tab, String> {
-        let entry = self.tabs.get(&tab).ok_or_else(|| format!("tab {tab} is not open"))?;
+        let entry =
+            self.tabs.get(&tab).ok_or_else(|| format!("the tab or window {tab} is not open"))?;
+        // **A person's window is never a session's to drive**, even on the
+        // seat whose page opened it: **the refusal lives here**, so every
+        // predicate and mutator that goes through ownership carries it.
+        if entry.person {
+            return Err(format!(
+                "the window with page id '{}' belongs to the person; this session's calls drive \
+                 only its own tab",
+                entry.target
+            ));
+        }
         if &entry.owner != session {
             return Err(format!("tab {tab} belongs to {}", entry.owner.display()));
         }
@@ -361,6 +401,7 @@ impl TabRegistry {
                 title: tab.title.clone(),
                 url: tab.url.clone(),
                 owner: tab.owner.clone(),
+                person: tab.person,
                 opener: tab.opener,
                 state: if held.contains(number) {
                     BrowserTabState::Held
@@ -382,16 +423,36 @@ impl TabRegistry {
         self.tabs.keys().copied().collect()
     }
 
-    /// The age of the youngest popup tab, or `None` when no popup is open.
-    /// **A popup's target hangs a fresh driver's connect whether or not its
-    /// document has started**, so the host is kept while one is inside its
-    /// window; past it, the popup is the wedge rather than a sign-in in
-    /// progress. **`is_popup`, not `opener`**: an opener that closes first
-    /// hands its children `None`, and the popup is still a popup.
+    /// A number the host never used, for the test fake's own numbering. **A
+    /// real host never reuses a number**, so the fake does not either. The
+    /// scan is bounded and answers nothing at the ceiling rather than
+    /// spinning there.
+    #[cfg(test)]
+    pub fn fresh_number(&self) -> Option<u16> {
+        let after = self
+            .tabs
+            .keys()
+            .chain(self.retired.iter())
+            .max()
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
+        (after..=u16::MAX)
+            .chain(0..after)
+            .find(|number| !self.retired.contains(number) && !self.tabs.contains_key(number))
+    }
+
+    /// The age of the youngest person window, or `None` when none is open.
+    /// **The window is kept, not explained**: no driver drives it, and
+    /// ending the host while a person is mid sign-in would close their
+    /// window. Past the keep, a page still standing is the wedge rather than
+    /// a sign-in in progress. **`person`, not `opener`**: an opener that
+    /// closes first hands its children `None`, and the window is still the
+    /// person's.
     pub fn popup_age(&self, now: Instant) -> Option<Duration> {
         self.tabs
             .values()
-            .filter(|tab| tab.is_popup)
+            .filter(|tab| tab.person)
             .map(|tab| now.saturating_duration_since(tab.since))
             .min()
     }
@@ -425,6 +486,37 @@ mod tests {
         );
     }
 
+    /// **A page target names its row**, and an empty target names none: a
+    /// driver notice or a close resolves the tab it belongs to this way.
+    #[test]
+    fn a_page_target_names_its_row() {
+        let mut registry = TabRegistry::default();
+        registry.adopt(1, SessionSlot::orchestrator("O", "p"), "T1", "", "").expect("a row");
+        assert_eq!(registry.number_of("T1"), Some(1));
+        assert_eq!(registry.number_of("other"), None);
+        assert_eq!(registry.number_of(""), None, "an empty target is not a page");
+    }
+
+    /// **One page is one row.** A second row over a page another row already
+    /// carries is refused, so a binding race fails loudly rather than
+    /// letting two seats drive one page; an unnamed row may repeat.
+    #[test]
+    fn one_page_is_one_row() {
+        let mut registry = TabRegistry::default();
+        registry
+            .adopt(1, SessionSlot::orchestrator("O", "p"), "T1", "", "")
+            .expect("the first row");
+        let refused = registry
+            .adopt(2, SessionSlot::thread("O", "p", "w"), "T1", "", "")
+            .expect_err("the page is already the first row");
+        assert!(refused.contains("already tab 1"), "{refused}");
+
+        registry.adopt(3, SessionSlot::thread("O", "p", "w"), "", "", "").expect("an unnamed row");
+        registry
+            .adopt(4, SessionSlot::thread("O", "p", "v"), "", "", "")
+            .expect("another unnamed row");
+    }
+
     #[test]
     fn only_an_owner_selects_or_closes_its_tab() {
         let orchestrator = SessionSlot::orchestrator("O", "p");
@@ -433,7 +525,7 @@ mod tests {
         let mine = registry.adopt(1, orchestrator.clone(), "t1", "one", "u").expect("the tab");
         assert_eq!(registry.current(&orchestrator), Some(mine), "a new tab is its owner's current");
         assert!(registry.select(&thread, mine).is_err(), "a foreign tab is refused");
-        assert!(registry.close_owned(&thread, mine).is_err(), "and not closed");
+        assert!(registry.owned(&thread, mine).is_err(), "and not closed");
         registry.select(&orchestrator, mine).expect("its owner selects it");
         assert_eq!(registry.current(&orchestrator), Some(mine));
         registry.close(mine);
@@ -685,46 +777,43 @@ mod tests {
         );
     }
 
-    /// **A popup closing hands the session back to its opener**, and a popup
-    /// outlives the opener that closed while it was open. An OAuth popup
-    /// closes itself the moment it is done, and the next call must land on
-    /// the page the sign-in started from rather than a fresh blank tab.
+    /// **A popup is a person's window and never the session's place.** It is
+    /// opened under the page that raised it, the session stays on its own tab
+    /// while it is open, and closing it (or closing the opener first) hands
+    /// nothing back: the session was never on it.
     #[test]
-    fn a_popup_closing_returns_the_session_to_its_opener() {
+    fn a_popup_never_takes_the_sessions_place() {
         let thread = SessionSlot::thread("O", "p", "w");
         let mut registry = TabRegistry::default();
         let opener = registry.adopt(1, thread.clone(), "t1", "one", "u").expect("the opener");
         let popup = registry.create_under(opener, 2, "t2", "two", "http://b/").expect("the popup");
-        assert_eq!(registry.current(&thread), Some(popup), "the popup is where the session is");
+        assert!(registry.is_person(popup), "a popup is a person's window");
+        assert_eq!(registry.current(&thread), Some(opener), "the session stays on its own tab");
         registry.close(popup);
-        assert_eq!(registry.current(&thread), Some(opener), "the session is back on the opener");
+        assert_eq!(registry.current(&thread), Some(opener), "and closing it changes nothing");
 
         let popup =
             registry.create_under(opener, 3, "t3", "three", "http://c/").expect("a second popup");
         registry.close(opener);
-        assert_eq!(registry.current(&thread), Some(popup), "the popup keeps its place");
-        assert_eq!(registry.owner(popup), Some(&thread), "and its owner");
+        assert_eq!(registry.current(&thread), None, "the opener's close leaves no place");
+        assert_eq!(registry.owner(popup), Some(&thread), "the popup keeps its owner for the sweep");
+        assert!(registry.is_person(popup), "and stays the person's window");
         assert!(
             registry.popup_age(Instant::now()).is_some(),
             "**the popup is still a popup after its opener goes**, or the attach-timeout hold \
              stops covering a sign-in page that is open",
         );
 
-        // **A chain survives its middle.** A popup opened by a popup hands the
-        // session back past the one that has gone, not to a number nobody
-        // holds.
+        // **A chain survives its middle.** A popup opened by a popup keeps
+        // its own opener link, and the session stays on its own tab
+        // throughout: no popup is ever a place a session can be.
         let root = registry.adopt(4, thread.clone(), "t4", "four", "u").expect("a root");
         let middle = registry.create_under(root, 5, "t5", "five", "http://e/").expect("the middle");
         let leaf = registry.create_under(middle, 6, "t6", "six", "http://f/").expect("the leaf");
-        assert_eq!(registry.current(&thread), Some(leaf), "the leaf is where the session is");
         registry.close(middle);
-        assert_eq!(registry.current(&thread), Some(leaf), "the middle closing leaves the leaf");
+        assert_eq!(registry.current(&thread), Some(root), "the session never left its tab");
         registry.close(leaf);
-        assert_eq!(
-            registry.current(&thread),
-            Some(root),
-            "the leaf hands the session back past the middle",
-        );
+        assert_eq!(registry.current(&thread), Some(root), "and closing the leaf changes nothing");
     }
 
     /// **The export is Playwright's own line plus one machine line.** The

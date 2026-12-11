@@ -96,6 +96,43 @@ const DIALOG_NEEDLE = readFileSync(
   "utf8",
 ).replace(/\n$/, "");
 
+const SLOT_NEEDLE = readFileSync(
+  new URL("./playwright-mcp-0.0.83-slottarget.txt", import.meta.url),
+  "utf8",
+).replace(/\n$/, "");
+
+// **A driver is attached to ONE page.** Playwright's browser session attaches
+// to every target with `waitForDebuggerOnStart`, and under CEF a foreign
+// popup target never answers `Runtime.runIfWaitingForDebugger`: the await in
+// CRPageSession._initialize never settles, so the shared driver went mute for
+// every session and each retry opened another tab (row 0b2fdf19). A target
+// that is not this driver's is detached here, before a page object exists and
+// before any page-domain command is sent to it; detaching is what upstream
+// already does to `other` targets on this host, and nothing is left waiting on
+// a target the driver will never drive. The guard sits before the
+// browserContextId assert because a foreign target need not carry one. It is
+// browser-session level only: child targets of the allowed page (OOPIFs,
+// workers) attach as upstream, which keeps a cross-site redirect inside the
+// slot's own tab ordinary navigation. Keep this block first and minimal so a
+// vendor bump can carry it; scripts/check_browser_stack_slot.mjs runs it.
+const SLOT_REPLACEMENT = [
+  "      _onAttachedToTarget({ targetInfo, sessionId, waitingForDebugger }) {",
+  '        if (targetInfo.type === "browser")',
+  "          return;",
+  "        // FORGE_SLOT_TARGET 1: a slot's driver attaches to one page and",
+  "        // detaches every other target at once (row 0b2fdf19).",
+  "        // FORGE_SLOT_TARGET start",
+  "        const forgeScoped = process.env.FORGE_BROWSER_TARGET;",
+  '        if (forgeScoped !== void 0 && forgeScoped !== "" && targetInfo.targetId !== forgeScoped) {',
+  "          const forgeForeign = this._session.createChildSession(sessionId);",
+  "          forgeForeign.detach().catch(() => {});",
+  "          return;",
+  "        }",
+  "        // FORGE_SLOT_TARGET end",
+  "        const session2 = this._session.createChildSession(sessionId);",
+  '        assert(targetInfo.browserContextId, "targetInfo: " + JSON.stringify(targetInfo, null, 2));',
+].join("\n");
+
 // **A page dialog's CEF callback is the host's**, so the page's own CDP
 // session cannot answer it: `Page.handleJavaScriptDialog` reports "No dialog
 // is showing" whether or not a host handler exists (measured 2026-11-01).
@@ -420,6 +457,17 @@ const PATCHES = [
       "@playwright/mcp version.",
     twice: "the tab list arm appears more than once; refusing to guess.",
   },
+  {
+    label: "slot target",
+    marker: "FORGE_SLOT_TARGET 1",
+    needle: SLOT_NEEDLE,
+    replacement: SLOT_REPLACEMENT,
+    missing:
+      "the pinned Playwright bundle does not carry the attach handler this " +
+      "patch expects. Bump scripts/patch_browser_stack.mjs with the " +
+      "@playwright/mcp version.",
+    twice: "the browser attach handler appears more than once; refusing to guess.",
+  },
 ];
 
 const args = process.argv.slice(2);
@@ -445,6 +493,16 @@ if (args[0] === "--print-tabschema-needle") {
 }
 if (args[0] === "--print-dialog-needle") {
   process.stdout.write(`${DIALOG_NEEDLE}\n`);
+  process.exit(0);
+}
+if (args[0] === "--print-slottarget-needle") {
+  process.stdout.write(`${SLOT_NEEDLE}\n`);
+  process.exit(0);
+}
+// **The count the vendor manifest records is this list's own**, so a patch
+// added here can never be applied while the manifest says an older number.
+if (args[0] === "--print-patch-count") {
+  process.stdout.write(`${PATCHES.length}\n`);
   process.exit(0);
 }
 if (args[0] === "--print-old") {
