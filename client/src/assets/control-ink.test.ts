@@ -133,9 +133,7 @@ describe('the controls that draw a boundary nothing else carries', () => {
       CONTROL,
     );
     expect(boundaryOf('.models-page .find', SHEET), "the models page's search").toBe(CONTROL);
-    expect(boundaryOf('.tb-pick', SHEET), "the tab bar's pick").toBe(LIFTED);
     expect(boundaryOf('.tb-btn', SHEET), "the tab bar's buttons").toBe(LIFTED);
-    expect(boundaryOf('.bz-list .bz-take', SHEET), "the browser's take button").toBe(CONTROL);
     expect(boundaryOf('.mine .retry', SHEET), "the refused echo's retry").toBe(CONTROL);
     expect(boundaryOf('.fleet-open', SHEET), "the fleet row's way to the board").toBe(CONTROL);
     expect(boundaryOf('header.top.pagetop .back', SHEET), "the page header's way back").toBe(

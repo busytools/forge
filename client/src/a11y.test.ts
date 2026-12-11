@@ -378,6 +378,7 @@ describe('axe over the rendered pages', () => {
           title: 'the sign-in page',
           url: 'https://example.com/',
           owner: SLOT,
+          person: false,
           opener: null,
           state: 'held',
           dialog: null,
@@ -387,6 +388,7 @@ describe('axe over the rendered pages', () => {
           title: '',
           url: 'https://example.org/',
           owner: SLOT,
+          person: false,
           opener: null,
           state: 'idle',
           dialog: null,
@@ -418,7 +420,7 @@ describe('axe over the rendered pages', () => {
         'aria-label="the browser takeover"',
         'aria-label="back"',
         'aria-label="forward"',
-        'aria-label="the tab to view"',
+        'class="tb-title tb-shown"',
         'back to chat',
         'release control',
         'Done',
@@ -871,9 +873,16 @@ describe('axe over the rendered pages', () => {
       for (const item of page.querySelectorAll('[data-chip]')) {
         if (item.firstElementChild === null) continue;
         // A chip is a door: a button that opens its panel, or a real link
-        // where the segment's own read lives on a page.
+        // where the segment's own read lives on a page. **The browser badge's
+        // note is the one doorless chip**: a page with no browser link says so
+        // instead of offering a door that cannot open (its own test pins it).
         const door = item.querySelector('button, a');
-        expect(door, 'a drawn chip carries no door').not.toBeNull();
+        if (door === null) {
+          expect(item.textContent, 'a doorless chip is the browser note').toContain(
+            'cannot show the browser',
+          );
+          continue;
+        }
         const name = (door?.getAttribute('aria-label') ?? door?.textContent ?? '').trim();
         expect(name, 'a drawn chip has no readable name').not.toBe('');
       }

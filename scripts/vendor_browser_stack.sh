@@ -125,9 +125,15 @@ fi
 # chooser surface (Playwright intercepts it, so the host asks the person or
 # answers the agent through the MCP's own upload tool), the per-page target id
 # the service keys on and the listing that reads it from memory, selection by
-# that target, and a listing that reads instead of creating. They are
-# reapplied here so a stack vendored before a patch is brought up to it, and
-# the patch fails loudly when a version bump changes a pinned needle.
+# that target, a listing that reads instead of creating, and **the per-slot
+# target scope**: a slot's driver attaches to the one page FORGE_BROWSER_TARGET
+# names and detaches every other target before it can become a page, which is
+# what keeps a cross-site popup from muting the driver (row 0b2fdf19). They
+# are reapplied here so a stack vendored before a patch is brought up to it,
+# and the patch fails loudly when a version bump changes a pinned needle.
+# **A bump of PLAYWRIGHT_MCP_VERSION must move every pinned excerpt beside
+# this script and keep the slot-target guard**; the checkers below are what
+# make a dropped patch fail the install rather than ship silently.
 node "$SCRIPT_DIR/patch_browser_stack.mjs" "$STACK"
 
 # **The patched listing is checked by running it, not by reading it**: a
@@ -142,8 +148,18 @@ node "$SCRIPT_DIR/check_browser_stack_list.mjs" "$STACK"
 # (#2732).
 node "$SCRIPT_DIR/check_browser_stack_tabs.mjs" "$STACK"
 
-printf 'node %s %s\n@playwright/mcp %s (npm integrity)\nforge-driver-patches 6\n' \
-    "$NODE_VERSION" "$NODE_SHA256" "$PLAYWRIGHT_MCP_VERSION" \
+# **A slot's driver must attach to one page.** The guard is sliced out of the
+# patched bundle and run against stub targets: a foreign target is detached
+# before any page object exists, the driver's own target and an unset variable
+# fall through. A bundle with no guard - every stack before this cut - fails
+# here (row 0b2fdf19).
+node "$SCRIPT_DIR/check_browser_stack_slot.mjs" "$STACK"
+
+# **The patch count is the patcher's own list**, never a number kept in step
+# by hand: a patch added there is applied and recorded together.
+patch_count="$(node "$SCRIPT_DIR/patch_browser_stack.mjs" --print-patch-count)"
+printf 'node %s %s\n@playwright/mcp %s (npm integrity)\nforge-driver-patches %s\n' \
+    "$NODE_VERSION" "$NODE_SHA256" "$PLAYWRIGHT_MCP_VERSION" "$patch_count" \
     > "$STACK/manifest.txt"
 
 node_size="$(du -sh "$STACK/node" 2>/dev/null | awk '{print $1}')"

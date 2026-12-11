@@ -466,6 +466,12 @@ pub mod wire;
 /// nothing missing from any page. `baselines/socket/48/` is the record a
 /// v48 server emits.
 ///
+/// **v50 adds the person flag to a tab row.** A popup is now a person's
+/// window - a host tab no session's calls drive - and the row says so. The
+/// bytes are additive, but the meaning is not: a v49 client would read that
+/// row as a session's tab and draw a window as an agent page, so the number
+/// moves. `baselines/socket/50/` is the record a v50 server emits.
+///
 /// **v49 scopes the board to one project** (#3384). `Subject::Board` was a
 /// unit variant and its snapshot carried every project's detail; the
 /// subscription now names one project (`{"board": {"org": .., "name": ..}}`)
@@ -483,7 +489,7 @@ pub mod wire;
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 49;
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

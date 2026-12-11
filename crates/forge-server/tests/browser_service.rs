@@ -66,6 +66,11 @@ async fn next_frame(
 
 /// Serve `page` on a loopback port for the length of the test.
 fn serve_page(page: &'static str) -> u16 {
+    serve_body(page.to_owned())
+}
+
+/// [`serve_page`] for a body a test builds.
+fn serve_body(page: String) -> u16 {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
     let port = listener.local_addr().expect("the bound address").port();
     std::thread::spawn(move || {
@@ -78,6 +83,28 @@ fn serve_page(page: &'static str) -> u16 {
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
                  Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
                 page.len()
+            );
+            let _ = stream.write_all(answer.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    port
+}
+
+/// Serve a `302` to `target` on a loopback port: a cross-site hop inside one
+/// tab, the shape a report portal's redirect chain arrives in.
+fn serve_redirect(target: String) -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
+    let port = listener.local_addr().expect("the bound address").port();
+    std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = [0_u8; 4096];
+            let _ = stream.read(&mut request);
+            let answer = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\n\
+                 Connection: close\r\n\r\n"
             );
             let _ = stream.write_all(answer.as_bytes());
             let _ = stream.flush();
@@ -194,13 +221,14 @@ async fn a_profile_drives_a_page_serves_frames_and_has_one_controller() {
     service.end_host(&seat).await.expect("the host ends");
 }
 
-/// **A requested tab is paired through the real host and driver.** The
-/// cfg(test) seam pushes a listing instead; this is the production path -
-/// a host `TabNew`, the echoed id, the fresh driver's listing and the
-/// navigation that renames the row.
+/// **A slot's one tab is created through the real host and driver, named by
+/// its page, and a second one is refused.** The cfg(test) seam pushes a
+/// listing instead; this is the production path - a host `TabNew`, the
+/// echoed id, the fresh driver's listing and the navigation that renames the
+/// row - with the one-tab rule over it.
 #[ignore = "needs the built host bundle and the vendored driver stack; run with --run-ignored ignored-only"]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_requested_tab_is_created_and_named_by_the_real_host() {
+async fn a_slot_opens_its_one_tab_on_the_real_host() {
     let stack = stack();
     assert!(
         stack.join("node/bin/node").is_file(),
@@ -217,6 +245,22 @@ async fn a_requested_tab_is_created_and_named_by_the_real_host() {
     let before = service.tabs(&seat).await.expect("rows").rows;
     assert_eq!(before.len(), 1, "one boot tab is adopted by the first call");
 
+    let refused = service
+        .call(
+            &seat,
+            "browser_tabs",
+            json!({
+                "action": "new",
+                "url": "data:text/html,<title>Pairing Probe</title><h1>pairing</h1>",
+            }),
+        )
+        .await
+        .expect_err("a second tab for one slot is refused");
+    assert!(refused.contains("already has its tab"), "{refused}");
+
+    // **The close releases the tab and its driver**, and the next request
+    // opens the slot's one tab through the host with its own driver.
+    service.call(&seat, "browser_close", json!({})).await.expect("the tab closes");
     service
         .call(
             &seat,
@@ -229,12 +273,12 @@ async fn a_requested_tab_is_created_and_named_by_the_real_host() {
         .await
         .expect("the requested tab is created");
     let rows = service.tabs(&seat).await.expect("rows").rows;
-    assert_eq!(rows.len(), 2, "the new tab joins the profile without displacing the first");
+    assert_eq!(rows.len(), 1, "one tab, named by its page: {rows:?}");
     assert!(
         rows.iter().any(|row| row.title.contains("Pairing Probe")),
-        "the new row takes the page's own title: {rows:?}",
+        "the row takes the page's own title: {rows:?}",
     );
-    assert!(rows.iter().all(|row| row.owner == seat), "both tabs belong to the asking seat");
+    assert!(rows.iter().all(|row| row.owner == seat), "the tab belongs to the asking seat");
     let listed = service
         .call(&seat, "browser_tabs", json!({ "action": "list" }))
         .await
@@ -244,6 +288,286 @@ async fn a_requested_tab_is_created_and_named_by_the_real_host() {
         forge_primitives::browser::BrowserPart::Image { .. } => None,
     });
     assert!(text.as_deref().unwrap_or_default().contains("Pairing Probe"), "{listed:?}");
+
+    service.end_host(&seat).await.expect("the host ends");
+}
+
+/// **The person's badge is a door on a seat whose agent never called**: a
+/// viewer's attach that names no tab starts the slot's one tab through the
+/// real host - the same page the slot's first tool call would adopt - and a
+/// second viewer lands on that same tab. A listing still creates nothing.
+#[ignore = "needs the built host bundle and the vendored driver stack; run with --run-ignored ignored-only"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_of_a_slot_with_no_tab_starts_its_one_tab() {
+    let stack = stack();
+    assert!(
+        stack.join("node/bin/node").is_file(),
+        "the vendored driver stack is not installed at {} - run \
+         scripts/vendor_browser_stack.sh with FORGE_BROWSER_STACK_DIR and point \
+         FORGE_BROWSER_TEST_STACK at the directory it installs",
+        stack.display()
+    );
+    let scratch = tempfile::tempdir().expect("a scratch root");
+    let service = BrowserService::at(scratch.path().to_path_buf(), stack);
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
+
+    // **No tool call has happened**: the badge's attach names no tab, and the
+    // server starts the seat's one tab for it.
+    let opened = service.attach(7, &seat, None).await.expect("the badge starts the tab");
+    assert_eq!(opened.tab, 1, "the started tab is the slot's own");
+    let rows = service.tabs(&seat).await.expect("rows").rows;
+    assert_eq!(rows.len(), 1, "one tab, not an enumeration: {rows:?}");
+    assert!(
+        rows.iter().all(|row| row.owner == seat && !row.person),
+        "the slot's own tab is the only row: {rows:?}",
+    );
+
+    // **A second viewer reuses it**: the door shows the tab that exists.
+    let again = service.attach(8, &seat, None).await.expect("the badge shows the tab");
+    assert_eq!(again.tab, opened.tab, "the second attach reuses the slot's tab");
+    assert_eq!(
+        service.tabs(&seat).await.expect("rows").rows.len(),
+        1,
+        "still one tab after the second view",
+    );
+
+    service.end_host(&seat).await.expect("the host ends");
+}
+
+/// **Two viewers that arrive together on a cold seat share its one tab.** A
+/// badge double-click, or two surfaces opening the same seat, calls
+/// `attach(None)` twice at once; the slot's tab is started once, both viewers
+/// land on it, and the browser is left with one row. **The race is the boot
+/// tab being taken and the create turn waited on separately**: a second
+/// caller that read "no tab" before the first adopted it must re-read under
+/// the turn and reuse the tab rather than start a second page.
+#[ignore = "needs the built host bundle and the vendored driver stack; run with --run-ignored ignored-only"]
+#[tokio::test(flavor = "multi_thread")]
+async fn two_viewers_starting_the_same_slot_share_its_one_tab() {
+    let stack = stack();
+    assert!(
+        stack.join("node/bin/node").is_file(),
+        "the vendored driver stack is not installed at {} - run \
+         scripts/vendor_browser_stack.sh with FORGE_BROWSER_STACK_DIR and point \
+         FORGE_BROWSER_TEST_STACK at the directory it installs",
+        stack.display()
+    );
+    let scratch = tempfile::tempdir().expect("a scratch root");
+    let service = BrowserService::at(scratch.path().to_path_buf(), stack);
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
+
+    let (one, two) = tokio::join!(service.attach(1, &seat, None), service.attach(2, &seat, None),);
+    let one = one.expect("the first viewer starts the slot's tab");
+    let two = two.expect("the second viewer lands on it");
+    assert_eq!(one.tab, 1, "the started tab is the slot's own");
+    assert_eq!(two.tab, 1, "both viewers name the one tab");
+    let rows = service.tabs(&seat).await.expect("rows").rows;
+    assert_eq!(rows.len(), 1, "one tab, not two: {rows:?}");
+    assert!(
+        rows.iter().all(|row| row.owner == seat && !row.person),
+        "the slot's own tab is the only row: {rows:?}",
+    );
+
+    service.end_host(&seat).await.expect("the host ends");
+}
+
+/// **A cross-site redirect inside the slot's own tab is ordinary
+/// navigation.** The redirect chain a report portal uses - one address
+/// answering `302` to another origin - runs in the tab the call drives, the
+/// follow-up call answers, the slot keeps exactly one tab, and a retry of the
+/// same navigation adds none. **The red this pins** (row 0b2fdf19): the
+/// shared driver attached to the cross-site target, waited on a runtime CEF
+/// never resumes, and every retry opened another tab.
+#[ignore = "needs the built host bundle and the vendored driver stack; run with --run-ignored ignored-only"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cross_site_redirect_is_ordinary_navigation_and_never_duplicates_the_tab() {
+    let stack = stack();
+    assert!(
+        stack.join("node/bin/node").is_file(),
+        "the vendored driver stack is not installed at {} - run \
+         scripts/vendor_browser_stack.sh with FORGE_BROWSER_STACK_DIR and point \
+         FORGE_BROWSER_TEST_STACK at the directory it installs",
+        stack.display()
+    );
+    let scratch = tempfile::tempdir().expect("a scratch root");
+    let service = BrowserService::at(scratch.path().to_path_buf(), stack);
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
+
+    let landing = serve_page("<!doctype html><title>landed</title><h1>landed</h1>");
+    let landing_url = format!("http://127.0.0.1:{landing}/");
+    let first_hop = format!("http://127.0.0.1:{}/", serve_redirect(landing_url.clone()));
+
+    service.call(&seat, "browser_snapshot", json!({})).await.expect("the slot's tab opens");
+    // **The browser's own page count is the instrument**: the registry's rows
+    // cannot show a page the service never adopted, and a duplicate is a
+    // host page first.
+    let key = service.profile_for(&seat).expect("the profile key");
+    let dir = service.profile_dir(&key);
+    let record = forge_browser::spawn::read_record(&dir).expect("the host's record");
+    let _guard = HostGuard { pid: record.pid, ring: record.ring.clone() };
+    let pages_before = forge_browser::spawn::page_targets(record.port).await.len();
+    assert_eq!(pages_before, 1, "the slot's tab is one page");
+
+    let answer = service
+        .call(&seat, "browser_navigate", json!({ "url": first_hop }))
+        .await
+        .expect("a cross-site redirect inside the slot's tab is ordinary navigation");
+    assert!(!answer.is_empty(), "the driver answered with the page's own words");
+
+    let rows = service.tabs(&seat).await.expect("rows").rows;
+    assert_eq!(rows.len(), 1, "the redirect made no second tab: {rows:?}");
+    assert!(
+        rows[0].url.starts_with(&landing_url),
+        "the tab landed on the redirect's target: {rows:?}",
+    );
+    assert_eq!(
+        forge_browser::spawn::page_targets(record.port).await.len(),
+        pages_before,
+        "the redirect made no second page in the browser",
+    );
+
+    // **The driver is not mute**, and a retry of the same navigation is
+    // ordinary too: neither adds a tab nor a page.
+    service
+        .call(&seat, "browser_navigate", json!({ "url": first_hop }))
+        .await
+        .expect("the retried navigation answers");
+    service.call(&seat, "browser_snapshot", json!({})).await.expect("the driver still answers");
+    let rows = service.tabs(&seat).await.expect("rows").rows;
+    assert_eq!(rows.len(), 1, "the retry made no second tab: {rows:?}");
+    assert_eq!(
+        forge_browser::spawn::page_targets(record.port).await.len(),
+        pages_before,
+        "the retry made no second page in the browser",
+    );
+
+    service.end_host(&seat).await.expect("the host ends");
+}
+
+/// **A cross-site popup is a person's window, and it never mutes the slot.**
+/// The page's click opens a window on another origin; afterwards the slot's
+/// own driver still answers, the popup is exactly one person row under the
+/// tab that opened it, the agent's listing never names it, another slot's
+/// call is untouched, and the person can open it as a viewer.
+///
+/// **The red this pins** (row 0b2fdf19): after the popup, the driver waited
+/// on the foreign target's runtime, every later call hung, and each retry
+/// opened another copy of the page.
+#[ignore = "needs the built host bundle and the vendored driver stack; run with --run-ignored ignored-only"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cross_site_popup_is_a_person_window_and_never_mutes_the_slot() {
+    let stack = stack();
+    assert!(
+        stack.join("node/bin/node").is_file(),
+        "the vendored driver stack is not installed at {} - run \
+         scripts/vendor_browser_stack.sh with FORGE_BROWSER_STACK_DIR and point \
+         FORGE_BROWSER_TEST_STACK at the directory it installs",
+        stack.display()
+    );
+    let scratch = tempfile::tempdir().expect("a scratch root");
+    let service = BrowserService::at(scratch.path().to_path_buf(), stack);
+    let seat = SessionSlot::orchestrator("TestOrg", "proj");
+    let other = SessionSlot::thread("TestOrg", "proj", "w");
+
+    let popup_port = serve_page("<!doctype html><title>sign in</title><h1>popup</h1>");
+    let popup_url = format!("http://127.0.0.1:{popup_port}/");
+    let opener_port = serve_body(format!(
+        "<!doctype html><meta charset=utf-8><title>opener</title>\
+         <button id=signin style=\"width:300px;height:120px\">Sign in</button>\
+         <script>document.getElementById('signin').onclick=function(){{\
+         window.open('{popup_url}','signin');}};</script>"
+    ));
+    let opener_url = format!("http://127.0.0.1:{opener_port}/");
+
+    service
+        .call(&seat, "browser_navigate", json!({ "url": opener_url }))
+        .await
+        .expect("the opener loads");
+    // **The browser's own page count is the instrument**: a duplicate is a
+    // host page before it is a registry row.
+    let key = service.profile_for(&seat).expect("the profile key");
+    let dir = service.profile_dir(&key);
+    let record = forge_browser::spawn::read_record(&dir).expect("the host's record");
+    let _guard = HostGuard { pid: record.pid, ring: record.ring.clone() };
+    let pages_before = forge_browser::spawn::page_targets(record.port).await.len();
+    assert_eq!(pages_before, 1, "the opener is one page");
+    // **The driver's own gesture**: a scripted `window.open` without user
+    // activation is a popup blocker's to refuse; Playwright's click is not.
+    service
+        .call(
+            &seat,
+            "browser_run_code_unsafe",
+            json!({ "code": "async (page) => { await page.click('#signin'); return 'clicked'; }" }),
+        )
+        .await
+        .expect("the sign-in button is clicked");
+
+    // **No mute**: the slot's next call answers inside its own budget.
+    service
+        .call(&seat, "browser_snapshot", json!({}))
+        .await
+        .expect("the driver still answers after the popup opened");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let rows = loop {
+        let rows = service.tabs(&seat).await.expect("rows").rows;
+        if rows.iter().any(|row| row.person) {
+            break rows;
+        }
+        assert!(std::time::Instant::now() < deadline, "the popup was never registered: {rows:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let agent = rows.iter().find(|row| row.owner == seat && !row.person).expect("the slot's tab");
+    let windows: Vec<_> = rows.iter().filter(|row| row.person).collect();
+    assert_eq!(windows.len(), 1, "one popup, one person row: {rows:?}");
+    let window = windows[0];
+    assert_eq!(window.opener, Some(agent.number), "the window names the tab that opened it");
+    assert!(
+        window.url.starts_with(&popup_url) || window.title.contains("sign in"),
+        "the window's own document loaded: {window:?}",
+    );
+    assert_eq!(
+        forge_browser::spawn::page_targets(record.port).await.len(),
+        pages_before + 1,
+        "the popup is one new page, not a duplicate of the opener",
+    );
+
+    // **The agent's listing names only its own tab**, never the window.
+    let listed = service
+        .call(&seat, "browser_tabs", json!({ "action": "list" }))
+        .await
+        .expect("the listing answers");
+    let text = text_of(&listed);
+    assert!(!text.contains(&popup_url), "the agent's listing never names the window: {text}");
+    assert!(text.contains(&agent.url), "and names its own tab: {text}");
+
+    // **Another slot's call is untouched**, and it drives its own tab.
+    service.call(&other, "browser_snapshot", json!({})).await.expect("the other slot drives");
+    let rows = service.tabs(&other).await.expect("rows").rows;
+    assert_eq!(rows.iter().filter(|row| !row.person).count(), 2, "one tab per seat: {rows:?}");
+
+    // **The person can open the window**: a viewer attaches to it.
+    let view = service
+        .attach(9, &seat, Some(window.number))
+        .await
+        .expect("a viewer opens the person window");
+    assert_eq!(view.tab, window.number);
+    service.detach(9).await;
+
+    // **A retry of the opener navigation adds no tab and no page.**
+    let seen = service.tabs(&seat).await.expect("rows").rows.len();
+    let pages_before_retry = forge_browser::spawn::page_targets(record.port).await.len();
+    service
+        .call(&seat, "browser_navigate", json!({ "url": opener_url }))
+        .await
+        .expect("the retry answers");
+    let after = service.tabs(&seat).await.expect("rows").rows;
+    assert_eq!(after.len(), seen, "the retry made no duplicate tab: {after:?}");
+    assert_eq!(
+        forge_browser::spawn::page_targets(record.port).await.len(),
+        pages_before_retry,
+        "the retry made no duplicate page in the browser",
+    );
 
     service.end_host(&seat).await.expect("the host ends");
 }
@@ -620,6 +944,7 @@ async fn a_tab_listing_never_creates_a_page() {
         &node_path(&stack),
         &cli_path(&stack),
         &format!("http://127.0.0.1:{port}"),
+        "",
         &scratch.path().join("output"),
         &chooser,
         None,
@@ -977,7 +1302,9 @@ async fn listed_page_id(service: &BrowserService, seat: &SessionSlot) -> String 
             forge_primitives::browser::BrowserPart::Image { .. } => None,
         })
         .expect("the list is text");
-    let row = text.lines().next().expect("a row");
+    // **The listing is the caller's one tab**: a "your tab:" line, then the
+    // row that names its page id.
+    let row = text.lines().find(|line| line.starts_with("- ")).expect("a row");
     let (page, _) = row.trim_start_matches("- ").split_once(':').expect("a page id and a row");
     page.to_owned()
 }
@@ -1139,20 +1466,18 @@ async fn an_agent_resize_is_the_window_until_the_next_resize() {
     service.end_host(&seat).await.expect("the host ends");
 }
 
-/// **A page's popup joins the profile as a tab under its opener's session**,
-/// and the session goes back to the opener when the popup closes.
+/// **A page's popup joins the profile as the person's window under the tab
+/// that raised it**, and the session stays on its own tab throughout.
 ///
 /// The join is the server's half: the host's `TabCreated` carries an opener,
-/// the driver's listing names the popup's page, and the registry files the tab
-/// under the opener's session and makes it that session's current tab.
-///
-/// **This is the red the driver's auto-attach cost.** A CEF popup whose target
-/// an attached DevTools client auto-attaches to never starts its own first
-/// document: the popup stayed at an empty URL, answered no page-domain
-/// command, and the driver's next listing hung on it until the call's bound.
+/// the host's page list names the popup's page, and the registry files the
+/// row under the opener's session as a person row no agent call can drive.
+/// **Nobody calls**: a person clicking a sign-in button makes no request of
+/// the service, so the birth's own pairing pass is what produces the row on
+/// the strip's pushed list.
 #[ignore = "needs the built host bundle and the vendored driver stack; run with --run-ignored ignored-only"]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pages_popup_joins_the_profile_and_hands_the_session_back() {
+async fn a_pages_popup_joins_the_profile_as_the_persons_window() {
     // **A page whose button keeps the handle `window.open` answered**, the way
     // a sign-in library does, and opens its popup **straight at an address** -
     // the shape a sign-in flow really arrives in, and the one navigation this
@@ -1244,20 +1569,34 @@ async fn a_pages_popup_joins_the_profile_and_hands_the_session_back() {
         );
         let _ = tokio::time::timeout(Duration::from_millis(100), strip.changed()).await;
     };
-    let popup = rows.iter().map(|row| row.number).max().expect("two rows");
-    assert_ne!(popup, opener, "the popup has a number of its own");
-    assert!(rows.iter().all(|row| row.owner == seat), "both tabs are the opener's session's");
-    // **The popup's row names the address it asked for**, which is the page a
+    let opener_row = rows.iter().find(|row| !row.person).expect("the session's own tab");
+    assert_eq!(opener_row.number, opener, "the session never left the tab it made");
+    let window = rows.iter().find(|row| row.person).expect("the popup as the person's window");
+    assert_eq!(window.owner, seat, "the row is filed under the session whose page raised it");
+    assert_eq!(window.opener, Some(opener), "and names the tab that opened it");
+    // **The window's row names the address it asked for**, which is the page a
     // person sees after clicking sign in - not a blank the host left behind.
+    // The document starts after the birth, so the row is given the keep's own
+    // window to name itself.
     let popup_url = format!("http://127.0.0.1:{popup_port}/");
-    assert!(
-        rows.iter().any(|row| row.number == popup && row.url == popup_url),
-        "the popup's row is the page it opened: {rows:?}",
-    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let rows = service.tabs(&seat).await.expect("rows").rows;
+        let window = rows.iter().find(|row| row.person).expect("the person window");
+        if window.url == popup_url || !window.title.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the window never named its page: {rows:?}",
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 
-    // **The list is bounded like a call.** A listing that never returns is the
-    // wedge a stuck popup target used to cause; a future one names it here
-    // rather than running into nextest's own kill.
+    // **The list is bounded like a call, and names only the session's own
+    // tab.** A listing that never returns is the wedge a stuck popup target
+    // used to cause; a future one names it here rather than running into
+    // nextest's own kill, and the window's address never appears in it.
     let listed = tokio::time::timeout(
         Duration::from_secs(30),
         service.call(&seat, "browser_tabs", json!({ "action": "list" })),
@@ -1266,47 +1605,21 @@ async fn a_pages_popup_joins_the_profile_and_hands_the_session_back() {
     .expect("the tab listing answers within its bound")
     .expect("the list answers");
     let text = text_of(&listed);
-    let popup_line = text
-        .lines()
-        .find(|line| line.contains(&popup_url))
-        .unwrap_or_else(|| panic!("the popup's row is listed: {text}"))
-        .to_owned();
-    assert!(popup_line.contains(": (current) "), "the popup is the current tab: {text}");
-    let popup_page =
-        popup_line.trim_start_matches("- ").split_once(':').expect("a page id and a row").0;
+    assert!(!text.contains(&popup_url), "the agent's listing never names the window: {text}");
 
-    // **The popup is driven like any other page, through the driver's own
-    // page**. That is the claim the book makes, and a snapshot is the call
-    // that proves it: CEF re-reports the target as a page once its document
-    // starts, and the driver's backend answers for it as one of its tabs.
+    // **The session's next call is not muted, and drives its own tab**: the
+    // opener's button is what the snapshot sees, not the window's page.
     let snapshot = tokio::time::timeout(
         Duration::from_secs(30),
         service.call(&seat, "browser_snapshot", json!({})),
     )
     .await
-    .expect("a call against the popup answers within its bound")
-    .expect("the popup answers a page call");
+    .expect("a call after the popup answers within its bound")
+    .expect("the session's own page answers");
     let snapshot = text_of(&snapshot);
     assert!(
-        snapshot.contains("sign-in page"),
-        "the popup is driven like any other page: {snapshot}",
-    );
-
-    service
-        .call(&seat, "browser_tabs", json!({ "action": "close", "tab": popup_page }))
-        .await
-        .expect("the popup closes");
-    let rows = service.tabs(&seat).await.expect("rows").rows;
-    assert_eq!(rows.len(), 1, "the opener is the tab left: {rows:?}");
-    assert_eq!(rows[0].number, opener);
-    let listed = service
-        .call(&seat, "browser_tabs", json!({ "action": "list" }))
-        .await
-        .expect("the list answers");
-    let text = text_of(&listed);
-    assert!(
-        text.lines().next().is_some_and(|line| line.contains(": (current) ")),
-        "the session is back on the opener: {text}",
+        snapshot.contains("sign in"),
+        "the session drives its own tab after the popup opened: {snapshot}",
     );
 
     service.detach(7).await;

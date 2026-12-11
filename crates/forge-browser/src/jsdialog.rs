@@ -8,8 +8,10 @@
 //! answered behind their back**, so nothing here dismisses one on a clock
 //! (#2754). The agent's `browser_handle_dialog` answers it, and the browser
 //! service refuses any call that would drive the held tab until it is
-//! answered, which is what keeps #2732's stalled attach out. Every raise and
-//! every answer is a host event.
+//! answered, which is what keeps #2732's stalled attach out. **A dialog in a
+//! person's window has no agent door**: it is held the same way and the
+//! window waits until it ends with its owner seat or the host. Every raise
+//! and every answer is a host event.
 
 #![allow(
     clippy::transmute_ptr_to_ptr,

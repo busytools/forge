@@ -5,7 +5,8 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
-import { selectTab, surface } from '../browser/surface.svelte';
+import { surface } from '../browser/surface.svelte';
+import type { BrowserTabList } from '../protocol';
 import type { Dictation } from './dictate.svelte';
 import TakeoverBar from './TakeoverBar.svelte';
 import type { Take } from './wire';
@@ -33,11 +34,6 @@ const barTake: Take = {
 
 const SHEET = readFileSync('src/assets/web.css', 'utf8');
 
-vi.mock('../browser/surface.svelte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../browser/surface.svelte')>();
-  return { ...actual, selectTab: vi.fn(() => Promise.resolve(null)) };
-});
-
 /** The two doors a native page adds: whether it holds the keyboard, and the
  *  ask that gives it back. A page with no shell has neither, which is the
  *  default here. */
@@ -64,6 +60,7 @@ async function stop(): Promise<void> {
   document.body.innerHTML = '';
   surface.viewer = null;
   surface.controller = null;
+  surface.tab = null;
   surface.tabs = null;
   surface.phase = 'closed';
 }
@@ -144,116 +141,199 @@ describe("the takeover bar's history arrows", () => {
   });
 });
 
-describe("the takeover bar's tab picker", () => {
-  /// **Each option names the tab, its page and its owner**, so the person
-  /// picking knows whose agent the tab belongs to, and a switch re-attaches
-  /// to that tab.
-  it('lists the profile tabs with their owner and switches on a pick', async () => {
+describe("the takeover bar's page label", () => {
+  /** The profile's rows as the wire carries them: a session tab the ask may
+   *  name, a person's window opened under it, and a window with neither a
+   *  title nor an address (the row's fallback name is then its own
+   *  `window N`). */
+  const list: BrowserTabList = {
+    profile: 'Busytools/work',
+    id: 1,
+    up: true,
+    connected: true,
+    closing_at_ms: null,
+    rows: [
+      {
+        number: 2,
+        title: 'Vault sign-in',
+        url: 'https://vault/',
+        owner: { org: 'Busytools', project: 'forge', label: 'w1' },
+        person: false,
+        opener: null,
+        state: 'idle',
+        dialog: null,
+      },
+      {
+        number: 3,
+        title: 'org tabs fixture',
+        url: 'http://127.0.0.1:8799/',
+        owner: { org: 'Busytools', project: 'forge', label: 'w1' },
+        person: false,
+        opener: null,
+        state: 'idle',
+        dialog: null,
+      },
+      {
+        number: 5,
+        title: 'Vault popup',
+        url: 'https://vault/popup',
+        owner: { org: 'Busytools', project: 'forge', label: 'w1' },
+        person: true,
+        opener: 2,
+        state: 'idle',
+        dialog: null,
+      },
+      {
+        number: 6,
+        title: '',
+        url: '',
+        owner: { org: 'Busytools', project: 'forge', label: 'w1' },
+        person: false,
+        opener: null,
+        state: 'idle',
+        dialog: null,
+      },
+      {
+        number: 7,
+        title: 'Sign in',
+        url: 'https://auth/',
+        owner: { org: 'Busytools', project: 'forge', label: 'w1' },
+        person: true,
+        opener: 3,
+        state: 'idle',
+        dialog: null,
+      },
+      {
+        number: 8,
+        title: '',
+        url: '',
+        owner: { org: 'Busytools', project: 'forge', label: 'w1' },
+        person: true,
+        opener: 3,
+        state: 'idle',
+        dialog: null,
+      },
+    ],
+  };
+
+  /** One bar over the given viewed tab, mounted for one test. */
+  async function shownLabel(
+    tab: number,
+    tabs: BrowserTabList | null = list,
+    namedTab: number | null = null,
+    title = 'browser hand-off',
+  ): Promise<{ target: HTMLElement; label: Element | null }> {
     await stop();
     surface.viewer = 1;
     surface.controller = 1;
-    surface.tab = 2;
-    surface.tabs = {
-      profile: 'Busytools/work',
-      id: 1,
-      up: true,
-      connected: true,
-      closing_at_ms: null,
-      rows: [
-        {
-          number: 2,
-          title: 'org tabs fixture',
-          url: 'http://127.0.0.1:8799/',
-          owner: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
-          opener: null,
-          state: 'idle',
-          dialog: null,
-        },
-        {
-          number: 3,
-          title: '',
-          url: 'https://example.com/',
-          owner: { org: 'Busytools', project: 'forge', label: 'w1' },
-          opener: null,
-          state: 'in_use',
-          dialog: null,
-        },
-      ],
-    };
+    surface.tab = tab;
+    surface.tabs = tabs;
     const target = document.createElement('div');
     document.body.appendChild(target);
     shown = mount(TakeoverBar, {
       target,
-      props: { title: 'browser hand-off', onback: () => {} },
+      props: { title, namedTab, onback: () => {} },
     });
     flushSync();
+    return { target, label: target.querySelector('.tb-shown') };
+  }
 
-    const picker = target.querySelector<HTMLSelectElement>('.tb-pick');
-    expect(picker, 'the bar draws the picker').not.toBeNull();
-    const options = [...(picker?.options ?? [])].map((option) => option.text);
-    expect(options[0]).toContain('2');
-    expect(options[0]).toContain('org tabs fixture');
-    expect(options[0]).toContain('Busytools/forge/orchestrator');
-    expect(options[1]).toContain('https://example.com/');
-    expect(options[1]).toContain('Busytools/forge/w1');
-
-    if (picker !== null) {
-      picker.value = '3';
-      picker.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-    expect(selectTab).toHaveBeenCalledWith(3);
+  /// **The bar names the one page it is showing and offers no list to pick
+  /// from**: one browser instance per slot, so a select here would enumerate
+  /// what the surface no longer has.
+  it('names the tab it is showing, and draws no control to pick another', async () => {
+    const { target, label } = await shownLabel(3);
+    if (label === null) throw new Error('the bar names no page');
+    expect(label.tagName, 'the label is static text, not a control').toBe('SPAN');
+    expect(label.hasAttribute('tabindex'), 'nor a keyboard stop of its own').toBe(false);
+    expect(label.textContent?.trim()).toBe('tab 3 · org tabs fixture');
+    expect(
+      label.getAttribute('aria-label'),
+      'the visible text is the name; a generic span cannot be named',
+    ).toBeNull();
+    expect(label.getAttribute('title'), "the row's address is the hover title").toBe(
+      'http://127.0.0.1:8799/',
+    );
+    expect(target.querySelector('select'), 'no list to pick from').toBeNull();
+    expect(target.querySelector('[role="combobox"]'), 'and no combobox either').toBeNull();
   });
 
-  /// **The list can land after the bar.** The socket's pushed list arrives
-  /// once the attach has answered, so the select is drawn after its options
-  /// exist; the effect is what makes it show the tab being viewed rather
-  /// than its first option. Mounting with the list already present hides
-  /// that, because the option's own `selected` attribute agrees by luck.
-  it('takes the viewed tab when the list arrives after the bar', async () => {
-    await stop();
-    surface.viewer = 1;
-    surface.tab = 3;
-    surface.tabs = null;
-    const target = document.createElement('div');
-    document.body.appendChild(target);
-    shown = mount(TakeoverBar, {
-      target,
-      props: { title: 'browser hand-off', onback: () => {} },
-    });
-    flushSync();
-    expect(target.querySelector('.tb-pick'), 'no list, no picker').toBeNull();
+  /// **A person's window is named a window too**, exactly the words the
+  /// strip draws, so the person reads the same kind in both places.
+  it("names a person's window by the row's own words", async () => {
+    const { label } = await shownLabel(7);
+    if (label === null) throw new Error('the bar names no page');
+    expect(label.textContent?.trim()).toBe('window 7 · Sign in');
+  });
 
-    surface.tabs = {
-      profile: 'Busytools/work',
-      id: 1,
-      up: true,
-      connected: true,
-      closing_at_ms: null,
-      rows: [
-        {
-          number: 2,
-          title: 'two',
-          url: 'http://b/',
-          owner: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
-          opener: null,
-          state: 'idle',
-          dialog: null,
-        },
-        {
-          number: 3,
-          title: 'three',
-          url: 'http://c/',
-          owner: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
-          opener: null,
-          state: 'idle',
-          dialog: null,
-        },
-      ],
-    };
+  /// **A fallback title is the name already in front of it**: an untitled,
+  /// address-less window reads `window 8 · owner`, never `window 8 · window 8`.
+  it('prints an untitled window by its owner, never by its name twice', async () => {
+    const { label } = await shownLabel(8);
+    if (label === null) throw new Error('the bar names no page');
+    const text = label.textContent?.trim() ?? '';
+    expect(text).toBe('window 8 · Busytools/forge/w1');
+    expect(text.match(/window 8/g) ?? [], 'the fallback is not repeated').toHaveLength(1);
+    expect(label.getAttribute('title'), 'no address, no hover title').toBeNull();
+  });
+
+  /// **A row the list does not carry still names the tab.** A list not read
+  /// yet, or a page gone from it, leaves the number as the only true word.
+  it('names the bare tab number when the list does not carry the row', async () => {
+    const { label } = await shownLabel(9);
+    if (label === null) throw new Error('the bar names no page');
+    expect(label.textContent?.trim()).toBe('tab 9');
+    expect(label.getAttribute('title'), 'an unknown page has no address').toBeNull();
+  });
+
+  /// **The list can land after the bar**: the socket's pushed list arrives
+  /// once the attach has answered, so the label starts as the bare number
+  /// and takes the row's words when it does.
+  it('takes the row once the list lands after the bar', async () => {
+    const { target, label } = await shownLabel(3, null);
+    if (label === null) throw new Error('the bar names no page');
+    expect(label.textContent?.trim(), 'no list yet, the number alone').toBe('tab 3');
+
+    surface.tabs = list;
     flushSync();
-    const picker = target.querySelector<HTMLSelectElement>('.tb-pick');
-    expect(picker, 'the bar draws the picker once the list lands').not.toBeNull();
-    expect(picker?.value, 'the viewed tab is the one the picker shows').toBe('3');
+    const named = target.querySelector('.tb-shown');
+    if (named === null) throw new Error('the bar names no page');
+    expect(named.textContent?.trim(), 'the row arrived: its words replace the number').toBe(
+      'tab 3 · org tabs fixture',
+    );
+  });
+
+  /// **The ask's tab is not named twice.** The bar's title already reads
+  /// `browser hand-off · tab 2`, so the shown row contributes its title alone
+  /// behind the divider rather than repeating the number.
+  it("dedupes the ask's own tab out of the label", async () => {
+    const { target, label } = await shownLabel(2, list, 2, 'browser hand-off · tab 2');
+    if (label === null) throw new Error('the bar names no page');
+    expect(label.textContent?.trim()).toBe('· Vault sign-in');
+    const bar = target.querySelector('.takeover-bar');
+    expect(bar?.textContent?.replace(/\s+/g, ' ').trim()).toContain(
+      'browser hand-off · tab 2 · Vault sign-in',
+    );
+    expect(
+      bar?.textContent?.match(/tab 2/g) ?? [],
+      'the number follows the title once',
+    ).toHaveLength(1);
+  });
+
+  /// **A window the ask's page opened is its own name**, even while the bar
+  /// still names the ask's tab in the title.
+  it('names a followed window by its own row, not by the ask', async () => {
+    const { label } = await shownLabel(5, list, 2, 'browser hand-off · tab 2');
+    if (label === null) throw new Error('the bar names no page');
+    expect(label.textContent?.trim()).toBe('window 5 · Vault popup');
+  });
+
+  /// **A fallback title keeps the row's name**: with no page title to put
+  /// after the divider, the current rule stands and the owner names it.
+  it('keeps the tab name and owner when the ask tab has no title', async () => {
+    const { label } = await shownLabel(6, list, 6, 'browser hand-off · tab 6');
+    if (label === null) throw new Error('the bar names no page');
+    expect(label.textContent?.trim()).toBe('tab 6 · Busytools/forge/w1');
   });
 });
 
@@ -702,7 +782,7 @@ describe("the takeover bar's keyboard", () => {
   function controls(target: HTMLElement): HTMLElement[] {
     return [
       ...target.querySelectorAll<HTMLElement>(
-        '.takeover-bar a[href], .takeover-bar button, .takeover-bar select, .takeover-bar textarea, .takeover-bar input, .takeover-bar [tabindex]:not([tabindex="-1"])',
+        '.takeover-bar a[href], .takeover-bar button, .takeover-bar textarea, .takeover-bar input, .takeover-bar [tabindex]:not([tabindex="-1"])',
       ),
     ].filter((el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true');
   }

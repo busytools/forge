@@ -391,9 +391,10 @@ pub enum ClientMessage {
         session: SessionSlot,
         sha: String,
     },
-    /// Attach this connection to one of a seat's browser tabs, as a viewer.
+    /// Attach this connection to one of a seat's browser rows (a tab or a
+    /// person window), as a viewer.
     ///
-    /// `tab` is the tab to drive; `None` is the asking seat's current tab,
+    /// `tab` is the row to view; `None` is the asking seat's current tab,
     /// else its profile's first. The answer is a `browser_view` naming the
     /// profile's wire id and the tab, then a `browser_nav_state`, then frames
     /// as they paint. Attaching again replaces what this connection was
@@ -1082,6 +1083,23 @@ mod tests {
         assert_eq!(tab, Some(3), "and the tab it named");
         assert_eq!(reply_to, Some(41), "and the answer the asker waits on");
 
+        // **A null tab is the badge's start door**: it crosses as JSON `null`
+        // and decodes to `None`, which the server reads as the seat's own tab.
+        let start = ClientMessage::BrowserView {
+            seat: SessionSlot::orchestrator("TestOrg", "proj"),
+            tab: None,
+            reply_to: Some(43),
+        };
+        let json = serde_json::to_string(&start).expect("encode");
+        assert!(json.contains("\"tab\":null"), "no tab is JSON null: {json}");
+        let ClientMessage::BrowserView { tab, reply_to, .. } =
+            serde_json::from_str(&json).expect("decode")
+        else {
+            panic!("{json} decoded into another message")
+        };
+        assert_eq!(tab, None, "the start door survives the wire");
+        assert_eq!(reply_to, Some(43), "and the answer the asker waits on");
+
         let paged = ClientMessage::BrowserViewPage {
             seat: SessionSlot::orchestrator("TestOrg", "proj"),
             target: "page-3".to_owned(),
@@ -1177,6 +1195,7 @@ mod tests {
                 title: "portal".to_owned(),
                 url: "https://x/".to_owned(),
                 owner: SessionSlot::thread("TestOrg", "proj", "w"),
+                person: false,
                 opener: None,
                 state: forge_primitives::browser::BrowserTabState::InUse,
                 dialog: Some(forge_primitives::browser::BrowserTabDialog {

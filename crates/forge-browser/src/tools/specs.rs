@@ -2,18 +2,24 @@
 //! `@playwright/mcp` 0.0.83's own `tools/list` - the capture preserved with
 //! the V1 spec.
 //!
-//! **Names and argument schemas are upstream's, exactly**, and so are the
-//! descriptions except the two named below. A prompt written against a
+//! **Names are upstream's, exactly**, and so are the argument schemas except
+//! the arguments this family adds or moves: `force`, `expression`, the
+//! hand-off's `tab`, and `browser_tabs`' page-id `tab`, which replaces
+//! upstream's position `index`. The descriptions are upstream's except the
+//! four named below. A prompt written against a
 //! Playwright MCP server names `browser_navigate`
 //! and passes a snapshot's `target` ref, so a renamed tool or a moved
 //! argument is a prompt that resolves to something else. The additions this
 //! family carries beyond upstream are marked as such, and each names an
 //! argument upstream does not have - `force`, `expression`, the hand-off's
-//! `tab` - or stands as a tool of its own built from the same driver. Two
+//! `tab` - or stands as a tool of its own built from the same driver. Four
 //! descriptions differ too: `browser_snapshot` gains the sentences on a ref's
 //! lifetime and the route that fits a page still changing, neither of which
-//! upstream states, and `browser_close`'s is this family's own, naming the
-//! session's current tab because that is what a close means here.
+//! upstream states; `browser_close`'s is this family's own, naming the
+//! session's current tab because that is what a close means here;
+//! `browser_tabs` states the one-tab rule this family enforces; and
+//! `browser_handle_dialog` names the session's own tab as the one it can
+//! clear, which upstream does not.
 //!
 //! Kept apart from the tools themselves so the surface a model reads is one
 //! table rather than a struct apiece: a shape is edited here and nowhere
@@ -94,7 +100,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "browser_handle_dialog",
-            description: "Handle a dialog. A page's dialog is held until it is answered, and every call that would drive that tab is refused until then; this is the way to answer or dismiss it.",
+            description: "Handle a dialog. A dialog in the calling session's own tab is held until it is answered, and every call that would drive that tab is refused until then; this is the way to answer or dismiss it. A dialog in a person window is not reachable from here.",
             schema: json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
@@ -645,7 +651,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "browser_tabs",
-            description: "List, create, close, or select a browser tab.",
+            description: "List, create, close, or select a browser tab. A session has one tab at a time: its first page call opens it, `new` is refused while it exists, and `close` releases it with the session's driver.",
             schema: json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
@@ -656,7 +662,7 @@ pub fn specs() -> Vec<ToolSpec> {
                         "description": "Operation to perform"
                     },
                     "tab": {
-                        "description": "The tab's page id, printed first in its row by browser_tabs list. Used for close/select; another session's tab is refused, and an id no tab carries answers with the tabs open now.",
+                        "description": "The tab's page id, printed first in its row by browser_tabs list. Used for close/select; another session's tab is refused, an id naming a person window is refused as the person's (the tab tools never name or drive a window), and an id no tab carries answers with the tabs open now.",
                         "type": "string"
                     },
                     "url": {
@@ -801,7 +807,7 @@ pub fn specs() -> Vec<ToolSpec> {
         // drive is ended here rather than by a kill from outside.
         ToolSpec {
             name: "browser_end_host",
-            description: "End the browser host this session's profile resolves to and let the next call start a fresh one. Use it when page calls keep failing on a host that browser_tabs can still list, especially after a popup wedged the browser. The profile is the org's, or a project's override, so every session using it loses its tabs, including sessions in other projects; the profile's data is kept. Any orchestrator whose project resolves to that profile can call it - a thread asks its orchestrator instead.",
+            description: "End the browser host this session's profile resolves to and let the next call start a fresh one. Use it when page calls keep failing on a host that browser_tabs can still list. A popup is not a reason to end the host: a scoped driver detaches it at once and never drives it, and ending the host closes the person's window. The profile is the org's, or a project's override, so every session using it loses its tabs, including sessions in other projects; the profile's data is kept. Any orchestrator whose project resolves to that profile can call it - a thread asks its orchestrator instead.",
             schema: json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
@@ -1026,11 +1032,11 @@ mod tests {
         }
     }
 
-    /// **The snapshot's description states a ref's lifetime**, which is the
-    /// one description sentence beyond upstream's: a caller writing a prompt
-    /// against this tool reads it there, and the measured behaviour is that a
-    /// ref survives an ordinary re-render and dies when its element is
-    /// replaced or removed, or the page navigates.
+    /// **The snapshot's description states a ref's lifetime**, one of the
+    /// sentences this family adds beyond upstream's: a caller writing a
+    /// prompt against this tool reads it there, and the measured behaviour
+    /// is that a ref survives an ordinary re-render and dies when its
+    /// element is replaced or removed, or the page navigates.
     #[test]
     fn the_snapshot_description_states_a_refs_lifetime() {
         let snapshot = specs()

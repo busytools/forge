@@ -17,6 +17,8 @@
  * store on the LATEST request, not the slowest one.
  */
 
+import { SvelteMap } from 'svelte/reactivity';
+
 import type { BrowserTabList } from '../protocol';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
@@ -257,6 +259,60 @@ export function surfaceMountIsCurrent(token: number): boolean {
 }
 
 /**
+ * The last page one seat's surface showed, as the badge remembers it.
+ *
+ * **The title is deliberately not part of the identity.** A page's title
+ * changes as it loads - the birth title becomes the real one - and the memory
+ * is written while the surface is up, so matching the title would strand a
+ * followed window as soon as its page renamed itself.
+ *
+ * **The number and kind are the identity.** Within one host a tab number is
+ * never handed out twice, so the pair names the page exactly; the opener is
+ * not kept because the server rewrites a window's opener to its ancestor's
+ * when the tab that opened it closes, while the window stays open. The
+ * residual is a host restart, which renumbers: a vanished number simply
+ * fails the match and the badge opens the slot's own tab, and a new page at
+ * the same number and kind after a restart is the one case the memory can
+ * name wrongly - a live page of the same profile, one click away.
+ */
+export interface RememberedRow {
+  number: number;
+  person: boolean;
+}
+
+/**
+ * **The page each seat's surface last showed, one row per seat.** A person
+ * window that followed the surface in is unreachable once the takeover is
+ * lowered - the picker was its only door - so the badge reopens the
+ * remembered page when its listing still carries it. One row, never a list.
+ */
+const remembered = new SvelteMap<string, RememberedRow>();
+
+/** The key one seat's memory is filed under: its slot's own label. */
+function seatKey(seat: SessionSlot): string {
+  return `${seat.org}/${seat.project}/${seat.label}`;
+}
+
+/** The last page a seat's surface showed, or `null` when none was named. */
+export function rememberedRow(seat: SessionSlot): RememberedRow | null {
+  return remembered.get(seatKey(seat)) ?? null;
+}
+
+/**
+ * Remember the page the surface is showing, from the list that names it.
+ * Called wherever `surface.tab` moves and whenever a list is applied to
+ * `surface.tabs`, so the memory follows both the surface and the listing.
+ */
+function rememberShown(): void {
+  const seat = surface.seat;
+  const tab = surface.tab;
+  if (seat === null || tab === null || surface.tabs === null) return;
+  const row = surface.tabs.rows.find((entry) => entry.number === tab);
+  if (row === undefined) return;
+  remembered.set(seatKey(seat), { number: row.number, person: row.person });
+}
+
+/**
  * Open the takeover for one of a seat's browser tabs.
  *
  * `profile` is the name the row already knows, drawn while the attach is in
@@ -322,6 +378,9 @@ export async function openSurface(
   // hand-off with no tab resolves to the asking seat's current one.
   surface.profile = answer.profile;
   surface.tab = answer.tab;
+  // **The landing names the page**, so the badge's memory follows it whenever
+  // the list that names the row is already in hand.
+  rememberShown();
   const lost = failureOnLanding();
   if (lost !== null) return lost;
   // **The push settled it first**: the caller is owed the sentence the bar
@@ -343,10 +402,11 @@ export async function openSurface(
 }
 
 /**
- * Move the viewed surface to another tab: a re-attach on the same seat.
+ * Move the viewed surface to another tab or person window: a re-attach on
+ * the same seat.
  *
  * The frame stream switches with the attach, and `browser_view` pushes the
- * tab it landed on - so this only starts the move and reads its answer.
+ * row it landed on - so this only starts the move and reads its answer.
  */
 export async function selectTab(tab: number | null): Promise<string | null> {
   if (!canAttach()) return 'this page is not the client';
@@ -392,6 +452,9 @@ export async function selectTab(tab: number | null): Promise<string | null> {
   if (mine !== generation) return null;
   surface.profile = answer.profile;
   surface.tab = answer.tab;
+  // **The landing names the page**, so the badge's memory follows it whenever
+  // the list that names the row is already in hand.
+  rememberShown();
   const lost = failureOnLanding();
   if (lost !== null) {
     surface.viewer = null;
@@ -429,7 +492,12 @@ async function readSurfaceTabs(seat: SessionSlot | null): Promise<void> {
     // ask for a tab number that belongs to a browser the page is not on.
     if (token !== tabsRead) return;
     if (surface.attachedProfile !== null && list.profile !== surface.attachedProfile) return;
-    if (surface.phase !== 'closed') surface.tabs = list;
+    if (surface.phase !== 'closed') {
+      surface.tabs = list;
+      // **The list that names the shown page is what the badge remembers it
+      // from**, so a read landing under a moved surface updates the memory.
+      rememberShown();
+    }
   } catch (why) {
     if (token !== tabsRead) return;
     // The picker is an aid, not the surface: a read that could not run is
@@ -746,6 +814,9 @@ function viewed(state: Record<string, unknown>): void {
   // **The server resolves the name**, so a null request reads as the seat's
   // own profile.
   if (typeof state['profile'] === 'string') surface.attachedProfile = state['profile'];
+  // **A view push that moves the surface moves the badge's memory with it**,
+  // when the list that names the new page is already in hand.
+  rememberShown();
   settleOpeningFailure();
 }
 
@@ -760,6 +831,9 @@ function tabs(list: BrowserTabList): void {
   const viewed = surface.tab;
   const seat = surface.seat;
   surface.tabs = list;
+  // **A pushed list is the badge's memory of the shown page**, whether it
+  // arrived as the landing's read or on its own clock.
+  rememberShown();
   if (seat === null || viewed === null || picking) return;
 
   // **A popup born from the tab this surface shows moves it.** The platform
@@ -786,10 +860,11 @@ function tabs(list: BrowserTabList): void {
     }
   }
 
-  // **A popup that closed hands the surface back to the tab that opened it.**
-  // The registry hands the session back; this is the view following it. The
-  // failure for the old tab lands after this row removal and is refused as
-  // another pair's, so the hand-back is not a flash of "tab was closed".
+  // **A person window that closed hands the surface back to the tab that
+  // opened it.** The session never left that tab; this is the view following
+  // the window out. The failure for the old tab lands after this row removal
+  // and is refused as another pair's, so the hand-back is not a flash of "tab
+  // was closed".
   if (surface.phase === 'live' || surface.phase === 'failed') {
     if (!list.rows.some((row) => row.number === viewed)) {
       const was = before?.rows.find((row) => row.number === viewed);
