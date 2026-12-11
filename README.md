@@ -39,10 +39,12 @@ forge-terminal        leaf: the PTY and screen model, depends on no forge-* crat
 forge-supervise       leaf: subsystem supervision, depends on no forge-* crate
 forge-mcp             leaf: the MCP tool-provider seam, depends on no forge-* crate
 forge-paths           leaf: machine-local path helpers, depends on no forge-* crate
+forge-env         ->  primitives + sdk (live environment probes)
+forge-userdata    ->  primitives + env + sdk (on-disk Claude user data)
 forge-gateway     ->  primitives
 forge-tools       ->  primitives + mcp
 forge-sdk         ->  primitives + mcp + paths
-forge-agent       ->  primitives + sdk + gateway
+forge-agent       ->  primitives + env + userdata + sdk + gateway
 forge-workspace   ->  primitives + agent + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills
 forge-browser     ->  primitives + paths + supervise
 forge-server      ->  primitives + workspace + browser + supervise
@@ -62,9 +64,11 @@ forge-test-harness->  primitives + sdk
 | [`forge-gateway`](crates/forge-gateway) | The account pool: one backend per provider token (credential resolution, the usage probe's HTTP and payload mapping), plus account selection by declared models, account health, probe scheduling and backoff. Depends on forge-primitives only. |
 | [`forge-mcp`](crates/forge-mcp) | The MCP tool-provider seam: a tool's description, the output it answers with, the `ToolProvider` trait an owning crate implements, and the composition a host uses. A leaf: depends on no forge-* crate, so an owning crate brings its own tools without depending on forge-sdk. |
 | [`forge-paths`](crates/forge-paths) | The machine-local path helpers: forge's app-support base, the config-dir digests the single-instance lock and the state store key on, and the `projects/` join for a caller that already holds a resolved `config_dir`. A leaf: depends on no forge-* crate, and nothing here reads the launch directory. |
+| [`forge-env`](crates/forge-env) | Live environment probes: the git diff scanner and state reader, the CLI version probe, the config watch, the file index, the process tree, timezone, token usage and pricing, worktrees, and the TLS trust a probe inherits. Depends on primitives and sdk. |
+| [`forge-userdata`](crates/forge-userdata) | On-disk Claude user data: the sessions catalog and its mutations, settings documents, memory files, plugins and their marketplace, and the transcript replay synthesizer. Depends on primitives, `forge-env` and sdk. |
 | [`forge-tools`](crates/forge-tools) | One module per integration: the Gotify connector, the Slack family's clients, subscriptions, durable records, pumps, held drafts, facade and fifteen tools, the cron scheduler's family - durable schedules, fire pass and three tools - the outbound Vaultwarden client, and the vault family's session, tools and held asks. Depends on forge-primitives and forge-mcp. |
 | [`forge-sdk`](crates/forge-sdk) | The agent subprocess: the certified `claude-headless` port, or the `claude` CLI when the `cli` engine is named. Stream-json codec, transport, control dispatch, in-process MCP host, options builder. |
-| [`forge-agent`](crates/forge-agent) | Drives one SDK client behind a channel-based `Agent` and `AgentHandle`. User-data reads, cloud calls, environment probes, event translation, tooling. |
+| [`forge-agent`](crates/forge-agent) | Drives one SDK client behind a channel-based `Agent` and `AgentHandle`. Cloud calls, event translation, tooling; the environment and user-data halves live in `forge-env` and `forge-userdata`. |
 | [`forge-workspace`](crates/forge-workspace) | Multi-session orchestrator and the server's single point of contact. Owns `forge.toml`, per-session actors, the machine-local state store, the in-process MCP server forge exposes to every spawned session, the output-tail reader a call's own read answers from, and the peer envelope parser a view reads delivery prose through. |
 | [`forge-browser`](crates/forge-browser) | The server's browser: a CEF host process per org profile (shipped as its own signed `Forge Browser.app`) that owns its profile's tabs, the vendored Playwright driver it speaks MCP to, WebP frame encoding per tab, the org profile store and its one-time legacy-tree deletion, the idle release, and the service the tool surface and the viewers call. |
 | [`forge-server`](crates/forge-server) | The server: what a client reads of the core, and no view of its own. The read surface a client uses, the session records as a view sees them, the transcript fold that says where a conversation's turns sit and the task endings it carries, the sub-agent instance list the session task's own fold keeps and pushes, the call-output read the socket answers from its held conversation (with the workspace's tail reader re-exported for views), the boot path the `forge` binary runs, and the socket that carries all of it. Sits between the workspace and whatever draws. The name is this crate; forge's in-process MCP server is unrelated and is named as the `forge` MCP server. This crate ships the `forge` binary. |

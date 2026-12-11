@@ -989,16 +989,16 @@ fn load_history_messages_with(
 ) -> forge_primitives::ConversationHistory {
     let dir = if cwd.is_empty() { None } else { Some(cwd) };
     let history = if fold_sidecars {
-        crate::userdata::catalog::scan::get_session_messages(config_dir, prev_session_id, dir)
+        forge_userdata::catalog::scan::get_session_messages(config_dir, prev_session_id, dir)
     } else {
-        crate::userdata::catalog::scan::read_session_messages_main_thread(
+        forge_userdata::catalog::scan::read_session_messages_main_thread(
             config_dir,
             prev_session_id,
             dir,
         )
     };
     let compaction_count = history.compaction_count;
-    let messages = crate::userdata::catalog::scan::messages_from_rows(history.messages, session_id);
+    let messages = forge_userdata::catalog::scan::messages_from_rows(history.messages, session_id);
     forge_primitives::ConversationHistory {
         messages,
         compaction_count,
@@ -1659,10 +1659,10 @@ fn not_a_worktree_already_warned(path: &Path) -> bool {
 /// BRANCH is warn - the subagent committed work reachable from no other
 /// ref, and someone has to look, mirroring the thread-despawn warning.
 fn log_agent_worktree_reap(
-    worktree: &crate::env::worktree::AgentWorktree,
-    outcome: crate::env::worktree::AgentWorktreeReap,
+    worktree: &forge_env::worktree::AgentWorktree,
+    outcome: forge_env::worktree::AgentWorktreeReap,
 ) {
-    use crate::env::worktree::{AgentWorktreeReap, BranchReapOutcome};
+    use forge_env::worktree::{AgentWorktreeReap, BranchReapOutcome};
     match outcome {
         AgentWorktreeReap::Reaped { branch: BranchReapOutcome::Kept { count, tip } } => {
             let plural = if count == 1 { "" } else { "s" };
@@ -1746,8 +1746,8 @@ fn log_agent_worktree_reap(
 /// disables the feature with the whole unit suite still green.
 fn agent_worktree_from_post_tool_use(
     input: &PostToolUseInput,
-) -> Option<crate::env::worktree::AgentWorktree> {
-    crate::env::worktree::completed_agent_worktree(
+) -> Option<forge_env::worktree::AgentWorktree> {
+    forge_env::worktree::completed_agent_worktree(
         &input.tool_name,
         &input.tool_input,
         &input.tool_response,
@@ -1771,7 +1771,7 @@ fn sweep_agent_worktrees(cwd: &str) {
     tokio::spawn(async move {
         match tokio::task::spawn_blocking(move || {
             let Ok(worktrees) =
-                crate::env::worktree::stale_agent_worktrees(&repo_root, AGENT_WORKTREE_SWEEP_AGE)
+                forge_env::worktree::stale_agent_worktrees(&repo_root, AGENT_WORKTREE_SWEEP_AGE)
             else {
                 tracing::warn!(
                     target: crate::logging::targets::BRIDGE_LIFECYCLE,
@@ -1785,7 +1785,7 @@ fn sweep_agent_worktrees(cwd: &str) {
                 // the listing is a snapshot, and a lock taken since (a
                 // just-spawned agent of another session) must stop this
                 // reap.
-                if crate::env::worktree::agent_worktree_lock_is_live(&repo_root, &worktree.path) {
+                if forge_env::worktree::agent_worktree_lock_is_live(&repo_root, &worktree.path) {
                     tracing::debug!(
                         target: crate::logging::targets::BRIDGE_LIFECYCLE,
                         path = %worktree.path.display(),
@@ -1793,7 +1793,7 @@ fn sweep_agent_worktrees(cwd: &str) {
                     );
                     continue;
                 }
-                let outcome = crate::env::worktree::reap_agent_worktree(&worktree);
+                let outcome = forge_env::worktree::reap_agent_worktree(&worktree);
                 log_agent_worktree_reap(&worktree, outcome);
             }
         })
@@ -1861,7 +1861,7 @@ fn build_options_with_callback(
                 // the log instead of vanishing with the JoinHandle.
                 tokio::spawn(async move {
                     match tokio::task::spawn_blocking(move || {
-                        let outcome = crate::env::worktree::reap_agent_worktree(&agent_worktree);
+                        let outcome = forge_env::worktree::reap_agent_worktree(&agent_worktree);
                         log_agent_worktree_reap(&agent_worktree, outcome);
                     })
                     .await
@@ -1874,7 +1874,7 @@ fn build_options_with_callback(
                         ),
                     }
                 });
-            } else if crate::env::worktree::is_isolated_agent_call(
+            } else if forge_env::worktree::is_isolated_agent_call(
                 &input.tool_name,
                 &input.tool_input,
             ) {
@@ -3993,9 +3993,9 @@ mod tests {
 
         let worktree = super::agent_worktree_from_post_tool_use(&input)
             .expect("an isolated completion names its managed worktree");
-        let outcome = crate::env::worktree::reap_agent_worktree(&worktree);
+        let outcome = forge_env::worktree::reap_agent_worktree(&worktree);
         assert!(
-            matches!(outcome, crate::env::worktree::AgentWorktreeReap::Reaped { .. }),
+            matches!(outcome, forge_env::worktree::AgentWorktreeReap::Reaped { .. }),
             "the named clean worktree is reaped, got {outcome:?}"
         );
         assert!(!wt_path.exists(), "the directory is actually gone");

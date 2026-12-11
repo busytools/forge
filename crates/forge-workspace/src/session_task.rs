@@ -270,7 +270,7 @@ impl SessionTask {
                     key: self.key.clone(),
                     // The walk the store now holds, which the clear left
                     // empty: the shape a client draws no section from.
-                    snapshot: forge_agent::env::processes::ProcessSnapshot {
+                    snapshot: forge_env::processes::ProcessSnapshot {
                         processes: Vec::new(),
                         scanned_at: std::time::SystemTime::now(),
                     },
@@ -5806,7 +5806,7 @@ mod tests {
     /// A user-turn transcript for the handoff reads to find, at the path the
     /// project's cwd maps to.
     fn write_transcript(config_dir: &std::path::Path, cwd: &str, session: &str, rows: &[&str]) {
-        let key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(cwd));
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(cwd));
         let transcript =
             forge_sdk::projects_dir_for(config_dir).join(&key).join(format!("{session}.jsonl"));
         std::fs::create_dir_all(transcript.parent().expect("parent")).expect("projects dir");
@@ -16362,7 +16362,7 @@ provider = "anthropic"
     /// The walks these updates announced, in the order they went out.
     fn announced_walks(
         updates: &mut mpsc::UnboundedReceiver<SeatUpdate>,
-    ) -> Vec<forge_agent::env::processes::ProcessSnapshot> {
+    ) -> Vec<forge_env::processes::ProcessSnapshot> {
         let mut announced = Vec::new();
         while let Ok(frame) = updates.try_recv() {
             if let SessionUpdate::ProcessesChanged { snapshot, .. } =
@@ -16388,8 +16388,8 @@ provider = "anthropic"
         let (mut task, _agent_rx) = command_task_for(&workspace, &slot);
         let mut updates = task.update_tx.subscribe(SubscriberRole::Answering);
 
-        let walk = || forge_agent::env::processes::ProcessSnapshot {
-            processes: vec![forge_agent::env::processes::ProcessEntry {
+        let walk = || forge_env::processes::ProcessSnapshot {
+            processes: vec![forge_env::processes::ProcessEntry {
                 pid: 4242,
                 parent_pid: 1,
                 name: "claude".to_owned(),
@@ -18666,7 +18666,7 @@ provider = "anthropic"
     #[test]
     fn a_dead_connection_clears_the_process_walk() {
         let mut domain = empty_domain();
-        domain.process_snapshot = Some(forge_agent::env::processes::ProcessSnapshot {
+        domain.process_snapshot = Some(forge_env::processes::ProcessSnapshot {
             processes: Vec::new(),
             scanned_at: std::time::SystemTime::UNIX_EPOCH,
         });
@@ -21060,7 +21060,7 @@ mod connected_hook_tests {
         let project_path = project_path.to_string_lossy().into_owned();
         workspace.seed_test_project("proj-x", &project_path);
         let project_key = ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&project_path)),
+            forge_userdata::catalog::scan::project_key_for_directory(Some(&project_path)),
         );
         workspace
             .record_thread_row(
@@ -21164,7 +21164,7 @@ mod connected_hook_tests {
         let lookalike = "thread_wp_planner_abc";
         workspace.seed_test_project(lookalike, "/tmp/wp");
         let project_key = ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some("/tmp/wp")),
+            forge_userdata::catalog::scan::project_key_for_directory(Some("/tmp/wp")),
         );
         workspace
             .record_thread_row(

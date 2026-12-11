@@ -9,7 +9,7 @@
 //! against a transaction each would cost more than the reading it saves.
 
 use anyhow::Context;
-use forge_agent::userdata::catalog::scan::SessionTagScan;
+use forge_userdata::catalog::scan::SessionTagScan;
 use redb::{ReadableTable, TableDefinition};
 use std::collections::HashMap;
 

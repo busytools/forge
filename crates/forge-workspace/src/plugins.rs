@@ -18,12 +18,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use forge_agent::userdata::plugins::cli::{self, UpdateRunner};
 use forge_primitives::plugins::{
     InstalledPluginEntry, MarketplaceEntry, MarketplaceSourceEntry, PluginRunRowStatus,
     PluginUpdateRun, PluginUpdateRunRow, PluginUpdateTrigger, PluginsCliActionSuccess,
     PluginsInventorySnapshot, update_availability,
 };
+use forge_userdata::plugins::cli::{self, UpdateRunner};
 
 use crate::protocol::{DispatchError, SessionUpdate};
 use crate::workspace::Workspace;
@@ -686,9 +686,7 @@ mod tests {
                 Box::pin(async move {
                     Ok((PathBuf::from("/fake/claude"), "the CLI said so".to_owned()))
                 })
-                    as forge_agent::userdata::plugins::cli::RunnerFut<
-                        Result<(PathBuf, String), String>,
-                    >
+                    as forge_userdata::plugins::cli::RunnerFut<Result<(PathBuf, String), String>>
             })
         };
         let batch_refresh = {
@@ -696,7 +694,7 @@ mod tests {
             std::sync::Arc::new(move |_cached: Option<PathBuf>, _cwd: String| {
                 let refreshed = refreshed.clone();
                 Box::pin(async move { Ok((refreshed, PathBuf::from("/fake/claude"))) })
-                    as forge_agent::userdata::plugins::cli::RunnerFut<
+                    as forge_userdata::plugins::cli::RunnerFut<
                         Result<(PluginsInventorySnapshot, PathBuf), String>,
                     >
             })

@@ -97,7 +97,7 @@ pub(crate) async fn ground_truth(config_dir: &Path, seat: &HandoffSeat<'_>) -> G
     // itself is the only thing that can tell the two apart.
     let read_failed = read.is_err() || !seat.transcript_path.exists();
     let messages = read.map(|history| history.messages).unwrap_or_default();
-    let git = forge_agent::env::git_state::probe(seat.cwd).await;
+    let git = forge_env::git_state::probe(seat.cwd).await;
     // **The handoff writes memory itself, so that directory is not the
     // session's work.** Counting its reads would make the successor's re-read
     // measurement measure the handoff's own cost, so those paths are dropped
@@ -147,7 +147,7 @@ pub(crate) fn assemble(
 /// handoff's own cost as the predecessor's, so both are dropped from the
 /// read set.
 fn memory_roots(config_dir: &Path, cwd: &Path) -> Vec<PathBuf> {
-    let project = forge_agent::userdata::memory::project_memory_path(config_dir, cwd);
+    let project = forge_userdata::memory::project_memory_path(config_dir, cwd);
     [project.parent().map(Path::to_path_buf), Some(config_dir.join("memory"))]
         .into_iter()
         .flatten()
@@ -2468,7 +2468,7 @@ pub(crate) fn mint_session_id() -> String {
 /// hashes to, then the id.
 pub(crate) fn transcript_path(config_dir: &Path, cwd: &Path, session_id: &str) -> PathBuf {
     let cwd = cwd.to_string_lossy();
-    let key = forge_agent::userdata::catalog::scan::project_key_for_directory(
+    let key = forge_userdata::catalog::scan::project_key_for_directory(
         (!cwd.is_empty()).then_some(cwd.as_ref()),
     );
     forge_sdk::projects_dir_for(config_dir).join(key).join(format!("{session_id}.jsonl"))
@@ -4741,9 +4741,8 @@ fix the parser, then the client row.";
         std::fs::create_dir_all(&project).expect("project dir");
         let cwd = std::fs::canonicalize(&project).expect("canonical");
         let session = "9cfe315c-aaaa-bbbb-cccc-dddddddddddd";
-        let key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
-            &cwd.to_string_lossy(),
-        ));
+        let key =
+            forge_userdata::catalog::scan::project_key_for_directory(Some(&cwd.to_string_lossy()));
         let transcript =
             forge_sdk::projects_dir_for(config).join(&key).join(format!("{session}.jsonl"));
         std::fs::create_dir_all(transcript.parent().expect("parent")).expect("projects dir");

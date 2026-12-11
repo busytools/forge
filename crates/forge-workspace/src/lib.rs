@@ -202,35 +202,43 @@ pub use forge_agent::transcript_rows;
 pub use config::{BrowserSettings, ConfigReload};
 pub mod env {
     pub mod cli_version {
-        pub use forge_agent::env::cli_version::*;
+        pub use forge_env::cli_version::*;
     }
     pub mod config_watch {
-        pub use forge_agent::env::config_watch::*;
+        pub use forge_env::config_watch::*;
     }
     pub mod documents {
-        pub use forge_agent::env::documents::*;
+        pub use forge_env::documents::*;
     }
     pub mod evidence {
-        pub use forge_agent::env::evidence::*;
+        pub use forge_env::evidence::*;
     }
     pub mod file_index {
-        pub use forge_agent::env::file_index::*;
+        pub use forge_env::file_index::*;
     }
     pub mod git_diff {
-        pub use forge_agent::env::git_diff::*;
+        pub use forge_env::git_diff::*;
     }
     pub mod lsp_path {
-        pub use forge_agent::env::lsp_path::*;
+        pub use forge_env::lsp_path::*;
     }
     pub mod processes {
-        pub use forge_agent::env::processes::*;
+        pub use forge_env::processes::*;
     }
     pub mod timezone {
-        pub use forge_agent::env::timezone::*;
+        pub use forge_env::timezone::*;
     }
 }
 pub mod logging {
-    pub use forge_agent::logging::*;
+    // One target set, composed from the crates that emit under it: the
+    // agent's bridge records, the environment probes and the user-data
+    // scan each name their own constants, so the strings their sites emit
+    // under and the strings the subscriber filters on are the same values.
+    pub mod targets {
+        pub use forge_agent::logging::targets::*;
+        pub use forge_env::logging::targets::*;
+        pub use forge_userdata::logging::targets::*;
+    }
 }
 pub mod tooling {
     pub use forge_agent::tooling::*;
@@ -250,7 +258,7 @@ pub mod user_interaction {
     pub use forge_agent::user_interaction::*;
 }
 pub mod userdata {
-    pub use forge_agent::userdata::*;
+    pub use forge_userdata::*;
 }
 pub use forge_primitives::background::BackgroundTask;
 pub use forge_primitives::permission::PermissionMode;

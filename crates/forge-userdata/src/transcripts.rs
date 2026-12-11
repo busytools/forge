@@ -2,9 +2,7 @@
 //! dir's `projects/` tree, each directory named for the path the
 //! session ran in.
 
-use crate::userdata::catalog::scan::{
-    SessionTagCache, project_key_for_directory, tag_and_project_of,
-};
+use crate::catalog::scan::{SessionTagCache, project_key_for_directory, tag_and_project_of};
 use forge_primitives::thread_tag;
 use forge_sdk::projects_dir_for;
 use std::path::{Path, PathBuf};
@@ -259,9 +257,7 @@ mod tests {
 
     /// The label's transcript directory, created.
     fn transcript_dir(config_dir: &Path, run_dir: &Path) -> PathBuf {
-        let key = crate::userdata::catalog::scan::project_key_for_directory(Some(
-            &run_dir.to_string_lossy(),
-        ));
+        let key = crate::catalog::scan::project_key_for_directory(Some(&run_dir.to_string_lossy()));
         let dir = forge_sdk::projects_dir_for(config_dir).join(key);
         std::fs::create_dir_all(&dir).expect("transcript dir");
         dir

@@ -597,14 +597,14 @@ impl Workspace {
     /// branches were cleared.
     ///
     /// Every branch is judged by exact membership in one listing per
-    /// project - see [`forge_agent::env::worktree::repo_branch_names`] for
+    /// project - see [`forge_env::worktree::repo_branch_names`] for
     /// why a per-branch ref pattern cannot answer this. A project whose
     /// root does not answer as a work-tree root is skipped whole, as is
     /// one absent from `forge.toml`: there is nothing to check against.
     pub fn sweep_dead_review_branches(&self) -> usize {
         let mut cleared = 0;
         for view in self.list_projects() {
-            let Some(repo) = forge_agent::env::worktree::repo_branch_names(&view.path) else {
+            let Some(repo) = forge_env::worktree::repo_branch_names(&view.path) else {
                 continue;
             };
             let stored = {

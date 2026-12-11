@@ -570,9 +570,9 @@ mod orchestrator_resolution_tests {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("myproj", "/tmp/myproj");
         ws.record_connected_session("/tmp/myproj", "orchestrator-uuid", None);
-        let pk = crate::ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some("/tmp/myproj")),
-        );
+        let pk = crate::ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(
+            Some("/tmp/myproj"),
+        ));
         let thread = SessionSlot::thread("TestOrg", "myproj", "thread-uuid");
         ws.insert_live_thread(&pk, thread_entry(thread.clone()));
 
@@ -605,9 +605,9 @@ mod orchestrator_resolution_tests {
     fn whoami_stamps_the_callers_own_seat() {
         let (ws, _rx) = Workspace::testing_stub();
         ws.seed_test_project("myproj", "/tmp/myproj");
-        let pk = crate::ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some("/tmp/myproj")),
-        );
+        let pk = crate::ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(
+            Some("/tmp/myproj"),
+        ));
         // The orchestrator is live and has a row, so its own stamp is a real value
         // a wrongly-keyed read carries rather than reading as absent.
         let orchestrator = SessionSlot::orchestrator("TestOrg", "myproj");

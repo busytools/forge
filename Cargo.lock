@@ -1737,30 +1737,21 @@ version = "1.2.30"
 dependencies = [
  "anyhow",
  "async-trait",
+ "forge-env",
  "forge-gateway",
  "forge-primitives",
  "forge-sdk",
- "futures",
- "iana-time-zone",
- "ignore",
- "notify",
+ "forge-userdata",
  "parking_lot",
  "reqwest",
- "rustls-pemfile",
  "serde",
  "serde_json",
- "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
- "time",
- "time-tz",
  "tokio",
- "tokio-rustls",
  "tracing",
  "tracing-subscriber",
- "unicode-normalization",
  "uuid",
- "which 8.0.6",
 ]
 
 [[package]]
@@ -1830,6 +1821,32 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "transcribe-cpp",
+]
+
+[[package]]
+name = "forge-env"
+version = "1.2.30"
+dependencies = [
+ "forge-primitives",
+ "forge-sdk",
+ "futures",
+ "iana-time-zone",
+ "ignore",
+ "notify",
+ "parking_lot",
+ "reqwest",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "time-tz",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2065,6 +2082,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-userdata"
+version = "1.2.30"
+dependencies = [
+ "forge-env",
+ "forge-primitives",
+ "forge-sdk",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-normalization",
+ "uuid",
+ "which 8.0.7",
+]
+
+[[package]]
 name = "forge-workspace"
 version = "1.2.30"
 dependencies = [
@@ -2074,6 +2112,7 @@ dependencies = [
  "dirs",
  "forge-agent",
  "forge-dictate",
+ "forge-env",
  "forge-gateway",
  "forge-mcp",
  "forge-primitives",
@@ -2084,6 +2123,7 @@ dependencies = [
  "forge-terminal",
  "forge-tools",
  "forge-tts",
+ "forge-userdata",
  "forge-workspace",
  "hex",
  "hound",
@@ -6158,9 +6198,9 @@ dependencies = [
 
 [[package]]
 name = "which"
-version = "8.0.6"
+version = "8.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bae2f2b2b816647a1cab1acc91f5bd20812d53cb344382635ec2181940c8034f"
+checksum = "02dcfab1bfc27ac683a5d3575510a6790986484b7ff56ccfc0aece0ec490f7db"
 dependencies = [
  "libc",
 ]

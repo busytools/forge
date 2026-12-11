@@ -441,7 +441,7 @@ enum FileScanOutcome {
 /// main with a different SHA) while three-dot `git diff main...HEAD`
 /// still surfaces the branch's contributions vs the merge-base. The
 /// Inspector GIT panel uses three-dot via
-/// `forge_agent::env::git_diff::scan`'s `format!("{default}...HEAD")`
+/// `forge_env::git_diff::scan`'s `format!("{default}...HEAD")`
 /// at the branch-ahead layer; this helper keeps the overlay scanner
 /// in sync so the panel + overlay never disagree on what's diffable.
 fn diff_ref_spec(target: &str) -> String {
@@ -1107,7 +1107,7 @@ diff --git a/x.rs b/x.rs
     /// own merge-base with itself), and converts any other target
     /// to a three-dot range. Three-dot is the same form the
     /// Inspector GIT panel uses for branch-ahead at
-    /// `forge_agent::env::git_diff::scan` (`format!("{default}...HEAD")`);
+    /// `forge_env::git_diff::scan` (`format!("{default}...HEAD")`);
     /// keeping them in sync prevents the overlay-empty / panel-says-
     /// 142-lines asymmetry that surfaces after squash-merges.
     #[test]
@@ -1274,7 +1274,7 @@ diff --git a/x.rs b/x.rs
         );
 
         // The budget these cases use reads the same repo.
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
         let read = scan_within(dir.path(), "HEAD", TEST_GIT_BUDGET).await;
         assert!(read.scanner_ok, "and the tests' budget reads it: {read:?}");
         assert_eq!(read.files.len(), 1, "with the changed file: {read:?}");

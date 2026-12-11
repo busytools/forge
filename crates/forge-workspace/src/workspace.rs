@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use forge_agent::AgentHandle;
 use forge_agent::client::SessionLaunchSettings;
-use forge_agent::env::cli_version::CliVersionInfo;
+use forge_env::cli_version::CliVersionInfo;
 use forge_primitives::cloud::service_status::ServiceIssue;
 use forge_primitives::settings::{SettingsEditOp, SettingsEditRequest};
 use forge_primitives::tasks::TaskId;
@@ -1310,7 +1310,7 @@ type CliVersionProber = Box<dyn Fn() -> CliVersionProbe + Send + Sync>;
 
 /// The real probe: `claude --version` and npm's `latest` dist-tag.
 fn real_cli_version_prober() -> CliVersionProber {
-    Box::new(|| Box::pin(forge_agent::env::cli_version::fetch_info()))
+    Box::new(|| Box::pin(forge_env::cli_version::fetch_info()))
 }
 
 /// One service-status probe call, boxed for the same reason the version
@@ -1339,7 +1339,7 @@ pub type PricingFetcher = std::sync::Arc<dyn Fn() -> PricingFetch + Send + Sync>
 
 /// The real fetch: the litellm pricing file.
 fn real_pricing_fetcher() -> PricingFetcher {
-    std::sync::Arc::new(|| Box::pin(forge_agent::env::token_usage::pricing::fetch_litellm()))
+    std::sync::Arc::new(|| Box::pin(forge_env::token_usage::pricing::fetch_litellm()))
 }
 
 /// The fetch a test workspace gets: nothing to fetch, so a kicked refill
@@ -1487,12 +1487,12 @@ async fn run_background_catalog_scan(
     let scan_root = catalog_scan_root(&config_dir)
         .unwrap_or_else(|| std::fs::canonicalize(&config_dir).unwrap_or(config_dir.clone()));
     let tag_cache = std::sync::Arc::new(load_session_tag_cache(db.lock().as_ref()));
-    let catalog_entries = forge_agent::userdata::catalog::scan::list_sessions(
+    let catalog_entries = forge_userdata::catalog::scan::list_sessions(
         &scan_root,
         None, // every project in the catalog
         None, // no limit
         0,
-        forge_agent::userdata::catalog::scan::Threads::Hidden,
+        forge_userdata::catalog::scan::Threads::Hidden,
         Some(&tag_cache),
     )
     .await;
@@ -1504,9 +1504,9 @@ async fn run_background_catalog_scan(
     let mut grouped: HashMap<ProjectKey, Vec<SDKSessionInfo>> = HashMap::new();
     for entry in catalog_entries {
         if let Some(cwd) = entry.cwd.as_deref() {
-            let key = ProjectKey::new(
-                forge_agent::userdata::catalog::scan::project_key_for_directory(Some(cwd)),
-            );
+            let key = ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(
+                Some(cwd),
+            ));
             grouped.entry(key).or_default().push(entry);
         }
     }
@@ -1557,7 +1557,7 @@ async fn run_background_catalog_scan(
 /// store: a missing cache costs a full re-scan, never a wrong answer.
 fn load_session_tag_cache(
     db: Option<&crate::store::Db>,
-) -> forge_agent::userdata::catalog::scan::SessionTagCache {
+) -> forge_userdata::catalog::scan::SessionTagCache {
     let prior = db
         .map(|db| {
             crate::store::session_tags::load_all(db).unwrap_or_else(|error| {
@@ -1570,12 +1570,12 @@ fn load_session_tag_cache(
             })
         })
         .unwrap_or_default();
-    forge_agent::userdata::catalog::scan::SessionTagCache::new(prior)
+    forge_userdata::catalog::scan::SessionTagCache::new(prior)
 }
 
 fn persist_session_tag_cache(
     db: Option<&crate::store::Db>,
-    cache: &forge_agent::userdata::catalog::scan::SessionTagCache,
+    cache: &forge_userdata::catalog::scan::SessionTagCache,
 ) {
     let updates = cache.updates();
     if let Some(db) = db
@@ -1765,7 +1765,7 @@ fn project_identities(config: &LoadedConfig) -> Vec<crate::store::sessions::Proj
         .projects
         .iter()
         .map(|project| crate::store::sessions::ProjectIdentity {
-            key: forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            key: forge_userdata::catalog::scan::project_key_for_directory(Some(
                 &project.path.to_string_lossy(),
             )),
             org: project.org.clone(),
@@ -2616,7 +2616,7 @@ impl Workspace {
         // entry refuses the boot, the way the rest of forge.toml does.
         // The client goes through the same TLS-trust helper the Gotify
         // seam uses, so NODE_EXTRA_CA_CERTS behaves identically.
-        let slack_http = forge_agent::http_trust::with_extra_roots(reqwest::Client::builder())
+        let slack_http = forge_env::http_trust::with_extra_roots(reqwest::Client::builder())
             .build()
             .map_err(|error| WorkspaceError::ConfigInvalid {
                 path: crate::config::forge_data_dir(&config_dir).join("forge.toml"),
@@ -3618,10 +3618,9 @@ impl Workspace {
         };
         let mut views = Vec::with_capacity(config.projects.len());
         for project in project_iter {
-            let key =
-                ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(
-                    Some(&project.path.to_string_lossy()),
-                ));
+            let key = ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(
+                Some(&project.path.to_string_lossy()),
+            ));
 
             let sessions: Vec<SessionView> = catalog
                 .get(&key)
@@ -5931,9 +5930,9 @@ impl Workspace {
             return Vec::new();
         };
         let threads = if slot.is_orchestrator() {
-            forge_agent::userdata::catalog::scan::Threads::Hidden
+            forge_userdata::catalog::scan::Threads::Hidden
         } else {
-            forge_agent::userdata::catalog::scan::Threads::Only(slot.label().to_owned())
+            forge_userdata::catalog::scan::Threads::Only(slot.label().to_owned())
         };
         // A thread's runs are not in the catalog at all - the boot scan hides
         // them and nothing mirrors them - so only an orchestrator takes this source.
@@ -5958,9 +5957,7 @@ impl Workspace {
         for info in &mut entries {
             if info.file_size.is_none() {
                 let path = dir.join(format!("{}.jsonl", info.session_id));
-                if let Some(read) =
-                    forge_agent::userdata::catalog::scan::read_session_info_at(&path)
-                {
+                if let Some(read) = forge_userdata::catalog::scan::read_session_info_at(&path) {
                     *info = read;
                 }
             }
@@ -5982,9 +5979,8 @@ impl Workspace {
         if !self.catalog_ready() {
             return None;
         }
-        let key = ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(
-            Some(cwd),
-        ));
+        let key =
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(cwd)));
         let catalog = self.catalog.lock();
         Some(catalog.get(&key).cloned().unwrap_or_default())
     }
@@ -5993,7 +5989,7 @@ impl Workspace {
     /// workspace's config dir.
     fn transcript_dir_for(&self, cwd: &str) -> std::path::PathBuf {
         forge_sdk::projects_dir_for(&self.session_scan_root())
-            .join(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(cwd)))
+            .join(forge_userdata::catalog::scan::project_key_for_directory(Some(cwd)))
     }
 
     /// Where this workspace's `projects/` tree resolves, with the boot scan's
@@ -6019,12 +6015,12 @@ impl Workspace {
     async fn scan_sessions(
         &self,
         cwd: &str,
-        threads: forge_agent::userdata::catalog::scan::Threads,
+        threads: forge_userdata::catalog::scan::Threads,
     ) -> Vec<SDKSessionInfo> {
         // Loaded but NOT persisted: the boot scan owns this table, and a redb
         // commit on the open path is a cost nothing here needs.
         let tag_cache = std::sync::Arc::new(load_session_tag_cache(self.db.lock().as_ref()));
-        forge_agent::userdata::catalog::scan::list_sessions(
+        forge_userdata::catalog::scan::list_sessions(
             &self.session_scan_root(),
             Some(cwd),
             Some(Self::RESUME_CANDIDATES),
@@ -6177,8 +6173,7 @@ impl Workspace {
     /// project's session list to match the most-recent-first ordering
     /// the scan produces.
     pub fn record_connected_session(&self, cwd: &str, session_id: &str, summary: Option<String>) {
-        let storage_key =
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(cwd));
+        let storage_key = forge_userdata::catalog::scan::project_key_for_directory(Some(cwd));
         let key = ProjectKey::new(storage_key.clone());
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -7311,7 +7306,7 @@ impl Workspace {
         let empty = || serde_json::Value::Object(serde_json::Map::new());
         let documents_cwd = cwd.filter(|cwd| !cwd.is_empty()).map(std::path::Path::new);
         let documents =
-            forge_agent::userdata::settings::settings_documents(self.config_dir(), documents_cwd);
+            forge_userdata::settings::settings_documents(self.config_dir(), documents_cwd);
         let user = documents.user.unwrap_or_else(empty);
         let local = documents.project_local.unwrap_or_else(empty);
         let preferences = self.user_preferences().unwrap_or_else(empty);
@@ -7346,7 +7341,7 @@ impl Workspace {
         let config_dir =
             self.config_dir_for(key).unwrap_or_else(|| self.config_dir().to_path_buf());
         let path = config_dir.join("settings.json");
-        let held = forge_agent::userdata::settings::settings_documents(&config_dir, None)
+        let held = forge_userdata::settings::settings_documents(&config_dir, None)
             .user
             .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
         // A settings file holding something other than an object is one this
@@ -7355,7 +7350,7 @@ impl Workspace {
         let mut document =
             if held.is_object() { held } else { serde_json::Value::Object(serde_json::Map::new()) };
         document["effortLevel"] = serde_json::Value::String(level.as_stored().to_owned());
-        match forge_agent::userdata::settings::save_document(&path, &document) {
+        match forge_userdata::settings::save_document(&path, &document) {
             Ok(()) => (
                 Ok(()),
                 Some((
@@ -9102,7 +9097,7 @@ impl Workspace {
             load_session_tag_cache(db.as_ref())
         };
         let owner = format!("{org}/{project}");
-        let found = forge_agent::userdata::transcripts::newest_thread_session(
+        let found = forge_userdata::transcripts::newest_thread_session(
             &self.config_dir,
             run_dir,
             label,
@@ -9152,7 +9147,7 @@ impl Workspace {
             anyhow::bail!("no configured project for {}", project_key.as_str());
         };
         let tag = forge_primitives::thread_tag(label);
-        forge_agent::userdata::catalog::mutations::tag_session(
+        forge_userdata::catalog::mutations::tag_session(
             &self.config_dir,
             session_id,
             Some(&tag),
@@ -9173,13 +9168,11 @@ impl Workspace {
         // resolved a second time, or a directory removed between the two
         // resolutions would compare under a different key than its path.
         let composed = resolve_existing_prefix(run_dir);
-        let key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &composed.to_string_lossy(),
         ));
         let key_of = |dir: &std::path::Path| {
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
-                &dir.to_string_lossy(),
-            ))
+            forge_userdata::catalog::scan::project_key_for_directory(Some(&dir.to_string_lossy()))
         };
         self.list_projects()
             .into_iter()
@@ -9188,7 +9181,7 @@ impl Workspace {
                     .recorded_thread_is_git_repo(&view.key, label)
                     .ok()
                     .flatten()
-                    .unwrap_or_else(|| forge_agent::env::worktree::is_git_repo(&view.path));
+                    .unwrap_or_else(|| forge_env::worktree::is_git_repo(&view.path));
                 let root = resolve_existing_prefix(&view.path);
                 let dir = crate::threads::thread_tag_dir(&root, label, is_git);
                 let dir = resolve_existing_prefix(&dir);
@@ -10629,7 +10622,7 @@ impl Workspace {
     /// windows priced from the bundled table. Does blocking file IO, so
     /// callers run it off the UI thread.
     pub fn scan_usage(&self) -> forge_primitives::token_usage::UsageReport {
-        use forge_agent::env::{timezone, token_usage};
+        use forge_env::{timezone, token_usage};
         use time_tz::OffsetDateTimeExt;
         // Canonicalize so a symlinked projects tree is read once, not
         // once per alias.
@@ -10654,7 +10647,7 @@ impl Workspace {
         &self,
         path: &Path,
         tz: &time_tz::Tz,
-    ) -> Option<forge_agent::env::token_usage::FileUsageSummary> {
+    ) -> Option<forge_env::token_usage::FileUsageSummary> {
         let key = path.to_string_lossy();
         let signature =
             std::fs::metadata(path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
@@ -10667,15 +10660,12 @@ impl Workspace {
             cached.refresh_unresolved_project(path);
             return Some(cached);
         }
-        let parsed = forge_agent::env::token_usage::parse_file(path, tz)?;
+        let parsed = forge_env::token_usage::parse_file(path, tz)?;
         self.store_usage_summary(&key, &parsed);
         Some(parsed)
     }
 
-    fn load_usage_summary(
-        &self,
-        path: &str,
-    ) -> Option<forge_agent::env::token_usage::FileUsageSummary> {
+    fn load_usage_summary(&self, path: &str) -> Option<forge_env::token_usage::FileUsageSummary> {
         let guard = self.db.lock();
         let db = guard.as_ref()?;
         crate::store::token_usage::load(db, path).unwrap_or_else(|error| {
@@ -10689,11 +10679,7 @@ impl Workspace {
         })
     }
 
-    fn store_usage_summary(
-        &self,
-        path: &str,
-        summary: &forge_agent::env::token_usage::FileUsageSummary,
-    ) {
+    fn store_usage_summary(&self, path: &str, summary: &forge_env::token_usage::FileUsageSummary) {
         if let Some(db) = self.db.lock().as_ref()
             && let Err(error) = crate::store::token_usage::store(db, path, summary)
         {
@@ -10751,8 +10737,7 @@ impl Workspace {
     /// table - a garbage 200 must not wipe a good cache. Returns whether
     /// it stored.
     fn store_fresh_pricing(&self, json: String) -> bool {
-        if forge_agent::env::token_usage::pricing::PricingTable::from_litellm_json(&json).is_empty()
-        {
+        if forge_env::token_usage::pricing::PricingTable::from_litellm_json(&json).is_empty() {
             tracing::warn!(
                 target: "forge_workspace::workspace",
                 "fetched pricing parsed to an empty table; keeping the existing cache",
@@ -10769,8 +10754,8 @@ impl Workspace {
     /// The cached pricing, or an empty table before the first fetch
     /// lands (a scan answered in the meantime reports tokens with a blank
     /// cost).
-    fn load_pricing(&self) -> forge_agent::env::token_usage::pricing::PricingTable {
-        use forge_agent::env::token_usage::pricing::PricingTable;
+    fn load_pricing(&self) -> forge_env::token_usage::pricing::PricingTable {
+        use forge_env::token_usage::pricing::PricingTable;
         let json = self.load_cached_pricing().map(|cached| cached.json);
         PricingTable::from_litellm_json(json.as_deref().unwrap_or("{}"))
     }
@@ -11500,14 +11485,14 @@ impl Workspace {
     /// name. `None` when the config no longer names it.
     pub(crate) fn project_key_for_name(&self, name: &str) -> Option<ProjectKey> {
         let project = self.find_project_view_by_name(name)?;
-        Some(ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(
-            Some(&project.path.to_string_lossy()),
-        )))
+        Some(ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
+            &project.path.to_string_lossy(),
+        ))))
     }
 
     pub(crate) fn project_for_key(&self, target: &ProjectKey) -> Option<LoadedProject> {
         let derive_key = |project: &LoadedProject| {
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 &project.path.to_string_lossy(),
             )))
         };
@@ -11788,7 +11773,7 @@ impl Workspace {
             return false;
         };
         let path = crate::threads::thread_tag_dir(&root, &label, true);
-        let Some(reason) = forge_agent::env::worktree::worktree_missing_reason(&path) else {
+        let Some(reason) = forge_env::worktree::worktree_missing_reason(&path) else {
             return false;
         };
         tracing::warn!(
@@ -12238,7 +12223,7 @@ impl Workspace {
     pub fn store_process_snapshot(
         &self,
         key: &SessionSlot,
-        snapshot: Option<forge_agent::env::processes::ProcessSnapshot>,
+        snapshot: Option<forge_env::processes::ProcessSnapshot>,
     ) {
         if let Some(domain) = self.domain_session_for(key) {
             domain.lock().process_snapshot = snapshot;
@@ -12250,7 +12235,7 @@ impl Workspace {
     pub fn process_snapshot(
         &self,
         key: &SessionSlot,
-    ) -> Option<forge_agent::env::processes::ProcessSnapshot> {
+    ) -> Option<forge_env::processes::ProcessSnapshot> {
         self.domain_session_for(key)?.lock().process_snapshot.clone()
     }
 
@@ -12270,7 +12255,7 @@ impl Workspace {
         &self,
         key: &SessionSlot,
         cwd: Option<&std::path::Path>,
-    ) -> Option<forge_agent::userdata::settings::SettingsDocuments> {
+    ) -> Option<forge_userdata::settings::SettingsDocuments> {
         let handle = self.agent_handle_for(key)?;
         Some(handle.settings_documents(cwd))
     }
@@ -12286,7 +12271,7 @@ impl Workspace {
                 return Some(seeded);
             }
         }
-        forge_agent::userdata::settings::user_preferences()
+        forge_userdata::settings::user_preferences()
     }
 
     /// Resolve the agent's configured config_dir for `key`. Returns
@@ -12650,7 +12635,7 @@ async fn tag_session_with_retry(
 ) -> Result<(), forge_sdk::Error> {
     let mut last_err: Option<forge_sdk::Error> = None;
     for attempt in 0..max_attempts {
-        match forge_agent::userdata::catalog::mutations::tag_session(
+        match forge_userdata::catalog::mutations::tag_session(
             config_dir,
             session_id,
             Some(tag),
@@ -14319,24 +14304,22 @@ path = "{}"
         // the file's real mtime/size so the reuse condition holds. A
         // second scan returning the poison proves it did not re-parse.
         let canonical = std::fs::canonicalize(dir.path().join("projects")).expect("canon");
-        let file = forge_agent::env::token_usage::usage_files(&canonical)
-            .into_iter()
-            .next()
-            .expect("one file");
+        let file =
+            forge_env::token_usage::usage_files(&canonical).into_iter().next().expect("one file");
         let meta = std::fs::metadata(&file).expect("meta");
         let mut days = std::collections::BTreeMap::new();
         days.insert(
             "2026-07-08".to_owned(),
-            forge_agent::env::token_usage::TokenCounts {
+            forge_env::token_usage::TokenCounts {
                 output: 999,
-                ..forge_agent::env::token_usage::TokenCounts::default()
+                ..forge_env::token_usage::TokenCounts::default()
             },
         );
         let mut by_model_day = std::collections::BTreeMap::new();
         by_model_day.insert("POISON".to_owned(), days);
         ws.store_usage_summary(
             &file.to_string_lossy(),
-            &forge_agent::env::token_usage::FileUsageSummary {
+            &forge_env::token_usage::FileUsageSummary {
                 mtime: meta.modified().expect("mtime"),
                 size: meta.len(),
                 folded_project: "slug".to_owned(),
@@ -14392,7 +14375,7 @@ path = "{}"
         // so the reuse condition still holds. The unresolved row stands
         // for a label guessed while the repo was not checked out.
         let canonical = std::fs::canonicalize(dir.path().join("projects")).expect("canon");
-        for file in forge_agent::env::token_usage::usage_files(&canonical) {
+        for file in forge_env::token_usage::usage_files(&canonical) {
             let mut summary = ws
                 .load_usage_summary(&file.to_string_lossy())
                 .expect("the first scan cached this file");
@@ -14730,7 +14713,7 @@ provider = "anthropic"
         let (ws, _rx) = Workspace::testing_stub_with_config(dir.path().to_owned(), config)
             .expect("the stub config's [[slack]] entries are well-formed");
         let key = |p: &std::path::Path| {
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 &p.to_string_lossy(),
             )))
         };
@@ -15947,7 +15930,7 @@ provider = "anthropic"
             br#"{"session_id":"s-growth","kick":"message (Default/forge/lead) and report to `lead` with the verdict"}"#,
         )
         .expect("plant the session row");
-        let project_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &project.path().to_string_lossy(),
         ));
         {
@@ -19600,7 +19583,7 @@ provider = "anthropic"
         // the config resolves the project path, so a literal from the
         // fixture is not the same string.
         let config = crate::config::load_from_dir(dir.path()).expect("load config");
-        let project_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &config.projects[0].path.to_string_lossy(),
         ));
         crate::store::dynamic_workers::insert_for_test(
@@ -19650,7 +19633,7 @@ provider = "anthropic"
         )
         .expect("plant the row the previous release wrote");
         let config = crate::config::load_from_dir(dir.path()).expect("load config");
-        let project_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &config.projects[0].path.to_string_lossy(),
         ));
         crate::store::dynamic_workers::insert_for_test(
@@ -20099,7 +20082,7 @@ provider = "anthropic"
         fs::create_dir_all(db_path.parent().expect("the stores dir")).expect("stores dir");
         let db = crate::store::Db::open(&db_path).expect("open db");
         let config = crate::config::load_from_dir(dir.path()).expect("load config");
-        let project_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let project_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &config.projects[0].path.to_string_lossy(),
         ));
         crate::store::sessions::put(
@@ -20417,7 +20400,7 @@ provider = "anthropic"
     }
 
     fn project_key_for(project: &LoadedProject) -> crate::target::ProjectKey {
-        ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
             &project.path.to_string_lossy(),
         )))
     }
@@ -20867,8 +20850,8 @@ provider = "anthropic"
 
     fn snapshot_walked_at(
         scanned_at: std::time::SystemTime,
-    ) -> forge_agent::env::processes::ProcessSnapshot {
-        forge_agent::env::processes::ProcessSnapshot { processes: Vec::new(), scanned_at }
+    ) -> forge_env::processes::ProcessSnapshot {
+        forge_env::processes::ProcessSnapshot { processes: Vec::new(), scanned_at }
     }
 
     fn key_with_stub_handle(workspace: &Arc<Workspace>, label: &str) -> SessionSlot {
@@ -23897,9 +23880,8 @@ mod tag_retry_tests {
         cwd: &std::path::Path,
         session_id: &str,
     ) -> std::path::PathBuf {
-        let sanitized = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
-            &cwd.to_string_lossy(),
-        ));
+        let sanitized =
+            forge_userdata::catalog::scan::project_key_for_directory(Some(&cwd.to_string_lossy()));
         let project_dir = forge_sdk::projects_dir_for(config_dir).join(&sanitized);
         fs::create_dir_all(&project_dir).expect("project dir");
         project_dir.join(format!("{session_id}.jsonl"))
@@ -24085,7 +24067,7 @@ mod tag_retry_tests {
             crate::store::Db::open(&db_dir.path().join("db.redb")).expect("open db"),
         );
         let project_key =
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 "/tmp/notfound-tag-keeps",
             )));
         let session_id = "550e8400-e29b-41d4-a716-446655440010";
@@ -24182,7 +24164,7 @@ mod tag_retry_tests {
         let (workspace, _updates) = Workspace::testing_stub();
         workspace.seed_test_project("proj-x", "/tmp/proj-x");
         let project_key = ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some("/tmp/proj-x")),
+            forge_userdata::catalog::scan::project_key_for_directory(Some("/tmp/proj-x")),
         );
         let session_key = SessionSlot::thread("TestOrg", "proj-x", "builder");
         workspace.insert_live_thread(
@@ -24283,9 +24265,8 @@ mod tag_retry_tests {
         let root = tempdir().expect("root");
         let path = root.path().to_string_lossy().into_owned();
         workspace.seed_test_project("proj-x", &path);
-        let project_key = ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&path)),
-        );
+        let project_key =
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(&path)));
         let db_dir = tempdir().expect("db tempdir");
         workspace.install_db_for_test(
             crate::store::Db::open(&db_dir.path().join("db.redb")).expect("open db"),
@@ -24349,7 +24330,7 @@ mod tag_retry_tests {
             crate::store::Db::open(&db_dir.path().join("db.redb")).expect("open db"),
         );
         let project_key = ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some("/tmp/proj-x")),
+            forge_userdata::catalog::scan::project_key_for_directory(Some("/tmp/proj-x")),
         );
         let session_key = SessionSlot::thread("TestOrg", "proj-x", "crashed");
         workspace.insert_live_thread(
@@ -25286,9 +25267,9 @@ mod thread_respawn_tests {
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let key = ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(
-            Some("/tmp/proj-x"),
-        ));
+        let key = ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
+            "/tmp/proj-x",
+        )));
         (workspace, key, dir)
     }
 
@@ -26355,7 +26336,7 @@ provider = "anthropic"
     fn thread_transcript_dir(cfg: &tempfile::TempDir, run_dir: &std::path::Path) -> PathBuf {
         let run_dir_str = run_dir.to_string_lossy().replace('\\', "/");
         let storage_key =
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&run_dir_str));
+            forge_userdata::catalog::scan::project_key_for_directory(Some(&run_dir_str));
         forge_sdk::projects_dir_for(cfg.path()).join(storage_key)
     }
 
@@ -26423,7 +26404,7 @@ provider = "anthropic"
         );
         assert!(!worktree.exists(), "the attached worktree is rolled back");
         assert!(
-            forge_agent::env::worktree::branch_ref_exists(project.path(), "worktree-steward"),
+            forge_env::worktree::branch_ref_exists(project.path(), "worktree-steward"),
             "the pre-existing branch and its commits survive the refusal"
         );
     }
@@ -26471,7 +26452,7 @@ provider = "anthropic"
         assert!(message.contains("already live"), "the refusal is the label guard: {message}");
         assert!(!worktree.exists(), "the minted worktree is rolled back");
         assert!(
-            !forge_agent::env::worktree::branch_ref_exists(project.path(), "worktree-steward"),
+            !forge_env::worktree::branch_ref_exists(project.path(), "worktree-steward"),
             "the minted branch is reaped"
         );
     }
@@ -26586,7 +26567,7 @@ provider = "anthropic"
         // The transcript lives under the worktree's storage key in the
         // config dir's projects tree, so it survives the worktree removal.
         let storage_key =
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&worktree_str));
+            forge_userdata::catalog::scan::project_key_for_directory(Some(&worktree_str));
         let jsonl_dir = forge_sdk::projects_dir_for(cfg.path()).join(&storage_key);
         std::fs::create_dir_all(&jsonl_dir).expect("jsonl dir");
         std::fs::write(
@@ -26691,7 +26672,7 @@ provider = "anthropic"
         // The transcript lives under the worktree's storage key in the
         // config dir's projects tree, so it survives the worktree removal.
         let storage_key =
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&worktree_str));
+            forge_userdata::catalog::scan::project_key_for_directory(Some(&worktree_str));
         let jsonl_dir = forge_sdk::projects_dir_for(cfg.path()).join(&storage_key);
         std::fs::create_dir_all(&jsonl_dir).expect("jsonl dir");
         std::fs::write(
@@ -26986,8 +26967,7 @@ provider = "anthropic"
             &["worktree", "add", "-q", "-b", "worktree-shared", shared.to_str().expect("utf8")],
         );
         let shared_str = shared.to_string_lossy().replace('\\', "/");
-        let key =
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&shared_str));
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(&shared_str));
         let jsonl_dir = forge_sdk::projects_dir_for(cfg.path()).join(key);
         std::fs::create_dir_all(&jsonl_dir).expect("jsonl dir");
         let theirs = "550e8400-e29b-41d4-a716-446655440080";
@@ -27132,8 +27112,7 @@ provider = "anthropic"
             &["worktree", "add", "-q", "-b", "worktree-shared", shared.to_str().expect("utf8")],
         );
         let shared_str = shared.to_string_lossy().replace('\\', "/");
-        let key =
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&shared_str));
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(&shared_str));
         let jsonl_dir = forge_sdk::projects_dir_for(cfg.path()).join(key);
         std::fs::create_dir_all(&jsonl_dir).expect("jsonl dir");
         let theirs = "550e8400-e29b-41d4-a716-446655440082";
@@ -27267,8 +27246,7 @@ provider = "anthropic"
 
         let shared = main.join(".claude").join("worktrees").join("shared");
         let shared_str = shared.to_string_lossy().replace('\\', "/");
-        let key =
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&shared_str));
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(&shared_str));
         let jsonl_dir = forge_sdk::projects_dir_for(cfg.path()).join(key);
         std::fs::create_dir_all(&jsonl_dir).expect("jsonl dir");
         let theirs = "550e8400-e29b-41d4-a716-446655440084";
@@ -27348,10 +27326,10 @@ provider = "anthropic"
             crate::store::Db::open(&store.path().join("db.redb")).expect("open db"),
         );
 
-        let a_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let a_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &a_dir.to_string_lossy(),
         ));
-        let b_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let b_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &b_dir.to_string_lossy(),
         ));
         assert_eq!(a_key, b_key, "the fixture's two roots sanitise to one transcript key");
@@ -27451,10 +27429,10 @@ provider = "anthropic"
 
         let a_run = a_dir.join(".claude").join("worktrees").join("shared");
         let b_run = b_dir.join(".claude").join("worktrees").join("shared");
-        let a_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let a_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &a_run.to_string_lossy(),
         ));
-        let b_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let b_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &b_run.to_string_lossy(),
         ));
         assert_eq!(a_key, b_key, "the composed worktrees sanitise to one transcript key");
@@ -28975,7 +28953,7 @@ mod git_scan_cwd_tests {
     ) -> (std::path::PathBuf, SessionSlot) {
         ws.seed_test_project(project_name, project_root);
         let project_key = ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(project_root)),
+            forge_userdata::catalog::scan::project_key_for_directory(Some(project_root)),
         );
         let session_key = SessionSlot::from_str_for_test(thread_session);
         ws.insert_live_thread(&project_key, thread_entry(thread_label, &session_key, is_git));
@@ -29646,10 +29624,10 @@ provider = "anthropic"
             "thread-uuid-consistency",
             true,
         );
-        let read_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let read_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &ws.resume_cwd_for_slot(&session_key),
         ));
-        let scoped_key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let scoped_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
             crate::threads::thread_tag_dir(&project_root, "gpt-tutor", true)
                 .to_string_lossy()
                 .as_ref(),
@@ -30333,7 +30311,7 @@ base_url = "https://openrouter.ai/api"
         let dir = make_workspace_dir_246();
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
         let project_key =
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 workspace.config_arc().projects[0].path.to_string_lossy().as_ref(),
             )));
         assert!(
@@ -30369,7 +30347,7 @@ base_url = "https://openrouter.ai/api"
             },
         );
         let project_key =
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 workspace.config_arc().projects[0].path.to_string_lossy().as_ref(),
             )));
         let chip = workspace.session_chip_for(&project_key).expect("chip");
@@ -30404,7 +30382,7 @@ base_url = "https://openrouter.ai/api"
             },
         );
         let project_key =
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 workspace.config_arc().projects[0].path.to_string_lossy().as_ref(),
             )));
         let chip = workspace.session_chip_for(&project_key).expect("chip");
@@ -30439,7 +30417,7 @@ base_url = "https://openrouter.ai/api"
             },
         );
         let project_key =
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 workspace.config_arc().projects[0].path.to_string_lossy().as_ref(),
             )));
         let chip = workspace.session_chip_for(&project_key).expect("chip");
@@ -30464,7 +30442,7 @@ base_url = "https://openrouter.ai/api"
         workspace.gateway.report_probe_limit(&key, Some(reset_at));
 
         let project_key =
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 workspace.config.read().projects[0].path.to_string_lossy().as_ref(),
             )));
         let chip = workspace
@@ -30502,7 +30480,7 @@ base_url = "https://openrouter.ai/api"
         workspace.gateway.report_probe_limit(&second, Some(now + 10 * 60));
 
         let project_key =
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 workspace.config.read().projects[0].path.to_string_lossy().as_ref(),
             )));
         let chip = workspace
@@ -30545,7 +30523,7 @@ base_url = "https://openrouter.ai/api"
             None,
         );
         let project_key =
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 workspace.config_arc().projects[0].path.to_string_lossy().as_ref(),
             )));
         let chip = workspace.session_chip_for(&project_key).expect("chip");
@@ -30577,7 +30555,7 @@ base_url = "https://openrouter.ai/api"
             .account_pool()
             .set_loading(&AccountKey("Stargate".to_owned()), forge_gateway::LoadingState::Bailed);
         let project_key =
-            ProjectKey::new(forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(
                 workspace.config_arc().projects[0].path.to_string_lossy().as_ref(),
             )));
         let chip = workspace.session_chip_for(&project_key).expect("chip");
@@ -30595,7 +30573,7 @@ base_url = "https://openrouter.ai/api"
         secs: u64,
     ) {
         let run_dir = run_dir.to_string_lossy().replace('\\', "/");
-        let key = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&run_dir));
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(&run_dir));
         let dir = forge_sdk::projects_dir_for(cfg.path()).join(key);
         std::fs::create_dir_all(&dir).expect("transcript dir");
         let tag = label
@@ -30622,9 +30600,8 @@ base_url = "https://openrouter.ai/api"
         let root = project.path().to_string_lossy().replace('\\', "/");
         ws.seed_test_project("demo", &root);
         let seat = SessionSlot::thread("TestOrg", "demo", "alpha");
-        let project_key = ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&root)),
-        );
+        let project_key =
+            ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(Some(&root)));
         ws.insert_live_thread(&project_key, thread_entry("alpha", &seat, true));
         let worktree = project.path().join(".claude/worktrees/alpha");
         std::fs::create_dir_all(&worktree).expect("worktree dir");
@@ -30900,8 +30877,7 @@ provider = "anthropic"
         session_id: &str,
         tag: Option<&str>,
     ) {
-        let key =
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(project_path));
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(project_path));
         let project_dir = config_dir.join("projects").join(key);
         fs::create_dir_all(&project_dir).expect("project dir");
         let mut body = format!(
@@ -31033,7 +31009,7 @@ provider = "anthropic"
                 db.as_ref().expect("test db present"),
                 &[(
                     "/gone/deleted.jsonl".to_owned(),
-                    forge_agent::userdata::catalog::scan::SessionTagScan {
+                    forge_userdata::catalog::scan::SessionTagScan {
                         tag: None,
                         project: None,
                         scanned_len: 10,
@@ -31289,8 +31265,7 @@ provider = "anthropic"
     /// Pin a transcript's mtime to a fixed second, so a test that reads the
     /// newest first does not depend on the clock's granularity.
     fn pin_transcript(dir: &tempfile::TempDir, project_path: &str, id: &str, secs: u64) {
-        let key =
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(project_path));
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(project_path));
         let path = dir.path().join("projects").join(key).join(format!("{id}.jsonl"));
         let file = fs::File::options().write(true).open(&path).expect("open the transcript");
         file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))

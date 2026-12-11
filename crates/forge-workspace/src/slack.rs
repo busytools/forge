@@ -666,7 +666,7 @@ pub(crate) fn build(
 ) -> (Arc<Slack>, Arc<SlackPorts>) {
     let ports = Arc::new(SlackPorts::new(db, updates, pending_seq));
     let http: Arc<forge_tools::slack::PumpHttp> = Arc::new(|timeout| {
-        forge_agent::http_trust::with_extra_roots(reqwest::Client::builder().timeout(timeout))
+        forge_env::http_trust::with_extra_roots(reqwest::Client::builder().timeout(timeout))
             .build()
             .map_err(|error| error.to_string())
     });

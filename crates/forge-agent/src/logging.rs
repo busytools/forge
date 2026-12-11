@@ -7,6 +7,4 @@ pub mod targets {
     pub const APP_PERMISSION: &str = "app.permission";
     pub const BRIDGE_LIFECYCLE: &str = "bridge.lifecycle";
     pub const SERVICE_STATUS: &str = "agent.service_status";
-    pub const CATALOG_SCAN: &str = "agent.catalog_scan";
-    pub const ENV_GIT: &str = "agent.env_git";
 }

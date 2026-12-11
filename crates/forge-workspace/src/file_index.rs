@@ -1,7 +1,7 @@
 //! One working tree's files, and the ranking the `@` trigger reads a query
 //! against.
 //!
-//! **The walk is `forge_agent::env::file_index`'s and the shape is here**
+//! **The walk is `forge_env::file_index`'s and the shape is here**
 //! because the readers are not one: a view's mention list and the seat's
 //! own loop, which walks it and pushes the whole index as
 //! `FileIndexChanged`. The walk itself stays where it was, with the
@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub use forge_agent::env::file_index::FileCandidate;
+pub use forge_env::file_index::FileCandidate;
 
 /// The files under one root, keyed by their path relative to it.
 #[derive(Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -33,11 +33,10 @@ impl FileIndex {
     /// Walk `root` once and index what is under it. `honour_gitignore` is
     /// the reader's own preference, which the walker honours.
     pub fn scan(root: &Path, honour_gitignore: bool) -> Self {
-        let entries =
-            forge_agent::env::file_index::collect_candidates(root, root, honour_gitignore)
-                .into_iter()
-                .map(|candidate| (candidate.rel_path.clone(), candidate))
-                .collect();
+        let entries = forge_env::file_index::collect_candidates(root, root, honour_gitignore)
+            .into_iter()
+            .map(|candidate| (candidate.rel_path.clone(), candidate))
+            .collect();
         Self { entries }
     }
 

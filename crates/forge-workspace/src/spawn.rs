@@ -1531,7 +1531,7 @@ pub(crate) fn handle_spawn_thread(
     let is_git = if cwd.is_some() {
         // A stated tree answers for itself: the row's recorded gitness
         // belongs to the directory the row names, which is not this one.
-        forge_agent::env::worktree::is_git_repo(&root)
+        forge_env::worktree::is_git_repo(&root)
     } else {
         workspace
             .recorded_thread_is_git_repo(&project_key, label)
@@ -1547,7 +1547,7 @@ pub(crate) fn handle_spawn_thread(
                 );
                 None
             })
-            .unwrap_or_else(|| forge_agent::env::worktree::is_git_repo(&root))
+            .unwrap_or_else(|| forge_env::worktree::is_git_repo(&root))
     };
 
     // The tree this thread runs in: the CLI's location under the base
@@ -1729,7 +1729,7 @@ pub(crate) fn handle_spawn_thread(
     // always has.
     if is_git
         && !is_resume
-        && let Some(obstacle) = forge_agent::env::worktree::worktree_creation_obstacle(
+        && let Some(obstacle) = forge_env::worktree::worktree_creation_obstacle(
             &root,
             label,
             &crate::threads::thread_tag_dir(&root, label, true),
@@ -2341,7 +2341,7 @@ pub(crate) fn handle_despawn_thread_within(
     // `.claude/worktrees` holds the tree - the CLI's base, which is the
     // main checkout for a linked-worktree project.
     let worktree_root = if is_git_repo {
-        spawn_root.map(|root| forge_agent::env::worktree::worktree_base(&root))
+        spawn_root.map(|root| forge_env::worktree::worktree_base(&root))
     } else {
         spawn_root
     };
@@ -2653,11 +2653,9 @@ fn worktree_dirty_verdict(path: &std::path::Path) -> Option<String> {
     let on_runtime_worker = tokio::runtime::Handle::try_current()
         .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
     if on_runtime_worker {
-        return tokio::task::block_in_place(|| {
-            forge_agent::env::worktree::worktree_dirty_reason(path)
-        });
+        return tokio::task::block_in_place(|| forge_env::worktree::worktree_dirty_reason(path));
     }
-    forge_agent::env::worktree::worktree_dirty_reason(path)
+    forge_env::worktree::worktree_dirty_reason(path)
 }
 
 /// The despawn's filesystem half, handed to the blocking pool.
@@ -2717,7 +2715,7 @@ impl DespawnCleanup {
         // once the worktree is gone. Keyed by the forge.toml project NAME to
         // match what the diff overlay saved under.
         let review_key = worktree_path.as_ref().and_then(|path| {
-            let Some(branch) = forge_agent::env::worktree::worktree_branch(path) else {
+            let Some(branch) = forge_env::worktree::worktree_branch(path) else {
                 tracing::warn!(
                     target: "forge_workspace::spawn",
                     project = %project_key.as_str(),
@@ -2768,7 +2766,7 @@ impl DespawnCleanup {
                 // label is spent; retract it rather than let it authorize
                 // deleting a directory that later takes its place.
                 if let Some(root) = worktree_root.as_deref() {
-                    forge_agent::env::worktree::record_worktree_gone(root, label, path);
+                    forge_env::worktree::record_worktree_gone(root, label, path);
                 }
                 branch_cleanup_warning = reap_branch_and_reviews(
                     &workspace,
@@ -2793,15 +2791,13 @@ impl DespawnCleanup {
                 // the flow cannot reach today.
                 let remove = |force: bool| match worktree_root.as_deref() {
                     Some(root) => {
-                        forge_agent::env::worktree::remove_owned_worktree(root, label, path, force)
+                        forge_env::worktree::remove_owned_worktree(root, label, path, force)
                     }
-                    None => forge_agent::env::worktree::remove_worktree(path, force),
+                    None => forge_env::worktree::remove_worktree(path, force),
                 };
                 let removal = match remove(force) {
                     Err(err)
-                        if !force
-                            && forge_agent::env::worktree::worktree_dirty_reason(path)
-                                .is_none() =>
+                        if !force && forge_env::worktree::worktree_dirty_reason(path).is_none() =>
                     {
                         tracing::debug!(
                             target: "forge_workspace::spawn",
@@ -2832,9 +2828,7 @@ impl DespawnCleanup {
                     Err(git_error) => match worktree_root.as_deref() {
                         None => Err(git_error.to_string()),
                         Some(root) => {
-                            match forge_agent::env::worktree::remove_orphaned_worktree_dir(
-                                root, path,
-                            ) {
+                            match forge_env::worktree::remove_orphaned_worktree_dir(root, path) {
                                 Ok(()) => {
                                     tracing::info!(
                                         target: "forge_workspace::spawn",
@@ -2847,12 +2841,10 @@ impl DespawnCleanup {
                                     );
                                     Ok(())
                                 }
-                                Err(
-                                    forge_agent::env::worktree::WorktreeError::LeftoverUndeletable {
-                                        error,
-                                        ..
-                                    },
-                                ) => Err(format!(
+                                Err(forge_env::worktree::WorktreeError::LeftoverUndeletable {
+                                    error,
+                                    ..
+                                }) => Err(format!(
                                     "{git_error}; and its leftover directory could not be \
                                      deleted: {error}"
                                 )),
@@ -2960,7 +2952,7 @@ fn reap_branch_and_reviews(
     // the thread ran in another tree.
     if let Some((project, branch)) = review_key
         && let Some(repo) = repo
-        && !forge_agent::env::worktree::branch_ref_exists(repo, branch)
+        && !forge_env::worktree::branch_ref_exists(repo, branch)
     {
         workspace.delete_branch_review_state(project, branch);
     }
@@ -2976,10 +2968,10 @@ fn reap_branch_and_reviews(
 /// worktree had checked out: a thread that made its own feature branch
 /// has real work on that one, and this must not aim at it.
 fn reap_thread_branch(repo: &std::path::Path, label: &str) -> Option<String> {
-    use forge_agent::env::worktree::BranchReapOutcome;
+    use forge_env::worktree::BranchReapOutcome;
 
     let branch = format!("worktree-{label}");
-    let warning = match forge_agent::env::worktree::reap_worktree_branch(repo, &branch) {
+    let warning = match forge_env::worktree::reap_worktree_branch(repo, &branch) {
         BranchReapOutcome::Reaped => None,
         BranchReapOutcome::NotPresent => {
             tracing::debug!(
@@ -8616,9 +8608,9 @@ provider = "anthropic"
         workspace.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        let project = ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some("/tmp/proj-x")),
-        );
+        let project = ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(
+            Some("/tmp/proj-x"),
+        ));
         StoreBackedStub { workspace, project, rx, _dir: dir }
     }
 
@@ -8827,9 +8819,9 @@ provider = "anthropic"
         // A configured project with no store: the shape of a forge that
         // came up without its database.
         workspace.seed_test_project("proj-x", "/tmp/proj-x");
-        let project = ProjectKey::new(
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some("/tmp/proj-x")),
-        );
+        let project = ProjectKey::new(forge_userdata::catalog::scan::project_key_for_directory(
+            Some("/tmp/proj-x"),
+        ));
 
         let (tx, resp_rx) = tokio::sync::oneshot::channel();
         handle_despawn_thread(&workspace, &project, "stranded", false, tx);
@@ -9912,7 +9904,7 @@ provider = "anthropic"
     #[tokio::test]
     async fn despawn_deletes_that_branch_reviews_and_threads() {
         let (workspace, project_key, wt, repo, _config) = git_despawn_fixture("reviewer");
-        let branch = forge_agent::env::worktree::worktree_branch(&wt).expect("worktree branch");
+        let branch = forge_env::worktree::worktree_branch(&wt).expect("worktree branch");
         let thread = review_thread;
         workspace.upsert_review_thread("forge", &branch, thread("a"));
         workspace.upsert_review_thread("forge", "survivor", thread("b"));
@@ -10512,7 +10504,7 @@ provider = "anthropic"
         // /tmp/forge-testing-stub/projects/<sanitized>/<session_id>.jsonl
         let stub_config_dir = std::path::PathBuf::from("/tmp/forge-testing-stub");
         let sanitized =
-            forge_agent::userdata::catalog::scan::project_key_for_directory(Some(&project_path));
+            forge_userdata::catalog::scan::project_key_for_directory(Some(&project_path));
         let projects_dir = forge_sdk::projects_dir_for(&stub_config_dir).join(&sanitized);
         fs::create_dir_all(&projects_dir).expect("project dir");
         let jsonl_path = projects_dir.join(format!("{session_id}.jsonl"));
@@ -10636,7 +10628,7 @@ provider = "anthropic"
         // The JSONL sits where the thread's own tree puts it.
         let stub_config_dir = std::path::PathBuf::from("/tmp/forge-testing-stub");
         std::fs::create_dir_all(&thread_wt).expect("thread worktree dir");
-        let sanitized = forge_agent::userdata::catalog::scan::project_key_for_directory(Some(
+        let sanitized = forge_userdata::catalog::scan::project_key_for_directory(Some(
             &thread_wt.to_string_lossy(),
         ));
         let projects_dir = forge_sdk::projects_dir_for(&stub_config_dir).join(&sanitized);
@@ -10687,7 +10679,7 @@ provider = "anthropic"
     /// pre-computed `is_git_repo` boolean (caller probes the path
     /// once and reuses the result for both the ThreadEntry flag and
     /// this arg list); the test seeds the bool via the same
-    /// `forge_agent::env::worktree::is_git_repo` probe the spawn
+    /// `forge_env::worktree::is_git_repo` probe the spawn
     /// path uses so the two layers stay in sync.
     #[test]
     fn thread_in_git_repo_gets_worktree_flag() {
@@ -10697,7 +10689,7 @@ provider = "anthropic"
             .current_dir(dir.path())
             .status()
             .expect("git init");
-        let is_git = forge_agent::env::worktree::is_git_repo(dir.path());
+        let is_git = forge_env::worktree::is_git_repo(dir.path());
         assert!(is_git, "freshly-initialised tempdir must register as git repo");
         let args = build_thread_extra_args(is_git, "reviewer", false);
         assert!(
@@ -10713,7 +10705,7 @@ provider = "anthropic"
     #[test]
     fn thread_in_non_git_repo_gets_no_worktree_flag() {
         let dir = tempdir().expect("tempdir"); // empty, not a repo
-        let is_git = forge_agent::env::worktree::is_git_repo(dir.path());
+        let is_git = forge_env::worktree::is_git_repo(dir.path());
         assert!(!is_git, "empty tempdir must not register as git repo");
         let args = build_thread_extra_args(is_git, "reviewer", false);
         assert!(

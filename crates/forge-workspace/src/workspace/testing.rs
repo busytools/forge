@@ -271,7 +271,7 @@ impl Workspace {
     /// Test-only.
     #[cfg(any(test, feature = "testing"))]
     pub fn seed_test_cli_version(&self, installed: Option<&str>, latest: Option<&str>) {
-        *self.cli_version.lock() = Some(forge_agent::env::cli_version::CliVersionInfo {
+        *self.cli_version.lock() = Some(forge_env::cli_version::CliVersionInfo {
             installed: installed.map(str::to_owned),
             latest: latest.map(str::to_owned),
         });

@@ -214,7 +214,7 @@ hard rule 27).
 
 ## Where code goes
 
-The workspace is eighteen crates with a strictly acyclic dependency graph,
+The workspace is twenty crates with a strictly acyclic dependency graph,
 and putting something in the wrong one is the most common structural
 review comment. The
 [architecture page](https://busytools.github.io/forge/architecture.html)
@@ -226,15 +226,18 @@ a shipped asset or the table that names one goes in `forge-skills`,
 decision-model I/O goes in `forge-system-one`,
 a terminal's PTY, screen model and command marks go in `forge-terminal`,
 cross-crate types go in `forge-primitives`, machine-local path helpers go in
-`forge-paths`,
+`forge-paths`, live environment probes go in
+`forge-env`, on-disk Claude user data goes in `forge-userdata`,
 provider credentials, probes, account selection and account
 health go in `forge-gateway`,
 integration clients, matching, held asks and tools, inbound or outbound,
 and the cron scheduler's own state and policy, go in `forge-tools` (Gotify's
 tools are the exception and still live in the workspace; the moved families'
 tool descriptions are written against `forge-mcp`),
-anything speaking stream-json goes in `forge-sdk`, environment and I/O
-go in `forge-agent`, multi-session orchestration goes in
+anything speaking stream-json goes in `forge-sdk`, OAuth and Anthropic
+API talk go in `forge-agent::cloud` (the rest of environment and I/O is
+split above between `forge-env` and `forge-userdata`), multi-session
+orchestration goes in
 `forge-workspace`, the browser the sessions drive goes in
 `forge-browser`, a session record as a view sees it goes in
 `forge-server`, and anything a person sees goes in the client under

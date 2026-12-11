@@ -102,6 +102,10 @@ jobs:
               - 'crates/forge-server/**'
               - 'crates/forge-workspace/**'
               - 'crates/forge-agent/**'
+              # The environment and user-data halves the workspace reads
+              # directly, so a change there reaches the server's build.
+              - 'crates/forge-env/**'
+              - 'crates/forge-userdata/**'
               - 'crates/forge-gateway/**'
               - 'crates/forge-tools/**'
               # The tool-provider seam forge-tools and forge-sdk share.
@@ -562,7 +566,7 @@ jobs:
       # a running workspace without re-running the startup gate; the re-arm
       # stays Linux-only, since macOS survives a rename-over without it.
       # Scoped to the family so no other ignored or live test is swept in.
-      - run: cargo nextest run -p forge-agent --lib --run-ignored ignored-only -E 'test(config_watch)'
+      - run: cargo nextest run -p forge-env --lib --run-ignored ignored-only -E 'test(config_watch)'
       - run: cargo nextest run -p forge-server --lib --run-ignored ignored-only -E 'test(a_config_edit_reaches_the_running_workspace) or test(a_config_reload_does_not_run_the_startup_gate)'
       # The host's own tests are macOS-gated, so the Ubuntu workspace job
       # skips them by name; this is where they run. One of them identifies a

@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use forge_agent::env::file_index::start_change_watch;
-use forge_agent::env::processes::SCAN_STALENESS;
+use forge_env::file_index::start_change_watch;
+use forge_env::processes::SCAN_STALENESS;
 use forge_primitives::SessionSlot;
 use forge_primitives::git::{GitIssueRef, GitPrInfo};
 use forge_primitives::git_diff::{BaseState, GitDiffSnapshot, GitWorkView, PrRefresh};
@@ -249,10 +249,10 @@ fn reads_again(read_at: Option<Instant>, dirty: bool, now: Instant, window: Dura
 /// next pass carries it, read against it. A caller's own answer is never
 /// filtered - a drawing read's refresh is the check that read exists to make.
 fn adopted_measurement(
-    passed: Option<forge_agent::env::git_diff::BaseMeasurement>,
-    latest: Option<forge_agent::env::git_diff::BaseMeasurement>,
+    passed: Option<forge_env::git_diff::BaseMeasurement>,
+    latest: Option<forge_env::git_diff::BaseMeasurement>,
     scan_started: Instant,
-) -> Option<forge_agent::env::git_diff::BaseMeasurement> {
+) -> Option<forge_env::git_diff::BaseMeasurement> {
     passed.or_else(|| latest.filter(|measured| measured.at <= scan_started))
 }
 
@@ -626,8 +626,7 @@ impl Workspace {
         );
         // `sysinfo`'s refresh is a CPU-bound system call rather than async I/O,
         // so it runs on the blocking pool.
-        match tokio::task::spawn_blocking(move || forge_agent::env::processes::scan(pid, &commands))
-            .await
+        match tokio::task::spawn_blocking(move || forge_env::processes::scan(pid, &commands)).await
         {
             Ok(snapshot) => {
                 self.store_process_snapshot(slot, Some(snapshot));
@@ -851,7 +850,7 @@ impl Workspace {
         // by handing the scan a previous block without an attempt stamp.
         let pr_due = pr == PrRefresh::Fetch
             && held.as_ref().is_some_and(|held| {
-                forge_agent::env::git_diff::pr_refresh_due(&held.diff, std::time::SystemTime::now())
+                forge_env::git_diff::pr_refresh_due(&held.diff, std::time::SystemTime::now())
             });
         // **A base refresh that landed after this snapshot is news on its own.**
         // The tree has not moved and the snapshot is not stale, but the row's
@@ -860,7 +859,7 @@ impl Workspace {
         // The snapshot's own directory is the one whose base the row states.
         let base_landed = held.as_ref().is_some_and(|held| {
             held.diff.default_branch.as_deref().is_some_and(|branch| {
-                forge_agent::env::git_diff::last_base_measurement(&held.cwd, branch)
+                forge_env::git_diff::last_base_measurement(&held.cwd, branch)
                     .is_some_and(|measured| held.base_at.is_none_or(|known| measured.at > known))
             })
         });
@@ -918,7 +917,7 @@ impl Workspace {
         slot: &SessionSlot,
         cwd: &Path,
         base: Option<&str>,
-        measured: Option<forge_agent::env::git_diff::BaseMeasurement>,
+        measured: Option<forge_env::git_diff::BaseMeasurement>,
     ) -> WorkSnapshot {
         self.scan_work_at_with_base(slot, cwd, PrRefresh::ServeCached, base, measured, false, false)
             .await
@@ -940,7 +939,7 @@ impl Workspace {
         cwd: &Path,
         pr: PrRefresh,
         base: Option<&str>,
-        measured: Option<forge_agent::env::git_diff::BaseMeasurement>,
+        measured: Option<forge_env::git_diff::BaseMeasurement>,
         quiet: bool,
         force_pr: bool,
     ) -> WorkSnapshot {
@@ -966,22 +965,20 @@ impl Workspace {
         };
         let env = self.project_env(slot.project());
         let diff = match (pr, base) {
-            (_, Some(base)) => {
-                forge_agent::env::git_diff::scan_pinned(cwd, &env, previous, base).await
-            }
+            (_, Some(base)) => forge_env::git_diff::scan_pinned(cwd, &env, previous, base).await,
             (PrRefresh::Fetch, None) if quiet => {
-                forge_agent::env::git_diff::scan_without_base_fetch(cwd, &env, previous).await
+                forge_env::git_diff::scan_without_base_fetch(cwd, &env, previous).await
             }
-            (PrRefresh::Fetch, None) => forge_agent::env::git_diff::scan(cwd, &env, previous).await,
+            (PrRefresh::Fetch, None) => forge_env::git_diff::scan(cwd, &env, previous).await,
             (PrRefresh::ServeCached, None) => {
-                forge_agent::env::git_diff::scan_serving_cached_pr(cwd, &env, previous).await
+                forge_env::git_diff::scan_serving_cached_pr(cwd, &env, previous).await
             }
         };
         // **The scan's own branch names the measurement it may adopt.**
         let latest = diff
             .default_branch
             .as_deref()
-            .and_then(|branch| forge_agent::env::git_diff::last_base_measurement(cwd, branch));
+            .and_then(|branch| forge_env::git_diff::last_base_measurement(cwd, branch));
         let measured = adopted_measurement(measured, latest, scan_started);
         let previous_base = held.as_ref().and_then(|held| held.base);
         let previous_base_at = held.as_ref().and_then(|held| held.base_at);
@@ -1018,7 +1015,7 @@ impl Workspace {
         slot: &SessionSlot,
         cwd: &Path,
         base: Option<&str>,
-        measured: Option<forge_agent::env::git_diff::BaseMeasurement>,
+        measured: Option<forge_env::git_diff::BaseMeasurement>,
     ) -> Result<WorkSnapshot, String> {
         if self.domain_session_for(slot).is_none() {
             return Err(format!("{} has no session to store a scan on", slot.display()));
@@ -1087,8 +1084,8 @@ impl Workspace {
 /// Narrowing the comparison to ignore the memory figure would freeze the
 /// number every viewer draws at whatever the first walk found.
 fn walk_moved(
-    walked: Option<&Vec<forge_agent::env::processes::ProcessEntry>>,
-    snapshot: &forge_agent::env::processes::ProcessSnapshot,
+    walked: Option<&Vec<forge_env::processes::ProcessEntry>>,
+    snapshot: &forge_env::processes::ProcessSnapshot,
 ) -> bool {
     walked != Some(&snapshot.processes)
 }
@@ -2182,7 +2179,7 @@ provider = "anthropic"
                 dir.path(),
                 PrRefresh::ServeCached,
                 None,
-                Some(forge_agent::env::git_diff::BaseMeasurement {
+                Some(forge_env::git_diff::BaseMeasurement {
                     at: Instant::now(),
                     state: BaseState::Behind { behind: 2 },
                     error: None,
@@ -2249,14 +2246,14 @@ provider = "anthropic"
         // loaded machine schedules the task late and the assertion below says
         // whether it ever ran.
         let mut waited = Duration::ZERO;
-        while forge_agent::env::git_diff::last_base_measurement(repo, "origin/main").is_none()
+        while forge_env::git_diff::last_base_measurement(repo, "origin/main").is_none()
             && waited < KICK_SETTLE
         {
             tokio::time::sleep(Duration::from_millis(20)).await;
             waited += Duration::from_millis(20);
         }
         assert_eq!(
-            forge_agent::env::git_diff::last_base_measurement(repo, "origin/main")
+            forge_env::git_diff::last_base_measurement(repo, "origin/main")
                 .map(|measured| measured.state),
             Some(BaseState::Current),
             "the kicked fetch measured a current base",
@@ -2294,14 +2291,14 @@ provider = "anthropic"
             .expect("the seat reads its tree");
 
         let mut waited = Duration::ZERO;
-        while forge_agent::env::git_diff::last_base_measurement(repo, "origin/main").is_none()
+        while forge_env::git_diff::last_base_measurement(repo, "origin/main").is_none()
             && waited < KICK_SETTLE
         {
             tokio::time::sleep(Duration::from_millis(20)).await;
             waited += Duration::from_millis(20);
         }
         assert_eq!(
-            forge_agent::env::git_diff::last_base_measurement(repo, "origin/main")
+            forge_env::git_diff::last_base_measurement(repo, "origin/main")
                 .map(|measured| measured.state),
             Some(BaseState::Current),
             "the kicked fetch measured a current base",
@@ -2334,7 +2331,7 @@ provider = "anthropic"
             Some(BaseState::Current),
             "the completed refresh alone makes the row scan and carry it",
         );
-        let measured = forge_agent::env::git_diff::last_base_measurement(repo, "origin/main")
+        let measured = forge_env::git_diff::last_base_measurement(repo, "origin/main")
             .expect("the measurement that landed");
         assert_eq!(
             next.base_at,
@@ -2350,7 +2347,7 @@ provider = "anthropic"
     #[test]
     fn a_scan_adopts_only_a_measurement_from_before_it_began() {
         let started = Instant::now();
-        let measurement = |at: Instant| forge_agent::env::git_diff::BaseMeasurement {
+        let measurement = |at: Instant| forge_env::git_diff::BaseMeasurement {
             at,
             state: BaseState::Current,
             error: None,
@@ -2431,7 +2428,7 @@ provider = "anthropic"
                 dir.path(),
                 PrRefresh::ServeCached,
                 None,
-                Some(forge_agent::env::git_diff::BaseMeasurement {
+                Some(forge_env::git_diff::BaseMeasurement {
                     at: older,
                     state: BaseState::Current,
                     error: None,
@@ -2453,7 +2450,7 @@ provider = "anthropic"
                 dir.path(),
                 PrRefresh::ServeCached,
                 None,
-                Some(forge_agent::env::git_diff::BaseMeasurement {
+                Some(forge_env::git_diff::BaseMeasurement {
                     at: newer,
                     state: BaseState::Current,
                     error: None,
@@ -2788,7 +2785,7 @@ provider = "anthropic"
             .expect("a minute ago");
         workspace.store_process_snapshot(
             &seat,
-            Some(forge_agent::env::processes::ProcessSnapshot {
+            Some(forge_env::processes::ProcessSnapshot {
                 processes: walked.processes.clone(),
                 scanned_at: long_ago,
             }),
@@ -2808,7 +2805,7 @@ provider = "anthropic"
         let ahead = std::time::SystemTime::now() + SCAN_STALENESS;
         workspace.store_process_snapshot(
             &seat,
-            Some(forge_agent::env::processes::ProcessSnapshot {
+            Some(forge_env::processes::ProcessSnapshot {
                 processes: walked.processes.clone(),
                 scanned_at: ahead,
             }),
@@ -2836,10 +2833,7 @@ provider = "anthropic"
         let held = std::time::SystemTime::now();
         workspace.store_process_snapshot(
             &seat,
-            Some(forge_agent::env::processes::ProcessSnapshot {
-                processes: Vec::new(),
-                scanned_at: held,
-            }),
+            Some(forge_env::processes::ProcessSnapshot { processes: Vec::new(), scanned_at: held }),
         );
 
         assert!(!workspace.walk_processes_if_stale(&seat, None).await, "nothing is walked");
@@ -2852,8 +2846,8 @@ provider = "anthropic"
 
     /// One process as a walk reports it, for a fixture that only needs an entry
     /// that is there.
-    fn entry_at(pid: u32) -> forge_agent::env::processes::ProcessEntry {
-        forge_agent::env::processes::ProcessEntry {
+    fn entry_at(pid: u32) -> forge_env::processes::ProcessEntry {
+        forge_env::processes::ProcessEntry {
             pid,
             parent_pid: 1,
             name: "claude".to_owned(),
@@ -2864,9 +2858,9 @@ provider = "anthropic"
 
     /// A walk of `entries`, taken now.
     fn walk_of(
-        entries: Vec<forge_agent::env::processes::ProcessEntry>,
-    ) -> forge_agent::env::processes::ProcessSnapshot {
-        forge_agent::env::processes::ProcessSnapshot {
+        entries: Vec<forge_env::processes::ProcessEntry>,
+    ) -> forge_env::processes::ProcessSnapshot {
+        forge_env::processes::ProcessSnapshot {
             processes: entries,
             scanned_at: std::time::SystemTime::now(),
         }

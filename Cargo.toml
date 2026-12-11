@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/forge-sdk", "crates/forge-primitives", "crates/forge-mcp", "crates/forge-capture", "crates/forge-skills", "crates/forge-dictate", "crates/forge-tts", "crates/forge-system-one", "crates/forge-supervise", "crates/forge-paths", "crates/forge-gateway", "crates/forge-tools", "crates/forge-browser", "crates/forge-terminal", "crates/forge-agent", "crates/forge-workspace", "crates/forge-server", "crates/forge-test-harness"]
+members = ["crates/forge-sdk", "crates/forge-primitives", "crates/forge-mcp", "crates/forge-capture", "crates/forge-skills", "crates/forge-dictate", "crates/forge-tts", "crates/forge-system-one", "crates/forge-supervise", "crates/forge-paths", "crates/forge-env", "crates/forge-userdata", "crates/forge-gateway", "crates/forge-tools", "crates/forge-browser", "crates/forge-terminal", "crates/forge-agent", "crates/forge-workspace", "crates/forge-server", "crates/forge-test-harness"]
 
 [workspace.package]
 version = "1.2.30"
@@ -109,6 +109,8 @@ forge-primitives = { path = "crates/forge-primitives", version = "=1.2.30" }
 forge-skills = { path = "crates/forge-skills", version = "=1.2.30" }
 forge-mcp = { path = "crates/forge-mcp", version = "=1.2.30" }
 forge-paths = { path = "crates/forge-paths", version = "=1.2.30" }
+forge-env = { path = "crates/forge-env", version = "=1.2.30" }
+forge-userdata = { path = "crates/forge-userdata", version = "=1.2.30" }
 forge-capture = { path = "crates/forge-capture", version = "=1.2.30" }
 forge-gateway = { path = "crates/forge-gateway", version = "=1.2.30" }
 forge-tools = { path = "crates/forge-tools", version = "=1.2.30" }

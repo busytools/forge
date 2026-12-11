@@ -1140,7 +1140,7 @@ impl ForgeSdkBridge {
 
     /// OS PID of the spawned `claude` child, when a client is bound
     /// and the transport reported one. Used by
-    /// [`crate::env::processes`] to anchor an OS-level walk of the
+    /// [`forge_env::processes`] to anchor an OS-level walk of the
     /// descendant process tree for the Inspector pane's PROCESSES
     /// section. Returns `None` before the first `new_session` /
     /// `resume_session` lands a client, or after `clear_client`.
@@ -1149,14 +1149,14 @@ impl ForgeSdkBridge {
     }
 
     pub(crate) fn project_memory_path(&self, cwd: &Path) -> PathBuf {
-        crate::userdata::memory::project_memory_path(&self.inner.config_dir, cwd)
+        forge_userdata::memory::project_memory_path(&self.inner.config_dir, cwd)
     }
 
     pub(crate) fn settings_documents(
         &self,
         cwd: Option<&Path>,
-    ) -> crate::userdata::settings::SettingsDocuments {
-        crate::userdata::settings::settings_documents(&self.inner.config_dir, cwd)
+    ) -> forge_userdata::settings::SettingsDocuments {
+        forge_userdata::settings::settings_documents(&self.inner.config_dir, cwd)
     }
 }
 

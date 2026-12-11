@@ -6,7 +6,7 @@
 //! rather than re-parsing a transcript that can reach 100 MB.
 
 use anyhow::Context;
-use forge_agent::env::token_usage::FileUsageSummary;
+use forge_env::token_usage::FileUsageSummary;
 use redb::TableDefinition;
 
 use super::Db;
@@ -49,7 +49,7 @@ fn decode(bytes: &[u8], path: &str) -> anyhow::Result<FileUsageSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forge_agent::env::token_usage::TokenCounts;
+    use forge_env::token_usage::TokenCounts;
     use std::collections::BTreeMap;
     use std::time::{Duration, SystemTime};
     use tempfile::tempdir;

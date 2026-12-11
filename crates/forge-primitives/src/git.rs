@@ -1,7 +1,7 @@
 //! Git introspection data shapes.
 //!
 //! Type-only - branch resolution + diff scanning live in
-//! `forge_agent::env::git_diff`. `GitBranch` is the wire shape
+//! `forge_env::git_diff`. `GitBranch` is the wire shape
 //! re-used by both the agent-side snapshot and a view's render.
 
 use serde::{Deserialize, Serialize};

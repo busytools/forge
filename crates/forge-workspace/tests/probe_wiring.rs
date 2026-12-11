@@ -75,7 +75,7 @@ fn the_production_constructor_wires_the_real_probes() {
     }
 
     assert!(
-        source.contains("Box::pin(forge_agent::env::cli_version::fetch_info())"),
+        source.contains("Box::pin(forge_env::cli_version::fetch_info())"),
         "and the real prober no longer reads the CLI and npm, so `real` is a name rather than a fact",
     );
     assert!(

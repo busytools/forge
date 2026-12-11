@@ -355,7 +355,7 @@ pub(crate) fn production_client(base: &str) -> Result<VaultClient, VaultError> {
         CONNECT_TIMEOUT, DOWNLOAD_READ_TIMEOUT, DOWNLOAD_TIMEOUT, READ_TIMEOUT, REQUEST_TIMEOUT,
     };
     let build = |read_timeout: std::time::Duration, timeout: std::time::Duration| {
-        forge_agent::http_trust::with_extra_roots(
+        forge_env::http_trust::with_extra_roots(
             reqwest::Client::builder()
                 .user_agent(forge_tools::vault::client::user_agent())
                 .https_only(true)

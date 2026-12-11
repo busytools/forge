@@ -242,7 +242,7 @@ impl ReviewFacade for ProdReviewFacade {
         if !scan_cwd.is_dir() {
             return fail(ScopeError::ScanDirMissing { scan_cwd });
         }
-        let branch = match forge_agent::env::git_diff::current_branch(&scan_cwd).await {
+        let branch = match forge_env::git_diff::current_branch(&scan_cwd).await {
             Ok(Some(branch)) => branch,
             Ok(None) => return fail(ScopeError::DetachedHead { scan_cwd }),
             Err(gate) => return fail(ScopeError::NoBranchFromGit { scan_cwd, gate }),

@@ -76,7 +76,7 @@ impl AgentHandle {
     pub fn settings_documents(
         &self,
         cwd: Option<&Path>,
-    ) -> crate::userdata::settings::SettingsDocuments {
+    ) -> forge_userdata::settings::SettingsDocuments {
         self.bridge.settings_documents(cwd)
     }
 

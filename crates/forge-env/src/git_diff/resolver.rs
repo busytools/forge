@@ -337,7 +337,7 @@ fn side_line(line: &DiffLine, side: ReviewSide) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::env::git_diff::hunks::{DiffLineKind, FileStatus};
+    use crate::git_diff::hunks::{DiffLineKind, FileStatus};
 
     /// The byte hash is the same function the text hash is, so a document's
     /// hash and a line's hash share one implementation: text hashing is

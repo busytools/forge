@@ -117,7 +117,7 @@ pub(super) fn stall_git_for(dir: &std::path::Path, bin: &std::path::Path, secs: 
     std::fs::write(&wrapper, format!("#!/bin/sh\n/bin/sleep {secs}\nexec git \"$@\"\n"))
         .expect("the wrapper");
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("+x");
-    crate::env::git_command::point_git_at(dir, &wrapper);
+    crate::git_command::point_git_at(dir, &wrapper);
 }
 
 /// Point the repo at `dir` at a `git` whose `fetch` refuses and whose every
@@ -136,7 +136,7 @@ pub(super) fn fail_fetch_at(dir: &std::path::Path, bin: &std::path::Path) {
     )
     .expect("the wrapper");
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("+x");
-    crate::env::git_command::point_git_at(dir, &wrapper);
+    crate::git_command::point_git_at(dir, &wrapper);
 }
 
 /// Point the repo at `dir` at a `git` whose `fetch` refuses the way git does
@@ -154,7 +154,7 @@ pub(super) fn lock_fetch_at(dir: &std::path::Path, bin: &std::path::Path) {
     )
     .expect("the wrapper");
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("+x");
-    crate::env::git_command::point_git_at(dir, &wrapper);
+    crate::git_command::point_git_at(dir, &wrapper);
 }
 
 /// Point the repo at `dir` at a `git` that cannot answer the `origin`
@@ -173,7 +173,7 @@ pub(super) fn unanswerable_origin_at(dir: &std::path::Path, bin: &std::path::Pat
     )
     .expect("the wrapper");
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("+x");
-    crate::env::git_command::point_git_at(dir, &wrapper);
+    crate::git_command::point_git_at(dir, &wrapper);
 }
 
 /// The environment a test's `git` wrapper gives its child, so a case about a
@@ -206,7 +206,7 @@ fn write_wrapper(
     let wrapper = bin.join(name);
     std::fs::write(&wrapper, script).expect("the wrapper");
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("+x");
-    crate::env::git_command::point_git_at(dir, &wrapper);
+    crate::git_command::point_git_at(dir, &wrapper);
 }
 
 /// Point `dir`'s `git` at a wrapper that cannot see the machine's own config:
@@ -220,7 +220,7 @@ fn without_machine_config_at(dir: &std::path::Path, bin: &std::path::Path) {
     let wrapper = bin.join("isolated-git");
     std::fs::write(&wrapper, script).expect("the wrapper");
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("+x");
-    crate::env::git_command::point_git_at(dir, &wrapper);
+    crate::git_command::point_git_at(dir, &wrapper);
 }
 
 /// A fetch a test can hold open, and the marks that prove what happened while
@@ -606,13 +606,13 @@ pub fn last_base_measurement(cwd: &Path, default_branch: &str) -> Option<BaseMea
 /// own tests do. Pair with [`clear_git_point_for_tests`].
 #[cfg(any(test, feature = "testing"))]
 pub fn point_git_at_for_tests(cwd: &Path, program: &Path) {
-    crate::env::git_command::point_git_at(cwd, program);
+    crate::git_command::point_git_at(cwd, program);
 }
 
 /// Drop `cwd`'s pointer, back to the machine's `git`.
 #[cfg(any(test, feature = "testing"))]
 pub fn clear_git_point_for_tests(cwd: &Path) {
-    crate::env::git_command::clear_git_point(cwd);
+    crate::git_command::clear_git_point(cwd);
 }
 
 /// The repository a checkout belongs to, as the fetch gate's key: git's
@@ -2850,7 +2850,7 @@ mod tests {
             "a later helper refuses a zero budget too: {later:?}",
         );
 
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
         let scanned = scan_within(
             dir.path(),
             &HashMap::new(),
@@ -2955,7 +2955,7 @@ mod tests {
         const PROBE: &str = "FORGE_SCRUB_PROBE";
         const PROBE_OK: &str = "FORGE_SCRUB_PROBE_OK";
         const PROBE_TEST: &str =
-            "env::git_diff::tests::git_layer_answers_from_cwd_not_an_exported_git_dir";
+            "git_diff::tests::git_layer_answers_from_cwd_not_an_exported_git_dir";
 
         let foreign = tempfile::tempdir().expect("foreign tempdir");
         let host = tempfile::tempdir().expect("host tempdir");
@@ -3004,7 +3004,7 @@ mod tests {
             "a plain dir with GIT_DIR exported must not answer as a repo",
         );
         assert!(
-            !crate::env::worktree::is_git_repo(&plain),
+            !crate::worktree::is_git_repo(&plain),
             "is_git_repo must not inherit the exported repo",
         );
         let GitOutput::Ok(branch) = run_git(&host, &["rev-parse", "--abbrev-ref", "HEAD"]).await
@@ -4151,7 +4151,7 @@ mod tests {
         // what it reads; its kicked background fetch is settled before the
         // fixture goes.
         let snap = scan_in_test(dir.path(), &HashMap::new(), None).await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
         let _ = settle_background_fetches().await;
         let LayerState::Populated(ahead) = &snap.branch_ahead else {
             panic!("the branch-ahead layer is read from the ref it holds");
@@ -4228,7 +4228,7 @@ mod tests {
         let guard = tracing::subscriber::set_default(subscriber);
         let refresh = refresh_base_within(dir.path(), "main", TEST_GIT_BUDGET).await;
         drop(guard);
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         assert_eq!(
             refresh.state,
@@ -4437,7 +4437,7 @@ mod tests {
             BaseState::Unverified,
             "a lock the fetch could not take leaves the base unchecked",
         );
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
     }
 
     /// **The lock refusal is logged as forge's mark, not as the machine's
@@ -4459,7 +4459,7 @@ mod tests {
 
         let _ = refresh_base_within(dir.path(), "origin/main", TEST_GIT_BUDGET).await;
         drop(guard);
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         let log = String::from_utf8_lossy(&capture.0.lock().clone()).into_owned();
         assert!(log.contains("git_base_fetch_lock_refused"), "the lock event is named: {log}");
@@ -4487,7 +4487,7 @@ mod tests {
         git_at(upstream.path(), &["update-ref", "refs/heads/main", &older]);
 
         let refresh = refresh_base_within(dir.path(), "origin/main", TEST_GIT_BUDGET).await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         assert_eq!(
             refresh.state,
@@ -4575,7 +4575,7 @@ mod tests {
 
         held.release();
         let _ = settle_background_fetches().await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
     }
 
     /// **A drawing read in the 30-240 s gap answers the last base at once, and
@@ -4633,7 +4633,7 @@ mod tests {
 
         held.release();
         let _ = settle_background_fetches().await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         let next = refresh_base_for_display(dir.path(), "origin/main").await;
         assert_eq!(next.state, BaseState::Current, "the refreshed base answers the next read");
@@ -4832,7 +4832,7 @@ mod tests {
 
         held.release();
         let _ = settle_background_fetches().await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
         assert_eq!(
             rev_parse(dir.path(), "refs/remotes/origin/main"),
             rev_parse(upstream.path(), "main"),
@@ -4875,7 +4875,7 @@ mod tests {
         let _ = settle_background_fetches().await;
 
         let refresh = refresh_base_for_display(dir.path(), "origin/main").await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
         assert_eq!(
             refresh.error.as_deref(),
             Some("fatal: forced fetch failure"),
@@ -4951,7 +4951,7 @@ mod tests {
             .expect("the follower's task finished");
         held.release();
         let _ = settle_background_fetches().await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
         let _ = upstream;
         assert!(
             answer.error.as_deref().is_some_and(|words| words.contains("without an answer")),
@@ -5003,7 +5003,7 @@ mod tests {
 
         held.release();
         let _ = settle_background_fetches().await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
     }
 
     /// **A run that has just finished answers the next read without a fetch.**
@@ -5041,7 +5041,7 @@ mod tests {
         assert!(answer.base_ref.is_some(), "pinned to the tip the fetch left");
 
         assert!(answer.error.is_none() && !answer.cut && !answer.unanswered);
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
     }
 
     /// **A sessionless read waits on the kick that claimed its slot.** An
@@ -5078,7 +5078,7 @@ mod tests {
             .expect("the read answered")
             .expect("the read task finished");
         let _ = settle_background_fetches().await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         assert_eq!(answer.state, BaseState::Current, "the joined run's check answers");
         assert_eq!(
@@ -5169,7 +5169,7 @@ mod tests {
 
         held.release();
         let _ = settle_background_fetches().await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         let next = refresh_base_for_display(dir.path(), "origin/main").await;
         assert_eq!(next.state, BaseState::Current, "the reading's own run measured the base");
@@ -5291,7 +5291,7 @@ mod tests {
             },
         );
         let fresh = refresh_base_for_display(dir.path(), "origin/main").await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
         assert_eq!(fresh.state, BaseState::Current, "a check inside the window answers");
     }
 
@@ -5303,7 +5303,7 @@ mod tests {
         let (_upstream, dir) = stale_base_fixture();
 
         let _ = refresh_base_within(dir.path(), "origin/main", TEST_GIT_BUDGET).await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         assert!(
             last_base_measurement(dir.path(), "origin/main").is_some(),
@@ -5347,7 +5347,7 @@ mod tests {
             assert_eq!(read.state, BaseState::Current, "every reader drew the refreshed base");
             assert!(!read.cut && !read.unanswered);
         }
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
         assert_eq!(
             rev_parse(dir.path(), "refs/remotes/origin/main"),
             rev_parse(upstream.path(), "main"),
@@ -5367,7 +5367,7 @@ mod tests {
         let refresh = refresh_base_within(dir.path(), "origin/main", bound).await;
         held.release();
         let _ = settle_background_fetches().await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         assert!(refresh.cut, "the run's bound ended the fetch");
         assert_eq!(
@@ -5395,7 +5395,7 @@ mod tests {
         let _ = settle_background_fetches().await;
         let _ = scan_in_test(dir.path(), &HashMap::new(), None).await;
         let _ = settle_background_fetches().await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         assert_eq!(fetches(), 1, "the second scan's kick is throttled by the first");
     }
@@ -5414,7 +5414,7 @@ mod tests {
         without_machine_config_at(dir.path(), bin.path());
 
         assert!(ssh_is_forges(dir.path()).await, "an ordinary checkout is forge's to bound");
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
     }
 
     /// **And one that names its own is kept**, whichever spelling: forge sets
@@ -5431,7 +5431,7 @@ mod tests {
         without_machine_config_at(dir.path(), bin.path());
 
         assert!(!ssh_is_forges(dir.path()).await, "the checkout's command governs");
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
     }
 
     /// **The classifier's answer reaches the child**: the fetch itself carries
@@ -5456,7 +5456,7 @@ mod tests {
         let first = refresh_base_within(dir.path(), "origin/main", TEST_GIT_BUDGET).await;
         git_at(dir.path(), &["config", "core.sshCommand", "/bin/true"]);
         let second = refresh_base_within(dir.path(), "origin/main", TEST_GIT_BUDGET).await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         assert_eq!(first.state, BaseState::Current);
         assert_eq!(second.state, BaseState::Current);
@@ -5514,7 +5514,7 @@ mod tests {
         write_wrapper(dir.path(), bin.path(), "credential-git", &[], &refused);
 
         let refresh = refresh_base_within(dir.path(), "origin/main", TEST_GIT_BUDGET).await;
-        crate::env::git_command::clear_git_point(dir.path());
+        crate::git_command::clear_git_point(dir.path());
 
         let words = refresh.error.expect("the fetch failed");
         assert!(
