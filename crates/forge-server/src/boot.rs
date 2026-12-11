@@ -905,11 +905,24 @@ pub async fn serve_socket(workspace: &Arc<Workspace>) -> anyhow::Result<SocketSe
             // attached before this returns and the boot wave can spawn a
             // session whose first `Connected` finds a copy to land on.
             let updates = state.surface.subscribe_mirror();
-            // The listener and the fold's receiver are not `Clone`, and a
-            // `Never` member is started once, so the factory takes them from
-            // their slots.
+            // The listener, the fold's receiver and the transport state are
+            // not `Clone`, and a `Never` member is started once, so the
+            // factory takes each from its slot.
+            //
+            // **The registry must not hold a path back to the workspace.**
+            // The supervisor lives inside the `Workspace` and keeps this
+            // factory for its own life; a factory that closed over the state
+            // - which holds the view surface and the read cache, each an
+            // `Arc<Workspace>` - was a strong cycle, so a stopped forge
+            // never dropped its workspace and the dictation engine's native
+            // weights outlived the process, aborting ggml's static Metal
+            // teardown on every clean exit (#3080, #2936). The state is
+            // taken in the factory body rather than in the future: a run
+            // aborted before its first poll would otherwise leave it in the
+            // slot.
             let listener = Arc::new(std::sync::Mutex::new(Some(listener)));
             let updates = Arc::new(std::sync::Mutex::new(Some(updates)));
+            let state = Arc::new(std::sync::Mutex::new(Some(state)));
             workspace.supervisor().spawn(
                 "socket_serve",
                 forge_supervise::Policy::Never,
@@ -917,19 +930,13 @@ pub async fn serve_socket(workspace: &Arc<Workspace>) -> anyhow::Result<SocketSe
                     let listener = Arc::clone(&listener);
                     let updates = Arc::clone(&updates);
                     let state = Arc::clone(&state);
+                    let taken = (
+                        listener.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
+                        updates.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
+                        state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
+                    );
                     async move {
-                        let Some(listener) = listener
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .take()
-                        else {
-                            return;
-                        };
-                        let Some(updates) = updates
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .take()
-                        else {
+                        let (Some(listener), Some(updates), Some(state)) = taken else {
                             return;
                         };
                         if let Err(error) = crate::transport::serve(state, listener, updates).await
@@ -1840,6 +1847,41 @@ port = {port}
             "the fold's own stream takes the frame the boot wave would emit",
         );
         workspace.supervisor().stop("socket_serve");
+    }
+
+    /// **A stopped socket leaves no strong path back to the workspace.**
+    ///
+    /// The supervisor lives inside the `Workspace` and keeps each member's
+    /// factory for its own life. The socket's factory used to close over the
+    /// transport state, which holds the view surface and the read cache -
+    /// each an `Arc<Workspace>` - so the registry held a strong cycle and a
+    /// stopped forge never dropped its workspace. The dictation engine then
+    /// outlived the process: ggml's static Metal teardown found live
+    /// residency sets and aborted every clean exit (`GGML_ASSERT([rsets->data
+    /// count] == 0)`, #3080 and #2936). The runtime is created and torn down
+    /// here the way the binary's exit tears its own down, so the count this
+    /// reads is the leak's falsifier rather than a scheduler artefact.
+    #[test]
+    fn a_stopped_socket_releases_the_workspace_when_the_runtime_ends() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let (workspace, _dir) = runtime.block_on(async { socket_fixture() });
+        let weak = Arc::downgrade(&workspace);
+        runtime.block_on(async {
+            let serving = super::serve_socket(&workspace).await.expect("the socket serves");
+            let super::SocketServing::Bound = serving else {
+                panic!("the socket binds on a port the OS handed out");
+            };
+            workspace.supervisor().stop("socket_serve");
+            let _ = workspace.shutdown().await;
+        });
+        drop(workspace);
+        runtime.shutdown_timeout(Duration::from_secs(5));
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "a stopped socket must not keep the workspace alive through the supervisor's \
+             registry, or the dictation engine's weights outlive the process",
+        );
     }
 
     /// The wait ends when the watch reports, so this bound is reached when no
