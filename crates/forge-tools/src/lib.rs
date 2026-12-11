@@ -1,5 +1,5 @@
 //! `forge-tools` - one module per integration, inbound or outbound, plus the
-//! cron scheduler's own family.
+//! MCP families that own their own tools.
 //!
 //! Each module owns the network client, payload mapping and matching rules
 //! for one integration, and the moved families own their tools and held asks
@@ -13,11 +13,26 @@
 //! [`slack::facade::SlackFacadeHost`], the cron family's
 //! [`cron::CronStore`], [`cron::CronEmit`], [`cron::CronHost`] and
 //! [`cron::facade::CronFacadeHost`] - so each module stays transport +
-//! mapping and is testable offline. Four integrations exist today, and
-//! there is still deliberately no generic connector trait: the ports differ
-//! because what each integration needs differs.
+//! mapping and is testable offline.
+//!
+//! Two of the small families moved out of the workspace with their facades:
+//! [`settings`] and [`documents`]. Each is a [`forge_mcp::ToolProvider`] over
+//! a facade trait its host implements - the same seam cron, Slack and vault
+//! use - so a family never depends on the CLI subprocess crate. The other
+//! families live with the crate that owns them: `forge-browser`'s `tools`
+//! module (the browser crate is not a leaf), and `forge-terminal`'s and
+//! `forge-system-one`'s (leaves but for their seam crates); `review` and
+//! `voice` stay in the workspace until their own crates land.
+//!
+//! Four integrations exist today, and there is still deliberately no generic
+//! connector trait: the ports differ because what each integration needs
+//! differs.
 
 pub mod cron;
+pub mod documents;
 pub mod gotify;
+pub mod settings;
 pub mod slack;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod vault;

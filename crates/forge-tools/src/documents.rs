@@ -22,44 +22,64 @@
 
 use std::sync::Arc;
 
+use forge_mcp::{ProviderFuture, ToolOutput, ToolOutputBlock, ToolProvider, ToolSpec};
 use forge_primitives::SessionSlot;
 use forge_primitives::document::DocumentHandOffEnding;
 use forge_primitives::review::doc_scope_ref;
-use forge_sdk::mcp::server::McpServerBuilder;
-use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
 use serde_json::Value;
 
-use crate::mcp::documents::facade::DocumentFacade;
+use crate::documents::facade::DocumentFacade;
 
 pub mod facade;
 
-/// Build a standalone `forge` MCP server carrying only the hand-off tool.
-/// Test-only; production shares one `forge` server via
-/// [`crate::mcp::build_forge_server`].
-#[cfg(test)]
-pub fn build_server(
-    facade: Arc<dyn DocumentFacade>,
-    slot: SessionSlot,
-    review_available: bool,
-) -> forge_sdk::mcp::server::McpServer {
-    add_tools(
-        McpServerBuilder::new("forge", env!("CARGO_PKG_VERSION")),
-        facade,
-        slot,
-        review_available,
-    )
-    .build()
+/// One tool's own shape, in the family's terms.
+#[async_trait::async_trait]
+trait Tool {
+    fn name(&self) -> &'static str;
+    fn description(&self) -> &'static str;
+    fn input_schema(&self) -> Value;
+    async fn call(&self, input: Value) -> ToolOutput;
 }
 
-/// Attach the hand-off tool to an existing builder, so it shares the `forge`
-/// server name with every other family.
-pub(crate) fn add_tools(
-    builder: McpServerBuilder,
-    facade: Arc<dyn DocumentFacade>,
-    slot: SessionSlot,
-    review_available: bool,
-) -> McpServerBuilder {
-    builder.tool(HandOffTool { facade, slot, review_available })
+/// One tool as the host advertises it.
+fn spec(tool: &dyn Tool) -> ToolSpec {
+    ToolSpec {
+        name: tool.name().to_owned(),
+        description: tool.description().to_owned(),
+        schema: tool.input_schema(),
+    }
+}
+
+/// The document family's MCP tools, over one caller's facade.
+pub struct DocumentTools {
+    hand_off: HandOffTool,
+}
+
+impl DocumentTools {
+    pub fn new(facade: Arc<dyn DocumentFacade>, slot: SessionSlot, review_available: bool) -> Self {
+        Self { hand_off: HandOffTool { facade, slot, review_available } }
+    }
+}
+
+impl ToolProvider for DocumentTools {
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![spec(&self.hand_off)]
+    }
+
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        input: Value,
+    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+        Box::pin(async move {
+            // A name this family does not own is not its call to answer.
+            let tool: &dyn Tool = match name {
+                "documents__hand_off" => &self.hand_off,
+                _ => return None,
+            };
+            Some(Ok(tool.call(input).await))
+        })
+    }
 }
 
 /// What the model reads about the tool before calling it: what it hands
@@ -117,7 +137,7 @@ it answers when they approve, send feedback or say not now. The card is where \
 the reader decides this call, so never pre-ask the same decision in chat first.";
 
 /// The one tool: the hand-off itself.
-pub(crate) struct HandOffTool {
+struct HandOffTool {
     facade: Arc<dyn DocumentFacade>,
     slot: SessionSlot,
     /// Whether this session was built with the `review` family, which
@@ -161,13 +181,15 @@ impl Tool for HandOffTool {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
+    async fn call(&self, input: Value) -> ToolOutput {
         let started = std::time::Instant::now();
-        let outcome = self.hand_off(input.value).await;
+        let outcome = self.hand_off(input).await;
         // The record of calls: what was handed, for whom, and how it ended.
         // `debug` because a hand-off is the session's own work rather than a
         // problem forge has.
         tracing::debug!(
+            // The target keeps the name the log stream has always carried;
+            // a filter or a saved grep written against it still matches.
             target: "forge_workspace::documents",
             event_name = "document_hand_off",
             slot = %self.slot.display(),
@@ -269,7 +291,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::mcp::documents::facade::{DocumentFacade, MockDocumentFacade};
+    use crate::documents::facade::{DocumentFacade, MockDocumentFacade};
 
     fn seat() -> SessionSlot {
         SessionSlot::from_str_for_test("caller")
@@ -295,7 +317,7 @@ mod tests {
         ));
 
         let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>)
-            .call(ToolInput { value: json!({ "path": "docs/readme.md", "reviewable": true }) })
+            .call(json!({ "path": "docs/readme.md", "reviewable": true }))
             .await;
 
         assert!(!out.is_error, "{:?}", out.blocks);
@@ -309,7 +331,7 @@ mod tests {
             [seat()],
             "and for the seat that called, so the path cannot resolve against another tree",
         );
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("/proj/docs/readme.md"), "the answer carries the resolved path");
     }
 
@@ -322,11 +344,11 @@ mod tests {
             Err("the path resolves outside the session's tree: ../../etc/passwd".to_owned());
 
         let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>)
-            .call(ToolInput { value: json!({ "path": "../../etc/passwd" }) })
+            .call(json!({ "path": "../../etc/passwd" }))
             .await;
 
         assert!(out.is_error, "{:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("outside the session's tree"), "{text}");
     }
 
@@ -342,9 +364,9 @@ mod tests {
         ));
         let tool = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>);
 
-        let with_review = tool.call(ToolInput { value: json!({ "path": "docs/readme.md" }) }).await;
+        let with_review = tool.call(json!({ "path": "docs/readme.md" })).await;
         assert!(!with_review.is_error, "{:?}", with_review.blocks);
-        let text = crate::mcp::test_support::block_text(&with_review.blocks[0]);
+        let text = crate::test_support::block_text(&with_review.blocks[0]);
         assert!(text.contains("r-7"), "the answer names the review: {text}");
         assert!(text.contains("doc:/proj/docs/readme.md"), "and the scope: {text}");
         assert!(
@@ -356,9 +378,9 @@ mod tests {
             "/proj/docs/readme.md".to_owned(),
             DocumentHandOffEnding::Approve { review_id: None, note: None },
         ));
-        let without = tool.call(ToolInput { value: json!({ "path": "docs/readme.md" }) }).await;
+        let without = tool.call(json!({ "path": "docs/readme.md" })).await;
         assert!(!without.is_error, "{:?}", without.blocks);
-        let text = crate::mcp::test_support::block_text(&without.blocks[0]);
+        let text = crate::test_support::block_text(&without.blocks[0]);
         assert!(!text.contains("doc:"), "nothing commented, so no scope to name: {text}");
     }
 
@@ -378,11 +400,9 @@ mod tests {
                 note: Some("ship it".to_owned()),
             },
         ));
-        let approved = tool
-            .call(ToolInput { value: json!({ "path": "docs/readme.md", "reviewable": true }) })
-            .await;
+        let approved = tool.call(json!({ "path": "docs/readme.md", "reviewable": true })).await;
         assert!(!approved.is_error, "an approval is a success: {:?}", approved.blocks);
-        let text = crate::mcp::test_support::block_text(&approved.blocks[0]);
+        let text = crate::test_support::block_text(&approved.blocks[0]);
         assert!(text.contains("approved"), "the answer says what happened: {text}");
         assert!(text.contains("ship it"), "and carries the note verbatim: {text}");
         assert!(text.contains("read them back with review__get"), "and the review: {text}");
@@ -394,11 +414,9 @@ mod tests {
                 note: Some("the table is wrong".to_owned()),
             },
         ));
-        let refused = tool
-            .call(ToolInput { value: json!({ "path": "docs/readme.md", "reviewable": true }) })
-            .await;
+        let refused = tool.call(json!({ "path": "docs/readme.md", "reviewable": true })).await;
         assert!(refused.is_error, "feedback is not a hand-off success: {:?}", refused.blocks);
-        let text = crate::mcp::test_support::block_text(&refused.blocks[0]);
+        let text = crate::test_support::block_text(&refused.blocks[0]);
         assert!(text.contains("sent feedback"), "the reader's answer is named: {text}");
         assert!(text.contains("the table is wrong"), "the note reaches the agent: {text}");
         assert!(
@@ -425,11 +443,9 @@ mod tests {
             "/proj/docs/readme.md".to_owned(),
             DocumentHandOffEnding::Approve { review_id: Some("r-7".to_owned()), note: None },
         ));
-        let out = tool
-            .call(ToolInput { value: json!({ "path": "docs/readme.md", "reviewable": true }) })
-            .await;
+        let out = tool.call(json!({ "path": "docs/readme.md", "reviewable": true })).await;
         assert!(!out.is_error, "{:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("r-7"), "the review is still named: {text}");
         assert!(
             text.contains("spawned without the `review` MCP family"),
@@ -474,16 +490,16 @@ mod tests {
 
         *mock.answer.lock() =
             Ok(("/proj/docs/readme.md".to_owned(), DocumentHandOffEnding::NotNow));
-        let out = tool.call(ToolInput { value: json!({ "path": "docs/readme.md" }) }).await;
+        let out = tool.call(json!({ "path": "docs/readme.md" })).await;
         assert!(out.is_error, "a decline is not a success: {:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("not now"), "{text}");
 
         *mock.answer.lock() =
             Ok(("/proj/docs/readme.md".to_owned(), DocumentHandOffEnding::Abandoned));
-        let out = tool.call(ToolInput { value: json!({ "path": "docs/readme.md" }) }).await;
+        let out = tool.call(json!({ "path": "docs/readme.md" })).await;
         assert!(out.is_error, "an abandoned hand-off is not a success: {:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert_eq!(text, "The session went away before the hand-off was answered.", "{text}");
     }
 
@@ -494,7 +510,7 @@ mod tests {
         let mock = Arc::new(MockDocumentFacade::new());
 
         let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>)
-            .call(ToolInput { value: json!({ "path": "notes.md" }) })
+            .call(json!({ "path": "notes.md" }))
             .await;
 
         assert!(!out.is_error, "{:?}", out.blocks);
@@ -510,12 +526,10 @@ mod tests {
     async fn a_hand_off_without_a_path_is_refused() {
         let mock = Arc::new(MockDocumentFacade::new());
 
-        let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>)
-            .call(ToolInput { value: json!({}) })
-            .await;
+        let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>).call(json!({})).await;
 
         assert!(out.is_error, "{:?}", out.blocks);
-        let text = crate::mcp::test_support::block_text(&out.blocks[0]);
+        let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("`path`"), "{text}");
         assert!(mock.calls.lock().is_empty(), "and nothing read");
     }
@@ -621,15 +635,31 @@ mod tests {
     /// it by.
     #[test]
     fn the_family_registers_one_tool_named_documents_hand_off() {
-        let server = build_server(MockDocumentFacade::new().into_arc(), seat(), true);
-        let debug = format!("{server:?}");
-        let (_, tools) = debug.split_once("tools: [").expect("debug lists the tool names");
-        let (tools, _) = tools.split_once(']').expect("the tool list is closed");
-        let names: Vec<&str> = tools
-            .split(", ")
-            .map(|name| name.trim_matches('"'))
-            .filter(|n| !n.is_empty())
-            .collect();
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let names: Vec<String> =
+            ToolProvider::tools(&tools).into_iter().map(|tool| tool.name).collect();
         assert_eq!(names, ["documents__hand_off"]);
+    }
+
+    /// Every name the family advertises is one its dispatcher answers, and a
+    /// name it does not own is not its call to answer. The specs and the
+    /// `call` match are two hand-maintained lists, so a renamed arm must
+    /// redden here rather than leave a tool advertised but undispatchable.
+    #[tokio::test]
+    async fn every_advertised_documents_tool_is_dispatchable() {
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        for spec in ToolProvider::tools(&tools) {
+            assert!(
+                ToolProvider::call(&tools, &spec.name, json!({ "path": "notes.md" }))
+                    .await
+                    .is_some(),
+                "{} is advertised but no call arm answers it",
+                spec.name,
+            );
+        }
+        assert!(
+            ToolProvider::call(&tools, "documents__not_a_tool", json!({})).await.is_none(),
+            "a name this family does not own is not its call to answer",
+        );
     }
 }

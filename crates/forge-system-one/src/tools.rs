@@ -12,26 +12,73 @@
 
 use std::sync::Arc;
 
-use forge_sdk::mcp::server::McpServerBuilder;
-use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput};
-use forge_system_one::{AskOutcome, NoulCriteria, Question, SystemOneError};
+use crate::{AskOutcome, NoulCriteria, Question, SystemOneError};
+use forge_mcp::{ProviderFuture, ToolOutput, ToolProvider, ToolSpec};
 
-use crate::mcp::systemone::facade::SystemOneFacade;
-use crate::mcp::systemone::types::{ChoiceArgs, NoulArgs, ScoreArgs};
+use crate::tools::facade::SystemOneFacade;
+use crate::tools::types::{ChoiceArgs, NoulArgs, ScoreArgs};
 
-pub(crate) mod facade;
-pub(crate) mod types;
+pub mod facade;
+pub mod types;
 
-/// Attach the three systemone tools; called only when a client exists,
-/// for both session kinds (any-caller).
-pub(crate) fn add_tools(
-    builder: McpServerBuilder,
-    facade: Arc<dyn SystemOneFacade>,
-) -> McpServerBuilder {
-    let noul = AskNoul { facade: Arc::clone(&facade) };
-    let choice = AskChoice { facade: Arc::clone(&facade) };
-    let score = AskScore { facade };
-    builder.tool(noul).tool(choice).tool(score)
+/// One tool's own shape, in the family's terms.
+#[async_trait::async_trait]
+trait Tool {
+    fn name(&self) -> &'static str;
+    fn description(&self) -> &'static str;
+    fn input_schema(&self) -> serde_json::Value;
+    async fn call(&self, input: serde_json::Value) -> ToolOutput;
+}
+
+/// One tool as the host advertises it.
+fn spec(tool: &dyn Tool) -> ToolSpec {
+    ToolSpec {
+        name: tool.name().to_owned(),
+        description: tool.description().to_owned(),
+        schema: tool.input_schema(),
+    }
+}
+
+/// The systemone family's MCP tools, over one caller's facade.
+pub struct SystemOneTools {
+    noul: AskNoul,
+    choice: AskChoice,
+    score: AskScore,
+}
+
+impl SystemOneTools {
+    /// Called only when a configured, enabled `[systemone]` exists, for both
+    /// session kinds (any-caller).
+    pub fn new(facade: Arc<dyn SystemOneFacade>) -> Self {
+        Self {
+            noul: AskNoul { facade: Arc::clone(&facade) },
+            choice: AskChoice { facade: Arc::clone(&facade) },
+            score: AskScore { facade },
+        }
+    }
+}
+
+impl ToolProvider for SystemOneTools {
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![spec(&self.noul), spec(&self.choice), spec(&self.score)]
+    }
+
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        input: serde_json::Value,
+    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+        Box::pin(async move {
+            // A name this family does not own is not its call to answer.
+            let tool: &dyn Tool = match name {
+                "systemone__ask_noul" => &self.noul,
+                "systemone__ask_choice" => &self.choice,
+                "systemone__ask_score" => &self.score,
+                _ => return None,
+            };
+            Some(Ok(tool.call(input).await))
+        })
+    }
 }
 
 fn tool_error(text: String) -> ToolOutput {
@@ -177,8 +224,8 @@ impl Tool for AskNoul {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: NoulArgs = match serde_json::from_value(input.value) {
+    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+        let args: NoulArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
         };
@@ -251,8 +298,8 @@ impl Tool for AskChoice {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: ChoiceArgs = match serde_json::from_value(input.value) {
+    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+        let args: ChoiceArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
         };
@@ -322,8 +369,8 @@ impl Tool for AskScore {
         })
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
-        let args: ScoreArgs = match serde_json::from_value(input.value) {
+    async fn call(&self, input: serde_json::Value) -> ToolOutput {
+        let args: ScoreArgs = match serde_json::from_value(input) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
         };
@@ -341,12 +388,12 @@ impl Tool for AskScore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::systemone::facade::MockSystemOneFacade;
-    use crate::mcp::test_support::text_of;
-    use forge_system_one::{Answer, Usage};
+    use crate::test_support::text_of;
+    use crate::tools::facade::MockSystemOneFacade;
+    use crate::{Answer, Usage};
 
-    fn input(value: serde_json::Value) -> ToolInput {
-        ToolInput { value }
+    fn input(value: serde_json::Value) -> serde_json::Value {
+        value
     }
 
     fn outcome(answer: Answer) -> AskOutcome {
@@ -877,6 +924,34 @@ mod tests {
             text_of(&out).contains("invalid answer: probability keys drift"),
             "{}",
             text_of(&out)
+        );
+    }
+
+    /// Every name the family advertises is one its dispatcher answers, and a
+    /// name it does not own is not its call to answer. The specs and the
+    /// `call` match are two hand-maintained lists, so a renamed arm must
+    /// redden here rather than leave a tool advertised but undispatchable.
+    #[tokio::test]
+    async fn every_advertised_systemone_tool_is_dispatchable() {
+        let tools = SystemOneTools::new(MockSystemOneFacade::new().into_arc());
+        for spec in ToolProvider::tools(&tools) {
+            assert!(
+                ToolProvider::call(
+                    &tools,
+                    &spec.name,
+                    input(serde_json::json!({"state": "x", "instructions": "y", "criteria": {"a": null}}))
+                )
+                .await
+                .is_some(),
+                "{} is advertised but no call arm answers it",
+                spec.name,
+            );
+        }
+        assert!(
+            ToolProvider::call(&tools, "systemone__not_a_tool", input(serde_json::json!({})))
+                .await
+                .is_none(),
+            "a name this family does not own is not its call to answer",
         );
     }
 }

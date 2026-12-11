@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "One terminal per seat: the PTY, the screen model, the OSC 133 scanner and the shell integration scripts. Depends on no other forge crate."
+description = "One terminal per seat: the PTY, the screen model, the OSC 133 scanner and the shell integration scripts, and the crate's terminal MCP family. Depends on no other forge crate but primitives and mcp."
 publish = false
 
 [lints]
@@ -17,6 +17,13 @@ workspace = true
 # scrollback, and the event types. The event loop is not used - it consumes
 # the raw bytes internally, and forge needs to tap them.
 alacritty_terminal = "0.26"
+# The terminal MCP family lives in this crate's `tools` module: the provider
+# seam and the types its host trait crosses on. Both are leaves, so the
+# crate stays free of workspace and server coupling.
+async-trait = { workspace = true }
+forge-mcp = { workspace = true }
+forge-primitives = { workspace = true }
+serde_json = { workspace = true }
 # Safe wrappers for poll, termios and the process-group kill; the workspace
 # forbids unsafe code.
 rustix = { workspace = true, features = ["event", "termios", "process", "fs"] }
@@ -25,7 +32,15 @@ tracing = { workspace = true }
 tokio = { workspace = true }
 parking_lot = { workspace = true }
 
+[features]
+# Exposes the terminal family's mock facade to a host crate's tests. The
+# production builds never enable it.
+testing = []
+
 [dev-dependencies]
+# `SessionSlot::from_str_for_test`, which the tool tests build their caller
+# with.
+forge-primitives = { workspace = true, features = ["test-helpers"] }
 tempfile = { workspace = true }
 # The SIGCHLD regression test drives the same self-pipe registration
 # alacritty_terminal performs per PTY; the workspace [patch.crates-io] points

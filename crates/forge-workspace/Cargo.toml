@@ -25,7 +25,7 @@ test-helpers = ["forge-primitives/test-helpers"]
 # `forge-gateway/testing` and `forge-primitives/test-helpers` so their
 # test-only constructors are visible cross-crate.
 # Production builds never see this code.
-testing = ["forge-agent/testing", "forge-env/testing", "forge-dictate/testing", "forge-gateway/testing", "forge-primitives/test-helpers", "forge-tools/testing"]
+testing = ["forge-agent/testing", "forge-browser/testing", "forge-env/testing", "forge-dictate/testing", "forge-gateway/testing", "forge-primitives/test-helpers", "forge-system-one/testing", "forge-terminal/testing", "forge-tools/testing"]
 
 [dependencies]
 forge-primitives = { workspace = true }
@@ -39,6 +39,9 @@ forge-userdata = { workspace = true }
 forge-sdk = { workspace = true }
 forge-dictate = { workspace = true }
 forge-tts = { workspace = true }
+# The browser MCP family lives with the browser it drives; the workspace
+# implements its facade over the fleet the server installs.
+forge-browser = { workspace = true }
 forge-system-one = { workspace = true }
 forge-supervise = { workspace = true }
 forge-terminal = { workspace = true }

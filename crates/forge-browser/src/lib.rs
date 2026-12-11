@@ -5,11 +5,20 @@
 //! `scripts/stage-browser-host.sh` beside forge's machine-local state, so
 //! the server never links CEF into its own process and nothing here needs
 //! the client installed.
+//!
+//! [`tools`] is the crate's own MCP family: the browser tool provider (the
+//! Playwright tool surface) and the facade trait the workspace's host
+//! implements over the fleet. It compiles on every platform, like the
+//! routing half above.
 
 // **The host that uses this is macOS's; the module still compiles for the
 // lib's own tests so its routing and origin rules run on every platform.**
 #[cfg(any(target_os = "macos", test))]
 pub mod bridge;
+#[cfg(test)]
+pub(crate) mod test_support;
+pub mod tools;
+
 #[cfg(unix)]
 pub mod channel;
 pub mod control;

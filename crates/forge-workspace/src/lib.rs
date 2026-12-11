@@ -81,6 +81,12 @@ pub mod hub;
 pub mod install;
 pub mod launch_settings;
 pub(crate) mod mcp;
+/// The host side of the MCP families whose tools live elsewhere - in
+/// `forge-tools` (settings, documents), `forge-browser` and
+/// `forge-terminal`: each file implements its family's facade trait over
+/// this workspace. The tools, the traits and their mocks live with the
+/// family; only the code that reads forge's own state stays here.
+mod mcp_host;
 pub mod output_tail;
 mod parked;
 mod peers;

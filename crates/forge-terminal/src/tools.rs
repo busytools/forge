@@ -14,15 +14,14 @@
 
 use std::sync::Arc;
 
+use crate::Key;
+use forge_mcp::{ProviderFuture, ToolOutput, ToolOutputBlock, ToolProvider, ToolSpec};
 use forge_primitives::SessionSlot;
 use forge_primitives::browser::HandOffEnding;
 use forge_primitives::terminal::TerminalExit;
-use forge_sdk::mcp::server::McpServerBuilder;
-use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
-use forge_terminal::Key;
 use serde_json::Value;
 
-use crate::mcp::terminal::facade::{OpenRequest, TerminalFacade, WaitUntil};
+use crate::tools::facade::{OpenRequest, TerminalFacade, WaitUntil};
 
 pub mod facade;
 
@@ -32,35 +31,73 @@ const DEFAULT_MAX_BYTES: usize = 32 * 1024;
 /// The longest a wait or a run may hold before it answers unmatched.
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
-/// Attach the terminal tools to an existing builder.
-pub(crate) fn add_tools(
-    builder: McpServerBuilder,
-    facade: Arc<dyn TerminalFacade>,
-    slot: SessionSlot,
-) -> McpServerBuilder {
-    let mut builder = builder;
-    let mut tools = [
-        TerminalTool::Open,
-        TerminalTool::Write,
-        TerminalTool::Read,
-        TerminalTool::Wait,
-        TerminalTool::Resize,
-        TerminalTool::Close,
-        TerminalTool::HandOff,
-        TerminalTool::Run,
-    ]
-    .into_iter()
-    .peekable();
-    while let Some(tool) = tools.next() {
-        // The last tool takes the caller's own handles, so nothing is left
-        // holding the originals once all eight are registered.
-        if tools.peek().is_none() {
-            return builder.tool(Registered { tool, facade, slot });
+/// The terminal family's MCP tools, over one caller's facade.
+pub struct TerminalTools {
+    tools: Vec<Registered>,
+}
+
+impl TerminalTools {
+    pub fn new(facade: Arc<dyn TerminalFacade>, slot: SessionSlot) -> Self {
+        let mut tools = [
+            TerminalTool::Open,
+            TerminalTool::Write,
+            TerminalTool::Read,
+            TerminalTool::Wait,
+            TerminalTool::Resize,
+            TerminalTool::Close,
+            TerminalTool::HandOff,
+            TerminalTool::Run,
+        ]
+        .into_iter()
+        .peekable();
+        let mut registered = Vec::new();
+        while let Some(tool) = tools.next() {
+            // The last tool takes the caller's own handles, so nothing is
+            // left holding the originals once all eight are registered.
+            if tools.peek().is_none() {
+                registered.push(Registered { tool, facade, slot });
+                break;
+            }
+            registered.push(Registered { tool, facade: Arc::clone(&facade), slot: slot.clone() });
         }
-        builder =
-            builder.tool(Registered { tool, facade: Arc::clone(&facade), slot: slot.clone() });
+        Self { tools: registered }
     }
-    builder
+}
+
+impl ToolProvider for TerminalTools {
+    fn tools(&self) -> Vec<ToolSpec> {
+        self.tools.iter().map(|tool| spec(tool)).collect()
+    }
+
+    fn call<'a>(
+        &'a self,
+        name: &'a str,
+        input: serde_json::Value,
+    ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
+        Box::pin(async move {
+            // A name this family does not own is not its call to answer.
+            let tool = self.tools.iter().find(|tool| tool.name() == name)?;
+            Some(Ok(tool.call(input).await))
+        })
+    }
+}
+
+/// One tool's own shape, in the family's terms.
+#[async_trait::async_trait]
+trait Tool {
+    fn name(&self) -> &'static str;
+    fn description(&self) -> &'static str;
+    fn input_schema(&self) -> Value;
+    async fn call(&self, input: Value) -> ToolOutput;
+}
+
+/// One tool as the host advertises it.
+fn spec(tool: &dyn Tool) -> ToolSpec {
+    ToolSpec {
+        name: tool.name().to_owned(),
+        description: tool.description().to_owned(),
+        schema: tool.input_schema(),
+    }
 }
 
 /// One tool of the family.
@@ -326,9 +363,9 @@ impl Tool for Registered {
         self.tool.schema()
     }
 
-    async fn call(&self, input: ToolInput) -> ToolOutput {
+    async fn call(&self, input: Value) -> ToolOutput {
         let started = std::time::Instant::now();
-        let outcome = self.dispatch(input.value).await;
+        let outcome = self.dispatch(input).await;
         tracing::debug!(
             target: "forge_workspace::terminal",
             event_name = "terminal_call",
@@ -625,15 +662,32 @@ fn parse_until(args: &Value) -> Result<WaitUntil, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::terminal::facade::{MockTerminalFacade, RunAnswer};
-    use forge_primitives::terminal::TerminalExit;
+    use crate::tools::facade::{MockTerminalFacade, RunAnswer};
     use serde_json::json;
 
     fn seat() -> SessionSlot {
         SessionSlot::from_str_for_test("caller")
     }
 
-    fn tool(name: &str, facade: Arc<dyn TerminalFacade>) -> Registered {
+    /// One tool of the family, driven by its advertised name so a test that
+    /// names the tool it drives cannot be moved onto another one by a
+    /// reordering of the surface.
+    struct Call {
+        tools: TerminalTools,
+        name: &'static str,
+    }
+
+    impl Call {
+        async fn call(&self, input: Value) -> ToolOutput {
+            self.tools
+                .call(self.name, input)
+                .await
+                .unwrap_or_else(|| panic!("{} is not on the surface", self.name))
+                .expect("the family answers its own tool")
+        }
+    }
+
+    fn tool(name: &str, facade: Arc<dyn TerminalFacade>) -> Call {
         let tool = [
             TerminalTool::Open,
             TerminalTool::Write,
@@ -647,30 +701,19 @@ mod tests {
         .into_iter()
         .find(|tool| tool.name() == name)
         .unwrap_or_else(|| panic!("{name} is not on the surface"));
-        Registered { tool, facade, slot: seat() }
+        Call { tools: TerminalTools::new(facade, seat()), name: tool.name() }
     }
 
-    fn text(out: &ToolOutput) -> String {
-        crate::mcp::test_support::block_text(&out.blocks[0]).to_owned()
+    fn text(out: &ToolOutput) -> &str {
+        crate::test_support::text_of(out)
     }
 
     /// **The family is the eight terminal tools.** A missing one is a prompt
     /// that does not resolve; an extra one is a surface no test drives.
     #[test]
     fn the_family_is_the_eight_tools() {
-        let names: Vec<&str> = [
-            TerminalTool::Open,
-            TerminalTool::Write,
-            TerminalTool::Read,
-            TerminalTool::Wait,
-            TerminalTool::Resize,
-            TerminalTool::Close,
-            TerminalTool::HandOff,
-            TerminalTool::Run,
-        ]
-        .iter()
-        .map(|tool| tool.name())
-        .collect();
+        let tools = TerminalTools::new(MockTerminalFacade::new().into_arc(), seat());
+        let names: Vec<String> = tools.tools().into_iter().map(|spec| spec.name).collect();
         assert_eq!(
             names,
             [
@@ -722,7 +765,7 @@ mod tests {
     async fn a_write_carries_the_text_and_the_keys() {
         let mock = Arc::new(MockTerminalFacade::new());
         let out = tool("terminal__write", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({ "id": 1, "text": "ls", "keys": ["enter"] }) })
+            .call(json!({ "id": 1, "text": "ls", "keys": ["enter"] }))
             .await;
         assert!(!out.is_error, "{:?}", out.blocks);
         assert_eq!(
@@ -738,7 +781,7 @@ mod tests {
     async fn a_write_with_nothing_to_type_is_refused() {
         let mock = Arc::new(MockTerminalFacade::new());
         let out = tool("terminal__write", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({ "id": 1 }) })
+            .call(json!({ "id": 1 }))
             .await;
         assert!(out.is_error);
         assert!(text(&out).contains("`text`"), "{}", text(&out));
@@ -751,7 +794,7 @@ mod tests {
     async fn an_unknown_key_is_refused_by_name() {
         let mock = Arc::new(MockTerminalFacade::new());
         let out = tool("terminal__write", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({ "id": 1, "keys": ["ctrl_q"] }) })
+            .call(json!({ "id": 1, "keys": ["ctrl_q"] }))
             .await;
         assert!(out.is_error);
         assert!(text(&out).contains("ctrl_q"), "{}", text(&out));
@@ -764,7 +807,7 @@ mod tests {
     async fn a_hand_off_parks_and_a_done_answers_it() {
         let mock = Arc::new(MockTerminalFacade::new());
         let out = tool("terminal__hand_off", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({ "id": 2, "reason": "sudo password" }) })
+            .call(json!({ "id": 2, "reason": "sudo password" }))
             .await;
         assert!(!out.is_error, "{:?}", out.blocks);
         assert_eq!(
@@ -781,7 +824,7 @@ mod tests {
         let mock = Arc::new(MockTerminalFacade::new());
         *mock.hand_off_answer.lock() = Ok(HandOffEnding::NotNow);
         let out = tool("terminal__hand_off", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({ "id": 2, "reason": "sign in" }) })
+            .call(json!({ "id": 2, "reason": "sign in" }))
             .await;
         assert!(out.is_error);
         assert!(text(&out).contains("declined"), "{}", text(&out));
@@ -792,7 +835,7 @@ mod tests {
     async fn a_hand_off_without_a_reason_is_refused() {
         let mock = Arc::new(MockTerminalFacade::new());
         let out = tool("terminal__hand_off", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({ "id": 2, "reason": "  " }) })
+            .call(json!({ "id": 2, "reason": "  " }))
             .await;
         assert!(out.is_error);
         assert!(text(&out).contains("`reason`"), "{}", text(&out));
@@ -806,11 +849,7 @@ mod tests {
         let mock = Arc::new(MockTerminalFacade::new());
         let wait = |value: Value| {
             let mock = Arc::clone(&mock);
-            async move {
-                tool("terminal__wait", mock as Arc<dyn TerminalFacade>)
-                    .call(ToolInput { value })
-                    .await
-            }
+            async move { tool("terminal__wait", mock as Arc<dyn TerminalFacade>).call(value).await }
         };
         let _ = wait(json!({ "id": 1, "until": "exit" })).await;
         let _ = wait(json!({ "id": 1, "until": "quiet" })).await;
@@ -832,7 +871,7 @@ mod tests {
         let mock = Arc::new(MockTerminalFacade::new());
         for (cols, rows) in [(1, 24), (501, 24), (80, 1), (80, 301)] {
             let out = tool("terminal__resize", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-                .call(ToolInput { value: json!({ "id": 1, "cols": cols, "rows": rows }) })
+                .call(json!({ "id": 1, "cols": cols, "rows": rows }))
                 .await;
             assert!(out.is_error, "{cols}x{rows}: {:?}", out.blocks);
         }
@@ -844,16 +883,14 @@ mod tests {
     async fn a_run_carries_the_command_and_answers_the_exit() {
         let mock = Arc::new(MockTerminalFacade::new());
         let out = tool("terminal__run", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput {
-                value: json!({ "command": "echo hi", "cwd": "/tmp", "timeout_ms": 1000 }),
-            })
+            .call(json!({ "command": "echo hi", "cwd": "/tmp", "timeout_ms": 1000 }))
             .await;
         assert!(!out.is_error, "{:?}", out.blocks);
         assert_eq!(
             mock.runs.lock().as_slice(),
             [("echo hi".to_owned(), Some("/tmp".to_owned()), 1000)],
         );
-        let answer: Value = serde_json::from_str(&text(&out)).expect("a JSON answer");
+        let answer: Value = serde_json::from_str(text(&out)).expect("a JSON answer");
         assert_eq!(answer["exit"]["code"], 0);
         assert_eq!(answer["text"], "ran");
     }
@@ -869,7 +906,7 @@ mod tests {
             truncated: false,
         });
         let out = tool("terminal__run", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({ "command": "exit 2" }) })
+            .call(json!({ "command": "exit 2" }))
             .await;
         assert!(out.is_error, "{:?}", out.blocks);
         assert_eq!(text(&out), "Exit code 2\nboom");
@@ -886,7 +923,7 @@ mod tests {
             truncated: true,
         });
         let out = tool("terminal__run", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({ "command": "exit 1" }) })
+            .call(json!({ "command": "exit 1" }))
             .await;
         assert!(out.is_error, "{:?}", out.blocks);
         assert_eq!(
@@ -906,7 +943,7 @@ mod tests {
             truncated: false,
         });
         let out = tool("terminal__run", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({ "command": "sleep 60" }) })
+            .call(json!({ "command": "sleep 60" }))
             .await;
         assert!(out.is_error, "{:?}", out.blocks);
         assert_eq!(text(&out), "Exit code 137\nnever finished");
@@ -920,28 +957,12 @@ mod tests {
         *mock.run_answer.lock() =
             Ok(RunAnswer { exit: None, text: "still going".to_owned(), truncated: true });
         let out = tool("terminal__run", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({ "command": "sleep 1" }) })
+            .call(json!({ "command": "sleep 1" }))
             .await;
         assert!(!out.is_error, "{:?}", out.blocks);
-        let answer: Value = serde_json::from_str(&text(&out)).expect("a JSON answer");
+        let answer: Value = serde_json::from_str(text(&out)).expect("a JSON answer");
         assert_eq!(answer["exit"], Value::Null);
         assert_eq!(answer["truncated"], true, "a clean answer keeps the bound's flag");
-    }
-
-    /// **The timeout's real path, through the producer.** A run that outlives
-    /// `timeout_ms` has its process group killed, and the tool answers the
-    /// status that death carries: 128 + 9. A synthetic answer cannot catch the
-    /// producer changing the signal it reports, so this drives the real facade.
-    #[tokio::test]
-    async fn a_timed_out_run_answers_exit_137() {
-        let (workspace, _rx) = crate::Workspace::testing_stub();
-        workspace.seed_test_project("test-project", "/tmp");
-        let facade = crate::mcp::terminal::facade::ProdTerminalFacade::from_workspace(&workspace);
-        let out = tool("terminal__run", facade)
-            .call(ToolInput { value: json!({ "command": "sleep 30", "timeout_ms": 400 }) })
-            .await;
-        assert!(out.is_error, "{:?}", out.blocks);
-        assert!(text(&out).starts_with("Exit code 137\n"), "{}", text(&out));
     }
 
     /// `description` is advertised and optional: a display label the row
@@ -962,7 +983,7 @@ mod tests {
     async fn a_run_without_a_command_is_refused() {
         let mock = Arc::new(MockTerminalFacade::new());
         let out = tool("terminal__run", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput { value: json!({}) })
+            .call(json!({}))
             .await;
         assert!(out.is_error);
         assert!(text(&out).contains("`command`"), "{}", text(&out));
@@ -974,13 +995,11 @@ mod tests {
     async fn a_read_carries_the_bound_and_the_cursor() {
         let mock = Arc::new(MockTerminalFacade::new());
         let out = tool("terminal__read", Arc::clone(&mock) as Arc<dyn TerminalFacade>)
-            .call(ToolInput {
-                value: json!({ "id": 1, "since": 4, "max_lines": 10, "max_bytes": 100 }),
-            })
+            .call(json!({ "id": 1, "since": 4, "max_lines": 10, "max_bytes": 100 }))
             .await;
         assert!(!out.is_error, "{:?}", out.blocks);
         assert_eq!(mock.reads.lock().as_slice(), [(1, Some(4), 10, 100)]);
-        let answer: Value = serde_json::from_str(&text(&out)).expect("a JSON answer");
+        let answer: Value = serde_json::from_str(text(&out)).expect("a JSON answer");
         assert_eq!(answer["cursor"], 1);
         assert_eq!(answer["truncated"], false);
     }

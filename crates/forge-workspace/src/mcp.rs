@@ -1,33 +1,43 @@
 //! In-process MCP server forge exposes to every spawned `claude`
 //! subprocess.
 //!
-//! The single MCP server is named `forge` and grouped by submodule:
+//! The single MCP server is named `forge` and grouped by submodule. The
+//! modules that stay in this crate own the agents core, the task board,
+//! Gotify, the caller context, and the review and voice families; the rest
+//! live with the integration or leaf that owns them and register here
+//! through `forge-mcp`'s [`ToolProvider`](forge_mcp::ToolProvider) seam:
 //!
 //! - `agents` - every session reaches every other by its slot: `list`,
-//!   `tell`, `ask`, `whoami` and `handoff` for any caller, plus `spawn`,
+//!   `send_message`, `whoami` and `handoff` for any caller, plus `spawn`,
 //!   `despawn`, `update` and `capacity` for an orchestrator. Tools render as
 //!   `mcp__forge__agents__<name>`.
-//! - `documents` - the document hand-off: a session hands the person at a
-//!   client a document that opens in the client's own viewer. Renders as
-//!   `mcp__forge__documents__hand_off`.
-//! - `review` - the review-conversation loop (list / get / reply /
-//!   resolve). Tools render as `mcp__forge__review__<name>`.
-//! - `cron` - the caller's own durable crons.
 //! - `tasks` - the caller's own project's live task list.
 //! - `gotify` - the caller's own Gotify subscriptions.
-//! - `slack` - the caller's own Slack subscriptions, reads and held
-//!   outbound actions.
-//! - `settings` - forge's own configuration (`index`, `get`, `set`,
-//!   `unset`), with every write held for the reader's approval.
-//! - `systemone` - the decision tools (`ask_noul`, `ask_choice`,
-//!   `ask_score`), injected only when `[systemone]` is configured and
-//!   enabled.
+//! - `review` - the review-conversation loop (list / get / reply / resolve).
+//!   Tools render as `mcp__forge__review__<name>`; the family moves to its
+//!   own crate when that crate lands.
 //! - `voice` - `say`: one utterance spoken aloud to the person listening to
-//!   the seat. Renders as `mcp__forge__voice__say`.
-//! - `vault` - the Vaultwarden family: search, read with a reveal, create,
-//!   update, soft-delete and restore items, compute TOTP codes, move
-//!   attachments, and manage folders. Every call is held for the reader's
-//!   approval. Renders as `mcp__forge__vault__<name>`.
+//!   the seat. Renders as `mcp__forge__voice__say`; the family moves to
+//!   `forge-voice` when that crate lands.
+//! - `browser` (`forge-browser`) - the Playwright tool surface, forwarded to
+//!   the server's browser fleet.
+//! - `terminal` (`forge-terminal`) - the seat's own PTY, driven by bytes and
+//!   keys.
+//! - `systemone` (`forge-system-one`) - the decision tools (`ask_noul`,
+//!   `ask_choice`, `ask_score`), injected only when `[systemone]` is
+//!   configured and enabled.
+//! - `documents` (`forge-tools`) - the document hand-off: a session hands
+//!   the person at a client a document that opens in the client's own
+//!   viewer. Renders as `mcp__forge__documents__hand_off`.
+//! - `settings` (`forge-tools`) - forge's own configuration (`index`, `get`,
+//!   `set`, `unset`), with every write held for the reader's approval.
+//! - `cron` (`forge-tools`) - the caller's own durable crons.
+//! - `slack` (`forge-tools`) - the caller's own Slack subscriptions, reads
+//!   and held outbound actions.
+//! - `vault` (`forge-tools`) - the Vaultwarden family: search, read with a
+//!   reveal, create, update, soft-delete and restore items, compute TOTP
+//!   codes, move attachments, and manage folders. Every call is held for
+//!   the reader's approval. Renders as `mcp__forge__vault__<name>`.
 //!
 //! Tool surface depends on the calling session's kind:
 //!
@@ -50,32 +60,29 @@ use std::sync::Arc;
 
 use forge_sdk::mcp::server::{McpServer, McpServerBuilder};
 
+use forge_browser::tools::facade::BrowserFacade;
+use forge_system_one::tools::facade::SystemOneFacade;
+use forge_terminal::tools::facade::TerminalFacade;
+use forge_tools::documents::facade::DocumentFacade;
+use forge_tools::settings::facade::SettingsFacade;
+
 use crate::SessionSlot;
 use crate::mcp::agents::facade::AgentDispatcher;
-use crate::mcp::browser::facade::BrowserFacade;
-use crate::mcp::documents::facade::DocumentFacade;
 use crate::mcp::gotify::facade::GotifyFacade;
 use crate::mcp::peers::facade::WorkspaceFacade;
 use crate::mcp::review::facade::ReviewFacade;
-use crate::mcp::settings::facade::SettingsFacade;
-use crate::mcp::systemone::facade::SystemOneFacade;
 use crate::mcp::tasks::facade::TasksFacade;
 use crate::mcp::threads::facade::ThreadFacade;
 use crate::protocol::SessionKind;
 
 pub mod agents;
-pub mod browser;
 pub(crate) mod caller_context;
-pub mod documents;
 pub mod gotify;
 pub mod peers;
 pub mod review;
-pub mod settings;
 #[cfg(test)]
 mod slack_host_tests;
-pub mod systemone;
 pub mod tasks;
-pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod threads;
@@ -295,7 +302,7 @@ pub struct ForgeServerFacades {
     pub workspace: Arc<dyn WorkspaceFacade>,
     pub threads: Arc<dyn ThreadFacade>,
     pub browser: Arc<dyn BrowserFacade>,
-    pub terminal: Arc<dyn crate::mcp::terminal::facade::TerminalFacade>,
+    pub terminal: Arc<dyn TerminalFacade>,
     pub documents: Arc<dyn DocumentFacade>,
     pub review: Arc<dyn ReviewFacade>,
     /// The cron family's tools. The family owns its provider; the host
@@ -386,22 +393,29 @@ pub fn build_forge_server(
     // varies by who is running. The one exception is `browser_end_host`: every
     // session is offered it, and only an orchestrator may use it, because it ends a
     // host every session on the profile shares.
-    builder = browser::add_tools(builder, browser, slot.clone());
+    builder =
+        builder.provider(Arc::new(forge_browser::tools::BrowserTools::new(browser, slot.clone())));
     // Unconditional for the same reason: the terminal is one per seat on the
     // machine, not a per-project scope, and it carries no approval gate -
     // Bash through the CLI already reaches the shell here.
-    builder = terminal::add_tools(builder, terminal, slot.clone());
+    builder = builder
+        .provider(Arc::new(forge_terminal::tools::TerminalTools::new(terminal, slot.clone())));
     // Unconditional for the same reason: a hand-off reads the caller's own
     // tree, so every session may hand a document and no project has anything
     // to withhold. The tool still takes the caller's review family, because a
     // session without it can hand a document off but cannot read the review
     // back, so its answer says so.
     let review_available = families.contains(&McpFamily::Review);
-    builder = documents::add_tools(builder, documents, slot.clone(), review_available);
+    builder = builder.provider(Arc::new(forge_tools::documents::DocumentTools::new(
+        documents,
+        slot.clone(),
+        review_available,
+    )));
     // Unconditional for the same reason: the config is every session's own
     // environment, so no project has anything to withhold and every write is
     // held for the reader regardless.
-    builder = settings::add_tools(builder, settings, slot.clone());
+    builder = builder
+        .provider(Arc::new(forge_tools::settings::SettingsTools::new(settings, slot.clone())));
     if review_available {
         builder = review::add_tools(builder, review, slot.clone());
     }
@@ -425,7 +439,8 @@ pub fn build_forge_server(
     if families.contains(&McpFamily::Systemone)
         && let Some(systemone) = systemone
     {
-        builder = systemone::add_tools(builder, systemone);
+        builder =
+            builder.provider(Arc::new(forge_system_one::tools::SystemOneTools::new(systemone)));
     }
     // The family owns its provider; the host only registers it.
     if families.contains(&McpFamily::Slack)
@@ -493,16 +508,16 @@ Chase an over-estimate owner once; answer with an update.";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::browser::facade::MockBrowserFacade;
-    use crate::mcp::documents::facade::MockDocumentFacade;
     use crate::mcp::gotify::facade::MockGotifyFacade;
     use crate::mcp::peers::facade::MockWorkspaceFacade;
     use crate::mcp::review::facade::MockReviewFacade;
-    use crate::mcp::settings::facade::MockSettingsFacade;
-    use crate::mcp::systemone::facade::MockSystemOneFacade;
     use crate::mcp::tasks::facade::MockTasksFacade;
     use crate::mcp::threads::facade::MockThreadFacade;
+    use forge_browser::tools::facade::MockBrowserFacade;
+    use forge_system_one::tools::facade::MockSystemOneFacade;
     use forge_tools::cron::facade::MockCronFacade;
+    use forge_tools::documents::facade::MockDocumentFacade;
+    use forge_tools::settings::facade::MockSettingsFacade;
     use forge_tools::slack::SlackTools;
     use forge_tools::slack::facade::MockSlackFacade;
 
@@ -844,7 +859,7 @@ mod tests {
                 workspace: MockWorkspaceFacade::new().into_arc(),
                 threads: MockThreadFacade::new().into_arc(),
                 browser: MockBrowserFacade::new().into_arc(),
-                terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),
+                terminal: forge_terminal::tools::facade::MockTerminalFacade::new().into_arc(),
                 documents: MockDocumentFacade::new().into_arc(),
                 review: MockReviewFacade::new().into_arc(),
                 cron: Arc::new(forge_tools::cron::CronTools::new(
@@ -1038,7 +1053,7 @@ mod tests {
     #[test]
     fn every_any_caller_group_registers_for_both_kinds() {
         let browser: Vec<String> =
-            crate::mcp::browser::specs::specs().iter().map(|spec| spec.name.to_owned()).collect();
+            forge_browser::tools::specs::specs().iter().map(|spec| spec.name.to_owned()).collect();
         for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
             let names = registered_names(kind);
             for expected in ANY_CALLER_TOOLS
@@ -1049,6 +1064,79 @@ mod tests {
                 assert!(names.contains(&expected), "{expected} must register for {kind:?}");
             }
         }
+    }
+
+    /// **The seven small families' advertised surface is byte-identical
+    /// across their move out of this crate.** Five of them moved into
+    /// `forge-tools`, `forge-browser`, `forge-terminal` and
+    /// `forge-system-one`; `review` and `voice` stay in the workspace, so
+    /// the pin also proves they did not move. The catalogue - the name, the
+    /// description and the input schema a model reads - is the observable
+    /// surface of a tool family, so a move that rewords a description or
+    /// reshapes a schema changes what every session is told even though no
+    /// call behaves differently. The golden was captured from the base
+    /// tree; regenerate it only for a deliberate surface change, with
+    /// `BLESS_SMALL_FAMILIES=1`.
+    #[tokio::test]
+    async fn the_small_families_advertise_the_pinned_catalogue() {
+        fn is_small_family(name: &str) -> bool {
+            ["settings__", "review__", "terminal__", "documents__", "voice__", "systemone__"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+                || name.starts_with("browser_")
+        }
+
+        let mut surface = serde_json::Map::new();
+        for kind in [SessionKind::Orchestrator, SessionKind::Thread] {
+            let server = forge_server_families(
+                kind,
+                &McpFamily::all(),
+                Some(MockSystemOneFacade::new().into_arc()),
+            );
+            let request: forge_sdk::mcp::protocol::JsonRpcRequest = serde_json::from_value(
+                serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            )
+            .expect("a tools/list request");
+            let response =
+                server.dispatch(&request).await.expect("an id-bearing request is answered");
+            let result = serde_json::to_value(response.result.expect("tools/list succeeds"))
+                .expect("serializes");
+            let mut tools: Vec<serde_json::Value> = result["tools"]
+                .as_array()
+                .expect("a tools array")
+                .iter()
+                .filter(|entry| entry["name"].as_str().is_some_and(is_small_family))
+                .cloned()
+                .collect();
+            tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            surface.insert(format!("{kind:?}").to_lowercase(), serde_json::Value::Array(tools));
+        }
+        // The families are any-caller, so both kinds offer the same surface:
+        // the browser's end-host gate is a call refusal, not a registration
+        // difference. Compared as rendered bytes, not parsed values, so a
+        // serialization-order difference between the kinds cannot pass.
+        let rendered = serde_json::to_string_pretty(&surface["orchestrator"]).expect("renders");
+        let rendered_thread = serde_json::to_string_pretty(&surface["thread"]).expect("renders");
+        assert_eq!(rendered, rendered_thread, "the two kinds render the same catalogue bytes");
+
+        // A dump that read nothing reports the same equality as one that read
+        // everything, so the denominator is asserted before the golden.
+        let tools = surface["orchestrator"].as_array().expect("a tools array");
+        assert_eq!(tools.len(), 53, "the surface dump found {} tools", tools.len());
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/goldens/small_families_tools_list.json");
+        if std::env::var_os("BLESS_SMALL_FAMILIES").is_some() {
+            std::fs::create_dir_all(path.parent().expect("the golden has a parent"))
+                .expect("create the golden dir");
+            std::fs::write(&path, format!("{rendered}\n")).expect("write the golden");
+        }
+        let golden = std::fs::read_to_string(&path).expect("the pinned catalogue reads");
+        assert_eq!(
+            rendered,
+            golden.trim_end(),
+            "the small families' advertised surface changed; if that is intended, regenerate with \
+             BLESS_SMALL_FAMILIES=1",
+        );
     }
 
     /// The orchestrator's attestation door is orchestrator-only (#2423/B): a thread is not
@@ -1104,7 +1192,7 @@ mod tests {
             ["agents__handoff", "agents__list", "agents__send_message", "agents__whoami"]
                 .into_iter()
                 .map(str::to_owned)
-                .chain(crate::mcp::browser::specs::specs().iter().map(|spec| spec.name.to_owned()))
+                .chain(forge_browser::tools::specs::specs().iter().map(|spec| spec.name.to_owned()))
                 // The document hand-off and the settings tools are always-on
                 // beside the browser.
                 .chain(
@@ -1175,7 +1263,7 @@ mod tests {
                     workspace: MockWorkspaceFacade::new().into_arc(),
                     threads: MockThreadFacade::new().into_arc(),
                     browser: MockBrowserFacade::new().into_arc(),
-                    terminal: crate::mcp::terminal::facade::MockTerminalFacade::new().into_arc(),
+                    terminal: forge_terminal::tools::facade::MockTerminalFacade::new().into_arc(),
                     documents: documents.into_arc(),
                     review: MockReviewFacade::new().into_arc(),
                     cron: Arc::new(forge_tools::cron::CronTools::new(
@@ -1231,7 +1319,7 @@ mod tests {
             ["agents__handoff", "agents__list", "agents__send_message", "agents__whoami"]
                 .into_iter()
                 .map(str::to_owned)
-                .chain(crate::mcp::browser::specs::specs().iter().map(|spec| spec.name.to_owned()))
+                .chain(forge_browser::tools::specs::specs().iter().map(|spec| spec.name.to_owned()))
                 .chain(
                     [
                         "documents__hand_off",

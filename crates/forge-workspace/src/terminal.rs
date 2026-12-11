@@ -639,7 +639,7 @@ mod tests {
             .register_terminal_hand_off(&slot, entry.id, "the sudo password")
             .expect("a hand-off parks");
         assert!(workspace.terminal_held(&slot), "the person owns the input");
-        let refused = crate::mcp::terminal::facade::ProdTerminalFacade::from_workspace(&workspace);
+        let refused = crate::mcp_host::terminal::ProdTerminalFacade::from_workspace(&workspace);
         assert!(
             refused.read(&slot, entry.id, None, 200, 32 * 1024).await.is_err(),
             "a read while parked is refused",
@@ -663,7 +663,7 @@ mod tests {
         entry.take_control(7);
         assert!(workspace.terminal_controlled(&slot), "the person holds the terminal");
         assert!(!workspace.terminal_held(&slot), "which is not a hand-off");
-        let facade = crate::mcp::terminal::facade::ProdTerminalFacade::from_workspace(&workspace);
+        let facade = crate::mcp_host::terminal::ProdTerminalFacade::from_workspace(&workspace);
         assert!(
             facade.read(&slot, entry.id, None, 10, 1024).await.is_ok(),
             "a read while the person controls is allowed",
@@ -691,7 +691,7 @@ mod tests {
         workspace.seed_test_project("proj", "/tmp");
         let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
-        let facade = crate::mcp::terminal::facade::ProdTerminalFacade::from_workspace(&workspace);
+        let facade = crate::mcp_host::terminal::ProdTerminalFacade::from_workspace(&workspace);
         let waiter = {
             let facade = Arc::clone(&facade);
             let slot = slot.clone();
@@ -701,7 +701,7 @@ mod tests {
                     .wait(
                         &slot,
                         id,
-                        crate::mcp::terminal::facade::WaitUntil::Pattern("NEVER_SHOWN".to_owned()),
+                        forge_terminal::tools::facade::WaitUntil::Pattern("NEVER_SHOWN".to_owned()),
                         5_000,
                     )
                     .await
@@ -732,7 +732,7 @@ mod tests {
         let (_id, _answer) = workspace
             .register_terminal_hand_off(&slot, entry.id, "the sudo password")
             .expect("a hand-off parks");
-        let facade = crate::mcp::terminal::facade::ProdTerminalFacade::from_workspace(&workspace);
+        let facade = crate::mcp_host::terminal::ProdTerminalFacade::from_workspace(&workspace);
         let result = facade.run(&slot, "echo x", None, 1_000).await;
         assert!(result.is_err(), "run is refused while the person owns the screen");
         workspace.close_terminal(&slot);

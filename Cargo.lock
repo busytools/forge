@@ -1763,6 +1763,7 @@ dependencies = [
  "block2",
  "cef",
  "chrono",
+ "forge-mcp",
  "forge-paths",
  "forge-primitives",
  "forge-supervise",
@@ -1774,6 +1775,7 @@ dependencies = [
  "objc2-core-media",
  "objc2-core-video",
  "objc2-foundation",
+ "parking_lot",
  "rmcp",
  "serde",
  "serde_json",
@@ -2003,7 +2005,10 @@ dependencies = [
 name = "forge-system-one"
 version = "1.2.30"
 dependencies = [
+ "async-trait",
  "axum",
+ "forge-mcp",
+ "parking_lot",
  "reqwest",
  "serde",
  "serde_json",
@@ -2017,8 +2022,12 @@ name = "forge-terminal"
 version = "1.2.30"
 dependencies = [
  "alacritty_terminal",
+ "async-trait",
+ "forge-mcp",
+ "forge-primitives",
  "parking_lot",
  "rustix 1.1.6",
+ "serde_json",
  "signal-hook",
  "tempfile",
  "thiserror 2.0.21",
@@ -2131,6 +2140,7 @@ dependencies = [
  "chrono",
  "dirs",
  "forge-agent",
+ "forge-browser",
  "forge-dictate",
  "forge-env",
  "forge-gateway",

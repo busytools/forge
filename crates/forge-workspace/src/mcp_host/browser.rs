@@ -1,48 +1,16 @@
-//! The narrow surface the browser tools call: one call, sent to the server's
-//! browser fleet.
-//!
-//! Mirrors [`crate::mcp::review::facade`]: the `Tool` impls hold an
-//! `Arc<dyn BrowserFacade>` so their tests drive a `MockBrowserFacade`
-//! instead of a live fleet.
+//! The workspace side of the browser family: the production facade the tools
+//! call, over the server's browser fleet, and the hand-off that parks on the
+//! person.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use forge_browser::tools::facade::{BrowserFacade, NO_BROWSER_HOST};
 use forge_primitives::SessionSlot;
 use forge_primitives::browser::{BrowserPart, HandOffAnswer, HandOffEnding, HandOffSource};
 use serde_json::Value;
 
-use crate::browser::NO_BROWSER_HOST;
 use crate::workspace::Workspace;
-
-/// The fleet, as one tool call sees it.
-#[async_trait]
-pub trait BrowserFacade: Send + Sync {
-    /// Run one browser tool through the server's fleet, answering with the
-    /// parts it returned or the reason the call failed.
-    async fn call(
-        &self,
-        seat: &SessionSlot,
-        tool: &str,
-        args: Value,
-    ) -> Result<Vec<BrowserPart>, String>;
-
-    /// Ask the person at a client to act in one of the seat's browser tabs,
-    /// and wait for their word. `tab` is the page id the tool listed; the
-    /// fleet resolves it to the tab it raises.
-    ///
-    /// **No timeout.** The ask dock's own timelines say a held prompt sits for
-    /// hours, and the session is meant to wait as long as it takes; the one
-    /// refusal that does not wait is a stream nobody can answer on, which
-    /// fails closed rather than parking the session on a prompt no view can
-    /// draw.
-    async fn hand_off(
-        &self,
-        seat: &SessionSlot,
-        reason: &str,
-        tab: &str,
-    ) -> Result<HandOffEnding, String>;
-}
 
 /// Production impl: the server's fleet, and the workspace itself for the one
 /// tool that parks on the person rather than on the browser.
@@ -119,73 +87,16 @@ impl Drop for ResolveHandOffOnDrop {
     }
 }
 
-/// Mock for the tools' unit tests: captures what a call carried and answers
-/// with a preloaded outcome.
-#[cfg(test)]
-pub struct MockBrowserFacade {
-    /// Captured `(tool, args)` calls.
-    pub calls: parking_lot::Mutex<Vec<(String, Value)>>,
-    /// The seat each call was made for, so a caller sending the wrong one is a
-    /// failed assertion rather than a silent mismatch.
-    pub seats: parking_lot::Mutex<Vec<SessionSlot>>,
-    /// The outcome every call answers with.
-    pub answer: parking_lot::Mutex<Result<Vec<BrowserPart>, String>>,
-    /// What `hand_off` answers with, and what it was asked.
-    pub hand_off_answer: parking_lot::Mutex<Result<HandOffEnding, String>>,
-    /// Each hand-off's `(reason, page id)`.
-    pub hand_offs: parking_lot::Mutex<Vec<(String, String)>>,
-}
-
-#[cfg(test)]
-impl MockBrowserFacade {
-    pub fn new() -> Self {
-        Self {
-            calls: parking_lot::Mutex::new(Vec::new()),
-            seats: parking_lot::Mutex::new(Vec::new()),
-            answer: parking_lot::Mutex::new(Ok(vec![BrowserPart::Text {
-                text: "done".to_owned(),
-            }])),
-            hand_off_answer: parking_lot::Mutex::new(Ok(HandOffEnding::Done)),
-            hand_offs: parking_lot::Mutex::new(Vec::new()),
-        }
-    }
-
-    pub fn into_arc(self) -> Arc<dyn BrowserFacade> {
-        Arc::new(self)
-    }
-}
-
-#[cfg(test)]
-#[async_trait]
-impl BrowserFacade for MockBrowserFacade {
-    async fn call(
-        &self,
-        seat: &SessionSlot,
-        tool: &str,
-        args: Value,
-    ) -> Result<Vec<BrowserPart>, String> {
-        self.seats.lock().push(seat.clone());
-        self.calls.lock().push((tool.to_owned(), args));
-        self.answer.lock().clone()
-    }
-
-    async fn hand_off(
-        &self,
-        seat: &SessionSlot,
-        reason: &str,
-        tab: &str,
-    ) -> Result<HandOffEnding, String> {
-        self.seats.lock().push(seat.clone());
-        self.hand_offs.lock().push((reason.to_owned(), tab.to_owned()));
-        self.hand_off_answer.lock().clone()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::browser::testing::StubHost;
+    use serde_json::json;
     use tokio::sync::mpsc;
+
+    fn seat() -> SessionSlot {
+        SessionSlot::from_str_for_test("caller")
+    }
 
     /// The production facade is the server's fleet: one call out, the host's
     /// answer back, with the tool and args it was called with.
@@ -288,5 +199,96 @@ mod tests {
         assert_eq!(refused, Err("no tab has the page id 'gone'".to_owned()));
         assert!(workspace.browser_handoffs.lock().is_empty(), "nothing is parked");
         assert!(rx.try_recv().is_err(), "and no view is told to draw a dock");
+    }
+
+    /// A listener is present and every utterance queues: the build test
+    /// needs the family enabled, not an engine.
+    struct SilentSink;
+    impl crate::voice::AudioSink for SilentSink {
+        fn push(&self, _seat: &SessionSlot, _chunk: forge_tts::Chunk) {}
+    }
+
+    struct SilentNotes;
+    impl crate::voice::NoteDispatch for SilentNotes {
+        fn note(&self, _seat: &SessionSlot, _text: &str) {}
+    }
+
+    fn silent_voice() -> Arc<crate::voice::VoiceService> {
+        Arc::new(crate::voice::VoiceService::new(
+            Arc::new(|| Err("no model loads in this test".to_owned())),
+            crate::voice::VoiceSettings::default(),
+            Arc::new(SilentSink),
+            Arc::new(SilentNotes),
+        ))
+    }
+
+    /// **The whole seam, from a tool call to the fleet the server installs.**
+    /// A tool driven through the built server is answered by the host
+    /// installed on the workspace, so a facade reading a fleet of its own
+    /// fails here rather than shipping as every browser tool answering the
+    /// no-host refusal while a fleet runs beside it.
+    #[tokio::test]
+    async fn a_tool_driven_through_the_server_reaches_the_installed_host() {
+        use crate::mcp::gotify::facade::MockGotifyFacade;
+        use crate::mcp::peers::facade::MockWorkspaceFacade;
+        use crate::mcp::review::facade::MockReviewFacade;
+        use crate::mcp::tasks::facade::MockTasksFacade;
+        use crate::mcp::threads::facade::MockThreadFacade;
+        use crate::mcp_host::documents::ProdDocumentFacade;
+        use crate::mcp_host::settings::ProdSettingsFacade;
+        use forge_terminal::tools::facade::MockTerminalFacade;
+        use forge_tools::cron::CronTools;
+        use forge_tools::cron::facade::MockCronFacade;
+        use forge_tools::slack::SlackTools;
+        use forge_tools::slack::facade::MockSlackFacade;
+
+        let (workspace, _updates) = crate::workspace::Workspace::testing_stub();
+        let (calls, mut heard) = mpsc::unbounded_channel();
+        workspace
+            .install_browser_host(std::sync::Arc::new(crate::browser::testing::StubHost { calls }));
+
+        let server = crate::mcp::build_forge_server(
+            crate::mcp::ForgeServerFacades {
+                workspace: MockWorkspaceFacade::new().into_arc(),
+                threads: MockThreadFacade::new().into_arc(),
+                // The exact composition the spawn uses.
+                browser: ProdBrowserFacade::from_workspace(&workspace),
+                terminal: MockTerminalFacade::new().into_arc(),
+                documents: ProdDocumentFacade::from_workspace(&workspace),
+                review: MockReviewFacade::new().into_arc(),
+                cron: Arc::new(CronTools::new(MockCronFacade::new().into_arc(), seat())),
+                gotify: MockGotifyFacade::new().into_arc(),
+                slack: Some(Arc::new(SlackTools::new(MockSlackFacade::new().into_arc(), seat()))),
+                settings: ProdSettingsFacade::from_arc(&workspace),
+                vault: None,
+                tasks: MockTasksFacade::new().into_arc(),
+                systemone: None,
+                voice: silent_voice(),
+            },
+            &crate::mcp::McpFamily::all(),
+            &seat(),
+            crate::protocol::SessionKind::Thread,
+        );
+
+        let answer = server
+            .dispatch(&forge_sdk::mcp::protocol::JsonRpcRequest {
+                jsonrpc: "2.0".to_owned(),
+                id: Some(json!(1)),
+                method: "tools/call".to_owned(),
+                params: Some(json!({ "name": "browser_close", "arguments": {} })),
+            })
+            .await
+            .expect("a tools/call is answered");
+
+        let heard = heard.try_recv().expect(
+            "the call reached the installed host rather than the tool answering without one",
+        );
+        assert_eq!(heard.0, "browser_close", "and names the tool that was called");
+        let encoded = format!("{answer:?}");
+        assert!(
+            encoded.contains("clicked"),
+            "the tool's answer is the host's parts, so the call reached it: {encoded}",
+        );
+        assert!(!encoded.contains("no browser-capable client"), "{encoded}");
     }
 }
