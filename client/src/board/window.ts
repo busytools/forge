@@ -66,15 +66,6 @@ export interface NeedCard {
   dueDefault: 'escalate' | 'expire' | 'reask' | null;
 }
 
-/** One sampled agent action, as the audit list draws it. */
-export interface SampleRow {
-  seat: string;
-  tool: string;
-  /** The action's own words: its command, path or prompt. */
-  detail: string;
-  at: number;
-}
-
 /** One row behind a digest count, so the line opens onto what it counts. */
 export interface DeltaItemView {
   id: string | null;
@@ -84,11 +75,10 @@ export interface DeltaItemView {
   at: number;
 }
 
-/** The window's attention facts: last look, the delta, and the sample. */
+/** The window's attention facts: last look, and what changed since. */
 export interface AttentionView {
   lastLook: number | null;
   checkedAt: number | null;
-  agents: number;
   moved: number;
   landed: number;
   expired: number;
@@ -102,7 +92,6 @@ export interface AttentionView {
     expired: DeltaItemView[];
     merged: DeltaItemView[];
   };
-  sample: { rows: SampleRow[]; sampled: number; total: number };
 }
 
 /** One row under EXCEPTIONS: a fact that contradicts the state, not a badge. */
@@ -149,8 +138,8 @@ export interface WindowView {
   exceptions: ExceptionCard[];
   live: LiveLine[];
   next: NextRow[];
-  /** When it was checked, what changed, and what was sampled; `null` for a
-   *  payload older than the field. */
+  /** When it was checked and what changed; `null` for a payload older than
+   *  the field. */
   attention: AttentionView | null;
   counts: {
     /** Rows the server marks in progress. */
@@ -370,7 +359,6 @@ export function windowView(
       : {
           lastLook: wireAttention.last_look?.secs_since_epoch ?? null,
           checkedAt: wireAttention.checked_at?.secs_since_epoch ?? null,
-          agents: wireAttention.agents,
           moved: wireAttention.delta.moved,
           landed: wireAttention.delta.landed,
           expired: wireAttention.delta.expired,
@@ -381,16 +369,6 @@ export function windowView(
             landed: deltaItems(wireAttention.delta.landed_items),
             expired: deltaItems(wireAttention.delta.expired_items),
             merged: deltaItems(wireAttention.delta.merged_items),
-          },
-          sample: {
-            rows: wireAttention.sample.rows.map((row) => ({
-              seat: row.seat,
-              tool: row.tool,
-              detail: row.detail,
-              at: row.at.secs_since_epoch,
-            })),
-            sampled: wireAttention.sample.sampled,
-            total: wireAttention.sample.total,
           },
         };
 

@@ -466,10 +466,24 @@ pub mod wire;
 /// nothing missing from any page. `baselines/socket/48/` is the record a
 /// v48 server emits.
 ///
+/// **v49 scopes the board to one project** (#3384). `Subject::Board` was a
+/// unit variant and its snapshot carried every project's detail; the
+/// subscription now names one project (`{"board": {"org": .., "name": ..}}`)
+/// and the snapshot's `projects` list carries exactly that one entry. The
+/// attention block loses its `agents` count and rotating `sample` of unasked
+/// agent actions - computing them walked the held seats of every project
+/// whenever a copy's content moved, up to ~63 s on the live fleet - and keeps
+/// `last_look`, `checked_at` and `delta`. A project entry gains `rows_total`, the live
+/// row count before the read's 100-row bound (Waiting first, then
+/// InProgress; the client's header total reads it). A v48 client's `board`
+/// subscribe is refused, because its frame no longer decodes and the page
+/// draws the refusal; the numbers move because the subscription shape did.
+/// `baselines/socket/49/` is the record a v49 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 48;
+pub const PROTOCOL_VERSION: u32 = 49;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

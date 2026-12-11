@@ -17,6 +17,7 @@
 //! ```text
 //! # a comment
 //! subscribe home
+//! subscribe board Busytools/forge
 //! subscribe-mirror home
 //! subscribe session Busytools/forge/orchestrator
 //! more Busytools/forge/orchestrator 10
@@ -192,14 +193,21 @@ fn parse_line(line: &str, reply_to: &mut u64) -> anyhow::Result<ClientMessage> {
     }
 }
 
-/// `home`, `board`, `usage`, `dictate_models`, `extensions`, `dictate`, or
-/// `session <org>/<project>/<label>`.
+/// `home`, `board <org>/<project>`, `usage`, `dictate_models`,
+/// `extensions`, `dictate`, or `session <org>/<project>/<label>`.
 fn subject(rest: &str) -> anyhow::Result<Subject> {
     if rest == "home" {
         return Ok(Subject::Home);
     }
     if rest == "board" {
-        return Ok(Subject::Board);
+        anyhow::bail!("a board subject is `board <org>/<project>`");
+    }
+    if let Some(board) = rest.strip_prefix("board ") {
+        let mut parts = board.split('/');
+        let (Some(org), Some(project), None) = (parts.next(), parts.next(), parts.next()) else {
+            anyhow::bail!("a board subject is <org>/<project>, not `{board}`");
+        };
+        return Ok(Subject::Board { org: org.to_owned(), name: project.to_owned() });
     }
     if rest == "usage" {
         return Ok(Subject::Usage);
@@ -215,8 +223,8 @@ fn subject(rest: &str) -> anyhow::Result<Subject> {
     }
     let Some(seat) = rest.strip_prefix("session ") else {
         anyhow::bail!(
-            "a subject is `home`, `board`, `usage`, `dictate_models`, `extensions`, `dictate` \
-             or `session <org>/<project>/<label>`, not `{rest}`"
+            "a subject is `home`, `board <org>/<project>`, `usage`, `dictate_models`, \
+             `extensions`, `dictate` or `session <org>/<project>/<label>`, not `{rest}`"
         );
     };
     let mut parts = seat.split('/');
@@ -231,7 +239,7 @@ fn subject(rest: &str) -> anyhow::Result<Subject> {
 #[cfg(test)]
 mod tests {
     use super::parse_line;
-    use forge_server::transport::envelope::ClientMessage;
+    use forge_server::transport::envelope::{ClientMessage, Subject};
 
     fn subscribe_answering(line: &str) -> Option<bool> {
         let mut reply_to = 1;
@@ -250,5 +258,22 @@ mod tests {
             parse_line("unsubscribe home", &mut reply_to),
             Ok(ClientMessage::Unsubscribe { .. })
         ));
+    }
+
+    /// The board subject names the one project it watches.
+    #[test]
+    fn a_board_subject_names_its_project() {
+        let mut reply_to = 1;
+        assert!(matches!(
+            parse_line("subscribe board Busytools/forge", &mut reply_to),
+            Ok(ClientMessage::Subscribe {
+                what: Subject::Board { ref org, ref name },
+                ..
+            }) if org == "Busytools" && name == "forge"
+        ));
+        assert!(
+            parse_line("subscribe board", &mut reply_to).is_err(),
+            "a board subject with no project is refused",
+        );
     }
 }

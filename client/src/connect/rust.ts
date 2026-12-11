@@ -32,6 +32,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
   MORE_TURNS,
   VAULT_ENROLMENT_CLAIM_PROTOCOL,
+  seatOfSubject,
   skewOf,
   slotOf,
   subjectFromKey,
@@ -397,7 +398,8 @@ class RustConnection implements Connection {
   /** One bound re-ask: no scope on the invoke. */
   private refreshHeld(what: Subject): boolean {
     if (this.state !== 'open') return false;
-    if (typeof what !== 'string') this.gate.askSent(what.session);
+    const seat = seatOfSubject(what);
+    if (seat !== null) this.gate.askSent(seat);
     // **The bound's retry is its own ask** (#aa9ff6bf): without this the
     // seat's original `open`/`reread` stayed outstanding and the retry's
     // answer was logged under the wrong reason. The shell refreshes by
@@ -709,7 +711,7 @@ class RustConnection implements Connection {
       kind: 'error',
       what: 'subscribe',
       why: payload.why,
-      seat: typeof refused === 'object' ? refused.session : null,
+      seat: seatOfSubject(refused),
       subject: refused,
     });
   }
@@ -806,7 +808,8 @@ class RustConnection implements Connection {
       return this.stores.refused(what, 'this connection is closed');
     }
     const store = this.stores.open(what);
-    if (typeof what !== 'string') this.gate.askSent(what.session);
+    const seat = seatOfSubject(what);
+    if (seat !== null) this.gate.askSent(seat);
     this.ask(
       'client_subscribe',
       what,
@@ -877,7 +880,7 @@ class RustConnection implements Connection {
     replaces: boolean,
   ): void {
     const key = subjectKey(what);
-    this.held.set(key, { seat: typeof what !== 'string', answering, review });
+    this.held.set(key, { seat: seatOfSubject(what) !== null, answering, review });
     // **The ask names the page instance that made it.** The shell spends the
     // readers a replaced page left behind at the next `client_connect`, so
     // every ask carries the id that connect answered with. Until that id
@@ -997,7 +1000,7 @@ class RustConnection implements Connection {
       kind: 'error',
       what: 'subscribe',
       why: why instanceof Error ? why.message : String(why),
-      seat: typeof what === 'object' ? what.session : null,
+      seat: seatOfSubject(what),
       subject: what,
     });
   }
@@ -1025,7 +1028,8 @@ class RustConnection implements Connection {
     // The gate stops sequencing a seat the page let go, same as the websocket
     // transport: its news passes through rather than opening a hole over a
     // history nobody is reading.
-    if (last && typeof what !== 'string') this.gate.releaseSeat(what.session);
+    const seat = last ? seatOfSubject(what) : null;
+    if (seat !== null) this.gate.releaseSeat(seat);
   }
 
   /**
@@ -1080,7 +1084,8 @@ class RustConnection implements Connection {
    * declared.
    */
   relist(what: Subject, options?: { answering?: boolean; review?: boolean }): void {
-    if (typeof what !== 'string') this.gate.askSent(what.session);
+    const seat = seatOfSubject(what);
+    if (seat !== null) this.gate.askSent(seat);
     // **The shell's held declaration carries the role and the scope**, so a
     // relist adds no reader and only raises what it is given: the entry this
     // side keeps is the last ask's, which is what an open later re-asks.
@@ -1142,7 +1147,8 @@ class RustConnection implements Connection {
     else send();
     // The gate stops sequencing it: a released seat's news passes through
     // rather than opening a hole over a history nobody is reading.
-    if (typeof what !== 'string') this.gate.releaseSeat(what.session);
+    const seat = seatOfSubject(what);
+    if (seat !== null) this.gate.releaseSeat(seat);
   }
 
   /**
@@ -1163,7 +1169,8 @@ class RustConnection implements Connection {
     // Nothing to ask when the socket is down: the reconnect re-subscribes
     // everything held, and that answer is fresher than this ask would be.
     if (this.state !== 'open') return false;
-    if (typeof what !== 'string') this.gate.askSent(what.session);
+    const seat = seatOfSubject(what);
+    if (seat !== null) this.gate.askSent(seat);
     // **A refresh unsubscribes and re-subscribes**, so it replaces the
     // outstanding read rather than queueing behind it.
     replaceAsk(subjectKey(what), options?.ask ?? 'refresh');

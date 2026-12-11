@@ -222,11 +222,15 @@ async fn the_homes_glance_and_the_boards_rows_arrive_with_real_values() {
         home["data"]["dictate"],
     );
 
-    // The board's own read (#2517): the rows the home used to carry.
-    let board_transcript = walk("subscribe board\n", &url).await;
+    // The board's own read (#2517): the rows the home used to carry, for the
+    // project the subscription names (#3384).
+    let board_transcript = walk("subscribe board TestOrg/proj\n", &url).await;
     let board = of_kind(&board_transcript, "snapshot")
         .into_iter()
-        .find(|message| message["subject"] == Value::String("board".to_owned()))
+        .find(|message| {
+            message["subject"]
+                == serde_json::json!({ "board": { "org": "TestOrg", "name": "proj" } })
+        })
         .expect("the board snapshot");
     let board_row = &board["data"]["projects"][0];
     assert!(

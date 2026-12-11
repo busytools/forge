@@ -1068,6 +1068,7 @@ describe('the cells the reshape made drawable', () => {
         {
           project: project.project,
           rows: [task('completed', 'shipped'), task('in_progress', 'now')].map(boardRow),
+          rows_total: 2,
           crons: [],
           connectors: { gotify: [], slack: [] },
         },

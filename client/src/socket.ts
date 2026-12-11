@@ -16,6 +16,7 @@ import { StreamGate } from './session/stream';
 import {
   MORE_TURNS,
   VAULT_ENROLMENT_CLAIM_PROTOCOL,
+  seatOfSubject,
   skewOf,
   slotOf,
   subjectFromKey,
@@ -1083,7 +1084,8 @@ export function connect(
     if (replaces) replaceAsk(subjectKey(what), ask);
     else noteAsk(subjectKey(what), ask);
     sendNow({ kind: 'subscribe', what, answering, review });
-    if (typeof what !== 'string') gate?.askSent(what.session);
+    const seat = seatOfSubject(what);
+    if (seat !== null) gate?.askSent(seat);
     const key = subjectKey(what);
     awaiting.push(key);
     subscribed.set(key, (subscribed.get(key) ?? 0) + 1);
@@ -1547,9 +1549,10 @@ export function connect(
       // **The drop took every server-side subscription with it.** The seat
       // subjects are the client's own to re-open - `session/live.ts`
       // re-attaches the shown one - so they leave this list here; the home
-      // and board are re-asked by `onopen` like any other subject.
+      // and each project's board are re-asked by `onopen` like any other
+      // record subject.
       for (const [key, entry] of [...held.entries()]) {
-        if (typeof entry.subject !== 'string') held.delete(key);
+        if (seatOfSubject(entry.subject) !== null) held.delete(key);
       }
       scheduleRetry();
     };
@@ -1636,7 +1639,8 @@ export function connect(
     if (last) {
       // And the gate stops sequencing it: a left seat's news passes through
       // rather than opening a hole over a history nobody is reading.
-      if (typeof what !== 'string') gate?.releaseSeat(what.session);
+      const seat = seatOfSubject(what);
+      if (seat !== null) gate?.releaseSeat(seat);
     }
   }
 
@@ -1677,7 +1681,8 @@ export function connect(
     }
     // The gate stops sequencing it: a released seat's news passes through
     // rather than opening a hole over a history nobody is reading.
-    if (typeof what !== 'string') gate?.releaseSeat(what.session);
+    const seat = seatOfSubject(what);
+    if (seat !== null) gate?.releaseSeat(seat);
   }
 
   /**

@@ -2222,10 +2222,25 @@ where
                         let now = Instant::now();
                         for subject in [
                             Subject::Home,
-                            Subject::Board,
                             Subject::DictateModels,
                             Subject::Extensions,
                         ] {
+                            watching.mark_dirty(subject, now);
+                        }
+                        // **The board's subjects are per project**, so a
+                        // reload cannot name one: every board this connection
+                        // watches is re-diffed, because the roster and the
+                        // project's identity come off the reloaded document.
+                        // A first read still in flight is not in `subjects`
+                        // yet, and only this mark can cover it.
+                        let boards: Vec<Subject> = watching
+                            .subjects
+                            .iter()
+                            .chain(watching.reading.iter())
+                            .filter(|subject| matches!(subject, Subject::Board { .. }))
+                            .cloned()
+                            .collect();
+                        for subject in boards {
                             watching.mark_dirty(subject, now);
                         }
                     }
@@ -2859,7 +2874,7 @@ fn subject_label(subject: &Subject) -> String {
     match subject {
         Subject::Session(slot) => slot.display(),
         Subject::Home => "home".to_owned(),
-        Subject::Board => "board".to_owned(),
+        Subject::Board { org, name } => format!("board:{org}/{name}"),
         Subject::Archived => "archived".to_owned(),
         Subject::Usage => "usage".to_owned(),
         Subject::DictateModels => "dictate_models".to_owned(),
@@ -14417,8 +14432,9 @@ mod tests {
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
         let Driven { to_server, written, driven, .. } = connection(&state);
+        let board = Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() };
 
-        for subject in [Subject::Home, Subject::Board] {
+        for subject in [Subject::Home, board.clone()] {
             to_server
                 .send(Message::Text(
                     serde_json::to_string(&ClientMessage::Subscribe {
@@ -14434,7 +14450,7 @@ mod tests {
         until(
             || {
                 let frames = written.lock().expect("the frame log");
-                [Subject::Home, Subject::Board].iter().all(|subject| {
+                [Subject::Home, board.clone()].iter().all(|subject| {
                     frames.iter().any(|frame| {
                         matches!(frame, ServerMessage::Snapshot { subject: held, .. } if held == subject)
                     })
@@ -14443,7 +14459,7 @@ mod tests {
             "both subscribe answers",
         )
         .await;
-        for (subject, version) in [Subject::Home, Subject::Board].iter().zip([1, 1]) {
+        for (subject, version) in [Subject::Home, board.clone()].iter().zip([1, 1]) {
             let frames = written.lock().expect("the frame log");
             let answer = frames.iter().find_map(|frame| match frame {
                 ServerMessage::Snapshot { subject: held, version, .. } if held == subject => {
@@ -14460,7 +14476,7 @@ mod tests {
         until(
             || {
                 !patches_of(&written, &Subject::Home).is_empty()
-                    && !patches_of(&written, &Subject::Board).is_empty()
+                    && !patches_of(&written, &board).is_empty()
             },
             "a patch for both subjects",
         )
@@ -14475,10 +14491,10 @@ mod tests {
         assert_eq!(fleet_rows[0]["id"], "proj");
         assert_eq!(fleet_rows[0]["record"]["rows"], 1, "the project's count moved");
 
-        let board = patches_of(&written, &Subject::Board);
-        assert_eq!(board.len(), 1, "one change, one board patch");
-        assert_eq!(board[0].0, Some(2));
-        let projects = board[0].1["projects"].as_array().expect("the project entry");
+        let board_patches = patches_of(&written, &board);
+        assert_eq!(board_patches.len(), 1, "one change, one board patch");
+        assert_eq!(board_patches[0].0, Some(2));
+        let projects = board_patches[0].1["projects"].as_array().expect("the project entry");
         assert_eq!(projects[0]["op"], "set");
         assert_eq!(projects[0]["identity"]["name"], "proj");
         let rows = projects[0]["board"]["rows"].as_array().expect("the row entry");
@@ -14492,7 +14508,7 @@ mod tests {
             .expect("the frame log")
             .iter()
             .filter(|frame| {
-                matches!(frame, ServerMessage::Snapshot { subject: Subject::Board, .. })
+                matches!(frame, ServerMessage::Snapshot { subject: Subject::Board { .. }, .. })
             })
             .count();
         assert_eq!(board_snapshots, 1, "no whole board record followed the patch");
