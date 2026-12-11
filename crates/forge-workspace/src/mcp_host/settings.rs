@@ -1399,7 +1399,10 @@ provider = "anthropic"
 
         let message = error.message();
         assert!(message.contains("Qwen4"), "the account is named: {message}");
-        assert!(message.contains("forge.toml"), "the loader's own words carry: {message}");
+        assert!(
+            message.contains("declares a base-url provider but has no base_url key"),
+            "the refusal names the base_url rule, not a half-loaded account's provider: {message}",
+        );
         assert!(ws.settings_writes.lock().is_empty(), "no ask was minted");
         assert_eq!(read_config(&ws), CONFIG, "nothing was written");
     }

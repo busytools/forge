@@ -134,6 +134,19 @@ impl Drop for SpawnRollback {
     }
 }
 
+/// Whether a batch creates an account: one of its edits is a
+/// `display_name` naming an account the loaded config does not declare.
+/// Checked from the batch alone, which is what the candidate's refusal
+/// anchoring needs to know.
+fn creates_account(config: &LoadedConfig, edits: &[SettingsEditRequest]) -> bool {
+    edits.iter().any(|edit| {
+        edit.pattern == "accounts[].display_name"
+            && crate::settings_write::match_pattern(&edit.pattern, &edit.key_path)
+                .and_then(|names| names.into_iter().next())
+                .is_some_and(|name| !config.accounts.iter().any(|held| held.display_name == name))
+    })
+}
+
 /// The project pairs and account names a batch leaves behind, read off the
 /// batch and the loaded document rather than a second load: a set on one of
 /// the naming fields renames an entry. The loaded candidate is checked again
@@ -3277,20 +3290,28 @@ impl Workspace {
             Err(error) => {
                 // Anchor the refusal at the first edit that fails on its own;
                 // the loader's own words carry the line and key it found.
-                for edit in edits {
-                    let Ok(one) = crate::settings_write::apply(
-                        &current,
-                        std::slice::from_ref(edit),
-                        &document,
-                    ) else {
-                        continue;
-                    };
-                    if let Err(one_error) = crate::config::load_from_text(path.to_path_buf(), &one)
-                    {
-                        return Err(SettingsSaveError::Invalid {
-                            message: one_error.to_string(),
-                            key_path: Some(edit.key_path.clone()),
-                        });
+                // **A creation batch has no such edit**: its display_name
+                // alone loads as an account with no provider, so anchoring
+                // there would report the provider rule for a write that
+                // failed on its base_url or another cross-key rule. The
+                // whole batch's error already names the account and the key.
+                if !creates_account(&config, edits) {
+                    for edit in edits {
+                        let Ok(one) = crate::settings_write::apply(
+                            &current,
+                            std::slice::from_ref(edit),
+                            &document,
+                        ) else {
+                            continue;
+                        };
+                        if let Err(one_error) =
+                            crate::config::load_from_text(path.to_path_buf(), &one)
+                        {
+                            return Err(SettingsSaveError::Invalid {
+                                message: one_error.to_string(),
+                                key_path: Some(edit.key_path.clone()),
+                            });
+                        }
                     }
                 }
                 return Err(SettingsSaveError::Invalid {
