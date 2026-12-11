@@ -1,10 +1,10 @@
 //! The server: what a client reads of the core, and no view of its own.
 //!
 //! Holds the view surface - the reads a client makes and the commands it
-//! sends -, the peer envelope parsing, the transcript fold that says where
-//! a conversation's turns sit and the task endings it carries, a Monitor's
-//! watched-command tail, and the socket that carries all of it to whatever
-//! is drawing.
+//! sends -, the transcript fold that says where a conversation's turns sit
+//! and the task endings it carries, a Monitor's watched-command tail, and
+//! the socket that carries all of it to whatever is drawing. The peer
+//! envelope parser lives in `forge_workspace`, beside the prose it reads.
 //!
 //! Nothing here draws. What a glyph, a colour or a weight is belongs to the
 //! client, and the test is whether removing a thing changes what the data
@@ -17,7 +17,6 @@ pub mod boot;
 pub mod cli;
 pub mod composer;
 pub mod delivery;
-pub mod envelope;
 pub mod error;
 pub mod file_index;
 #[cfg(test)]

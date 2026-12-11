@@ -1541,10 +1541,11 @@ type Envelope =
 /**
  * The envelope text a user frame carries, when it is one this page knows.
  *
- * **A port of `forge_server::envelope::detect_inbound`, and it matches the
+ * **A port of `forge_workspace::envelope::detect_inbound`, and it matches the
  * PRODUCER's strings rather than anything a renderer printed.** The producers
- * are `peers/types.rs`'s `to_prose`, `spawn.rs`'s Slack bundle,
- * `delivery.rs`'s cron wrapper and `voice.rs`'s note dispatch; a matcher
+ * are `forge-workspace`'s `peers.rs` `to_prose`, `gotify.rs`'s `to_prose`,
+ * `spawn.rs`'s Slack bundle and `voice.rs`'s note dispatch; the `[Cron]` arm
+ * is an older server's live frame that no current producer emits. A matcher
  * written from a view's
  * rendered output fires on nothing, and the failure is silent - the envelope
  * draws as the reader's own turn, which is a thing that looks like content

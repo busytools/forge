@@ -48,7 +48,7 @@ pub fn delivery_turn(
     // The turn draws only if the fold's parser reads the prose back, so a
     // disagreement between forge's own two halves costs the user a message
     // the model still received.
-    if crate::envelope::detect_inbound(&text).is_none() {
+    if forge_workspace::envelope::detect_inbound(&text).is_none() {
         let head: String = text.chars().take(120).collect();
         tracing::error!(
             event_name = "envelope_prose_unrecognised",
@@ -180,7 +180,7 @@ mod tests {
     /// only carrier the sender gets.
     #[test]
     fn the_failure_notice_forges_prose_the_parser_reads_back() {
-        use crate::envelope::PeerInboundKind;
+        use forge_workspace::envelope::PeerInboundKind;
 
         let slot = SessionSlot::new("TestOrg", "forge", "orchestrator");
         let update = notice(&slot, WrappedKind::DeliveryFailureNotice, "companies");
@@ -199,7 +199,7 @@ mod tests {
         let Some(ContentBlock::Text { text, .. }) = message.content.first() else {
             panic!("the turn carries the prose the model received")
         };
-        let kind = crate::envelope::detect_inbound(text)
+        let kind = forge_workspace::envelope::detect_inbound(text)
             .unwrap_or_else(|| panic!("the fold has to read the notice back: {text}"));
         let PeerInboundKind::DeliveryFailure { target, org, reason } = kind else {
             panic!("the notice reads back as a delivery failure, not {kind:?}");

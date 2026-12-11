@@ -67,7 +67,7 @@ fn stranded_owner_fixture(
         None,
         None,
         false,
-        crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
+        crate::threads::ThreadTree { is_git_repo: true, cwd: None },
         None,
         None,
     )
@@ -82,8 +82,8 @@ fn seed_project_with_a_real_root(ws: &crate::Workspace, dir: &tempfile::TempDir)
     ws.project_key_for_name("proj").expect("seeded project")
 }
 
-fn live_thread_entry(project: &str, label: &str) -> crate::mcp::threads::types::ThreadEntry {
-    crate::mcp::threads::types::ThreadEntry {
+fn live_thread_entry(project: &str, label: &str) -> crate::threads::ThreadEntry {
+    crate::threads::ThreadEntry {
         label: label.to_owned(),
         charter: "c".to_owned(),
         slot: SessionSlot::thread("TestOrg", project, label),
@@ -1286,7 +1286,7 @@ fn deliver_thread_cron_with_an_unwakeable_owner_is_neither_parked_nor_delivered(
         None,
         None,
         false,
-        crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
+        crate::threads::ThreadTree { is_git_repo: true, cwd: None },
         None,
         None,
     )

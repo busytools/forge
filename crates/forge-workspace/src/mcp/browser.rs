@@ -576,7 +576,7 @@ mod tests {
             },
             &crate::mcp::McpFamily::all(),
             &seat(),
-            crate::mcp::SessionKind::Thread,
+            crate::protocol::SessionKind::Thread,
         );
 
         let answer = server

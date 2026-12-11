@@ -1,6 +1,6 @@
 //! The address an `agents__*` call names.
 
-use crate::mcp::peers::types::PeerStatus;
+use crate::peers::PeerStatus;
 
 /// The reserved spelling for a project's own agent - the same one the
 /// thread and cron paths already resolve a slot with.
@@ -85,7 +85,7 @@ impl AgentTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::peers::types::{PeerLiveness, PeerStatus};
+    use crate::peers::{PeerLiveness, PeerStatus};
     use std::path::PathBuf;
 
     fn configured(org: &str, name: &str) -> PeerStatus {

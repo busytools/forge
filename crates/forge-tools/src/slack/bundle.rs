@@ -3,7 +3,7 @@
 //! It carries the ids a reply needs - conversation, each member's own ts, and
 //! its thread - because the only way an agent can answer in place is to feed
 //! those back to `slack__post` or `slack__edit`.
-//! `forge_server::envelope::detect_inbound` parses this shape into a Slack
+//! `forge_workspace::envelope::detect_inbound` parses this shape into a Slack
 //! envelope and a view renders that as a block, so the bracketed header, its
 //! optional age clause, its member count and the one-line-per-member body are
 //! a contract with the parser. The family owns both halves: this renderer and
@@ -92,7 +92,7 @@ fn starts_thread(message: &SlackMessage) -> bool {
 }
 
 /// One bundle member. The `<author>: ` clause is what
-/// `forge_server::envelope::detect_inbound` keys on, so a member always
+/// `forge_workspace::envelope::detect_inbound` keys on, so a member always
 /// carries one. A resolved name is preferred; the raw id is only a fallback
 /// the block drops, since an id is never a name to print.
 fn member_line(message: &SlackMessage) -> String {
@@ -198,7 +198,7 @@ mod tests {
     }
 
     /// The header and the `<author>: ` member line are a contract with
-    /// `forge_server::envelope::detect_inbound`, so the whole shape is
+    /// `forge_workspace::envelope::detect_inbound`, so the whole shape is
     /// pinned: a reformat here silently reverts the block to painting nothing.
     #[test]
     fn slack_prose_names_the_workspace_and_the_author() {
@@ -207,7 +207,7 @@ mod tests {
             prose,
             "[Slack - workspace 'acme', U9] id D1 ts 100.000001\nU9: hello there [ts \
              100.000001 at root - reply with its ts as thread_ts to answer in a thread]",
-            "the exact prose forge_server::envelope::detect_inbound keys on",
+            "the exact prose forge_workspace::envelope::detect_inbound keys on",
         );
     }
 

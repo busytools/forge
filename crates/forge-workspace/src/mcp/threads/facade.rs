@@ -10,7 +10,7 @@ use forge_agent::client::SpawnFailureKind;
 use forge_primitives::ThreadStatus;
 
 use crate::SessionSlot;
-use crate::mcp::peers::types::WrappedPrompt;
+use crate::peers::WrappedPrompt;
 use crate::protocol::{Command, SessionChoice, ThreadSpawnReply};
 use crate::workspace::{ResumeTarget, Workspace};
 
@@ -420,11 +420,11 @@ pub trait ThreadFacade: Send + Sync {
 /// thread crashed. The two read very differently to the sender: one says
 /// "check the label", the other "respawn it".
 fn refused_delivery(
-    threads: &[crate::mcp::threads::types::ThreadEntry],
+    threads: &[crate::threads::ThreadEntry],
     project_key: &str,
     label: &str,
 ) -> Option<ThreadDeliverError> {
-    if crate::mcp::threads::types::live_thread_with_label(threads, label).is_some() {
+    if crate::threads::live_thread_with_label(threads, label).is_some() {
         return None;
     }
     if threads.iter().any(|w| w.label == label) {
@@ -672,7 +672,7 @@ impl ThreadFacade for ProdThreadFacade {
         // what makes the ensure, the run directory and the record agree -
         // they all compose from `root` below.
         let (root, stated_is_git) =
-            crate::mcp::threads::types::thread_root_and_git(&view.path, stated.as_deref())
+            crate::threads::thread_root_and_git(&view.path, stated.as_deref())
                 .map_err(|message| ThreadSpawnError::DispatchFailed { message })?;
         // D3 again, before anything is ensured: the handler refuses this
         // as the shared core, but it runs after this half has already
@@ -759,8 +759,7 @@ impl ThreadFacade for ProdThreadFacade {
             // ensure, the tag write and the lookup below all take it from
             // `thread_tag_dir`, so they cannot disagree about where a
             // thread lives.
-            let run_dir =
-                crate::mcp::threads::types::thread_tag_dir(&root, &label, is_git_repo_at_spawn);
+            let run_dir = crate::threads::thread_tag_dir(&root, &label, is_git_repo_at_spawn);
             if is_git_repo_at_spawn {
                 // Claim the path before the ensure or the transcript
                 // lookup can touch it, and hold it through the dispatch:
@@ -1468,7 +1467,7 @@ impl ThreadFacade for MockThreadFacade {
 #[cfg(test)]
 mod mock_tests {
     use super::*;
-    use crate::mcp::peers::types::WrappedKind;
+    use crate::peers::WrappedKind;
 
     #[test]
     fn mock_caller_project_returns_preloaded() {
@@ -1616,7 +1615,7 @@ mod mock_tests {
 
     #[test]
     fn dedup_finds_non_failed_label_ignores_failed() {
-        use crate::mcp::threads::types::ThreadEntry;
+        use crate::threads::ThreadEntry;
         use forge_primitives::ThreadLiveness;
         use std::time::SystemTime;
         let entry = |label: &str, status: ThreadLiveness| ThreadEntry {
@@ -1635,20 +1634,14 @@ mod mock_tests {
         };
         // Running / Spawning threads hold the label -> dedup blocks re-spawn.
         let running = vec![entry("implementer", ThreadLiveness::Running)];
-        assert!(
-            crate::mcp::threads::types::live_thread_with_label(&running, "implementer").is_some()
-        );
+        assert!(crate::threads::live_thread_with_label(&running, "implementer").is_some());
         let spawning = vec![entry("implementer", ThreadLiveness::Spawning)];
-        assert!(
-            crate::mcp::threads::types::live_thread_with_label(&spawning, "implementer").is_some()
-        );
+        assert!(crate::threads::live_thread_with_label(&spawning, "implementer").is_some());
         // A Failed entry is ignored -> its label can be re-spawned.
         let failed = vec![entry("implementer", ThreadLiveness::Failed)];
-        assert!(
-            crate::mcp::threads::types::live_thread_with_label(&failed, "implementer").is_none()
-        );
+        assert!(crate::threads::live_thread_with_label(&failed, "implementer").is_none());
         // No matching label.
-        assert!(crate::mcp::threads::types::live_thread_with_label(&running, "tester").is_none());
+        assert!(crate::threads::live_thread_with_label(&running, "tester").is_none());
     }
 
     #[tokio::test]
@@ -1660,7 +1653,7 @@ mod mock_tests {
             CallerProject { project_key: crate::ProjectKey::new("forge"), is_orchestrator: true },
         );
         let wrapped = WrappedPrompt {
-            id: crate::mcp::peers::types::MessageId::mint(),
+            id: crate::peers::MessageId::mint(),
             kind: WrappedKind::Message,
             sender_name: "forge".into(),
             sender_org: "Personal".into(),
@@ -1769,7 +1762,7 @@ mod prod_list_threads_tests {
         let caller = SessionSlot::thread("TestOrg", "forge", "implementer");
         ws.insert_live_thread(
             &project,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "implementer".into(),
                 charter: "test charter".into(),
                 slot: caller.clone(),
@@ -1821,8 +1814,8 @@ mod prod_list_threads_tests {
                 .key
                 .clone()
         };
-        let entry = |project_name: &str, label: &str, status: ThreadLiveness| {
-            crate::mcp::threads::types::ThreadEntry {
+        let entry =
+            |project_name: &str, label: &str, status: ThreadLiveness| crate::threads::ThreadEntry {
                 label: label.into(),
                 charter: "test charter".into(),
                 slot: SessionSlot::thread("TestOrg", project_name, label),
@@ -1835,8 +1828,7 @@ mod prod_list_threads_tests {
                 cwd: None,
                 diagnostic: None,
                 kick: None,
-            }
-        };
+            };
         ws.insert_live_thread(
             &key_for("forge"),
             entry("forge", "implementer", ThreadLiveness::Running),
@@ -1883,8 +1875,8 @@ mod prod_list_threads_tests {
 #[cfg(test)]
 mod deliver_tests {
     use super::*;
-    use crate::mcp::peers::types::{MessageId, WrappedKind};
-    use crate::mcp::threads::types::ThreadEntry;
+    use crate::peers::{MessageId, WrappedKind};
+    use crate::threads::ThreadEntry;
     use forge_primitives::ThreadLiveness;
     use std::time::SystemTime;
 
@@ -1994,8 +1986,8 @@ mod capacity_tests {
         SessionSlot::thread("TestOrg", "forge", label)
     }
 
-    fn entry(label: &str) -> crate::mcp::threads::types::ThreadEntry {
-        crate::mcp::threads::types::ThreadEntry {
+    fn entry(label: &str) -> crate::threads::ThreadEntry {
+        crate::threads::ThreadEntry {
             label: label.to_owned(),
             charter: "test charter".into(),
             slot: thread_slot(label),
@@ -2434,8 +2426,8 @@ mod discard_tests {
         ws.list_projects().into_iter().find(|v| v.name == name).expect("project").key
     }
 
-    fn winner_entry(project: &str, label: &str) -> crate::mcp::threads::types::ThreadEntry {
-        crate::mcp::threads::types::ThreadEntry {
+    fn winner_entry(project: &str, label: &str) -> crate::threads::ThreadEntry {
+        crate::threads::ThreadEntry {
             label: label.to_owned(),
             charter: "test".to_owned(),
             slot: SessionSlot::thread("Default", project, label),

@@ -1659,6 +1659,612 @@ fn parse_rfc3339(stated: &str) -> Option<SystemTime> {
         .map(SystemTime::from)
 }
 
+/// How long one whole-conversation read answers asks, while the transcript's
+/// own bytes have not moved.
+///
+/// **A return is a burst of repairs, not a stream of new questions.** The
+/// client's ordering gate asks one range per hole it finds after a hidden
+/// spell, and each ask used to parse the whole transcript and every sub-agent
+/// sidecar again: on 2026-12-04 a 38 MB transcript was read about twelve
+/// times a second, writing 45,420 DEBUG lines over 2 min 13 s and spending the
+/// server's CPU on identical parses. What the cache guarantees is **at most
+/// one parse per window while its entry is held, plus one per change; empty,
+/// over-bound and evicted reads are not kept.** An unchanged key serves the
+/// rows its own read produced; within the window the re-key's wall clock and
+/// the cron-name store can still differ (below), and a moved transcript, a
+/// moved sidecar or a new delivered prompt takes a fresh read. The live
+/// orchestrator session's files
+/// changed 0.70 times a second, so a burst that asked twelve times a second
+/// parses at most about once a second (the window's own expiry) plus once per
+/// change - a few a second, not twelve.
+///
+/// **The window bounds what an entry may still answer; it is not a retention
+/// clock.** An expired entry is dropped by the seat's own next ask or by any
+/// insert that sweeps the map, so between bursts a stale entry can stand until
+/// the next insert; [`CONVERSATION_READ_CACHE_BYTES`] is what bounds the
+/// memory.
+///
+/// The inputs the key does not carry are stated so a reader knows what can
+/// still differ inside the window: the wall clock `now_ms` the re-key's
+/// five-minute orphan expiry reads (a record exactly at the edge can pair one
+/// ask and age out the next), and the cron-name store a row's block is
+/// attached from (a cron created after the read is attached by the next one).
+const CONVERSATION_READ_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How much wire the repair reads may hold between them.
+///
+/// **A held read is a second copy of a seat's transcript, so it is charged
+/// like one**: an upper bound on the wire bytes the read may parse (see
+/// `TranscriptRevision::parsed_bytes`) plus the same per-message
+/// overhead the conversation windows are charged
+/// (`conversation_window::MESSAGE_OVERHEAD_BYTES`), evicting the oldest held
+/// read once the total would pass this bound. The cache sits
+/// outside `[server] conversation_memory_budget_bytes`, so this is its own
+/// bound and the two are documented together.
+///
+/// **A read past the bound is never cached.** That is the largest seats, and
+/// they keep the per-ask read this cache exists to remove; the bound is stated
+/// here so the acceptance claims only the seats under it.
+///
+/// **Sized from the measured seat, with room for a second.** The live orchestrator
+/// seat's read charged about 54.1 MB, so the 64 MiB bound (67.1 MB decimal)
+/// left almost no room for the next seat's burst; 128 MiB holds two such
+/// seats.
+const CONVERSATION_READ_CACHE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// One seat's last whole read: the file revision it saw, the delivery state
+/// its transforms saw, when it was taken, and the rows it produced.
+struct CachedConversationRead {
+    /// The occupant the read belongs to; a `/new` or `/resume` moves it.
+    session: String,
+    /// **The resolved working directory the read came from.** A revision is a
+    /// fingerprint (lengths, mtimes, sidecar list), not a file identity: a
+    /// seat whose cwd moves to a project holding a same-fingerprint copy of
+    /// the transcript would otherwise be served the other file's rows. The
+    /// cwd is what resolves the transcript's path, so equal cwds are equal
+    /// paths.
+    cwd: String,
+    /// The on-disk state the rows were parsed from.
+    revision: forge_workspace::userdata::catalog::scan::TranscriptRevision,
+    /// The delivered state the read's re-key saw. **The whole stamp, not a
+    /// sample**: the ring drops its oldest when it passes its cap, so a push
+    /// and a pop inside one millisecond leave a length-and-newest-time key
+    /// unchanged while the rows the re-key pairs have moved.
+    delivered: forge_primitives::messages::DeliveredStamp,
+    at: std::time::Instant,
+    /// An upper bound on the wire bytes the read may parse (see
+    /// `TranscriptRevision::parsed_bytes`) plus its per-message overhead,
+    /// charged against [`CONVERSATION_READ_CACHE_BYTES`].
+    charge: u64,
+    read: Arc<forge_primitives::ConversationHistory>,
+}
+
+/// Where a test interposes on a repair read: each of the next `passes` asks
+/// parks with its pre-flight key until `parked` clears, then again until
+/// `resume` clears, so a test can hold several asks past their miss and can
+/// change the transcript between one ask's two keys. Test-only.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Clone)]
+pub struct ConversationReadGate {
+    /// How many asks park here; each barrier takes this many plus the test.
+    pub passes: usize,
+    /// Each parked ask and the test meet here after the ask's pre-flight key.
+    pub parked: Arc<std::sync::Barrier>,
+    /// Each parked ask waits here until the test has made its change.
+    pub resume: Arc<std::sync::Barrier>,
+}
+
+/// The armed form of [`ConversationReadGate`]: how many of its asks have yet
+/// to pass. Spent and dropped when the last one takes its pass, so an ask
+/// after the generation never parks alone.
+#[cfg(any(test, feature = "testing"))]
+struct ArmedReadGate {
+    passes: usize,
+    parked: Arc<std::sync::Barrier>,
+    resume: Arc<std::sync::Barrier>,
+}
+
+/// The seats whose held reads give way to one more: oldest held first, until
+/// `incoming` fits under `bound`. **The order is the entry's creation, not a
+/// hit-refreshed recency**: a hit may not extend the window, so an entry's
+/// age is also its expiry, and the eviction order is FIFO within it. Pure, so
+/// the order is a test's to state.
+fn evictions_for(
+    held: &[(SessionSlot, std::time::Instant, u64)],
+    incoming: u64,
+    bound: u64,
+) -> Vec<SessionSlot> {
+    let mut ordered: Vec<&(SessionSlot, std::time::Instant, u64)> = held.iter().collect();
+    ordered.sort_by_key(|(_, at, _)| *at);
+    let mut total: u64 = held.iter().map(|(_, _, charge)| *charge).sum();
+    let mut evicted = Vec::new();
+    for (slot, _, charge) in ordered {
+        if total.saturating_add(incoming) <= bound {
+            break;
+        }
+        evicted.push(slot.clone());
+        total = total.saturating_sub(*charge);
+    }
+    evicted
+}
+
+/// Why a lookup answered nothing, for the record that says a read happened.
+#[derive(Clone, Copy)]
+enum ReadMiss {
+    /// No transcript file on disk to key a read by.
+    NoFile,
+    /// The seat held no read at all.
+    NoEntry,
+    /// The held read had outlived its window.
+    Expired { age_ms: u64 },
+    /// The held read was taken from other files or another delivery state.
+    Moved { age_ms: u64 },
+}
+
+impl ReadMiss {
+    /// The reason as a log record spells it.
+    fn reason(self) -> &'static str {
+        match self {
+            Self::NoFile => "no transcript file",
+            Self::NoEntry => "no held read",
+            Self::Expired { .. } => "the held read expired",
+            Self::Moved { .. } => "the held read's key moved",
+        }
+    }
+
+    /// How old the entry that missed was, in milliseconds; 0 when none.
+    fn prior_age_ms(self) -> u64 {
+        match self {
+            Self::Expired { age_ms } | Self::Moved { age_ms } => age_ms,
+            Self::NoFile | Self::NoEntry => 0,
+        }
+    }
+}
+
+/// The transport's repair-read cache: one seat's last whole transcript read,
+/// held so a catch-up burst of seat-range asks shares one parse.
+///
+/// The socket is the only caller: a return after a hidden spell asks range
+/// after range, and every ask used to read the transcript from disk again.
+/// The cache belongs to the transport rather than the view surface because
+/// what it serves is the socket's repair path, not a read verb a view names.
+pub struct ConversationReadCache {
+    workspace: Arc<forge_workspace::Workspace>,
+    /// The last whole read per seat, so a catch-up burst's repairs share one
+    /// parse (see [`CONVERSATION_READ_WINDOW`]).
+    reads: Mutex<HashMap<SessionSlot, CachedConversationRead>>,
+    /// How long a held read may still answer, in milliseconds: the window is
+    /// a field rather than the constant so a test drives expiry instead of
+    /// racing a real clock.
+    window_ms: std::sync::atomic::AtomicU64,
+    /// The total wire the held reads may reach, as a field for the same
+    /// reason: a test can force an eviction without a 128 MiB transcript.
+    cache_bytes: std::sync::atomic::AtomicU64,
+    /// One read in flight per seat: two asks that missed together share the
+    /// leader's parse when its read is kept, and the follower re-checks the
+    /// map after the leader's read lands.
+    /// Pruned by [`Self::release_flight`] so the map holds no lock per seat
+    /// the process ever asked for.
+    flights: std::sync::Mutex<HashMap<SessionSlot, Arc<std::sync::Mutex<()>>>>,
+    #[cfg(any(test, feature = "testing"))]
+    /// Where a test parks a generation of asks between their miss and their
+    /// flight, so they all miss before any reads, and can change the files
+    /// between an ask's pre-flight key and its post-wait key. Test-only.
+    gate: std::sync::Mutex<Option<ArmedReadGate>>,
+    /// How many whole reads were parsed, so a test can prove a burst shared
+    /// one and a changed file took a fresh one.
+    #[cfg(any(test, feature = "testing"))]
+    reads_run: std::sync::atomic::AtomicU64,
+}
+
+impl ConversationReadCache {
+    pub fn new(workspace: Arc<forge_workspace::Workspace>) -> Self {
+        Self {
+            workspace,
+            reads: std::sync::Mutex::new(std::collections::HashMap::new()),
+            window_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(CONVERSATION_READ_WINDOW.as_millis()).unwrap_or(u64::MAX),
+            ),
+            cache_bytes: std::sync::atomic::AtomicU64::new(CONVERSATION_READ_CACHE_BYTES),
+            flights: std::sync::Mutex::new(std::collections::HashMap::new()),
+            #[cfg(any(test, feature = "testing"))]
+            gate: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            reads_run: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The shared whole read `slot`'s transcript can answer a repair ask
+    /// with, kept for the next ask while the window holds.
+    ///
+    /// **A burst of repairs shares one parse.** A return after a hidden spell
+    /// has the client asking range after range, and every ask used to read
+    /// the transcript from disk again; the read answers the burst for up to
+    /// [`CONVERSATION_READ_WINDOW`] and is keyed by the files' own revision
+    /// and the delivery state, so an unchanged transcript answers every ask in
+    /// the burst from the first parse and anything that moved is read fresh.
+    /// **The window is validity, not retention**: an expired entry stands in
+    /// the map until the next insert sweeps it, and the cache's own bound is
+    /// what keeps the memory. Two asks that miss together share one read
+    /// through the seat's flight when the read is kept; an empty or
+    /// over-bound read is taken again by the follower.
+    pub(crate) fn shared(
+        &self,
+        slot: &SessionSlot,
+        cwd_raw: &std::path::Path,
+    ) -> Option<Arc<forge_primitives::ConversationHistory>> {
+        let (session_id, cwd) = transcript_place(&self.workspace, slot, cwd_raw)?;
+        let (revision, delivered) = self.key(slot, &session_id, &cwd);
+        // **The pre-flight miss is kept.** Its lookup is the one that drops
+        // a stale entry, so the post-wait lookup then finds nothing; without
+        // this the record would say "no held read" for a read that was
+        // replaced after its files moved.
+        let preflight = match self.held(slot, &session_id, &cwd, revision.as_ref(), &delivered) {
+            Ok(read) => return Some(read),
+            Err(miss) => miss,
+        };
+        // **One read in flight per seat.** Two asks that missed together
+        // would otherwise parse the same file twice; the follower waits here
+        // and finds the leader's read in the map above.
+        let flight = {
+            let mut flights =
+                self.flights.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(flights.entry(slot.clone()).or_default())
+        };
+        #[cfg(any(test, feature = "testing"))]
+        self.pass_test_gate();
+        let flying = flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // **The key this ask reads and keeps under is the one after the
+        // wait.** A follower that kept its pre-wait revision or stamp could
+        // drop a newer valid entry another ask just stored and parse again
+        // behind it; an old key would also hold rows under files that have
+        // already moved.
+        let Some((session_id, cwd)) = transcript_place(&self.workspace, slot, cwd_raw) else {
+            drop(flying);
+            drop(flight);
+            self.release_flight();
+            return None;
+        };
+        let (revision, delivered) = self.key(slot, &session_id, &cwd);
+        let miss = match self.held(slot, &session_id, &cwd, revision.as_ref(), &delivered) {
+            Ok(read) => {
+                drop(flying);
+                drop(flight);
+                self.release_flight();
+                return Some(read);
+            }
+            // **The pre-flight lookup already dropped the stale entry**,
+            // so its own miss is this ask's reason when the post-wait
+            // lookup finds nothing: otherwise a re-read after a file move
+            // would report itself as a first read.
+            Err(ReadMiss::NoEntry) => preflight,
+            Err(miss) => miss,
+        };
+        // **Every parse this cache takes passes here**, so this is where a
+        // cached read is counted: the burst's claim is that several asks
+        // share one, and the transport test reads this to prove the call
+        // site still takes the shared path. The surface's own whole-read
+        // verb does not count here - it never goes through the cache.
+        #[cfg(any(test, feature = "testing"))]
+        self.reads_run.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let history = Arc::new(read_conversation(&self.workspace, slot, &session_id, &cwd));
+        self.keep(slot, &session_id, &cwd, revision, delivered, &history, miss);
+        drop(flying);
+        drop(flight);
+        self.release_flight();
+        Some(history)
+    }
+
+    /// The key a read of `slot`'s transcript would be taken under right now:
+    /// the files' own revision and the delivery stamp the transforms read.
+    fn key(
+        &self,
+        slot: &SessionSlot,
+        session_id: &str,
+        cwd: &str,
+    ) -> (
+        Option<forge_workspace::userdata::catalog::scan::TranscriptRevision>,
+        forge_primitives::messages::DeliveredStamp,
+    ) {
+        (
+            forge_workspace::userdata::catalog::scan::transcript_revision(
+                self.workspace.config_dir(),
+                session_id,
+                Some(cwd),
+            ),
+            self.workspace.delivered_stamp(slot),
+        )
+    }
+
+    /// Let every seat's flight go that no ask holds.
+    ///
+    /// **A sweep, not the caller's entry alone.** Two asks leaving the same
+    /// seat at once each see the other's clone, so neither can tell the entry
+    /// is unheld; the caller drops its own clone first, and whoever runs this
+    /// last finds it at one. Entries another ask still holds, or is about to
+    /// wait on, stay.
+    fn release_flight(&self) {
+        let mut flights = self.flights.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        flights.retain(|_, held| Arc::strong_count(held) > 1);
+    }
+
+    /// The held read `slot`'s current files and delivery state can answer
+    /// with, and the entry dropped when they cannot:
+    /// **an entry past its window or past its key answers nothing again**, so
+    /// an ask that turns out to need a fresh read does not leave it standing.
+    /// The miss says why, for the record the read writes.
+    fn held(
+        &self,
+        slot: &SessionSlot,
+        session_id: &str,
+        cwd: &str,
+        revision: Option<&forge_workspace::userdata::catalog::scan::TranscriptRevision>,
+        delivered: &forge_primitives::messages::DeliveredStamp,
+    ) -> Result<Arc<forge_primitives::ConversationHistory>, ReadMiss> {
+        let Some(revision) = revision else {
+            // **A vanished transcript still drops its held entry**, so the
+            // "dropped by the seat's own next ask" the window doc promises
+            // holds for this path too.
+            self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(slot);
+            return Err(ReadMiss::NoFile);
+        };
+        let window = std::time::Duration::from_millis(
+            self.window_ms.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let mut reads = self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(cached) = reads.get(slot) else {
+            return Err(ReadMiss::NoEntry);
+        };
+        let age = cached.at.elapsed();
+        if cached.session == session_id
+            && cached.cwd == cwd
+            && &cached.revision == revision
+            && &cached.delivered == delivered
+            && age < window
+        {
+            return Ok(Arc::clone(&cached.read));
+        }
+        reads.remove(slot);
+        let age_ms = u64::try_from(age.as_millis()).unwrap_or(u64::MAX);
+        if age >= window {
+            Err(ReadMiss::Expired { age_ms })
+        } else {
+            Err(ReadMiss::Moved { age_ms })
+        }
+    }
+
+    /// Hold `history` for the next ask, if the next ask could hit it and the
+    /// cache's bound can take it.
+    ///
+    /// **An empty read is not kept.** It is what a transcript that could not
+    /// be opened answers with, and holding that emptiness for the window would
+    /// answer every ask in the burst from a file that was there to retry.
+    fn keep(
+        &self,
+        slot: &SessionSlot,
+        session_id: &str,
+        cwd: &str,
+        revision: Option<forge_workspace::userdata::catalog::scan::TranscriptRevision>,
+        delivered: forge_primitives::messages::DeliveredStamp,
+        history: &Arc<forge_primitives::ConversationHistory>,
+        miss: ReadMiss,
+    ) {
+        let Some(revision) = revision else {
+            tracing::debug!(
+                event_name = "conversation_read_uncached",
+                slot = %slot.display(),
+                reason = miss.reason(),
+                "the whole transcript read is not kept: there is no file to key it by, so a \
+                 file that appears is read on the next ask",
+            );
+            return;
+        };
+        if history.messages.is_empty() {
+            tracing::debug!(
+                event_name = "conversation_read_uncached",
+                slot = %slot.display(),
+                reason = "the read answered empty",
+                "the whole transcript read is not kept: an empty answer is not cached, so a \
+                 transcript that could not be read is retried on the next ask",
+            );
+            return;
+        }
+        let overhead = u64::try_from(
+            forge_workspace::conversation_window::MESSAGE_OVERHEAD_BYTES
+                .saturating_mul(history.messages.len()),
+        )
+        .unwrap_or(u64::MAX);
+        let charge = revision.parsed_bytes().saturating_add(overhead);
+        let bound = self.cache_bytes.load(std::sync::atomic::Ordering::Relaxed);
+        let window = std::time::Duration::from_millis(
+            self.window_ms.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let mut reads = self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reads.retain(|_, cached| cached.at.elapsed() < window);
+        if charge > bound {
+            tracing::debug!(
+                event_name = "conversation_read_uncached",
+                slot = %slot.display(),
+                charge,
+                bound,
+                reason = "the read is past the cache's bound",
+                "the whole transcript read is not kept: it is past the repair cache's bound, so \
+                 the next ask reads the file again",
+            );
+            return;
+        }
+        let held: Vec<(SessionSlot, std::time::Instant, u64)> =
+            reads.iter().map(|(seat, cached)| (seat.clone(), cached.at, cached.charge)).collect();
+        let evicted = evictions_for(&held, charge, bound);
+        for seat in &evicted {
+            reads.remove(seat);
+        }
+        let total = reads.values().map(|cached| cached.charge).sum::<u64>().saturating_add(charge);
+        reads.insert(
+            slot.clone(),
+            CachedConversationRead {
+                session: session_id.to_owned(),
+                cwd: cwd.to_owned(),
+                revision,
+                delivered,
+                at: std::time::Instant::now(),
+                charge,
+                read: Arc::clone(history),
+            },
+        );
+        let evicted = evicted.iter().map(SessionSlot::display).collect::<Vec<_>>().join(",");
+        tracing::debug!(
+            event_name = "conversation_read_cached",
+            slot = %slot.display(),
+            charge,
+            bound,
+            total,
+            evicted = %evicted,
+            miss = miss.reason(),
+            prior_age_ms = miss.prior_age_ms(),
+            "a whole transcript read is kept for the repair burst",
+        );
+    }
+
+    /// How many whole transcript reads this cache parsed. Test-only: the
+    /// repair burst's whole claim is that several asks share one.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn test_reads(&self) -> u64 {
+        self.reads_run.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Drive the repair read's validity window, so a test states expiry
+    /// rather than racing a real second. Test-only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_window(&self, window: std::time::Duration) {
+        self.window_ms.store(
+            u64::try_from(window.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Drive the repair cache's byte bound, so a test forces an eviction or
+    /// the over-bound skip without a 128 MiB transcript. Test-only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_cache_bytes(&self, bytes: u64) {
+        self.cache_bytes.store(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Park the next `passes` asks between their miss and their flight, so
+    /// they all miss before any reads, and hold a second barrier a test
+    /// clears after changing the files the key is taken from. Test-only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn seed_gate(&self, gate: ConversationReadGate) {
+        *self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(ArmedReadGate { passes: gate.passes, parked: gate.parked, resume: gate.resume });
+    }
+
+    /// **One generation, `passes` asks wide.** Each ask that reaches the
+    /// gate takes one pass and parks; the seed is spent and dropped when the
+    /// last one takes its own, so an ask after the generation - or after the
+    /// scope's assertion - passes straight through instead of parking alone.
+    #[cfg(any(test, feature = "testing"))]
+    fn pass_test_gate(&self) {
+        let mut held = self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut spent = false;
+        let gate = match held.as_mut() {
+            Some(state) if state.passes > 0 => {
+                state.passes -= 1;
+                spent = state.passes == 0;
+                Some((Arc::clone(&state.parked), Arc::clone(&state.resume)))
+            }
+            _ => None,
+        };
+        if spent {
+            *held = None;
+        }
+        drop(held);
+        if let Some((parked, resume)) = gate {
+            parked.wait();
+            resume.wait();
+        }
+    }
+}
+
+/// The session id and the working directory a transcript read for `slot`
+/// needs, each unmet case recorded as it was met.
+///
+/// **The id is the live occupant's when there is one, and the store's own
+/// row otherwise.** A sleeping seat still has a session - the one a wake
+/// resumes - and its transcript is what a view opening on it reads, so a
+/// read that resolved only pooled sessions drew a sleeping seat empty.
+pub(crate) fn transcript_place(
+    workspace: &forge_workspace::Workspace,
+    slot: &SessionSlot,
+    cwd_raw: &std::path::Path,
+) -> Option<(String, String)> {
+    let Some(session_id) = workspace.transcript_session_id_for(slot) else {
+        tracing::debug!(
+            event_name = "conversation_no_session",
+            org = slot.org(),
+            project = slot.project(),
+            label = slot.label(),
+            "no session is recorded for this slot - nothing live and no stored id - \
+             so nothing here can find its transcript; drawing the conversation empty",
+        );
+        return None;
+    };
+    let cwd_raw = if cwd_raw.as_os_str().is_empty() {
+        let Some(recorded) = workspace.cwd_for_session(slot) else {
+            tracing::debug!(
+                event_name = "conversation_cwd_unplaced",
+                org = slot.org(),
+                project = slot.project(),
+                label = slot.label(),
+                session_id = %session_id,
+                "no record places this session's working directory, so its transcript \
+                 cannot be looked up; drawing the conversation empty",
+            );
+            return None;
+        };
+        std::path::PathBuf::from(recorded)
+    } else {
+        cwd_raw.to_path_buf()
+    };
+    let cwd = workspace.git_scan_cwd_for_session(slot, &cwd_raw);
+    Some((session_id, cwd.to_string_lossy().into_owned()))
+}
+
+/// One whole read of a placed session's transcript, with the transforms
+/// every path that serves the record shares.
+pub(crate) fn read_conversation(
+    workspace: &forge_workspace::Workspace,
+    slot: &SessionSlot,
+    session_id: &str,
+    cwd: &str,
+) -> forge_primitives::ConversationHistory {
+    // **A dispatch row's expansion is drawn from these frames.** The page
+    // carries the sub-agent's own rows so the chat can render the timeline
+    // under the call; the row list skips them client-side (#1763).
+    let read = forge_workspace::session_history(workspace.config_dir(), session_id, cwd);
+    // **The page carries the delivery id, not the CLI's** (#3073). A prompt
+    // pressed into a running turn comes back from the transcript under an id
+    // the CLI minted; this process's own record of what it drew puts its id
+    // back, so a client holds one id for one prompt and the live row and the
+    // page row are the same row.
+    let delivered = workspace.delivered_log(slot);
+    let mut messages = crate::transcript::rekey_delivered(
+        crate::transcript::notices_as_blocks(read.messages),
+        &delivered,
+        crate::transcript::now_ms(),
+    );
+    // **The read half of the row's own block**, attached where the
+    // transcript is read so every path cut from it - the cold open, a page
+    // below the held window, the seed a reconnect takes - serves the same
+    // row the live frame drew.
+    workspace.attach_cron_blocks(slot, &mut messages);
+    forge_primitives::ConversationHistory {
+        messages,
+        compaction_count: read.compaction_count,
+        session_id: Some(session_id.to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use forge_primitives::{ContentBlock, SessionId};
@@ -3325,6 +3931,884 @@ mod tests {
         assert!(
             conversations.total_retained_bytes() <= conversations.budget_bytes(),
             "the total lands under the budget",
+        );
+    }
+
+    // The repair-read cache's own tests. They live beside it rather than on
+    // the surface: the cache is the transport's, and so is every ask it
+    // answers.
+    use crate::test_support::{
+        SESSION_A, SESSION_B, SESSION_C, SESSION_D, logged, seed_transcript,
+    };
+    use forge_primitives::ConversationHistory;
+    use std::path::Path;
+
+    /// **A catch-up burst shares one parse.** A return after a hidden spell
+    /// has the client's ordering gate asking range after range, and every ask
+    /// used to parse the whole transcript and its sub-agent sidecars again:
+    /// on 2026-12-04 a 38 MB transcript was read about twelve times a second,
+    /// 45,420 DEBUG lines over 2 min 13 s. An unchanged file answers the
+    /// second ask from the first read; either file the read opens moving
+    /// takes a fresh one, so no repair is ever served rows the file lost.
+    #[test]
+    fn a_conversation_burst_reads_the_transcript_once_until_a_file_moves() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+        let sidecar_dir = projects.join(SESSION_A).join("subagents");
+        std::fs::create_dir_all(&sidecar_dir).expect("sidecar dir");
+        let sidecar = sidecar_dir.join("agent-one.jsonl");
+        std::fs::write(&sidecar, "{\"type\":\"user\"}\n").expect("sidecar");
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        // Long enough that the test states the window instead of racing it.
+        cache.set_window(std::time::Duration::from_secs(60));
+        let reads = || cache.test_reads();
+        let repair =
+            || cache.shared(&orchestrator, Path::new("")).expect("the transcript is there");
+
+        let first = repair();
+        let second = repair();
+        assert_eq!(first.messages.len(), 2);
+        assert_eq!(second.messages.len(), 2, "the answer is the read's own rows");
+        assert_eq!(reads(), 1, "a second ask inside the window shares the first parse");
+
+        seed_transcript(&projects, SESSION_A, 3);
+        let third = repair();
+        assert_eq!(third.messages.len(), 3, "a grown transcript is read fresh");
+        assert_eq!(reads(), 2, "the transcript's own stamp moved");
+
+        let mut body = std::fs::read_to_string(&sidecar).expect("the sidecar");
+        body.push_str("{\"type\":\"user\"}\n");
+        std::fs::write(&sidecar, body).expect("append");
+        let fourth = repair();
+        assert_eq!(fourth.messages.len(), 3);
+        assert_eq!(reads(), 3, "a sidecar that moved takes a fresh read of its own");
+    }
+
+    /// **An entry past its window answers nothing.** The window is the bound
+    /// the key cannot express: a read that outlived it must be taken again
+    /// even when its files happen to be still.
+    #[test]
+    fn a_backdated_read_past_the_window_is_read_again() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        let repair =
+            || cache.shared(&orchestrator, Path::new("")).expect("the transcript is there");
+
+        assert_eq!(repair().messages.len(), 2);
+        assert_eq!(cache.test_reads(), 1);
+
+        {
+            let mut reads = cache.reads.lock().expect("the read cache is not poisoned");
+            let entry = reads.get_mut(&orchestrator).expect("the read is held");
+            entry.at = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(61))
+                .expect("the test clock has 61 s to give");
+        }
+
+        assert_eq!(repair().messages.len(), 2);
+        assert_eq!(cache.test_reads(), 2, "an expired entry is read again");
+    }
+
+    /// **A prompt delivered between two asks is read back.** The re-key pairs
+    /// transcript rows with the delivery log, so a cache keyed only by the
+    /// files would serve rows under the CLI's id while the live frames drew
+    /// forge's - one prompt drawn twice.
+    #[test]
+    fn a_delivered_prompt_between_two_asks_takes_a_fresh_read() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        let repair =
+            || cache.shared(&orchestrator, Path::new("")).expect("the transcript is there");
+
+        assert_eq!(repair().messages.len(), 2);
+        assert_eq!(cache.test_reads(), 1);
+
+        workspace.seed_test_delivered_prompts(&orchestrator, &[("forge_prompt_1", "steer there")]);
+        assert_eq!(repair().messages.len(), 2);
+        assert_eq!(cache.test_reads(), 2, "a delivery the re-key has not seen takes a fresh read");
+    }
+
+    /// **An empty read is not kept.** A transcript that could not be opened
+    /// answers empty, and holding that answer would make the burst retry
+    /// nothing while the file is right there.
+    #[test]
+    fn an_empty_read_is_not_cached() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        std::fs::write(projects.join(format!("{SESSION_A}.jsonl")), "").expect("empty transcript");
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        let repair =
+            || cache.shared(&orchestrator, Path::new("")).expect("the transcript is there");
+
+        assert!(repair().messages.is_empty());
+        assert!(repair().messages.is_empty());
+        assert_eq!(cache.test_reads(), 2, "an empty answer is taken again");
+    }
+
+    /// **A read past the cache's bound is taken every ask**, not held: the
+    /// largest seats keep the per-ask read, and the bound is stated rather
+    /// than silently skipped.
+    #[test]
+    fn a_read_past_the_cache_bound_is_not_kept() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        cache.set_cache_bytes(1);
+        let repair =
+            || cache.shared(&orchestrator, Path::new("")).expect("the transcript is there");
+
+        assert_eq!(repair().messages.len(), 2);
+        assert_eq!(repair().messages.len(), 2);
+        assert_eq!(
+            cache.test_reads(),
+            2,
+            "a read past the bound is not held, so the next ask reads again",
+        );
+    }
+
+    /// **The cache gives way oldest read first, and only when it must.** The
+    /// order is pure so the test states it rather than racing timestamps.
+    #[test]
+    fn the_cache_evicts_the_oldest_reads_only_to_make_room() {
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        let held = |name: &str, age: u64, charge: u64| {
+            (
+                SessionSlot::orchestrator("TestOrg", name),
+                now.checked_sub(Duration::from_secs(age)).expect("the test clock has time to give"),
+                charge,
+            )
+        };
+        let reads = vec![held("newest", 1, 40), held("oldest", 30, 40), held("middle", 10, 40)];
+
+        let fits = evictions_for(&reads, 20, 140);
+        assert!(fits.is_empty(), "a read that fits evicts nothing: {fits:?}");
+
+        let evicted = evictions_for(&reads, 60, 120);
+        let names: Vec<&str> = evicted.iter().map(SessionSlot::project).collect();
+        assert_eq!(
+            names,
+            vec!["oldest", "middle"],
+            "the bound sheds the oldest held read first, and only as many as it must",
+        );
+
+        let everything = evictions_for(&reads, 200, 120);
+        assert_eq!(everything.len(), 3, "a read too large for any room sheds the whole cache");
+    }
+
+    /// **The shipped window is one second, and never zero.** Every other
+    /// test drives its own window, so a shipped constant of zero would let
+    /// the per-ask hot loop back in with this whole suite green.
+    #[test]
+    fn the_shipped_read_window_holds_a_burst() {
+        use std::sync::atomic::Ordering;
+
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        let shipped = u64::try_from(CONVERSATION_READ_WINDOW.as_millis()).unwrap_or(u64::MAX);
+
+        assert!(shipped > 0, "a zero window serves the per-ask read the cache exists to stop");
+        assert_eq!(shipped, 1000, "the shipped window is one second");
+        assert_eq!(
+            cache.window_ms.load(Ordering::Relaxed),
+            shipped,
+            "the cache's field starts at the shipped window",
+        );
+    }
+
+    /// **Two asks that miss together share one flight's parse.** Both park on
+    /// a gate between their miss and the flight, so neither can win by being
+    /// first: the leader parses and the follower finds the leader's read.
+    /// **A flight-less loser parses**, so removing the per-seat lock makes
+    /// this test read twice.
+    #[test]
+    fn two_asks_that_miss_together_parse_once() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        // One generation wide enough for both asks and the test.
+        let parked = Arc::new(std::sync::Barrier::new(3));
+        let resume = Arc::new(std::sync::Barrier::new(3));
+        cache.seed_gate(ConversationReadGate {
+            passes: 2,
+            parked: Arc::clone(&parked),
+            resume: Arc::clone(&resume),
+        });
+
+        std::thread::scope(|scope| {
+            let asks: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        cache.shared(&orchestrator, Path::new("")).map(|read| read.messages.len())
+                    })
+                })
+                .collect();
+            parked.wait();
+            resume.wait();
+            for ask in asks {
+                assert_eq!(ask.join().expect("the ask thread finishes"), Some(2));
+            }
+        });
+
+        assert_eq!(
+            cache.test_reads(),
+            1,
+            "two asks that both missed the cache must share the one flight's parse",
+        );
+        assert!(
+            cache.flights.lock().expect("the flight map is not poisoned").is_empty(),
+            "the burst left no flight behind",
+        );
+    }
+
+    /// **An ask takes its key again after waiting, not the one it held
+    /// before.** The transcript changes between the ask's pre-flight key and
+    /// its post-wait key; the kept read must be keyed by the file as it is
+    /// now, or the next ask re-parses a file it already read.
+    #[test]
+    fn a_read_re_resolves_its_key_after_waiting() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        let parked = Arc::new(std::sync::Barrier::new(2));
+        let resume = Arc::new(std::sync::Barrier::new(2));
+        cache.seed_gate(ConversationReadGate {
+            passes: 1,
+            parked: Arc::clone(&parked),
+            resume: Arc::clone(&resume),
+        });
+
+        std::thread::scope(|scope| {
+            let ask = scope.spawn(|| {
+                cache.shared(&orchestrator, Path::new("")).map(|read| read.messages.len())
+            });
+            // The ask has its pre-flight key now; move the file under it.
+            parked.wait();
+            seed_transcript(&projects, SESSION_A, 3);
+            resume.wait();
+            assert_eq!(
+                ask.join().expect("the ask thread finishes"),
+                Some(3),
+                "the read serves the file as it is after the wait",
+            );
+        });
+
+        let now = forge_workspace::userdata::catalog::scan::transcript_revision(
+            workspace.config_dir(),
+            SESSION_A,
+            Some("/tmp"),
+        )
+        .expect("the transcript is there");
+        {
+            let reads = cache.reads.lock().expect("the read cache is not poisoned");
+            assert_eq!(
+                reads.get(&orchestrator).expect("the read is held").revision,
+                now,
+                "the kept read is keyed by the post-wait file, not the pre-flight one",
+            );
+        }
+        assert_eq!(
+            cache.shared(&orchestrator, Path::new("")).map(|read| read.messages.len()),
+            Some(3),
+        );
+        assert_eq!(
+            cache.test_reads(),
+            1,
+            "the next ask hits the read the first one kept under the post-wait key",
+        );
+        assert!(
+            cache.flights.lock().expect("the flight map is not poisoned").is_empty(),
+            "no flight is left behind",
+        );
+    }
+
+    /// **A revision is a fingerprint, so the cwd is part of the key.** Two
+    /// projects can hold same-length transcripts with the same mtime; a seat
+    /// whose cwd moves to the second must read it, not be served the first
+    /// file's rows for the window.
+    #[test]
+    fn a_read_from_another_directory_is_not_served_the_first_ones_rows() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let write = |cwd: &str, text: &str| -> std::path::PathBuf {
+            let key =
+                forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(cwd));
+            let dir = workspace.config_dir().join("projects").join(key);
+            std::fs::create_dir_all(&dir).expect("projects dir");
+            let path = dir.join(format!("{SESSION_A}.jsonl"));
+            std::fs::write(
+                &path,
+                format!(
+                    "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}"
+                ),
+            )
+            .expect("write transcript");
+            path
+        };
+        let alpha = write("/tmp/alpha", "row A");
+        let beta = write("/tmp/beta", "row B");
+        // **One mtime for both**, so the fingerprint alone cannot tell them
+        // apart and only the directory can.
+        let when = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .expect("the test clock has a minute to give");
+        for path in [&alpha, &beta] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .expect("open for its mtime")
+                .set_modified(when)
+                .expect("set its mtime");
+        }
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        let speaks = |read: &ConversationHistory, text: &str| {
+            read.messages.iter().any(|message| format!("{message:?}").contains(text))
+        };
+
+        let first = cache.shared(&orchestrator, Path::new("/tmp/alpha")).expect("alpha");
+        assert!(speaks(&first, "row A"));
+        let second = cache.shared(&orchestrator, Path::new("/tmp/beta")).expect("beta");
+        assert!(
+            speaks(&second, "row B") && !speaks(&second, "row A"),
+            "a same-fingerprint transcript in another directory is read, not shared",
+        );
+        assert_eq!(cache.test_reads(), 2, "the moved cwd took its own read");
+    }
+
+    /// **A replaced read reports the miss that replaced it.** The pre-flight
+    /// lookup drops a stale entry, so the post-wait lookup finds nothing;
+    /// the record must still say the files moved and how old the read was,
+    /// not "no held read".
+    #[test]
+    fn a_replaced_read_is_logged_with_its_miss() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        let _ = cache.shared(&orchestrator, Path::new(""));
+        assert_eq!(cache.test_reads(), 1);
+
+        // Age the held read past the resolution of the log's age, then move
+        // the transcript so the next ask's pre-flight lookup sees a mismatch.
+        {
+            let mut reads = cache.reads.lock().expect("the read cache is not poisoned");
+            reads.get_mut(&orchestrator).expect("the read is held").at = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_millis(50))
+                .expect("the test clock has time to give");
+        }
+        seed_transcript(&projects, SESSION_A, 3);
+
+        let events = logged(|| {
+            let _ = cache.shared(&orchestrator, Path::new(""));
+        });
+        let held = events
+            .iter()
+            .find(|(level, fields)| {
+                *level == tracing::Level::DEBUG && fields.contains("conversation_read_cached")
+            })
+            .unwrap_or_else(|| panic!("no held-read record was written: {events:?}"));
+        assert!(
+            held.1.contains(r#"miss="the held read's key moved""#),
+            "the record names the pre-flight miss, not a first read: {:?}",
+            held.1,
+        );
+        let age = held
+            .1
+            .split("prior_age_ms=")
+            .nth(1)
+            .and_then(|rest| rest.split(|ch: char| !ch.is_ascii_digit()).next())
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("the record carries a numeric prior age: {:?}", held.1));
+        assert!(age >= 50, "the prior age is the replaced read's: {age}ms in {:?}", held.1);
+    }
+
+    /// **A seat the bound sheds is removed, not just unlinked from the
+    /// total.** Three equal reads under a two-read bound: the third takes the
+    /// oldest seat's place and the map holds exactly the two youngest.
+    #[test]
+    fn the_cache_drops_the_seat_it_evicts() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        let one = SessionSlot::thread("TestOrg", "forge", "one");
+        let two = SessionSlot::thread("TestOrg", "forge", "two");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        workspace.seed_test_running_session_id(&one, SESSION_B);
+        workspace.seed_test_running_session_id(&two, SESSION_C);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+        seed_transcript(&projects, SESSION_B, 2);
+        seed_transcript(&projects, SESSION_C, 2);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        let cwd = Path::new("/tmp");
+        assert_eq!(
+            cache.shared(&orchestrator, cwd).expect("the orchestrator reads").messages.len(),
+            2
+        );
+        assert_eq!(cache.shared(&one, cwd).expect("one reads").messages.len(), 2);
+        let charge = {
+            let reads = cache.reads.lock().expect("the read cache is not poisoned");
+            let charge = reads.get(&orchestrator).expect("the orchestrator's read is held").charge;
+            assert_eq!(
+                reads.get(&one).expect("one's read is held").charge,
+                charge,
+                "the three transcripts are the same size, so their charges match",
+            );
+            charge
+        };
+
+        // Exactly two reads fit; the third must shed the oldest held read.
+        cache.set_cache_bytes(charge.saturating_mul(2));
+        let events = logged(|| {
+            assert_eq!(cache.shared(&two, cwd).expect("two reads").messages.len(), 2);
+        });
+        let cached = events
+            .iter()
+            .find(|(level, fields)| {
+                *level == tracing::Level::DEBUG && fields.contains("conversation_read_cached")
+            })
+            .unwrap_or_else(|| panic!("no held-read record was written: {events:?}"));
+        assert!(
+            cached.1.contains(&format!("slot={} ", two.display())),
+            "the record names the seat it was taken for: {:?}",
+            cached.1,
+        );
+        assert!(
+            cached.1.contains(&format!("total={} ", charge.saturating_mul(2))),
+            "the total is the map after the eviction, not before it: {:?}",
+            cached.1,
+        );
+        assert!(
+            cached.1.contains(&format!("evicted={} ", orchestrator.display())),
+            "the record names the seat it shed: {:?}",
+            cached.1,
+        );
+        let held: Vec<SessionSlot> =
+            cache.reads.lock().expect("the read cache is not poisoned").keys().cloned().collect();
+
+        assert!(!held.contains(&orchestrator), "the read evicted for room is gone: {held:?}");
+        assert!(held.contains(&one) && held.contains(&two), "the two newest are kept: {held:?}");
+    }
+
+    /// **Every seat the bound sheds is named, in eviction order.** One
+    /// insert that must shed three joins their names, so a seat dropped from
+    /// the record ships red.
+    #[test]
+    fn the_cache_record_lists_every_seat_it_sheds() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        let one = SessionSlot::thread("TestOrg", "forge", "one");
+        let two = SessionSlot::thread("TestOrg", "forge", "two");
+        let four = SessionSlot::thread("TestOrg", "forge", "four");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        workspace.seed_test_running_session_id(&one, SESSION_B);
+        workspace.seed_test_running_session_id(&two, SESSION_C);
+        workspace.seed_test_running_session_id(&four, SESSION_D);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        for session in [SESSION_A, SESSION_B, SESSION_C, SESSION_D] {
+            seed_transcript(&projects, session, 2);
+        }
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        let cwd = Path::new("/tmp");
+        let _ = cache.shared(&orchestrator, cwd).expect("the orchestrator reads");
+        let _ = cache.shared(&one, cwd).expect("one reads");
+        let _ = cache.shared(&two, cwd).expect("two reads");
+        let charge = cache
+            .reads
+            .lock()
+            .expect("the read cache is not poisoned")
+            .get(&orchestrator)
+            .expect("the orchestrator's read is held")
+            .charge;
+
+        // Exactly one read fits: the fourth must shed all three, oldest first.
+        cache.set_cache_bytes(charge);
+        let events = logged(|| {
+            let _ = cache.shared(&four, cwd).expect("four reads");
+        });
+        let cached = events
+            .iter()
+            .find(|(level, fields)| {
+                *level == tracing::Level::DEBUG && fields.contains("conversation_read_cached")
+            })
+            .unwrap_or_else(|| panic!("no held-read record was written: {events:?}"));
+
+        assert!(
+            cached.1.contains(&format!("slot={} ", four.display())),
+            "the record names the seat it was taken for: {:?}",
+            cached.1,
+        );
+        assert!(
+            cached.1.contains(&format!("total={charge} ")),
+            "the total is the surviving read alone: {:?}",
+            cached.1,
+        );
+        assert!(
+            cached.1.contains(&format!(
+                "evicted={},{},{} ",
+                orchestrator.display(),
+                one.display(),
+                two.display(),
+            )),
+            "every shed seat is named, oldest first: {:?}",
+            cached.1,
+        );
+    }
+
+    /// **The charge is wire plus per-message overhead, not wire alone.** A
+    /// bound between the two takes no read; a bound at their sum holds one.
+    #[test]
+    fn the_cache_charge_includes_the_message_overhead() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+        let parsed = forge_workspace::userdata::catalog::scan::transcript_revision(
+            workspace.config_dir(),
+            SESSION_A,
+            Some("/tmp"),
+        )
+        .expect("the transcript is there")
+        .parsed_bytes();
+        let overhead = u64::try_from(forge_workspace::conversation_window::MESSAGE_OVERHEAD_BYTES)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(2);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+
+        cache.set_cache_bytes(parsed.saturating_add(overhead / 2));
+        assert_eq!(cache.shared(&orchestrator, Path::new("")).expect("reads").messages.len(), 2,);
+        assert!(
+            cache.reads.lock().expect("the read cache is not poisoned").is_empty(),
+            "a read over wire-plus-overhead is not kept",
+        );
+
+        cache.set_cache_bytes(parsed.saturating_add(overhead));
+        assert_eq!(cache.shared(&orchestrator, Path::new("")).expect("reads").messages.len(), 2,);
+        assert_eq!(cache.test_reads(), 2);
+        assert_eq!(cache.shared(&orchestrator, Path::new("")).expect("reads").messages.len(), 2,);
+        assert_eq!(
+            cache.test_reads(),
+            2,
+            "at wire plus overhead the read fits and the next ask shares it",
+        );
+    }
+
+    /// **The charge counts the sidecar body bytes the read could parse,
+    /// capped at its budget.** The expected values are built from the
+    /// fixture files and the constants, not from `parsed_bytes`, so a
+    /// mutation inside the revision shows here.
+    #[test]
+    fn the_cache_charge_counts_the_sidecar_body_bytes() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+        let transcript = projects.join(format!("{SESSION_A}.jsonl"));
+        let transcript_len = std::fs::metadata(&transcript).expect("the transcript").len();
+        let sidecars = projects.join(SESSION_A).join("subagents");
+        std::fs::create_dir_all(&sidecars).expect("sidecars dir");
+        let body = sidecars.join("agent-one.jsonl");
+        std::fs::write(&body, vec![b'x'; 500]).expect("a known-size body");
+        let overhead = u64::try_from(forge_workspace::conversation_window::MESSAGE_OVERHEAD_BYTES)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(2);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        let charge_of = |events: &[(tracing::Level, String)]| -> String {
+            let cached = events
+                .iter()
+                .find(|(level, fields)| {
+                    *level == tracing::Level::DEBUG && fields.contains("conversation_read_cached")
+                })
+                .unwrap_or_else(|| panic!("no held-read record was written: {events:?}"));
+            cached.1.clone()
+        };
+
+        let events = logged(|| {
+            let _ = cache.shared(&orchestrator, Path::new(""));
+        });
+        let expected = transcript_len.saturating_add(500).saturating_add(overhead);
+        assert!(
+            charge_of(&events).contains(&format!("charge={expected} ")),
+            "a 500-byte body is charged its bytes: {:?}",
+            charge_of(&events),
+        );
+
+        // **A body past the read's budget is charged the budget**, not its
+        // own length: the read can parse no more than that.
+        let too_big =
+            usize::try_from(forge_workspace::userdata::catalog::scan::SIDECAR_BUDGET_BYTES)
+                .unwrap_or(usize::MAX)
+                .saturating_add(100);
+        std::fs::write(sidecars.join("agent-two.jsonl"), vec![b'x'; too_big])
+            .expect("an over-budget body");
+        let events = logged(|| {
+            let _ = cache.shared(&orchestrator, Path::new(""));
+        });
+        let capped = transcript_len
+            .saturating_add(forge_workspace::userdata::catalog::scan::SIDECAR_BUDGET_BYTES)
+            .saturating_add(overhead);
+        assert!(
+            charge_of(&events).contains(&format!("charge={capped} ")),
+            "the over-budget body is charged the budget: {:?}",
+            charge_of(&events),
+        );
+    }
+
+    /// **Both cache events are DEBUG and name what a reader acts on, with
+    /// values.** The refusal names its reason, its charge and its bound; the
+    /// held read names the slot, its charge, the bound it fits, the map
+    /// total, what it evicted and why the previous lookup missed. The empty
+    /// and no-file refusals are reached too.
+    #[test]
+    fn the_cache_records_what_it_held_and_what_it_refused() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+        let parsed = forge_workspace::userdata::catalog::scan::transcript_revision(
+            workspace.config_dir(),
+            SESSION_A,
+            Some("/tmp"),
+        )
+        .expect("the transcript is there")
+        .parsed_bytes();
+        let overhead = u64::try_from(forge_workspace::conversation_window::MESSAGE_OVERHEAD_BYTES)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(2);
+        let charge = parsed.saturating_add(overhead);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        let bound = 64 * 1024 * 1024;
+        let events = logged(|| {
+            // Over the bound first: the read is refused and says why.
+            cache.set_cache_bytes(1);
+            let _ = cache.shared(&orchestrator, Path::new(""));
+            // Then under it: the next read is held and says what it knew.
+            cache.set_cache_bytes(bound);
+            let _ = cache.shared(&orchestrator, Path::new(""));
+        });
+
+        let named = |event_name: &str| {
+            events
+                .iter()
+                .find(|(level, fields)| {
+                    *level == tracing::Level::DEBUG && fields.contains(event_name)
+                })
+                .unwrap_or_else(|| panic!("no DEBUG `{event_name}` record was written: {events:?}"))
+        };
+        let refused = named("conversation_read_uncached");
+        assert!(
+            refused.1.contains(r#"reason="the read is past the cache's bound""#),
+            "the refusal names why: {:?}",
+            refused.1,
+        );
+        assert!(refused.1.contains(&format!("charge={charge} ")), "its charge: {:?}", refused.1);
+        // The trailing separator is what tells the configured bound from the
+        // shipped one: `bound=1 ` cannot match `bound=134217728 `.
+        assert!(refused.1.contains("bound=1 "), "and the bound it failed: {:?}", refused.1);
+
+        let held = named("conversation_read_cached");
+        for field in ["slot=", "charge=", "bound=", "total=", "evicted=", "miss=", "prior_age_ms="]
+        {
+            assert!(held.1.contains(field), "the held read's record names `{field}`: {:?}", held.1);
+        }
+        assert!(
+            held.1.contains(&format!("slot={} ", orchestrator.display())),
+            "the seat it belongs to: {:?}",
+            held.1,
+        );
+        assert!(held.1.contains(&format!("charge={charge} ")), "its charge: {:?}", held.1);
+        assert!(held.1.contains(&format!("bound={bound} ")), "the bound it fits: {:?}", held.1);
+        // The map is empty before this read, so the total is its own charge.
+        assert!(held.1.contains(&format!("total={charge} ")), "the map total: {:?}", held.1);
+        assert!(held.1.contains(r#"miss="no held read""#), "its miss: {:?}", held.1);
+
+        // **An empty read** is refused for its own reason.
+        std::fs::write(projects.join(format!("{SESSION_A}.jsonl")), "").expect("empty transcript");
+        let empty = logged(|| {
+            let _ = cache.shared(&orchestrator, Path::new(""));
+        });
+        let empty_refused = empty
+            .iter()
+            .find(|(level, fields)| {
+                *level == tracing::Level::DEBUG
+                    && fields.contains("conversation_read_uncached")
+                    && fields.contains(r#"reason="the read answered empty""#)
+            })
+            .unwrap_or_else(|| panic!("no empty-read refusal was written: {empty:?}"));
+        assert!(
+            empty_refused.1.contains(r#"reason="the read answered empty""#),
+            "the empty refusal names why: {:?}",
+            empty_refused.1,
+        );
+
+        // **A vanished transcript** is refused through the no-file reason.
+        std::fs::remove_file(projects.join(format!("{SESSION_A}.jsonl")))
+            .expect("the transcript is removed");
+        let gone = logged(|| {
+            let _ = cache.shared(&orchestrator, Path::new(""));
+        });
+        assert!(
+            gone.iter().any(|(level, fields)| {
+                *level == tracing::Level::DEBUG
+                    && fields.contains("conversation_read_uncached")
+                    && fields.contains(r#"reason="no transcript file""#)
+            }),
+            "the vanished-transcript refusal names why: {gone:?}",
+        );
+    }
+
+    /// **A vanished transcript drops its held read on the next ask.** The
+    /// no-file path returns before the insert sweep, so without its own
+    /// removal the entry would stand until some other seat's insert swept it.
+    #[test]
+    fn a_vanished_transcript_drops_its_held_read() {
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
+        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
+        let projects = workspace.config_dir().join("projects").join(
+            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
+        );
+        std::fs::create_dir_all(&projects).expect("projects dir");
+        seed_transcript(&projects, SESSION_A, 2);
+
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+        cache.set_window(std::time::Duration::from_secs(60));
+        assert_eq!(
+            cache.shared(&orchestrator, Path::new("")).expect("the transcript").messages.len(),
+            2,
+        );
+        assert!(
+            cache.reads.lock().expect("the read cache is not poisoned").contains_key(&orchestrator),
+            "the read is held",
+        );
+
+        std::fs::remove_file(projects.join(format!("{SESSION_A}.jsonl")))
+            .expect("the transcript is removed");
+        let read = cache.shared(&orchestrator, Path::new("")).expect("an empty read");
+        assert!(read.messages.is_empty(), "a vanished transcript reads empty");
+        assert!(
+            !cache
+                .reads
+                .lock()
+                .expect("the read cache is not poisoned")
+                .contains_key(&orchestrator),
+            "the no-file ask dropped the held read rather than leaving it for the next sweep",
+        );
+    }
+
+    /// **The shipped cache bound is 128 MiB.** Every other test drives its
+    /// own bound, so a revert to 64 MiB would leave the suite green while
+    /// the second measured seat no longer fits.
+    #[test]
+    fn the_shipped_cache_bound_holds_two_measured_seats() {
+        use std::sync::atomic::Ordering;
+
+        let (workspace, _dir) = crate::surface::testing::workspace();
+        let cache = ConversationReadCache::new(Arc::clone(&workspace));
+
+        assert_eq!(
+            CONVERSATION_READ_CACHE_BYTES,
+            128 * 1024 * 1024,
+            "two 54.1 MB seats fit under 128 MiB and not under 64",
+        );
+        assert_eq!(
+            cache.cache_bytes.load(Ordering::Relaxed),
+            CONVERSATION_READ_CACHE_BYTES,
+            "the cache's field starts at the shipped bound",
         );
     }
 }

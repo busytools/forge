@@ -71,6 +71,7 @@ use forge_dictate::host as dictate;
 pub mod documents;
 mod domain_session;
 pub mod drive;
+pub mod envelope;
 mod error;
 pub mod file_index;
 mod gotify;
@@ -82,6 +83,7 @@ pub mod launch_settings;
 pub(crate) mod mcp;
 pub mod output_tail;
 mod parked;
+mod peers;
 mod plugins;
 pub mod progress;
 pub mod prompt;
@@ -103,6 +105,7 @@ mod systemone;
 mod target;
 mod tasks;
 pub mod terminal;
+mod threads;
 pub mod tts;
 mod update_fanout;
 mod vault_host;
@@ -175,9 +178,9 @@ pub use workspace::{
 // extra surface the `forge-test-harness` integration tests need (MCP
 // server builders, mock facades, the caller-key resolver).
 pub use forge_tools::cron::schedule::next_fire_after;
-pub use mcp::gotify::types::GotifyNotification;
-pub use mcp::peers::types::{MessageId, WrappedKind, WrappedPrompt};
-pub use mcp::threads::types::{LiveThreadState, ThreadEntry};
+pub use gotify::GotifyNotification;
+pub use peers::{MessageId, WrappedKind, WrappedPrompt};
+pub use threads::{LiveThreadState, ThreadEntry};
 
 // Re-export forge-agent types that public surface returns, so
 // callers can write `use forge_workspace::AgentHandle` if they
@@ -262,8 +265,8 @@ pub use forge_primitives::runtime::RuntimeSessionState;
 pub use mcp::agents::build_server as build_agents_server;
 #[cfg(feature = "testing")]
 pub use mcp::peers::facade::MockWorkspaceFacade;
-#[cfg(feature = "testing")]
-pub use mcp::peers::types::{PeerLiveness, PeerStatus};
 pub use mcp::threads::facade::ORCHESTRATOR_LABEL;
 #[cfg(feature = "testing")]
 pub use mcp::threads::facade::{CallerProject, MockThreadFacade, ThreadFacade};
+#[cfg(feature = "testing")]
+pub use peers::{PeerLiveness, PeerStatus};

@@ -18,7 +18,7 @@ use forge_primitives::git_diff::RepoGate;
 
 use crate::SessionSlot;
 use crate::mcp::caller_context::CallerContext;
-use crate::mcp::review::{CommentAnchorView, ReviewDetail, ReviewSummary};
+use crate::review::{CommentAnchorView, ReviewDetail, ReviewSummary};
 use crate::workspace::Workspace;
 
 /// The caller's resolved review context. `(project, branch)` is the store

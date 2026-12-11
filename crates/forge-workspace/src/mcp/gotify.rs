@@ -28,7 +28,6 @@ use crate::mcp::gotify::facade::{
 };
 
 pub(crate) mod facade;
-pub mod types;
 
 /// Attach the five Gotify tools to an existing [`McpServerBuilder`].
 /// Called for BOTH orchestrator and thread sessions (any-caller), so

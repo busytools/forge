@@ -61,6 +61,7 @@ use crate::mcp::settings::facade::SettingsFacade;
 use crate::mcp::systemone::facade::SystemOneFacade;
 use crate::mcp::tasks::facade::TasksFacade;
 use crate::mcp::threads::facade::ThreadFacade;
+use crate::protocol::SessionKind;
 
 pub mod agents;
 pub mod browser;
@@ -79,18 +80,6 @@ pub mod terminal;
 pub(crate) mod test_support;
 pub mod threads;
 pub mod voice;
-
-/// Identifies which kind of session the MCP server is being built
-/// for. Drives the tool-surface filter in [`build_forge_server`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionKind {
-    /// Project orchestrator: the session representing a project. Sees all
-    /// eight `agents__*` verbs.
-    Orchestrator,
-    /// Thread: a child agent an orchestrator spawned. Sees the four shared
-    /// `agents__*` verbs and none of the orchestrator-only ones.
-    Thread,
-}
 
 /// The toggleable MCP families. `agents` is always on and is not here:
 /// a thread without `tell`/`ask` cannot report to its orchestrator. `review` is

@@ -7,10 +7,10 @@ use std::sync::Arc;
 use crate::SessionSlot;
 use crate::mcp::agents::target::{AgentTarget, ORCHESTRATOR_LABEL};
 use crate::mcp::peers::facade::{DeliverError, WorkspaceFacade};
-use crate::mcp::peers::types::WrappedPrompt;
 use crate::mcp::threads::facade::{
     ThreadDeliverError, ThreadFacade, ThreadOrchestratorDeliverError,
 };
+use crate::peers::WrappedPrompt;
 
 /// The two engines, both held: a target inside the caller's project is
 /// served by the threads engine and one outside it by the peers
@@ -159,8 +159,8 @@ mod tests {
     use super::*;
     use crate::ProjectKey;
     use crate::mcp::peers::facade::MockWorkspaceFacade;
-    use crate::mcp::peers::types::{MessageId, PeerLiveness, PeerStatus, WrappedKind};
     use crate::mcp::threads::facade::{CallerProject, MockThreadFacade};
+    use crate::peers::{MessageId, PeerLiveness, PeerStatus, WrappedKind};
     use forge_primitives::{ThreadLiveness, ThreadStatus};
 
     /// Two projects: the caller's own (`acme`/`core`) and another

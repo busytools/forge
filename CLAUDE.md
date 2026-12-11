@@ -134,11 +134,12 @@ forge-test-harness ─→ primitives + sdk + workspace + server
 - **`forge-agent`** - drives one SDK Client behind a channel-based
   `Agent`/`AgentHandle`. Owns userdata, cloud, env, translate, tooling.
 - **`forge-workspace`** - multi-session orchestrator. Owns
-  `DomainSession` + per-session `SessionTask` actors. Single core-facing
+  `DomainSession` + per-session `SessionTask` actors, and the peer
+  envelope parser a view reads delivery prose through. Single core-facing
   facade.
 - **`forge-server`** - the server: what a client reads of the core, and
   no view of its own. The read surface a client uses, the session records
-  as a view sees them, the peer envelope parsing, the transcript
+  as a view sees them, the transcript
   fold that says where a conversation's turns sit and the task endings it
   carries, the sub-agent instance list the session task's own fold keeps and
   pushes, the call-output read the socket answers from its held conversation
@@ -289,8 +290,8 @@ Work top-down; first match wins.
     verb on the view surface below, not a bare method.
 12. **A session record as a view sees it, or a decision any view would
     make over one?** (the render-ready record, the reducer that derives
-    it, the transcript fold that says where a conversation's turns sit, the
-    peer envelope parsing) -> `forge-server`. Sits
+    it, the transcript fold that says where a conversation's turns sit)
+    -> `forge-server`. Sits
     between workspace and the views; the test is "does this render?" -
     if it does, it is the view's.
 13. **A widget, screen, layout, or per-view presentation state?** -> the

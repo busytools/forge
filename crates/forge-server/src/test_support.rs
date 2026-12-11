@@ -4,7 +4,30 @@
 //! else in a test can see them: assertions about what a view drew say nothing
 //! about what a failure was recorded as, or whether it was recorded at all.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+
+/// The session ids the transcript fixtures are written under. The surface
+/// verb and the transport's repair cache are tested against the same rows,
+/// written where the CLI would have left them.
+pub const SESSION_A: &str = "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45";
+pub const SESSION_B: &str = "6c2d3e4f-5061-4b72-8839-ad1e2f3a4b56";
+pub const SESSION_C: &str = "7d3e4f50-6172-4c83-9849-be2f3a4b5c67";
+pub const SESSION_D: &str = "8e4f5061-7283-4d94-a95a-cf3a4b5c6d78";
+
+/// Write `turns` user rows as the transcript of `session_id`, under the
+/// project key `cwd` resolves to: where the CLI would have left them.
+pub fn seed_transcript(projects: &Path, session_id: &str, turns: usize) {
+    use std::fmt::Write as _;
+    let mut body = String::new();
+    for i in 0..turns {
+        let _ = writeln!(
+            body,
+            "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"turn {i}\"}}}}"
+        );
+    }
+    std::fs::write(projects.join(format!("{session_id}.jsonl")), body).expect("write");
+}
 
 /// Every record a site emitted while the capture was installed.
 #[derive(Clone, Default)]

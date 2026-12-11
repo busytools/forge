@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn detect_voice_inbound_parses_note_body() {
-        let listening = forge_workspace::voice::LISTENING_NOTE;
+        let listening = crate::voice::LISTENING_NOTE;
         let text = format!("[Voice]\n\n{listening}");
         match detect_inbound(&text).expect("voice") {
             PeerInboundKind::Voice { note } => {

@@ -11,7 +11,7 @@ use forge_primitives::SessionSlot;
 
 use crate::Workspace;
 use crate::crons::IST_OFFSET_MINUTES;
-use crate::mcp::peers::types::{MessageId, WrappedKind, WrappedPrompt, seat_name};
+use crate::peers::{MessageId, WrappedKind, WrappedPrompt, seat_name};
 use crate::protocol::Command;
 use crate::workspace::DYNAMIC_THREAD_RESTART_NOTE;
 use policy::{HealPolicy, SeatFacts};
@@ -305,8 +305,7 @@ impl Healing {
                 return;
             };
             let threads = workspace.list_live_threads(&project_key);
-            if crate::mcp::threads::types::live_thread_with_label(&threads, slot.label()).is_some()
-            {
+            if crate::threads::live_thread_with_label(&threads, slot.label()).is_some() {
                 self.forget(slot);
                 workspace.clear_heal_progress(slot);
                 return;

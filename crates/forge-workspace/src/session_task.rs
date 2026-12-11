@@ -531,7 +531,7 @@ impl SessionTask {
                         // sender.
                         workspace.expire_parked_for_slot(
                             &self.key,
-                            crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                            crate::peers::PeerFailureReason::TargetConnectionFailed,
                         );
                     }
                     // Same reason: the replaced identity never produces a
@@ -880,7 +880,7 @@ impl SessionTask {
                 if let Some(workspace) = self.workspace.upgrade() {
                     workspace.expire_parked_for_slot(
                         &self.key,
-                        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                        crate::peers::PeerFailureReason::TargetConnectionFailed,
                     );
                     // A handoff whose successor never came up has no
                     // occupant to give its brief to; the row stays and
@@ -930,7 +930,7 @@ impl SessionTask {
                             workspace.notice_undelivered_message(
                                 sender,
                                 &self.key,
-                                crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                                crate::peers::PeerFailureReason::TargetConnectionFailed,
                             );
                             continue;
                         }
@@ -1706,7 +1706,7 @@ impl SessionTask {
                     workspace.notice_undelivered_message(
                         &sender,
                         key,
-                        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                        crate::peers::PeerFailureReason::TargetConnectionFailed,
                     );
                 } else {
                     self.notice_to(
@@ -2798,7 +2798,7 @@ impl SessionTask {
                     workspace.notice_undelivered_message(
                         sender,
                         &self.key,
-                        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                        crate::peers::PeerFailureReason::TargetConnectionFailed,
                     );
                 }
             }
@@ -3272,7 +3272,7 @@ impl SessionTask {
                     workspace.notice_undelivered_message(
                         sender,
                         key,
-                        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                        crate::peers::PeerFailureReason::TargetConnectionFailed,
                     );
                 }
                 continue;
@@ -3340,7 +3340,7 @@ impl SessionTask {
                     workspace.notice_undelivered_message(
                         &sender,
                         key,
-                        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                        crate::peers::PeerFailureReason::TargetConnectionFailed,
                     );
                 }
             }
@@ -3550,7 +3550,7 @@ impl SessionTask {
                     workspace.notice_undelivered_message(
                         sender,
                         &self.key,
-                        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                        crate::peers::PeerFailureReason::TargetConnectionFailed,
                     );
                 }
             }
@@ -3640,7 +3640,7 @@ impl SessionTask {
     /// The existing prompt-delivery path handles it identically to a
     /// user-typed prompt - the only difference is the prose body
     /// carries the `[Message id=m-…]` wrapper
-    /// that `forge_server::envelope::detect_inbound` matches, which
+    /// that `crate::envelope::detect_inbound` matches, which
     /// the chat renders as a styled peer block at the CLI's `started`.
     fn deliver_parked_peers(
         &self,
@@ -3720,7 +3720,7 @@ impl SessionTask {
     fn deliver_parked_gotify(
         &self,
         workspace: &Arc<crate::Workspace>,
-        pending: Vec<crate::mcp::gotify::types::GotifyNotification>,
+        pending: Vec<crate::gotify::GotifyNotification>,
     ) {
         if pending.is_empty() {
             return;
@@ -3887,7 +3887,7 @@ impl Drop for SessionTask {
             if seat_is_current && !workspace.window_in_progress(&self.key) {
                 workspace.expire_parked_for_slot(
                     &self.key,
-                    crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                    crate::peers::PeerFailureReason::TargetConnectionFailed,
                 );
             }
             if !held.is_empty() {
@@ -3933,7 +3933,7 @@ impl Drop for SessionTask {
                     workspace.notice_undelivered_message(
                         sender,
                         &self.key,
-                        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                        crate::peers::PeerFailureReason::TargetConnectionFailed,
                     );
                 }
             }
@@ -5483,7 +5483,7 @@ mod tests {
         let thread_slot = crate::SessionSlot::thread("Default", "forge", "steward");
         workspace.insert_live_thread(
             &project_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "steward".to_owned(),
                 charter: "c".to_owned(),
                 slot: thread_slot.clone(),
@@ -5508,7 +5508,7 @@ mod tests {
                 Some("kick"),
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -5786,7 +5786,7 @@ mod tests {
         let project = workspace.project_key_for_name("forge").expect("the seeded project");
         workspace.insert_live_thread(
             &project,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: slot.label().to_owned(),
                 charter: "charter for the seat".to_owned(),
                 slot: slot.clone(),
@@ -6889,7 +6889,7 @@ mod tests {
         task.connected_once = true;
         workspace.insert_live_thread(
             &project_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "floor-test".to_owned(),
                 charter: "c".to_owned(),
                 slot: slot.clone(),
@@ -10545,7 +10545,7 @@ mod tests {
         while let Ok(frame) = update_rx.try_recv() {
             if let SessionUpdate::PeerEnvelopeAppended { key, wrapped, .. } =
                 std::sync::Arc::unwrap_or_clone(frame.update)
-                && wrapped.kind == crate::mcp::peers::types::WrappedKind::DeliveryFailureNotice
+                && wrapped.kind == crate::peers::WrappedKind::DeliveryFailureNotice
             {
                 told = Some((key, wrapped));
             }
@@ -16839,7 +16839,7 @@ provider = "anthropic"
     /// method directly).
     #[tokio::test]
     async fn first_connected_drains_parked_peer_prompts_in_fifo_order() {
-        use crate::mcp::peers::types::{MessageId, WrappedKind, WrappedPrompt};
+        use crate::peers::{MessageId, WrappedKind, WrappedPrompt};
 
         let (workspace, mut update_rx) = crate::Workspace::testing_stub();
         let sender = SessionSlot::from_str_for_test("sender-proj");
@@ -17034,11 +17034,8 @@ provider = "anthropic"
         }
     }
 
-    fn cron_thread_entry(
-        label: &str,
-        slot: crate::SessionSlot,
-    ) -> crate::mcp::threads::types::ThreadEntry {
-        crate::mcp::threads::types::ThreadEntry {
+    fn cron_thread_entry(label: &str, slot: crate::SessionSlot) -> crate::threads::ThreadEntry {
+        crate::threads::ThreadEntry {
             label: label.to_owned(),
             charter: "c".to_owned(),
             spawned_by: crate::SessionSlot::orchestrator(slot.org(), slot.project()),
@@ -17619,7 +17616,7 @@ provider = "anthropic"
         let worktree = root.path().join(".claude/worktrees/builder");
         workspace.insert_live_thread(
             &project_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "builder".to_owned(),
                 charter: "charter".to_owned(),
                 slot: session_key.clone(),
@@ -19094,7 +19091,7 @@ provider = "anthropic"
                 None,
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: true, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: true, cwd: None },
                 None,
                 None,
             )
@@ -19103,7 +19100,7 @@ provider = "anthropic"
         let thread_slot = SessionSlot::from_str_for_test("thread-uuid");
         workspace.insert_live_thread(
             &project_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "reviewer".to_owned(),
                 charter: "c".to_owned(),
                 slot: thread_slot.clone(),
@@ -21074,7 +21071,7 @@ mod connected_hook_tests {
                 None,
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -21178,7 +21175,7 @@ mod connected_hook_tests {
                 None,
                 None,
                 false,
-                crate::mcp::threads::types::ThreadTree { is_git_repo: false, cwd: None },
+                crate::threads::ThreadTree { is_git_repo: false, cwd: None },
                 None,
                 None,
             )
@@ -21221,7 +21218,7 @@ mod connected_hook_tests {
         let project_key = workspace.project_key_for_name("proj-x").expect("seeded project");
         workspace.insert_live_thread(
             &project_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "implementer".into(),
                 charter: "test".into(),
                 slot: SessionSlot::from_str_for_test("thread-uuid"),
@@ -21263,7 +21260,7 @@ mod connected_hook_tests {
         let slot = crate::SessionSlot::thread("TestOrg", "forge", label);
         workspace.insert_live_thread(
             &project_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: label.to_owned(),
                 charter: "ad-hoc".into(),
                 slot: slot.clone(),

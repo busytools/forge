@@ -2439,7 +2439,7 @@ impl crate::Workspace {
                     self.notice_undelivered_message(
                         sender,
                         &request.slot,
-                        crate::mcp::peers::types::PeerFailureReason::TargetConnectionFailed,
+                        crate::peers::PeerFailureReason::TargetConnectionFailed,
                     );
                 }
             }

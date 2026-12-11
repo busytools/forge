@@ -4611,16 +4611,16 @@ async fn transcript_frames(
         return Vec::new();
     }
     let want = (to - from).saturating_add(1);
-    let surface = Arc::clone(&state.surface);
+    let reads = Arc::clone(&state.conversation_reads);
     let seat = slot.clone();
     let cwd = cwd.to_owned();
     // A whole-file read, because the call is the cold path: the seat's window
     // is what answers a repair until it has shed the frames, and this is what
     // is left when it has. **One parse answers the burst**: a return asks
     // range after range and an unchanged transcript is served from the read
-    // the first ask took (`conversation_shared`), not from disk again.
-    let Ok(Some(read)) =
-        tokio::task::spawn_blocking(move || surface.conversation_shared(&seat, &cwd)).await
+    // the first ask took (`ConversationReadCache::shared`), not from disk
+    // again.
+    let Ok(Some(read)) = tokio::task::spawn_blocking(move || reads.shared(&seat, &cwd)).await
     else {
         return Vec::new();
     };
@@ -5125,7 +5125,7 @@ async fn write_file_chunk(
     offset: u32,
     bytes: Vec<u8>,
 ) {
-    let uploads = Arc::clone(state.surface.uploads());
+    let uploads = Arc::clone(&state.uploads);
     // **The seat is read after the panic, not before**: the writer that died
     // may have held the registry, and the record still has to name whose
     // upload it was for a reader to act on it.
@@ -6466,7 +6466,7 @@ async fn upload_answer(
     command: &Command,
     me: u64,
 ) -> Option<serde_json::Value> {
-    let uploads = Arc::clone(state.surface.uploads());
+    let uploads = Arc::clone(&state.uploads);
     let answer = match command {
         Command::FileUploadBegin { key, files } => {
             let key = key.clone();
@@ -7051,12 +7051,14 @@ mod tests {
     /// back to the next box that reads it (#2283).
     /// The transport over `workspace`, with the caches a connection needs and
     /// nothing else.
-    fn a_transport(workspace: Arc<forge_workspace::Workspace>) -> TransportState {
+    fn a_transport(workspace: &Arc<forge_workspace::Workspace>) -> TransportState {
         TransportState {
-            surface: Arc::new(crate::surface::ViewSurface::new(workspace)),
+            surface: Arc::new(crate::surface::ViewSurface::new(Arc::clone(workspace))),
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(Arc::clone(workspace)),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -7132,7 +7134,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
-        let transport = a_transport(fleet.workspace());
+        let transport = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         land(&transport, &seat, "spoken words");
 
@@ -7311,7 +7313,7 @@ mod tests {
         // write against it answers `false`.
         let (workspace, _updates) =
             forge_workspace::Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        let transport = a_transport(workspace);
+        let transport = a_transport(&workspace);
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         land(&transport, &seat, "spoken words");
 
@@ -7349,7 +7351,7 @@ mod tests {
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         let workspace = fleet.workspace();
-        let transport = a_transport(Arc::clone(&workspace));
+        let transport = a_transport(&workspace);
         let enrolment = uuid::Uuid::new_v4();
         let blob = base64::engine::general_purpose::STANDARD.encode(b"sealed");
         workspace
@@ -7414,7 +7416,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
-        let transport = a_transport(fleet.workspace());
+        let transport = a_transport(&fleet.workspace());
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         land(&transport, &seat, "spoken words");
 
@@ -7454,6 +7456,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::clone(&conversations),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -11282,6 +11286,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -11380,6 +11386,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -11416,6 +11424,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -11460,6 +11470,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12151,6 +12163,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12250,6 +12264,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12330,6 +12346,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12403,6 +12421,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12494,6 +12514,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12647,6 +12669,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(conversations),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),
@@ -12814,6 +12838,8 @@ mod tests {
             work: Arc::new(WorkCache::new()),
             conversations: Arc::new(crate::transport::conversation::Conversations::new()),
             live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
             heartbeat: Heartbeat::default(),

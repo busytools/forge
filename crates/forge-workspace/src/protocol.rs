@@ -41,7 +41,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::SessionSlot;
-use crate::mcp::peers::types::WrappedPrompt;
+use crate::peers::WrappedPrompt;
 
 // `TurnErrorClass` lives in forge-primitives so the classifier (in
 // forge-agent) and consumers (views, via this protocol module)
@@ -826,7 +826,7 @@ pub enum Command {
     DeliverGotifyMessage {
         project: String,
         team_role: Option<String>,
-        notification: crate::mcp::gotify::types::GotifyNotification,
+        notification: crate::gotify::GotifyNotification,
     },
     /// Begin a take the CLIENT captures: the connection that sent this
     /// feeds the audio as binary frames, so no device is opened here.
@@ -1447,6 +1447,19 @@ pub enum SpawnRole {
         #[serde(default)]
         engine: Option<forge_agent::client::Engine>,
     },
+}
+
+/// Identifies which kind of session the MCP server is being built
+/// for. Drives the tool-surface filter in `crate::mcp::build_forge_server`
+/// (crate-private, so linked by name rather than a rustdoc path).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionKind {
+    /// Project orchestrator: the session representing a project. Sees all
+    /// eight `agents__*` verbs.
+    Orchestrator,
+    /// Thread: a child agent an orchestrator spawned. Sees the four shared
+    /// `agents__*` verbs and none of the orchestrator-only ones.
+    Thread,
 }
 
 /// Who dispatched a prompt, for a queued row's label.
@@ -2070,7 +2083,7 @@ pub enum SessionUpdate {
     /// receives the prose via a separate `Command::PromptUnder` dispatch.
     PeerEnvelopeAppended {
         key: SessionSlot,
-        wrapped: crate::mcp::peers::types::WrappedPrompt,
+        wrapped: crate::peers::WrappedPrompt,
         /// The id the delivered prompt was dispatched under, which the
         /// drawn row carries: a view holds the row while that prompt waits in
         /// the pile and draws it when it starts.
@@ -2083,7 +2096,7 @@ pub enum SessionUpdate {
     /// separate `Command::PromptUnder`.
     GotifyNotificationAppended {
         key: SessionSlot,
-        notification: crate::mcp::gotify::types::GotifyNotification,
+        notification: crate::gotify::GotifyNotification,
         /// The id the delivered prompt was dispatched under, which the drawn
         /// row carries - see `PeerEnvelopeAppended`.
         uuid: String,

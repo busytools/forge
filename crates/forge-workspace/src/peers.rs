@@ -1,9 +1,12 @@
 //! Wire-shape types for the peer-coordination MCP feature.
 //!
-//! These types are workspace-internal - only `forge-workspace`
-//! (the tool impls and the spawn-routing handlers) references them. Kept
-//! out of `forge-primitives` because they never cross a crate boundary
-//! (primitives is for cross-crate wire types only).
+//! These types are workspace-owned - `forge-workspace` (the tool impls and
+//! the spawn-routing handlers) builds them. Other crates read them through
+//! this crate's re-exports: `forge-server`'s delivery path matches on
+//! `WrappedKind`, and `WrappedPrompt` rides
+//! `SessionUpdate::PeerEnvelopeAppended`. They stay in this crate rather
+//! than in `forge-primitives`; other crates reach them through the
+//! re-exports above.
 //!
 //! ## Identity model
 //!
@@ -18,7 +21,7 @@
 //! Every peer message that hits a recipient's chat is wrapped with a
 //! prose header carrying the send's id and the sender's identity. The
 //! recipient's LLM reads this header as part of its prompt context;
-//! `forge_server::envelope::detect_inbound` matches the bracket prefix
+//! `crate::envelope::detect_inbound` matches the bracket prefix
 //! and the recipient's view renders the envelope as a styled peer block.
 
 use std::path::PathBuf;
@@ -131,9 +134,9 @@ pub struct WrappedPrompt {
 
 impl WrappedPrompt {
     /// Build the exact prose string that gets injected into the
-    /// recipient's chat as a `Command::Prompt` text. The format MUST
-    /// match the prefix patterns `forge_server::envelope::detect_inbound`
-    /// looks for.
+    /// recipient's chat as a `Command::PromptUnder` text (dispatched under
+    /// the prompt's uuid). The format MUST match the prefix patterns
+    /// `crate::envelope::detect_inbound` looks for.
     pub fn to_prose(&self) -> String {
         match self.kind {
             WrappedKind::Message => format!(

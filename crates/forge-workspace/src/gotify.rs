@@ -24,6 +24,88 @@ use crate::protocol::{Command, SessionUpdate};
 use crate::target::ProjectKey;
 use crate::workspace::Workspace;
 
+/// A matched Gotify notification resolved for delivery: the application
+/// display name (resolved from the numeric appid, or the id as a string
+/// when the app index hasn't seen it), title, message, and priority.
+///
+/// Mirrors [`crate::peers::WrappedPrompt`]: the workspace threads the typed
+/// fields through `Command::DeliverGotifyMessage` +
+/// `SessionUpdate::GotifyNotificationAppended`, and [`to_prose`] is the
+/// single source of the user-turn prose that both the session's LLM (via
+/// `Command::PromptUnder`) and a view's chat echo (via
+/// `crate::envelope::detect_inbound`) consume. The typed payload rides
+/// `SessionUpdate::GotifyNotificationAppended`. Workspace-internal -
+/// only forge-workspace builds it in production (forge-server's tests
+/// construct fixtures through this crate's re-export), so it stays out of
+/// forge-primitives (data shapes only, with the ask seam's `AskSource` /
+/// `AskSink` traits the recorded exception).
+///
+/// [`to_prose`]: GotifyNotification::to_prose
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GotifyNotification {
+    pub app: String,
+    pub title: String,
+    pub message: String,
+    pub priority: u8,
+}
+
+impl GotifyNotification {
+    /// The user-turn prose injected into the subscriber's session. The
+    /// format MUST match the prefix `crate::envelope::detect_inbound`
+    /// keys on to render the notification chat block.
+    pub fn to_prose(&self) -> String {
+        format!(
+            "[Gotify - app '{}', priority {}]\n{}\n{}",
+            self.app, self.priority, self.title, self.message,
+        )
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+
+    #[test]
+    fn to_prose_matches_the_detect_inbound_prefix() {
+        let n = GotifyNotification {
+            app: "Backups".to_owned(),
+            title: "Nightly backup complete".to_owned(),
+            message: "All volumes backed up".to_owned(),
+            priority: 3,
+        };
+        assert_eq!(
+            n.to_prose(),
+            "[Gotify - app 'Backups', priority 3]\nNightly backup complete\nAll volumes backed up",
+        );
+        // **The relation the test's name claims.** The literal above would
+        // stay green if the parser's hard-coded prefix drifted from this
+        // format; the round trip is what fails then, and it is the pattern
+        // the peer notice's test already uses (`forge-server::delivery`).
+        assert!(
+            matches!(
+                crate::envelope::detect_inbound(&n.to_prose()),
+                Some(crate::envelope::PeerInboundKind::Gotify { .. })
+            ),
+            "the prose reads back as a Gotify envelope: {:?}",
+            n.to_prose(),
+        );
+    }
+
+    #[test]
+    fn to_prose_preserves_a_multiline_message_body() {
+        let n = GotifyNotification {
+            app: "CI".to_owned(),
+            title: "Build failed".to_owned(),
+            message: "step 1 ok\nstep 2 failed".to_owned(),
+            priority: 8,
+        };
+        assert_eq!(
+            n.to_prose(),
+            "[Gotify - app 'CI', priority 8]\nBuild failed\nstep 1 ok\nstep 2 failed",
+        );
+    }
+}
+
 impl Workspace {
     /// The `[gotify]` server connection from forge.toml, or `None`
     /// when the section is absent. `None` keeps the Gotify subsystem
@@ -419,7 +501,7 @@ impl GotifyHost for SubsystemHost {
     /// dispatch it to the subscriber. This is the only place a
     /// forge-tools match becomes a `GotifyNotification`, so the
     /// prose shape stays workspace-owned
-    /// (`forge_server::envelope::detect_inbound` keys on it).
+    /// (`crate::envelope::detect_inbound` keys on it).
     fn deliver(
         &self,
         subscription: &forge_primitives::GotifySubscription,
@@ -427,7 +509,7 @@ impl GotifyHost for SubsystemHost {
         message: &forge_primitives::GotifyMessage,
     ) {
         let Some(ws) = self.0.upgrade() else { return };
-        let notification = crate::mcp::gotify::types::GotifyNotification {
+        let notification = GotifyNotification {
             app: app.to_owned(),
             title: message.title.clone(),
             message: message.message.clone(),
@@ -478,7 +560,7 @@ mod tests {
         ws: &crate::Workspace,
         project: &str,
         label: Option<&str>,
-    ) -> Vec<crate::mcp::gotify::types::GotifyNotification> {
+    ) -> Vec<GotifyNotification> {
         let org = ws.list_projects().into_iter().find(|v| v.name == project).expect("project").org;
         ws.parked_by_slot
             .lock()
@@ -499,8 +581,8 @@ mod tests {
         );
     }
 
-    fn live_thread_entry(project: &str, label: &str) -> crate::mcp::threads::types::ThreadEntry {
-        crate::mcp::threads::types::ThreadEntry {
+    fn live_thread_entry(project: &str, label: &str) -> crate::threads::ThreadEntry {
+        crate::threads::ThreadEntry {
             label: label.to_owned(),
             charter: "c".to_owned(),
             slot: SessionSlot::thread("TestOrg", project, label),
@@ -934,7 +1016,7 @@ mod tests {
         let thread_key = SessionSlot::thread("TestOrg", "forge", "reviewer");
         ws.insert_live_thread(
             &view_key,
-            crate::mcp::threads::types::ThreadEntry {
+            crate::threads::ThreadEntry {
                 label: "reviewer".to_owned(),
                 charter: "review".to_owned(),
                 slot: thread_key.clone(),

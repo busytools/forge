@@ -1537,8 +1537,8 @@ describe('one turn folded into the units a view draws', () => {
   });
 
   it('draws peer traffic as cards in the one list, a lone message included', () => {
-    // The strings are the producers' own, from `peers/types.rs`'s
-    // `to_prose`: a test using a shape nothing writes is what let three
+    // The strings are the producers' own, from `forge-workspace`'s
+    // `peers.rs` `to_prose`: a test using a shape nothing writes is what let three
     // envelopes draw as the reader's own turn with the suite green.
     //
     // **And a lone message draws on its own**, where the view this client
@@ -3126,7 +3126,7 @@ describe('one turn folded into the units a view draws', () => {
     // 4,345 of this machine's queued prompts open with the envelope's own
     // bracket: a queued prompt is often somebody else's words arriving, and
     // drawn as the reader's own turn it is an accent bubble attributed to
-    // them. The header is the producer's, from `peers/types.rs`.
+    // them. The header is the producer's, from `forge-workspace`'s `peers.rs`.
     const queued = heard([
       {
         type: 'queued_command',

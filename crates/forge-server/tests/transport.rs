@@ -7336,7 +7336,7 @@ async fn a_burst_of_range_asks_parses_the_transcript_once() {
         )
         .expect("the transcript seeds");
     // Long enough that the burst is one window and the test does not race it.
-    state.surface.set_conversation_read_window(std::time::Duration::from_secs(60));
+    state.conversation_reads.set_window(std::time::Duration::from_secs(60));
 
     let mut socket = connect(&url).await;
     // Nothing was emitted on this seat, so its ring holds nothing and both
@@ -7354,7 +7354,7 @@ async fn a_burst_of_range_asks_parses_the_transcript_once() {
     }
 
     assert_eq!(
-        state.surface.test_conversation_reads(),
+        state.conversation_reads.test_reads(),
         1,
         "two asks in one burst must share one whole-transcript parse",
     );
