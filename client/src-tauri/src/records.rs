@@ -303,7 +303,7 @@ pub fn subject_key(subject: &Value) -> String {
         else {
             return String::new();
         };
-        return format!("board:{}\u{0}{}", org, name);
+        return format!("board:{org}\u{0}{name}");
     }
     let Some(session) = subject.get("session") else { return String::new() };
     let (Some(org), Some(project), Some(label)) = (
