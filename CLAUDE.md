@@ -21,7 +21,7 @@ forge-gateway    ───→ primitives
 forge-tools      ───→ primitives + mcp
 forge-sdk        ───→ primitives + mcp + paths
 forge-agent      ───→ primitives + env + userdata + sdk + gateway
-forge-workspace  ───→ primitives + agent + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills
+forge-workspace  ───→ primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills
 forge-browser    ───→ primitives + paths + supervise
 forge-server     ───→ primitives + workspace + browser + supervise
 forge-test-harness ─→ primitives + sdk + workspace + server
